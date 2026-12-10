@@ -185,10 +185,14 @@ export default function LpOrchestratorPage() {
         expected.rangeLowerPrice = Number(activeAction.pool?.rangeLowerPrice);
         expected.rangeUpperPrice = Number(activeAction.pool?.rangeUpperPrice);
       }
+      const wantsArchive = archiveAfterKillId === orchestrator.id;
       const result = await lpOrchestratorApi.recordTxFinalized(orchestrator.id, {
         action,
         finalizeResult: finalizeArg || { txHashes: [] },
         expected,
+        // El servidor archiva en la misma petición: si el navegador corta por
+        // timeout, el cierre y el archivo no quedan a medias.
+        ...(wantsArchive ? { archiveAfter: true } : {}),
       });
       // Si era un kill+archive encadenado y la verificación pasó, archivamos
       // automáticamente el orquestador. La condición clave: ya no hay LP activo
@@ -198,7 +202,8 @@ export default function LpOrchestratorPage() {
       if (
         wasCloseAction
         && verificationOk
-        && archiveAfterKillId === orchestrator.id
+        && wantsArchive
+        && !result?.archived
         && !result?.orchestrator?.activePositionIdentifier
       ) {
         try {
@@ -288,15 +293,17 @@ export default function LpOrchestratorPage() {
     });
     if (!ok) return;
     try {
-      const response = await lpOrchestratorApi.killLp(orchestrator.id, { mode: 'keep' });
-      // Recovery: la posición ya está cerrada on-chain, solo necesitamos
-      // archivar el orquestador (el backend ya limpió activePositionIdentifier).
+      const response = await lpOrchestratorApi.killLp(orchestrator.id, { mode: 'keep', archiveAfter: true });
+      // Recovery: la posición ya está cerrada on-chain. El backend ya limpió
+      // el LP y archivó el orquestador en la misma petición (archiveAfter).
       if (response?.alreadyClosed) {
-        try {
-          await lpOrchestratorApi.archive(orchestrator.id);
-          setError('');
-        } catch (archiveErr) {
-          setError(archiveErr.message || 'El LP ya estaba cerrado pero el archivo del orquestador falló.');
+        setError('');
+        if (!response.archived) {
+          try {
+            await lpOrchestratorApi.archive(orchestrator.id);
+          } catch (archiveErr) {
+            setError(archiveErr.message || 'El LP ya estaba cerrado pero el archivo del orquestador falló.');
+          }
         }
         await refresh().catch(() => {});
         return;

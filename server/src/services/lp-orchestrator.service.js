@@ -48,6 +48,7 @@ const V3_POSITION_MANAGER_ABI_MIN = [
 ];
 const V4_POSITION_MANAGER_ABI_MIN = [
   'function ownerOf(uint256 tokenId) view returns (address)',
+  'function getPositionLiquidity(uint256 tokenId) view returns (uint128)',
 ];
 
 function _getRecoveryProvider(network) {
@@ -678,23 +679,25 @@ class LpOrchestratorService {
     if (!provider) return null;
 
     try {
-      // V4 no expone `positions()` con la misma forma que V3, así que solo
-      // chequeamos `ownerOf` para v4 — el flujo de "decrease sin collect"
-      // (que es lo que buscamos detectar acá) solo aplica al manager v3.
+      // V4 no expone `positions()` con la misma forma que V3: leemos owner y
+      // liquidez directamente. En v4 no hay `tokensOwed` (decrease y collect
+      // van en la misma tx), pero la liquidez SÍ hay que leerla: suponer 0
+      // hacía que un scan degradado (RPC 429) declarara cerrado un LP vivo.
       if (version === 'v4') {
         const pm = onChainManager.getContract({ runner: provider, address: pmAddress, abi: V4_POSITION_MANAGER_ABI_MIN });
         const owner = await pm.ownerOf(BigInt(tokenId));
         if (String(owner).toLowerCase() !== String(orch.walletAddress).toLowerCase()) {
           return null;
         }
+        const liquidity = BigInt(await pm.getPositionLiquidity(BigInt(tokenId)));
         return {
           tokenId: String(tokenId),
           owner,
-          liquidity: 0n,
+          liquidity,
           tokensOwed0: 0n,
           tokensOwed1: 0n,
           hasTokensOwed: false,
-          hasLiquidity: false,
+          hasLiquidity: liquidity > 0n,
         };
       }
 
@@ -897,6 +900,28 @@ class LpOrchestratorService {
         };
       }
 
+      if (inspection?.hasLiquidity) {
+        // El scan no listó la posición (típicamente porque su `ownerOf` falló
+        // por un RPC saturado y se descartó en silencio), pero la lectura
+        // directa confirma que sigue siendo nuestra y con liquidez: el LP
+        // está VIVO. Nunca declararlo cerrado.
+        this.logger.warn('lp_orchestrator_reconcile_scan_missed_live_position', {
+          orchestratorId: orch.id,
+          tokenId: inspection.tokenId,
+          scanFailed,
+          liquidity: inspection.liquidity.toString(),
+        });
+        return {
+          pool: {
+            identifier: String(oldIdentifier),
+            liquidity: inspection.liquidity.toString(),
+            fromInspection: true,
+          },
+          reconciled: false,
+          oldIdentifier,
+        };
+      }
+
       if (scanFailed) {
         // Scan falló y la inspección directa del NFT (a) no encontró
         // tokensOwed o (b) devolvió null porque el NFT no nos pertenece.
@@ -1011,7 +1036,7 @@ class LpOrchestratorService {
    * devuelve `{ alreadyClosed: true }` y limpia el `activePositionIdentifier`
    * del orquestador para que el caller pueda archivarlo directamente.
    */
-  async killLp({ userId, orchestratorId, mode = 'auto' }) {
+  async killLp({ userId, orchestratorId, mode = 'auto', archiveAfter = false }) {
     const orch = await this._loadOrThrow(userId, orchestratorId);
     if (!orch.activePositionIdentifier) {
       throw new ValidationError('No hay LP activo para cerrar');
@@ -1125,7 +1150,15 @@ class LpOrchestratorService {
         orchestratorId,
         previousIdentifier: reconcile.oldIdentifier,
       });
-      return { action: null, prepareResult: null, alreadyClosed: true };
+      // "Cerrar y archivar": archivamos en la MISMA petición. Si lo dejáramos
+      // al cliente, un timeout del navegador dejaba el LP marcado como
+      // cerrado y la cobertura apagada pero el orquestador sin archivar.
+      let archived = false;
+      if (archiveAfter) {
+        await this.archive({ userId, orchestratorId });
+        archived = true;
+      }
+      return { action: null, prepareResult: null, alreadyClosed: true, archived };
     }
 
     // Releer el orquestador si la reconciliación cambió el identificador.
@@ -1197,7 +1230,36 @@ class LpOrchestratorService {
    * actualiza la contabilidad y, si la acción cambió el rango y hay
    * protección activa, dispara el refresh del hedge.
    */
-  async recordTxFinalized({ userId, orchestratorId, action, finalizeResult, expected = {} }) {
+  async recordTxFinalized({ userId, orchestratorId, action, finalizeResult, expected = {}, archiveAfter = false }) {
+    const result = await this._recordTxFinalized({ userId, orchestratorId, action, finalizeResult, expected });
+    // Cierre + archivo encadenados en el servidor: si el cliente corta por
+    // timeout, el archivo igual ocurre (y un reintento es idempotente).
+    const isClose = action === 'close-keep-assets' || action === 'close-to-usdc';
+    const orchAfter = result?.orchestrator;
+    if (
+      archiveAfter
+      && isClose
+      && result?.verification?.ok !== false
+      && orchAfter
+      && !orchAfter.activePositionIdentifier
+      && orchAfter.status !== 'archived'
+    ) {
+      try {
+        const archivedOrch = await this.archive({ userId, orchestratorId });
+        return { ...result, orchestrator: archivedOrch, archived: true };
+      } catch (err) {
+        this.logger.warn('lp_orchestrator_archive_after_close_failed', {
+          orchestratorId,
+          action,
+          error: err.message,
+        });
+        return { ...result, archived: false, archiveError: err.message };
+      }
+    }
+    return { ...result, archived: false };
+  }
+
+  async _recordTxFinalized({ userId, orchestratorId, action, finalizeResult, expected = {} }) {
     let orch = await this._loadOrThrow(userId, orchestratorId);
 
     // Idempotencia: si ya registramos un tx_finalized con cualquiera de

@@ -1701,3 +1701,60 @@ test('attachLp con existingProtectedPoolId vincula esa cobertura sin crear otra'
   assert.equal(orch.phase, 'lp_active');
   assert.equal(orch.activeProtectedPoolId, 31);
 });
+
+test('killLp NO declara cerrado un LP que el scan omitió pero sigue con liquidez on-chain', async () => {
+  // Caso real (#57, v4 Arbitrum): Alchemy devolvía 429, el scan descartó el
+  // NFT en silencio y la inspección v4 suponía liquidez 0 → "ya cerrado",
+  // cobertura apagada y el LP vivo quedaba huérfano.
+  const repo = makeFakeRepo();
+  const id = await bootstrapOrchestrator(repo, { activeProtectedPoolId: 9 });
+  const protectionService = makeFakeProtectionService();
+  let prepared = null;
+  const service = new LpOrchestratorService({
+    lpOrchestratorRepository: repo,
+    positionActionsService: {
+      preparePositionAction: async (args) => { prepared = args; return { txPlan: [{}] }; },
+    },
+    uniswapService: makeFakeUniswapService(null),
+    uniswapProtectionService: protectionService,
+    notifier: makeFakeNotifier(),
+    logger: { warn: () => {}, info: () => {}, error: () => {} },
+    db: fakeDb,
+  });
+  const orchBefore = await repo.getById(1, id);
+  service._inspectPositionOnChain = async (_o, tokenId) => ({
+    tokenId: String(tokenId), owner: orchBefore.walletAddress,
+    liquidity: 123n, tokensOwed0: 0n, tokensOwed1: 0n,
+    hasTokensOwed: false, hasLiquidity: true,
+  });
+
+  const result = await service.killLp({ userId: 1, orchestratorId: id, mode: 'keep', archiveAfter: true });
+
+  assert.equal(result.alreadyClosed, undefined);
+  assert.equal(result.action, 'close-keep-assets');
+  assert.equal(prepared.payload.positionIdentifier, orchBefore.activePositionIdentifier);
+  assert.equal(protectionService.calls.length, 0, 'el hedge no se toca hasta cerrar de verdad');
+  const orch = await repo.getById(1, id);
+  assert.equal(orch.activePositionIdentifier, orchBefore.activePositionIdentifier);
+  assert.notEqual(orch.status, 'archived');
+});
+
+test('killLp con archiveAfter sobre un LP ya cerrado archiva en la misma petición', async () => {
+  const repo = makeFakeRepo();
+  const id = await bootstrapOrchestrator(repo, { activeProtectedPoolId: 9 });
+  const service = new LpOrchestratorService({
+    lpOrchestratorRepository: repo,
+    uniswapService: makeFakeUniswapService(null),
+    uniswapProtectionService: makeFakeProtectionService(),
+    notifier: makeFakeNotifier(),
+    logger: { warn: () => {}, info: () => {}, error: () => {} },
+    db: fakeDb,
+  });
+  service._inspectPositionOnChain = async () => null;
+
+  const result = await service.killLp({ userId: 1, orchestratorId: id, mode: 'keep', archiveAfter: true });
+
+  assert.equal(result.alreadyClosed, true);
+  assert.equal(result.archived, true);
+  assert.equal((await repo.getById(1, id)).status, 'archived');
+});

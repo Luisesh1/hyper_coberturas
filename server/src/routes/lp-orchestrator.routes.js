@@ -247,6 +247,7 @@ router.post('/:id/kill-lp', validate(killLpSchema), asyncHandler(async (req, res
     userId: req.user.userId,
     orchestratorId: id,
     mode: req.body.mode,
+    archiveAfter: req.body.archiveAfter === true,
   });
   res.json({ success: true, data });
 }));

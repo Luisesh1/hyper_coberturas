@@ -107,6 +107,7 @@ const recordTxFinalizedSchema = z.object({
     slippageCostUsd: z.number().min(0).optional(),
     collectedFeesUsd: z.number().min(0).optional(),
   }).passthrough().optional(),
+  archiveAfter: z.boolean().optional(),
 });
 
 const actionStartedSchema = z.object({
@@ -115,6 +116,7 @@ const actionStartedSchema = z.object({
 
 const killLpSchema = z.object({
   mode: z.enum(['auto', 'usdc', 'keep']).default('auto'),
+  archiveAfter: z.boolean().optional().default(false),
 });
 
 // Versión parcial del schema de estrategia para el flujo de edición: el

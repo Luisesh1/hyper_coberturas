@@ -373,13 +373,15 @@ export const lpOrchestratorApi = {
   listAdoptableLps: (id) => request('GET', `/lp-orchestrators/${id}/adoptable-lps`, null, { timeoutMs: 60_000 }),
   adoptLp: (id, { positionIdentifier, protectionConfig } = {}) =>
     request('POST', `/lp-orchestrators/${id}/adopt-lp`, { positionIdentifier, protectionConfig }),
+  // kill-lp / record-tx-finalized escanean la wallet on-chain y pueden
+  // apagar la cobertura: con un RPC lento superan holgadamente 30s.
   recordTxFinalized: (id, payload) =>
-    request('POST', `/lp-orchestrators/${id}/record-tx-finalized`, payload),
+    request('POST', `/lp-orchestrators/${id}/record-tx-finalized`, payload, { timeoutMs: 180_000 }),
   actionStarted: (id, action) =>
     request('POST', `/lp-orchestrators/${id}/action-started`, { action }),
-  killLp: (id, { mode = 'auto' } = {}) =>
-    request('POST', `/lp-orchestrators/${id}/kill-lp`, { mode }),
-  archive: (id) => request('POST', `/lp-orchestrators/${id}/archive`, {}),
+  killLp: (id, { mode = 'auto', archiveAfter = false } = {}) =>
+    request('POST', `/lp-orchestrators/${id}/kill-lp`, { mode, archiveAfter }, { timeoutMs: 180_000 }),
+  archive: (id) => request('POST', `/lp-orchestrators/${id}/archive`, {}, { timeoutMs: 90_000 }),
   updateConfig: (id, { strategyConfig, protectionConfig } = {}) =>
     request('PATCH', `/lp-orchestrators/${id}/config`, { strategyConfig, protectionConfig }),
   getActionLog: (id, { limit } = {}) => {
