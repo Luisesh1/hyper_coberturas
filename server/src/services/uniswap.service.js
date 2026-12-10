@@ -1406,6 +1406,9 @@ function getLogsProvider(networkConfig) {
     logsProviders.set(key, new BalancedJsonRpcProvider(endpoints, networkConfig.chainId, {
       logger,
       requestTimeoutMs: 180_000,
+      // El escaneo lanza ráfagas de getLogs: el nodo público responde 429 y
+      // hay que darle tiempo (backoff de ethers) en vez de rendirse al 1er 429.
+      maxAttempts: 8,
     }));
   }
   return logsProviders.get(key);

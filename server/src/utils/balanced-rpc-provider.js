@@ -36,7 +36,7 @@ const DEFAULT_REPROBE_MS = 30 * 60_000;
 
 const RATE_LIMIT_RE = /rate.?limit|too many requests|capacity|exceeded|throughput|quota|compute units|limit reached/i;
 
-const UNSUPPORTED_METHOD_RE = /method not (found|supported|available)|not supported|unsupported method|not available on|free tier|upgrade (your|to)|block range|range (is )?(too large|limit)|query returned more than|archive/i;
+const UNSUPPORTED_METHOD_RE = /method not (found|supported|available)|not supported|free plan|unsupported method|not available on|free tier|upgrade (your|to)|block range|range (is )?(too large|limit)|query returned more than|archive/i;
 
 function isEndpointFailurePayloadError(err) {
   if (!err || typeof err !== 'object') return false;
@@ -104,6 +104,9 @@ class BalancedJsonRpcProvider extends ethers.JsonRpcProvider {
     this._logger = opts.logger || null;
     this._now = opts.now || Date.now;
     this._fetchImpl = opts.fetchImpl || null;
+    // 1 = sin reintentos (failover inmediato). Con un solo endpoint (p.ej. el
+    // nodo público para getLogs) conviene dejar que ethers reintente los 429.
+    this._maxAttempts = opts.maxAttempts ?? 1;
   }
 
   get endpointCount() {
@@ -231,12 +234,23 @@ class BalancedJsonRpcProvider extends ethers.JsonRpcProvider {
     request.setHeader('content-type', 'application/json');
     request.timeout = this._requestTimeoutMs;
     // Sin reintentos sobre el mismo RPC: el failover lo hacemos nosotros.
-    request.setThrottleParams({ maxAttempts: 1 });
+    request.setThrottleParams({ maxAttempts: this._maxAttempts });
     const response = await request.send();
     if (response.statusCode === 429 || response.statusCode >= 500) {
       const err = new Error(`HTTP ${response.statusCode}`);
       err.endpointFailure = true;
       throw err;
+    }
+    if (!response.ok()) {
+      // Algunos proveedores (dRPC) responden 4xx con un error JSON-RPC
+      // válido ("ranges over 100 blocks are not supported on free plan").
+      // Se devuelve como respuesta para que se clasifique por método.
+      let body = null;
+      try { body = response.bodyJson; } catch { /* no es JSON */ }
+      const items = Array.isArray(body) ? body : [body];
+      if (body && items.every((it) => it && typeof it === 'object' && ('error' in it || 'result' in it))) {
+        return body;
+      }
     }
     response.assertOk();
     return response.bodyJson;

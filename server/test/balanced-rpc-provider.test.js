@@ -118,3 +118,17 @@ test('un revert de contrato NO hace failover', async () => {
   await assert.rejects(provider.send('eth_call', [{ to: '0x0000000000000000000000000000000000000001', data: '0x' }, 'latest']));
   assert.equal(calls.filter((c) => c.method === 'eth_call').length, 1);
 });
+
+test('un 4xx con error JSON-RPC de plan gratuito marca el método y usa otro endpoint', async () => {
+  const drpcFree = (items) => items.map((p) => (p.method === 'eth_getLogs'
+    ? { jsonrpc: '2.0', id: p.id, error: { code: 35, message: 'ranges over 100 blocks are not supported on free plan' } }
+    : { jsonrpc: '2.0', id: p.id, result: '0x1' }));
+  const { provider, calls } = makeProvider(
+    { drpc: drpcFree, pub: ok([]) },
+    [{ url: 'drpc', tier: 1 }, { url: 'pub', tier: 2 }],
+  );
+  for (let i = 0; i < 3; i += 1) assert.deepEqual(await provider.send('eth_getLogs', [{}]), []);
+  assert.equal(calls.filter((c) => c.url === 'drpc' && c.method === 'eth_getLogs').length, 1);
+  assert.deepEqual(provider.getEndpointStatus()[0].unsupportedMethods, ['eth_getLogs']);
+  assert.equal(provider.getEndpointStatus()[0].consecutiveFailures, 0, 'no se trata como caída del endpoint');
+});
