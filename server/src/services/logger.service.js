@@ -25,6 +25,10 @@ const HEX_SECRET_RE = /0x[a-fA-F0-9]{64}(?:[a-fA-F0-9]{2})?(?:[a-fA-F0-9]{64})?/
 // Bearer tokens y JWTs comunes
 const BEARER_RE = /(Bearer\s+)[A-Za-z0-9._~+/-]+=*/gi;
 const JWT_RE = /eyJ[A-Za-z0-9_-]+?\.[A-Za-z0-9_-]+?\.[A-Za-z0-9_-]+/g;
+// API keys en URLs de RPC: Alchemy (/v2/<key>), dRPC (?dkey= o /<red>/<key>).
+const RPC_PATH_KEY_RE = /((?:alchemy\.com|infura\.io|quiknode\.pro)\/v[23]\/)[A-Za-z0-9_-]{12,}/gi;
+const RPC_QUERY_KEY_RE = /([?&](?:dkey|apikey|api_key)=)[^&"'\s\\]+/gi;
+const DRPC_PATH_KEY_RE = /(drpc\.(?:org|live)\/[a-z0-9-]+\/)[A-Za-z0-9_-]{12,}/gi;
 
 const REDACTED = '[REDACTED]';
 
@@ -33,7 +37,10 @@ function redactString(value) {
   return value
     .replace(HEX_SECRET_RE, REDACTED)
     .replace(BEARER_RE, `$1${REDACTED}`)
-    .replace(JWT_RE, REDACTED);
+    .replace(JWT_RE, REDACTED)
+    .replace(RPC_PATH_KEY_RE, `$1${REDACTED}`)
+    .replace(RPC_QUERY_KEY_RE, `$1${REDACTED}`)
+    .replace(DRPC_PATH_KEY_RE, `$1${REDACTED}`);
 }
 
 function redact(input, depth = 0) {

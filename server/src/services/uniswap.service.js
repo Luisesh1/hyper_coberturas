@@ -1,5 +1,5 @@
 const { ethers } = require('ethers');
-const { BalancedJsonRpcProvider } = require('../utils/balanced-rpc-provider');
+const { BalancedJsonRpcProvider, redactSecrets } = require('../utils/balanced-rpc-provider');
 const config = require('../config');
 const settingsService = require('./settings.service');
 const etherscanQueueService = require('./etherscan-queue.service');
@@ -1704,9 +1704,38 @@ async function testUserAlchemyKey(userId) {
 
   const { buildAlchemyRpcUrls } = require('../config');
   const urls = buildAlchemyRpcUrls(apiKey);
-  const provider = new ethers.JsonRpcProvider(urls.ethereum);
-  const blockNumber = await provider.getBlockNumber();
-  return { valid: true, blockNumber };
+  // Una sola petición cruda, sin reintentos: un JsonRpcProvider sin red fija
+  // reintentaba en bucle ante un 429 (el botón acababa en timeout) y seguía
+  // escribiendo la URL con la key en los logs.
+  const request = new ethers.FetchRequest(urls.ethereum);
+  request.body = JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'eth_blockNumber', params: [] });
+  request.setHeader('content-type', 'application/json');
+  request.timeout = 10_000;
+  request.setThrottleParams({ maxAttempts: 1 });
+  let response;
+  try {
+    response = await request.send();
+  } catch (err) {
+    throw new ValidationError(`Alchemy no responde: ${redactSecrets(err.shortMessage || err.message).slice(0, 120)}`);
+  }
+  let body = null;
+  try { body = response.bodyJson; } catch { /* cuerpo no JSON */ }
+  const rpcError = body?.error || null;
+  const message = String(rpcError?.message || '');
+  if (response.statusCode === 429 || Number(rpcError?.code) === 429 || /capacity|rate limit|exceeded/i.test(message)) {
+    throw new ValidationError(
+      /monthly|capacity/i.test(message)
+        ? 'La key es válida pero la cuota mensual de Alchemy está agotada. Sube de plan o usa dRPC como respaldo.'
+        : 'Alchemy está limitando las peticiones (429). Inténtalo en unos minutos.'
+    );
+  }
+  if (response.statusCode === 401 || response.statusCode === 403 || /api key|unauthorized|must be authenticated/i.test(message)) {
+    throw new ValidationError('API key de Alchemy inválida o sin permiso para Ethereum.');
+  }
+  if (!response.ok() || rpcError || body?.result == null) {
+    throw new ValidationError(`Alchemy respondió con error: ${redactSecrets(message || `HTTP ${response.statusCode}`).slice(0, 120)}`);
+  }
+  return { valid: true, blockNumber: Number(BigInt(body.result)) };
 }
 
 module.exports = {
