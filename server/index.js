@@ -34,6 +34,14 @@ async function start() {
     port: config.server.port,
     clientUrl: config.server.clientUrl,
   });
+  // Matriz de soporte RPC por red (qué proveedor sirve qué red). No bloquea:
+  // cada provider además se verifica solo antes de su primer uso.
+  require('./src/services/rpc-runtime.service').loadFromSettings()
+    .catch((err) => logger.warn('rpc_runtime_load_failed', { error: err.message }))
+    .then(() => verifyRpcSupport())
+    .catch((err) => {
+      logger.warn('rpc_support_check_failed', { error: err.message });
+    });
   console.log(`
 ╔══════════════════════════════════════════════╗
 ║     Hyperliquid Trading Bot - Backend        ║
@@ -43,6 +51,18 @@ async function start() {
 ║  WS      : ws://localhost:${String(config.server.port).padEnd(18)}║
 ╚══════════════════════════════════════════════╝
     `);
+}
+
+async function verifyRpcSupport() {
+  const onChainManager = require('./src/services/onchain-manager.service');
+  const { SUPPORTED_NETWORKS } = require('./src/services/uniswap/networks');
+  const status = await onChainManager.getRpcStatus(Object.values(SUPPORTED_NETWORKS));
+  for (const [network, endpoints] of Object.entries(status)) {
+    logger.info('rpc_support_matrix', {
+      network,
+      endpoints: endpoints.map((e) => ({ endpoint: e.endpoint, tier: e.tier, supported: e.supported })),
+    });
+  }
 }
 
 start().catch((err) => {

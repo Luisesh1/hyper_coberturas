@@ -10,11 +10,12 @@ import { AccountFormModal } from './components/AccountFormModal';
 import { TelegramSection } from './components/TelegramSection';
 import { EtherscanSection } from './components/EtherscanSection';
 import { AlchemySection } from './components/AlchemySection';
+import { DrpcSection } from './components/DrpcSection';
 import { DeltaNeutralRiskSection } from './components/DeltaNeutralRiskSection';
 import { BinanceOptionsSection } from './components/BinanceOptionsSection';
 import styles from './SettingsPage.module.css';
 
-const SECTION_KEYS = new Set(['accounts', 'binanceOptions', 'deltaNeutralRisk', 'telegram', 'etherscan', 'alchemy']);
+const SECTION_KEYS = new Set(['accounts', 'binanceOptions', 'deltaNeutralRisk', 'telegram', 'etherscan', 'alchemy', 'drpc']);
 
 function SettingsPage() {
   const { accounts, refreshAccounts, addNotification } = useTradingContext();
@@ -30,6 +31,7 @@ function SettingsPage() {
   const [telegramEnabled, setTelegramEnabled] = useState(false);
   const [hasEtherscan, setHasEtherscan] = useState(false);
   const [hasAlchemy, setHasAlchemy] = useState(false);
+  const [hasDrpc, setHasDrpc] = useState(false);
   const [deltaNeutralRiskControls, setDeltaNeutralRiskControls] = useState(null);
   const [binanceOptions, setBinanceOptions] = useState({ configured: false, alias: null });
 
@@ -38,6 +40,7 @@ function SettingsPage() {
     settingsApi.get()
       .then((d) => {
         setTelegramEnabled(d?.telegram?.enabled || false);
+        setHasDrpc(d?.drpc?.hasApiKey || false);
         setDeltaNeutralRiskControls(d?.deltaNeutralRiskControls || null);
         if (d?.binanceOptions) setBinanceOptions(d.binanceOptions);
       })
@@ -95,6 +98,7 @@ function SettingsPage() {
     telegram: { ok: telegramEnabled, text: telegramEnabled ? 'Activo' : 'Inactivo' },
     etherscan: { ok: hasEtherscan, text: hasEtherscan ? 'Configurada' : 'Sin configurar' },
     alchemy: { ok: hasAlchemy, text: hasAlchemy ? 'Configurada' : 'Sin configurar' },
+    drpc: { ok: hasDrpc, text: hasDrpc ? 'Configurada' : 'Sin configurar' },
   };
 
   return (
@@ -123,6 +127,9 @@ function SettingsPage() {
           <div className={`${styles.stat} ${hasAlchemy ? styles.statGreen : styles.statOff}`}>
             <strong>{hasAlchemy ? 'OK' : '—'}</strong><span>alchemy</span>
           </div>
+          <div className={`${styles.stat} ${hasDrpc ? styles.statGreen : styles.statOff}`}>
+            <strong>{hasDrpc ? 'OK' : '—'}</strong><span>drpc</span>
+          </div>
         </div>
       </div>
 
@@ -148,6 +155,7 @@ function SettingsPage() {
           {section === 'telegram' && <TelegramSection />}
           {section === 'etherscan' && <EtherscanSection />}
           {section === 'alchemy' && <AlchemySection />}
+          {section === 'drpc' && <DrpcSection onStatusChange={setHasDrpc} />}
         </div>
       </div>
 

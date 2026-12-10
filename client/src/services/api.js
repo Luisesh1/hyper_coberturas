@@ -145,6 +145,10 @@ export const settingsApi = {
   getAlchemy:    ()                 => request('GET',  '/settings/alchemy'),
   saveAlchemy:   ({ apiKey })       => request('PUT',  '/settings/alchemy', { apiKey }),
   testAlchemy:   ()                 => request('POST', '/settings/alchemy/test'),
+  getDrpc:       ()                 => request('GET',  '/settings/drpc'),
+  saveDrpc:      ({ apiKey })       => request('PUT',  '/settings/drpc', { apiKey }),
+  deleteDrpc:    ()                 => request('DELETE', '/settings/drpc'),
+  testDrpc:      ()                 => request('POST', '/settings/drpc/test', {}, { timeoutMs: 60_000 }),
   getDeltaNeutralRiskControls: ()   => request('GET',  '/settings/delta-neutral-risk-controls'),
   saveDeltaNeutralRiskControls: ({
     riskPauseLiqDistancePct,

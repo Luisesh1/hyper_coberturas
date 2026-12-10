@@ -47,6 +47,7 @@ test('GET /api/settings devuelve defaults resumidos y mascara el token de Telegr
   const originalGetWallet = settingsService.getWallet;
   const originalGetEtherscan = settingsService.getEtherscan;
   const originalGetAlchemy = settingsService.getAlchemy;
+  const originalGetDrpc = settingsService.getDrpc;
   const originalGetDeltaNeutralRiskControls = settingsService.getDeltaNeutralRiskControls;
   const originalListAccounts = hyperliquidAccountsService.listAccounts;
   const originalGetBinanceOptions = optionsCredentials.get;
@@ -68,6 +69,7 @@ test('GET /api/settings devuelve defaults resumidos y mascara el token de Telegr
   settingsService.getAlchemy = async () => ({
     apiKey: 'alchemy-secret',
   });
+  settingsService.getDrpc = async () => ({ apiKey: 'drpc-secret' });
   settingsService.getDeltaNeutralRiskControls = async () => ({
     riskPauseLiqDistancePct: 7,
     marginTopUpLiqDistancePct: 10,
@@ -92,6 +94,8 @@ test('GET /api/settings devuelve defaults resumidos y mascara el token de Telegr
     assert.equal(json.data.telegram.token, '123456***');
     assert.equal(json.data.wallet.alias, 'Cuenta principal');
     assert.equal(json.data.etherscan.hasApiKey, true);
+    assert.equal(json.data.drpc.hasApiKey, true);
+    assert.equal(JSON.stringify(json).includes('drpc-secret'), false, 'la key nunca se devuelve');
     assert.deepEqual(json.data.hyperliquidAccounts, {
       count: 2,
       hasDefault: true,
@@ -104,6 +108,7 @@ test('GET /api/settings devuelve defaults resumidos y mascara el token de Telegr
     settingsService.getWallet = originalGetWallet;
     settingsService.getEtherscan = originalGetEtherscan;
     settingsService.getAlchemy = originalGetAlchemy;
+    settingsService.getDrpc = originalGetDrpc;
     settingsService.getDeltaNeutralRiskControls = originalGetDeltaNeutralRiskControls;
     hyperliquidAccountsService.listAccounts = originalListAccounts;
     server.close();

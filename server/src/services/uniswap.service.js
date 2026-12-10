@@ -1,4 +1,5 @@
 const { ethers } = require('ethers');
+const { BalancedJsonRpcProvider } = require('../utils/balanced-rpc-provider');
 const config = require('../config');
 const settingsService = require('./settings.service');
 const etherscanQueueService = require('./etherscan-queue.service');
@@ -1389,13 +1390,20 @@ async function scanV3PositionsByWallet({ userId, wallet, networkConfig, lightwei
 // eventos sólo es viable contra un RPC que no sea de Alchemy.
 const logsProviders = new Map();
 function getLogsProvider(networkConfig) {
-  const url = [networkConfig.fallbackRpcUrl, networkConfig.rpcUrl]
-    .find((candidate) => candidate && !buildAlchemyNftBaseUrl(candidate));
-  if (!url) return null;
-  if (!logsProviders.has(url)) {
-    logsProviders.set(url, new ethers.JsonRpcProvider(url, networkConfig.chainId, { staticNetwork: true }));
+  // Con key (dRPC, etc.) primero y balanceados; el público como respaldo.
+  const extras = (networkConfig.extraRpcUrls || []).filter((u) => u && !buildAlchemyNftBaseUrl(u));
+  const publics = [networkConfig.fallbackRpcUrl, networkConfig.rpcUrl]
+    .filter((u) => u && !buildAlchemyNftBaseUrl(u) && !extras.includes(u));
+  const endpoints = [
+    ...[...new Set(extras)].map((url) => ({ url, tier: 1 })),
+    ...[...new Set(publics)].map((url) => ({ url, tier: 2 })),
+  ];
+  if (endpoints.length === 0) return null;
+  const key = endpoints.map((e) => e.url).join('|');
+  if (!logsProviders.has(key)) {
+    logsProviders.set(key, new BalancedJsonRpcProvider(endpoints, networkConfig.chainId, { logger }));
   }
-  return logsProviders.get(url);
+  return logsProviders.get(key);
 }
 
 function computeV4PoolId(poolKey) {

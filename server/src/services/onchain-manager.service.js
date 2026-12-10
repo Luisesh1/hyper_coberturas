@@ -2,6 +2,7 @@ const { ethers } = require('ethers');
 const metrics = require('./metrics.service');
 const logger = require('./logger.service');
 const { createCircuitBreaker } = require('../utils/circuit-breaker');
+const { BalancedJsonRpcProvider } = require('../utils/balanced-rpc-provider');
 
 // Circuit breaker global para RPC externo (Alchemy + publicnodes). Cortamos
 // tras 8 fallos de red consecutivos para que una tormenta RPC no consuma
@@ -74,6 +75,9 @@ class OnChainManager {
     const chainId = Number(networkConfig.chainId);
     const rpcUrl = String(networkConfig.rpcUrl || '').trim();
     const fallbackRpcUrl = String(networkConfig.fallbackRpcUrl || '').trim();
+    const extraRpcUrls = Array.isArray(networkConfig.extraRpcUrls)
+      ? networkConfig.extraRpcUrls.map((u) => String(u || '').trim()).filter(Boolean)
+      : [];
 
     if (!id || !Number.isFinite(chainId) || chainId <= 0) {
       throw new Error(`networkConfig invalido para ${id || 'network_desconocida'}`);
@@ -88,6 +92,7 @@ class OnChainManager {
       chainId,
       rpcUrl,
       fallbackRpcUrl,
+      extraRpcUrls,
     };
   }
 
@@ -99,26 +104,33 @@ class OnChainManager {
       normalized.chainId,
       normalized.rpcUrl,
       normalized.fallbackRpcUrl,
+      normalized.extraRpcUrls.join(','),
     ].join(':');
   }
 
   buildProvider(networkConfig) {
     const normalized = this.normalizeNetworkConfig(networkConfig);
-    const urls = this.uniqueUrls([normalized.rpcUrl, normalized.fallbackRpcUrl]);
+    // Nivel 1: RPC con key (principal + extras como dRPC), balanceados.
+    // Nivel 2: el nodo público, solo si todo el nivel 1 falla.
+    const primary = this.uniqueUrls([normalized.rpcUrl, ...normalized.extraRpcUrls]);
+    const fallback = this.uniqueUrls([normalized.fallbackRpcUrl]).filter((u) => !primary.includes(u));
+    const endpoints = [
+      ...primary.map((url) => ({ url, tier: 1 })),
+      ...fallback.map((url) => ({ url, tier: 2 })),
+    ];
+    return new BalancedJsonRpcProvider(endpoints, normalized.chainId, { logger });
+  }
 
-    if (urls.length === 1) {
-      return new ethers.JsonRpcProvider(urls[0], normalized.chainId, { staticNetwork: true });
+  /** Estado de soporte/salud de cada RPC por red (sin keys). */
+  async getRpcStatus(networkConfigs, { verify = true } = {}) {
+    const out = {};
+    for (const networkConfig of networkConfigs) {
+      const provider = this.getProvider(networkConfig, { scope: 'rpc-status' });
+      out[networkConfig.id] = verify && typeof provider.verifyEndpoints === 'function'
+        ? await provider.verifyEndpoints({ force: true })
+        : provider.getEndpointStatus?.() || [];
     }
-
-    return new ethers.FallbackProvider(urls.map((url, index) => ({
-      provider: new ethers.JsonRpcProvider(url, normalized.chainId, { staticNetwork: true }),
-      priority: index + 1,
-      weight: 1,
-      stallTimeout: index === 0 ? 900 : 1_800,
-    })), normalized.chainId, {
-      quorum: 1,
-      eventQuorum: 1,
-    });
+    return out;
   }
 
   getProvider(networkConfig, { scope = 'default' } = {}) {

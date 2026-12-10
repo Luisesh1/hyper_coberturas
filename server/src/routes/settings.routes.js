@@ -23,6 +23,7 @@ const balanceCacheService = require('../services/balance-cache.service');
 const hyperliquidAccountsService = require('../services/hyperliquid-accounts.service');
 const protectedPoolRepository = require('../repositories/protected-uniswap-pool.repository');
 const settingsService = require('../services/settings.service');
+const rpcRuntime = require('../services/rpc-runtime.service');
 const optionsCredentials = require('../services/options/options-credentials.service');
 const uniswapService  = require('../services/uniswap.service');
 const logger = require('../services/logger.service');
@@ -83,6 +84,9 @@ router.get('/', asyncHandler(async (req, res) => {
       },
       alchemy: {
         hasApiKey: !!(await settingsService.getAlchemy(userId)).apiKey,
+      },
+      drpc: {
+        hasApiKey: !!(await settingsService.getDrpc(userId)).apiKey,
       },
       deltaNeutralRiskControls,
       binanceOptions: {
@@ -303,6 +307,38 @@ router.post('/alchemy/test', asyncHandler(async (req, res) => {
   const userId = req.user.userId;
   const result = await uniswapService.testUserAlchemyKey(userId);
   res.json({ success: true, data: result });
+}));
+
+// ------------------------------------------------------------------
+// dRPC (RPC extra balanceado junto a Alchemy en todas las redes)
+// ------------------------------------------------------------------
+
+router.get('/drpc', asyncHandler(async (req, res) => {
+  const drpc = await settingsService.getDrpc(req.user.userId);
+  res.json({ success: true, data: { hasApiKey: !!drpc.apiKey } });
+}));
+
+router.put('/drpc', asyncHandler(async (req, res) => {
+  const apiKey = String(req.body?.apiKey || '').trim();
+  if (!apiKey) throw new ValidationError('apiKey es requerida');
+  if (!/^[A-Za-z0-9_-]{8,200}$/.test(apiKey)) throw new ValidationError('Formato de API key de dRPC inválido');
+  await settingsService.setDrpc(req.user.userId, { apiKey });
+  rpcRuntime.applyDrpcApiKey(apiKey);
+  res.json({ success: true, data: { hasApiKey: true } });
+}));
+
+router.delete('/drpc', asyncHandler(async (req, res) => {
+  await settingsService.setDrpc(req.user.userId, { apiKey: '' });
+  rpcRuntime.applyDrpcApiKey('');
+  res.json({ success: true, data: { hasApiKey: false } });
+}));
+
+// Verifica red por red qué soporta la key (eth_chainId contra cada red).
+router.post('/drpc/test', asyncHandler(async (req, res) => {
+  const { apiKey } = await settingsService.getDrpc(req.user.userId);
+  if (!apiKey) throw new ValidationError('No hay API key de dRPC configurada');
+  const networks = await rpcRuntime.testDrpcKey(apiKey);
+  res.json({ success: true, data: { networks } });
 }));
 
 // ------------------------------------------------------------------

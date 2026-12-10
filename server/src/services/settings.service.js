@@ -10,7 +10,7 @@ const {
   DEFAULT_MIN_AUTO_TOPUP_FLOOR_USD,
 } = require('./protected-pool-delta-neutral.helpers');
 
-const SENSITIVE_KEYS = new Set(['wallet', 'telegram', 'etherscan', 'alchemy', 'binance_options']);
+const SENSITIVE_KEYS = new Set(['wallet', 'telegram', 'etherscan', 'alchemy', 'drpc', 'binance_options']);
 const BINANCE_OPTIONS_KEY = 'binance_options';
 const OPTIONS_LIMITS_KEY = 'options_limits';
 const DELTA_NEUTRAL_RISK_KEY = 'delta_neutral_risk_controls';
@@ -411,6 +411,14 @@ async function setAlchemy(userId, alchemy) {
   await setSetting(userId, 'alchemy', alchemy);
 }
 
+async function getDrpc(userId) {
+  return (await getSetting(userId, 'drpc')) || { apiKey: '' };
+}
+
+async function setDrpc(userId, drpc) {
+  await setSetting(userId, 'drpc', drpc);
+}
+
 // Credenciales de Binance Opciones (cifradas: la clave está en SENSITIVE_KEYS).
 async function getBinanceOptions(userId) {
   return getSetting(userId, BINANCE_OPTIONS_KEY);
@@ -530,6 +538,8 @@ module.exports = {
   setEtherscan,
   getAlchemy,
   setAlchemy,
+  getDrpc,
+  setDrpc,
   getDeltaNeutralRiskControls,
   setDeltaNeutralRiskControls,
   getBinanceOptions,

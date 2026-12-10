@@ -7,6 +7,7 @@ const SECTIONS = [
   { key: 'telegram', icon: '✉', label: 'Telegram', hint: 'Notificaciones' },
   { key: 'etherscan', icon: '🧭', label: 'Etherscan', hint: 'Escaneo de pools' },
   { key: 'alchemy', icon: '⛓', label: 'Alchemy RPC', hint: 'Nodo RPC personal' },
+  { key: 'drpc', icon: '⇄', label: 'dRPC', hint: 'RPC de respaldo balanceado', isNew: true },
 ];
 
 export function SettingsSidebar({ active, onSelect, status }) {

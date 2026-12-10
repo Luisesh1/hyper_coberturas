@@ -10,6 +10,7 @@ const { ValidationError } = require('../../errors/app-error');
 
 const RPC_DEFAULTS = config.uniswap.rpcUrls;
 const FALLBACK_RPC_DEFAULTS = config.uniswap.fallbackRpcUrls;
+const EXTRA_RPC_DEFAULTS = config.uniswap.extraRpcUrls || {};
 
 const SUPPORTED_NETWORKS = {
   ethereum: {
@@ -20,6 +21,7 @@ const SUPPORTED_NETWORKS = {
     explorerUrl: 'https://etherscan.io',
     rpcUrl: RPC_DEFAULTS.ethereum,
     fallbackRpcUrl: FALLBACK_RPC_DEFAULTS.ethereum,
+    extraRpcUrls: EXTRA_RPC_DEFAULTS.ethereum || [],
     versions: ['v1', 'v2', 'v3', 'v4'],
     deployments: {
       v1: {
@@ -54,6 +56,7 @@ const SUPPORTED_NETWORKS = {
     explorerUrl: 'https://arbiscan.io',
     rpcUrl: RPC_DEFAULTS.arbitrum,
     fallbackRpcUrl: FALLBACK_RPC_DEFAULTS.arbitrum,
+    extraRpcUrls: EXTRA_RPC_DEFAULTS.arbitrum || [],
     versions: ['v2', 'v3', 'v4'],
     deployments: {
       v2: {
@@ -84,6 +87,7 @@ const SUPPORTED_NETWORKS = {
     explorerUrl: 'https://robinhoodchain.blockscout.com',
     rpcUrl: RPC_DEFAULTS.robinhood,
     fallbackRpcUrl: FALLBACK_RPC_DEFAULTS.robinhood,
+    extraRpcUrls: EXTRA_RPC_DEFAULTS.robinhood || [],
     versions: ['v4'],
     deployments: {
       // v3 se usa sólo para los swaps de fondeo/cierre de posiciones v4.
@@ -117,6 +121,7 @@ const SUPPORTED_NETWORKS = {
     explorerUrl: 'https://sepolia.basescan.org',
     rpcUrl: RPC_DEFAULTS.baseSepolia,
     fallbackRpcUrl: FALLBACK_RPC_DEFAULTS.baseSepolia,
+    extraRpcUrls: EXTRA_RPC_DEFAULTS.baseSepolia || [],
     versions: ['v3', 'v4'],
     deployments: {
       v3: {
@@ -144,6 +149,7 @@ const SUPPORTED_NETWORKS = {
     explorerUrl: 'https://basescan.org',
     rpcUrl: RPC_DEFAULTS.base,
     fallbackRpcUrl: FALLBACK_RPC_DEFAULTS.base,
+    extraRpcUrls: EXTRA_RPC_DEFAULTS.base || [],
     versions: ['v2', 'v3', 'v4'],
     deployments: {
       v2: {
@@ -174,6 +180,7 @@ const SUPPORTED_NETWORKS = {
     explorerUrl: 'https://optimistic.etherscan.io',
     rpcUrl: RPC_DEFAULTS.optimism,
     fallbackRpcUrl: FALLBACK_RPC_DEFAULTS.optimism,
+    extraRpcUrls: EXTRA_RPC_DEFAULTS.optimism || [],
     versions: ['v2', 'v3', 'v4'],
     deployments: {
       v2: {
@@ -204,6 +211,7 @@ const SUPPORTED_NETWORKS = {
     explorerUrl: 'https://polygonscan.com',
     rpcUrl: RPC_DEFAULTS.polygon,
     fallbackRpcUrl: FALLBACK_RPC_DEFAULTS.polygon,
+    extraRpcUrls: EXTRA_RPC_DEFAULTS.polygon || [],
     versions: ['v2', 'v3', 'v4'],
     deployments: {
       v2: {

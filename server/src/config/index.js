@@ -40,6 +40,45 @@ function buildAlchemyRpcUrls(apiKey) {
   };
 }
 
+// dRPC: un solo key sirve todas las redes. Si alguna red no la soporta
+// (p.ej. Robinhood), el provider balanceado lo detecta con eth_chainId y la
+// excluye solo para esa red.
+const DRPC_NETWORK_SLUGS = {
+  ethereum: 'ethereum',
+  arbitrum: 'arbitrum',
+  optimism: 'optimism',
+  base: 'base',
+  polygon: 'polygon',
+  baseSepolia: 'base-sepolia',
+  robinhood: 'robinhood',
+};
+
+function buildDrpcRpcUrls(apiKey) {
+  if (!apiKey) return {};
+  return Object.fromEntries(Object.entries(DRPC_NETWORK_SLUGS)
+    .map(([net, slug]) => [net, `https://lb.drpc.org/ogrpc?network=${slug}&dkey=${apiKey}`]));
+}
+
+const EXTRA_RPC_ENV = {
+  ethereum: 'UNI_EXTRA_RPC_ETHEREUM',
+  arbitrum: 'UNI_EXTRA_RPC_ARBITRUM',
+  optimism: 'UNI_EXTRA_RPC_OPTIMISM',
+  base: 'UNI_EXTRA_RPC_BASE',
+  polygon: 'UNI_EXTRA_RPC_POLYGON',
+  baseSepolia: 'UNI_EXTRA_RPC_BASE_SEPOLIA',
+  robinhood: 'UNI_EXTRA_RPC_ROBINHOOD',
+};
+
+/** RPC con key adicionales por red, balanceados junto al principal. */
+function buildExtraRpcUrls(env = process.env) {
+  const drpc = buildDrpcRpcUrls(String(env.DRPC_API_KEY || '').trim());
+  return Object.fromEntries(Object.entries(EXTRA_RPC_ENV).map(([net, envName]) => {
+    const manual = String(env[envName] || '').split(',').map((u) => u.trim()).filter(Boolean);
+    const urls = [...manual, ...(drpc[net] ? [drpc[net]] : [])];
+    return [net, [...new Set(urls)]];
+  }));
+}
+
 const ALCHEMY_API_KEY = getAlchemyApiKey();
 const ALCHEMY_RPC_URLS = buildAlchemyRpcUrls(ALCHEMY_API_KEY);
 const PUBLIC_RPC_DEFAULTS = {
@@ -91,6 +130,7 @@ const config = {
       baseSepolia: process.env.UNI_FALLBACK_RPC_BASE_SEPOLIA || PUBLIC_RPC_DEFAULTS.baseSepolia,
       robinhood: process.env.UNI_FALLBACK_RPC_ROBINHOOD || PUBLIC_RPC_DEFAULTS.robinhood,
     },
+    extraRpcUrls: buildExtraRpcUrls(),
     scanTimeoutMs: parseInt(process.env.UNI_SCAN_TIMEOUT_MS, 10) || 20_000,
   },
   jwt: {
@@ -270,3 +310,4 @@ validateConfig();
 module.exports = config;
 module.exports.IS_PROD = IS_PROD;
 module.exports.buildAlchemyRpcUrls = buildAlchemyRpcUrls;
+module.exports.buildExtraRpcUrls = buildExtraRpcUrls;

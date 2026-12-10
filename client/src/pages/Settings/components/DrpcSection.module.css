@@ -1,0 +1,61 @@
+.networks {
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  padding: 14px 18px;
+  max-width: 480px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.networksTitle {
+  font-size: 0.76rem;
+  font-weight: 700;
+  color: var(--text-tertiary);
+  margin: 0;
+}
+
+.row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 0.8rem;
+  color: var(--text-secondary);
+}
+
+.badge {
+  font-size: 0.7rem;
+  font-weight: 700;
+  padding: 2px 8px;
+  border-radius: 999px;
+  white-space: nowrap;
+}
+
+.ok {
+  color: var(--green);
+  background: var(--green-bg);
+}
+
+.off {
+  color: var(--red);
+  background: var(--red-bg);
+}
+
+.meta {
+  color: var(--text-hint);
+  font-size: 0.72rem;
+  margin-left: 6px;
+}
+
+.removeBtn {
+  background: transparent;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  color: var(--text-tertiary);
+  padding: 8px 14px;
+  font-size: 0.8rem;
+  cursor: pointer;
+}
+.removeBtn:disabled { opacity: 0.5; cursor: default; }
