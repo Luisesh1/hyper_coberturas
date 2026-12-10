@@ -1401,7 +1401,12 @@ function getLogsProvider(networkConfig) {
   if (endpoints.length === 0) return null;
   const key = endpoints.map((e) => e.url).join('|');
   if (!logsProviders.has(key)) {
-    logsProviders.set(key, new BalancedJsonRpcProvider(endpoints, networkConfig.chainId, { logger }));
+    // eth_getLogs sobre rangos grandes tarda: los nodos públicos (Robinhood)
+    // superan holgadamente el timeout de 15s pensado para lecturas puntuales.
+    logsProviders.set(key, new BalancedJsonRpcProvider(endpoints, networkConfig.chainId, {
+      logger,
+      requestTimeoutMs: 180_000,
+    }));
   }
   return logsProviders.get(key);
 }
