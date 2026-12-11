@@ -94,6 +94,13 @@ const evaluateMethods = {
       forceReason = forceReason || strategyState.pendingForceReason;
       forceRebalance = true;
     }
+    // Una desactivacion en curso no necesita la foto del LP (solo cerrar el
+    // short): si el LP ya no existe, el snapshot invalido devolvia antes de
+    // llegar a _continueDeactivation y la proteccion no se cerraba nunca.
+    if (strategyState.status === 'deactivating' || strategyState.status === 'deactivation_pending') {
+      return this._continueDeactivation({ ...current, strategyState });
+    }
+
     let activeProtection = current;
     if ((current.snapshotStatus && current.snapshotStatus !== 'ready') || !current.poolSnapshot) {
       const refreshed = await this._refreshProtectionTruth(current, {

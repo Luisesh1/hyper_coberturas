@@ -220,6 +220,23 @@ test('snapshot_invalid avisa al entrar al estado y no repite en cada ciclo', asy
   assert.equal(notified, 2);
 });
 
+test('una desactivacion pendiente avanza aunque el snapshot del LP sea invalido', async () => {
+  const protection = buildProtection({ strategyState: { status: 'deactivation_pending' } });
+  const service = buildService(protection);
+  service._normalizeSnapshot = () => ({
+    validation: { valid: false, status: 'invalid', reasons: ['liquidity_missing'] },
+    snapshotFreshAt: NOW,
+    snapshotHash: 'h',
+  });
+  let continued = 0;
+  let notified = 0;
+  service._continueDeactivation = async () => { continued += 1; return null; };
+  service._notifyBlock = async () => { notified += 1; };
+  await service.evaluateProtection(protection);
+  assert.equal(continued, 1);
+  assert.equal(notified, 0);
+});
+
 test('spot_stale conserva la senal forzada', async () => {
   const protection = buildProtection({ strategyState: {} });
   const service = buildService(protection);

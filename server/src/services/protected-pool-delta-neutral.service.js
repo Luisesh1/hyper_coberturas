@@ -1575,9 +1575,15 @@ class ProtectedPoolDeltaNeutralService {
       });
       if (observation?.positionMissingUnconfirmed) {
         // Lectura no confirmada: no desactivamos; reintentamos en el siguiente tick.
+        // Se guarda el contador de lecturas sin posicion: sin el, cada reintento
+        // volvia a ser la "primera" lectura y la desactivacion no confirmaba nunca.
         const nextState = {
           ...strategyState,
           status: 'deactivation_pending',
+          positionMissingSince: observation.positionMissingSince,
+          positionMissingConsecutiveCount: observation.positionMissingConsecutiveCount,
+          lastPositionReadAt: observation.lastPositionReadAt,
+          lastPositionReadSource: observation.lastPositionReadSource,
           lastError: 'Lectura de posición no confirmada; se reintenta cierre antes de desactivar.',
         };
         await this.repo.updateStrategyState(protection.userId, protection.id, { strategyState: nextState });
