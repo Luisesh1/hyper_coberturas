@@ -29,6 +29,9 @@ import { alertRanges } from '../alertMarkers/markerModel';
 import { useAlertMarkerLayer } from '../alertMarkers/useAlertMarkerLayer';
 import { useAlertMarkerCard } from '../alertMarkers/useAlertMarkerCard';
 import AlertMarkerCard from '../alertMarkers/AlertMarkerCard';
+import { useDrawings } from '../drawings/use-drawings';
+import { TOOLS } from '../drawings/catalog';
+import DrawingToolbar from '../components/DrawingToolbar';
 import styles from './SyncedChart.module.css';
 
 const CANDLE_LIMIT = 500;
@@ -130,6 +133,9 @@ export default function SyncedChart({
   const [reloadKey, setReloadKey] = useState(0);
   const [resolution, setResolution] = useState(null);
   const [loadingHistory, setLoadingHistory] = useState(false);
+  const bodyRef = useRef(null);
+  const drawingsCanvasRef = useRef(null);
+  const [activeTool, setActiveTool] = useState(null);
 
   const emitPointer = useCallback((value) => {
     onPointerRef.current?.(indexRef.current, value);
@@ -476,6 +482,26 @@ export default function SyncedChart({
     }
   }, [sync, syncEnabled, syncPrice, candles, index, timeframe, applyLines]);
 
+  // --- 4b) Dibujos y regla: mismo motor que /trading-view. Se guardan por
+  // símbolo, así que un panel del mismo par en otra temporalidad los comparte.
+  const drawings = useDrawings({
+    chartRef,
+    seriesRef,
+    candlesRef,
+    containerRef: bodyRef,
+    canvasRef: drawingsCanvasRef,
+    symbol: asset?.symbol,
+    timeframe,
+    activeTool,
+    setActiveTool,
+  });
+  const { redraw: redrawDrawings } = drawings;
+  useEffect(() => { redrawDrawings(); }, [candles, redrawDrawings]);
+  const drawingActive = activeTool !== null && activeTool !== 'select';
+  const canvasPointerEvents = drawingActive || activeTool === 'select' || drawings.selectedUid
+    ? 'auto'
+    : 'none';
+
   // --- 5) Marcas de alertas: cada panel las coloca con su temporalidad ---
   const { timeline: alertTimeline } = useAlertMarkerLayer({
     seriesRef: alertMarkers ? seriesRef : NO_SERIES,
@@ -587,8 +613,32 @@ export default function SyncedChart({
         )}
       </header>
 
-      <div className={styles.body}>
+      <div ref={bodyRef} className={styles.body}>
         <div ref={hostRef} className={styles.host} onMouseLeave={handleLeave} />
+
+        <canvas
+          ref={drawingsCanvasRef}
+          className={styles.drawingsCanvas}
+          data-testid={`drawings-canvas-${index}`}
+          style={{
+            pointerEvents: canvasPointerEvents,
+            cursor: activeTool && TOOLS[activeTool] ? TOOLS[activeTool].cursor : 'default',
+          }}
+          onPointerDown={drawings.onPointerDown}
+          onPointerMove={drawings.onPointerMove}
+          onPointerUp={drawings.onPointerUp}
+        />
+
+        {!compact && (
+          <DrawingToolbar
+            activeTool={activeTool}
+            onSelectTool={setActiveTool}
+            onClear={drawings.clearAll}
+            selectedUid={drawings.selectedUid}
+            onDeleteSelected={drawings.deleteSelected}
+            hasDrawings={drawings.drawings.length > 0}
+          />
+        )}
 
         {outSide && (
           <div

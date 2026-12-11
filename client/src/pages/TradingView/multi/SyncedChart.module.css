@@ -142,6 +142,19 @@
   inset: 0;
 }
 
+/* Capa de dibujos/regla sobre el chart. Sin herramienta activa deja pasar
+   el puntero al chart (pointer-events se fija inline). */
+.drawingsCanvas {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 100%;
+  height: 100%;
+  z-index: 5;
+  user-select: none;
+  touch-action: none;
+}
+
 .edge {
   position: absolute;
   top: 50%;

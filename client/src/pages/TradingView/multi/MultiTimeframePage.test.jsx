@@ -62,6 +62,8 @@ vi.mock('../../../services/api', () => ({
     getChartIndicators: (...a) => api.getChartIndicators(...a),
     getChartAlertMarkers: vi.fn(),
     saveChartAlertMarkers: vi.fn(),
+    getChartDrawings: vi.fn(() => Promise.resolve({ drawings: [] })),
+    saveChartDrawings: vi.fn(() => Promise.resolve({})),
   },
   alertsApi: { list: vi.fn(), backtest: vi.fn() },
 }));

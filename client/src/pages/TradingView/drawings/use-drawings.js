@@ -76,9 +76,31 @@ function makeInverseProjector(chartRef, seriesRef, candlesRef, timeframe) {
 
 const HISTORY_LIMIT = 50;
 
+// Varias instancias del hook pueden mostrar el mismo símbolo a la vez (paneles
+// del Multi‑TF). Cada cambio confirmado se difunde a las demás para que no
+// guarden una lista obsoleta encima y pisen dibujos recién creados.
+const symbolListeners = new Map(); // symbol -> Set<fn(list, source)>
+
+function subscribeSymbol(symbol, fn) {
+  if (!symbolListeners.has(symbol)) symbolListeners.set(symbol, new Set());
+  symbolListeners.get(symbol).add(fn);
+  return () => {
+    const set = symbolListeners.get(symbol);
+    if (!set) return;
+    set.delete(fn);
+    if (set.size === 0) symbolListeners.delete(symbol);
+  };
+}
+
+function broadcastSymbol(symbol, list, source) {
+  const set = symbolListeners.get(symbol);
+  if (!set) return;
+  for (const fn of set) if (fn !== source) fn(list);
+}
+
 function guessSecondsPerBar(timeframe) {
   const map = {
-    '1m': 60, '5m': 300, '15m': 900, '1h': 3600,
+    '1m': 60, '3m': 180, '5m': 300, '30m': 1800, '2h': 7200, '15m': 900, '1h': 3600,
     '4h': 14400, '1d': 86400, '1w': 604800, '1M': 2592000,
   };
   return map[timeframe] || 60;
@@ -133,9 +155,24 @@ export function useDrawings({
     return () => { cancelled = true; };
   }, [symbol, onNotify]);
 
+  // --------------- Sincronización con otras instancias del mismo símbolo ---------------
+  const onExternalRef = useRef(null);
+  if (!onExternalRef.current) {
+    onExternalRef.current = (list) => {
+      drawingsRef.current = list;
+      setDrawings(list);
+      setSelectedUid((uid) => (uid && list.some((d) => d.uid === uid) ? uid : null));
+    };
+  }
+  useEffect(() => {
+    if (!symbol) return undefined;
+    return subscribeSymbol(symbol, onExternalRef.current);
+  }, [symbol]);
+
   // --------------- Persistencia debounced ---------------
   const schedulePersist = useCallback((nextList) => {
     if (!symbol) return;
+    broadcastSymbol(symbol, nextList, onExternalRef.current);
     if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
     saveTimerRef.current = setTimeout(() => {
       settingsApi.saveChartDrawings(symbol, nextList).catch((err) => {
@@ -182,6 +219,7 @@ export function useDrawings({
     }
 
     const ctx = canvas.getContext('2d');
+    if (!ctx) return; // entornos sin canvas (jsdom)
     ctx.save();
     ctx.scale(dpr, dpr);
     ctx.clearRect(0, 0, rect.width, rect.height);
@@ -235,15 +273,15 @@ export function useDrawings({
     const onRange = () => redraw();
     ts.subscribeVisibleLogicalRangeChange(onRange);
 
-    const ro = new ResizeObserver(() => redraw());
-    ro.observe(containerRef.current);
+    const ro = typeof ResizeObserver === 'function' ? new ResizeObserver(() => redraw()) : null;
+    ro?.observe(containerRef.current);
 
     const onWinResize = () => redraw();
     window.addEventListener('resize', onWinResize);
 
     return () => {
       ts.unsubscribeVisibleLogicalRangeChange(onRange);
-      ro.disconnect();
+      ro?.disconnect();
       window.removeEventListener('resize', onWinResize);
     };
   }, [chartRef, containerRef, redraw]);

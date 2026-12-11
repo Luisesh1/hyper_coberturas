@@ -23,7 +23,11 @@ const lw = vi.hoisted(() => {
       scrollToRealTime: vi.fn(),
       getVisibleLogicalRange: vi.fn(() => state.logicalRange),
       setVisibleLogicalRange: vi.fn(),
-      subscribeVisibleLogicalRangeChange: vi.fn((h) => { state.rangeHandler = h; }),
+      // Varios suscriptores (scroll infinito y capa de dibujos): se avisa a todos.
+      subscribeVisibleLogicalRangeChange: vi.fn((h) => {
+        const prev = state.rangeHandler;
+        state.rangeHandler = prev ? (r) => { prev(r); h(r); } : h;
+      }),
       unsubscribeVisibleLogicalRangeChange: vi.fn(),
     };
     const local = { move: [], click: [] };
@@ -87,6 +91,10 @@ vi.mock('../indicators/renderAdapter', () => ({
 
 vi.mock('../../../services/api', () => ({
   marketApi: { getCandles: vi.fn() },
+  settingsApi: {
+    getChartDrawings: vi.fn(() => Promise.resolve({ drawings: [] })),
+    saveChartDrawings: vi.fn(() => Promise.resolve({})),
+  },
 }));
 
 import { marketApi } from '../../../services/api';

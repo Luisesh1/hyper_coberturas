@@ -200,6 +200,26 @@ test('snapshot_invalid conserva la senal forzada', async () => {
   assert.equal(protection.strategyState.pendingForceReason, 'lp_range_changed');
 });
 
+test('snapshot_invalid avisa al entrar al estado y no repite en cada ciclo', async () => {
+  const protection = buildProtection({ strategyState: {} });
+  const service = buildService(protection);
+  service._normalizeSnapshot = () => ({
+    validation: { valid: false, status: 'invalid', reasons: ['liquidity_missing'] },
+    snapshotFreshAt: NOW,
+    snapshotHash: 'h',
+  });
+  let notified = 0;
+  service._notifyBlock = async () => { notified += 1; };
+  await service.evaluateProtection(protection);
+  await service.evaluateProtection(protection);
+  await service.evaluateProtection(protection);
+  assert.equal(notified, 1);
+  // Pasadas 24 h se recuerda una vez.
+  protection.strategyState.snapshotInvalidNotifiedAt -= 24 * 60 * 60_000 + 1;
+  await service.evaluateProtection(protection);
+  assert.equal(notified, 2);
+});
+
 test('spot_stale conserva la senal forzada', async () => {
   const protection = buildProtection({ strategyState: {} });
   const service = buildService(protection);

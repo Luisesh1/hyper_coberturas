@@ -65,6 +65,9 @@ const {
   buildShadowSnapshots,
 } = require('./shadow-policies');
 
+// Recordatorio de un snapshot invalido que persiste (LP cerrado o vacio).
+const SNAPSHOT_INVALID_REMINDER_MS = 24 * 60 * 60_000;
+
 // Una senal forzada (p. ej. cambio de rango del LP) es one-shot: si la
 // evaluacion sale temprano sin ejecutarla hay que dejarla pendiente, o se pierde.
 function persistPendingForce(state, { forceReason = null, forceRebalance = false } = {}) {
@@ -129,12 +132,23 @@ const evaluateMethods = {
 
     let snapshotMeta = this._normalizeSnapshot(activeProtection, activeProtection.poolSnapshot);
     if (!snapshotMeta.validation.valid) {
+      const lastError = `Snapshot invalido: ${snapshotMeta.validation.reasons.join(', ')}`;
+      // Aviso persistente y sin spam: un LP cerrado/vacio queda en este estado
+      // en cada ciclo. Solo se avisa al entrar al estado (o si cambia el motivo)
+      // y despues como recordatorio diario; el throttle en memoria (15 min) no
+      // basta porque cada ciclo llega despues de que venza.
+      const nowMs = Date.now();
+      const lastNotifiedAt = Number(strategyState.snapshotInvalidNotifiedAt || 0);
+      const shouldNotify = strategyState.status !== 'snapshot_invalid'
+        || strategyState.lastError !== lastError
+        || (nowMs - lastNotifiedAt) >= SNAPSHOT_INVALID_REMINDER_MS;
       const invalidState = {
         ...strategyState,
         status: 'snapshot_invalid',
-        lastError: `Snapshot invalido: ${snapshotMeta.validation.reasons.join(', ')}`,
+        lastError,
         lastDecision: 'refresh_snapshot',
         lastDecisionReason: 'snapshot_invalid',
+        snapshotInvalidNotifiedAt: shouldNotify ? nowMs : lastNotifiedAt,
       };
       await this.repo.updateStrategyState(current.userId, current.id, {
         strategyState: persistPendingForce(invalidState, { forceReason, forceRebalance }),
@@ -155,11 +169,13 @@ const evaluateMethods = {
         riskGateTriggered: false,
         createdAt: Date.now(),
       });
-      this._notifyBlock(current, {
-        blockType: 'snapshot_invalid',
-        reason: invalidState.lastError,
-        detail: snapshotMeta.validation.reasons.join(', '),
-      }).catch(() => {});
+      if (shouldNotify) {
+        this._notifyBlock(current, {
+          blockType: 'snapshot_invalid',
+          reason: invalidState.lastError,
+          detail: snapshotMeta.validation.reasons.join(', '),
+        }).catch(() => {});
+      }
       return null;
     }
 
