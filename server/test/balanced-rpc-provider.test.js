@@ -132,3 +132,36 @@ test('un 4xx con error JSON-RPC de plan gratuito marca el método y usa otro end
   assert.deepEqual(provider.getEndpointStatus()[0].unsupportedMethods, ['eth_getLogs']);
   assert.equal(provider.getEndpointStatus()[0].consecutiveFailures, 0, 'no se trata como caída del endpoint');
 });
+
+const CALL = [{ to: '0x0000000000000000000000000000000000000001', data: '0x' }, 'latest'];
+
+test('un límite de batch trocea en el mismo endpoint y no veta eth_call', async () => {
+  const sizes = [];
+  const drpcFree = (items) => {
+    sizes.push(items.length);
+    return items.length > 3
+      ? items.map((p) => ({ jsonrpc: '2.0', id: p.id, error: { code: 31, message: 'Batch of more than 3 requests are not allowed on free plan, to use this feature register paid account at drpc.org' } }))
+      : items.map((p) => ({ jsonrpc: '2.0', id: p.id, result: `0x0${p.id % 10}` }));
+  };
+  // Escenario real: Alchemy sin cuota y los dos nodos restantes son dRPC free.
+  const { provider } = makeProvider(
+    { alchemy: rateLimited, drpc: drpcFree, pub: drpcFree },
+    [{ url: 'alchemy', tier: 1 }, { url: 'drpc', tier: 1 }, { url: 'pub', tier: 2 }],
+  );
+  for (let round = 0; round < 2; round += 1) {
+    const results = await Promise.all(Array.from({ length: 10 }, () => provider.send('eth_call', CALL)));
+    assert.equal(results.length, 10);
+    assert.equal(new Set(results).size, 10, 'cada llamada recibe su propia respuesta');
+  }
+  assert.equal(sizes.filter((n) => n > 3).length, 1, 'el límite se aprende una sola vez');
+  for (const st of provider.getEndpointStatus()) assert.deepEqual(st.unsupportedMethods, []);
+});
+
+test('un error de batch como objeto único también trocea', async () => {
+  const single = (items) => (items.length > 1
+    ? { jsonrpc: '2.0', id: null, error: { code: -32600, message: 'batch requests are not supported on free plan' } }
+    : items.map((p) => ({ jsonrpc: '2.0', id: p.id, result: '0x1' })));
+  const { provider } = makeProvider({ a: single }, [{ url: 'a', tier: 1 }]);
+  const results = await Promise.all(Array.from({ length: 5 }, () => provider.send('eth_call', CALL)));
+  assert.deepEqual(results, Array(5).fill('0x1'));
+});

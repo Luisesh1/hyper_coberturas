@@ -25,6 +25,11 @@ const { ethers } = require('ethers');
  *   en tu plan" (p.ej. Alchemy free limita eth_getLogs a 10 bloques), ese
  *   método deja de enviársele durante `reprobeMs` y va a los demás.
  *
+ * - Por tamaño de batch: ethers agrupa las llamadas concurrentes en un batch.
+ *   Si un endpoint los limita (dRPC free: 3), se recuerda su límite y se le
+ *   trocean los batches. No es un método no soportado: vetar `eth_call` por
+ *   esto dejaba la red entera sin RPC.
+ *
  * Los errores JSON-RPC de negocio (revert, nonce, etc.) se devuelven tal cual:
  * no son culpa del endpoint y reintentarlos en otro daría el mismo resultado.
  */
@@ -50,6 +55,20 @@ function isUnsupportedMethodError(err) {
   if (!err || typeof err !== 'object') return false;
   if (Number(err.code) === -32601) return true;
   return UNSUPPORTED_METHOD_RE.test(String(err.message || ''));
+}
+
+const BATCH_LIMIT_RE = /batch (?:of|with|size|request|limit|too)|batch(?:es)? (?:is |are )?not (?:allowed|supported)|too many (?:requests|calls) in (?:a |the )?batch/i;
+const BATCH_CHUNK_CONCURRENCY = 4;
+
+/** Máximo de peticiones por batch que declara el error, o null si el error no
+ *  va de batches. Si no da la cifra, la mitad de lo enviado. */
+function batchLimitFromError(err, sentCount) {
+  if (sentCount <= 1 || !err || typeof err !== 'object') return null;
+  const message = String(err.message || '');
+  if (!BATCH_LIMIT_RE.test(message)) return null;
+  const declared = Number(message.match(/(?:more than|max(?:imum)?(?: of| is)?|limit(?: of| is)?:?|up to)\s+(\d+)/i)?.[1]);
+  const limit = declared >= 1 && declared < sentCount ? declared : Math.floor(sentCount / 2);
+  return Math.max(1, limit);
 }
 
 function payloadMethods(payload) {
@@ -94,6 +113,7 @@ class BalancedJsonRpcProvider extends ethers.JsonRpcProvider {
       supported: null,
       checkedAt: 0,
       unsupportedMethods: new Map(), // method -> until (ms)
+      maxBatch: Infinity, // se aprende del primer rechazo
     }));
     this._chainId = Number(chainId);
     this._reprobeMs = opts.reprobeMs ?? DEFAULT_REPROBE_MS;
@@ -256,6 +276,35 @@ class BalancedJsonRpcProvider extends ethers.JsonRpcProvider {
     return response.bodyJson;
   }
 
+  /** Envía respetando el límite de batch del endpoint; si lo descubre ahora,
+   *  reintenta troceado en el mismo endpoint. Devuelve siempre un array. */
+  async _sendChunked(ep, payload) {
+    if (!Array.isArray(payload) || payload.length <= ep.maxBatch) {
+      const raw = await this._sendTo(ep, payload);
+      const resp = Array.isArray(raw) ? raw : [raw];
+      const sentCount = Array.isArray(payload) ? payload.length : 1;
+      const limits = resp.map((item) => batchLimitFromError(item?.error, sentCount)).filter(Boolean);
+      if (limits.length === 0) return resp;
+      const limit = Math.min(...limits);
+      if (limit < ep.maxBatch) {
+        ep.maxBatch = limit;
+        this._logger?.info?.('rpc_endpoint_batch_limit', {
+          endpoint: ep.label, chainId: this._chainId, maxBatch: limit,
+        });
+      }
+    }
+    const size = ep.maxBatch;
+    const chunks = [];
+    for (let i = 0; i < payload.length; i += size) chunks.push(payload.slice(i, i + size));
+    const out = [];
+    for (let i = 0; i < chunks.length; i += BATCH_CHUNK_CONCURRENCY) {
+      const group = chunks.slice(i, i + BATCH_CHUNK_CONCURRENCY);
+      const responses = await Promise.all(group.map((chunk) => this._sendChunked(ep, chunk)));
+      out.push(...responses.flat());
+    }
+    return out;
+  }
+
   async _send(payload) {
     await this._ensureVerified();
     const methods = payloadMethods(payload);
@@ -267,8 +316,7 @@ class BalancedJsonRpcProvider extends ethers.JsonRpcProvider {
       const ep = order[i];
       let resp;
       try {
-        resp = await this._sendTo(ep, payload);
-        if (!Array.isArray(resp)) resp = [resp];
+        resp = await this._sendChunked(ep, payload);
         const limited = resp.find((item) => item && isEndpointFailurePayloadError(item.error));
         if (limited) {
           const err = new Error(limited.error.message || 'rate limited');

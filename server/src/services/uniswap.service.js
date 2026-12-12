@@ -1422,6 +1422,11 @@ function computeV4PoolId(poolKey) {
   return ethers.keccak256(encoded);
 }
 
+/** El PositionManager v4 revierte con "NOT_MINTED" si el NFT fue quemado. */
+function isBurnedTokenError(err) {
+  return err?.code === 'CALL_EXCEPTION' && err.reason === 'NOT_MINTED';
+}
+
 async function scanV4PositionsByWallet({ userId, wallet, networkConfig, lightweight = false, knownTokenIds = null }) {
   const provider = getProvider(networkConfig);
   const warnings = [];
@@ -1479,6 +1484,8 @@ async function scanV4PositionsByWallet({ userId, wallet, networkConfig, lightwei
 
   const records = await mapConcurrent(tokenIds, 3, async (tokenId) => {
     const owner = normalizeAddress(await positionManager.ownerOf(tokenId).catch((err) => {
+      // NFT quemado: el LP ya no existe, no es un fallo de lectura.
+      if (isBurnedTokenError(err)) return null;
       logger.warn('ownerOf failed', { tokenId, error: err.message });
       // Un ownerOf fallido no prueba que la posicion ya no sea de la wallet.
       if (lightweight) failedIdentifiers.push(String(tokenId));
@@ -1742,6 +1749,7 @@ async function testUserAlchemyKey(userId) {
 }
 
 module.exports = {
+  isBurnedTokenError,
   scanPoolsCreatedByWallet,
   testUserEtherscanKey,
   testUserAlchemyKey,
