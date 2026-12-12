@@ -32,7 +32,9 @@
     "wagmi": "^3.6.1"
   },
   "overrides": {
-    "axios": "1.20.0"
+    "axios": "1.20.0",
+    "ws@7": "^7.5.14",
+    "ws@8": "^8.23.2"
   },
   "devDependencies": {
     "@testing-library/react": "^16.3.2",
