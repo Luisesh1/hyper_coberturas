@@ -542,16 +542,15 @@ class LpOrchestratorService {
     if (!newPositionIdentifier) {
       throw new ValidationError('No se pudo resolver la nueva positionIdentifier desde finalizeResult');
     }
-    const refreshedSnapshot = finalizeResult?.refreshedSnapshot || null;
+    let refreshedSnapshot = finalizeResult?.refreshedSnapshot || null;
 
     let protectedPoolId = existingProtectedPoolId != null ? Number(existingProtectedPoolId) : null;
     if (protectedPoolId == null && protectionConfig && protectionConfig.enabled !== false) {
       try {
-        const pool = refreshedSnapshot
-          || await this._loadProtectionSnapshot(orch, newPositionIdentifier);
+        refreshedSnapshot ||= await this._loadProtectionSnapshot(orch, newPositionIdentifier);
         const protectionResult = await this.uniswapProtectionService.createProtectedPool({
           userId,
-          pool,
+          pool: refreshedSnapshot,
           accountId: protectionConfig.accountId,
           leverage: protectionConfig.leverage,
           configuredNotionalUsd: protectionConfig.configuredNotionalUsd,

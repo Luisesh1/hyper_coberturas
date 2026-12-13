@@ -183,6 +183,7 @@ const NEW_PROTECTION = {
 
 function makeService({
   pool = v4Pool(),
+  annotatePoolsWithProtection,
   attachLp,
   activeProtection = null,
   orchestrators = [],
@@ -219,6 +220,7 @@ function makeService({
     },
     verifiedHooksRepository: { listVerifiedHooks: async () => [] },
     protectionService: {
+      annotatePoolsWithProtection,
       deactivateProtectedPool: async (userId, id) => { calls.deactivated.push(id); },
     },
     orchestratorService: {
@@ -241,6 +243,21 @@ const ADOPT_INPUT = {
   walletAddress: WALLET,
   positionIdentifier: '3571232',
 };
+
+test('adopt anota la lectura directa antes de autorizar una cobertura nueva', async () => {
+  const pool = v4Pool({ source: 'direct_position_inspect', protectionCandidate: undefined });
+  const { service, calls } = makeService({
+    pool,
+    async annotatePoolsWithProtection(input) {
+      assert.deepEqual(input, { userId: ADOPT_INPUT.userId, pools: [pool] });
+      return [{ ...pool, protectionCandidate: v4Pool().protectionCandidate }];
+    },
+  });
+
+  await service.adopt({ ...ADOPT_INPUT, protection: { mode: 'new', config: NEW_PROTECTION } });
+
+  assert.deepEqual(calls.attached[0].protectionConfig, NEW_PROTECTION);
+});
 
 test('adopt crea el orquestador desde la cadena, cubre en estricto y siembra la contabilidad', async () => {
   const { service, calls } = makeService();

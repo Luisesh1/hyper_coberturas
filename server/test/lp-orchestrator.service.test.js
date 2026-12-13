@@ -1270,6 +1270,8 @@ test('attachLp recarga el snapshot cuando finalize no lo trajo', async () => {
   assert.equal(created[0].pool.mode, 'lp_position');
   const orch = await repo.getById(3, id);
   assert.equal(orch.activeProtectedPoolId, 77);
+  assert.equal(orch.activePoolAddress, goodSnapshot.poolAddress);
+  assert.deepEqual(orch.lastEvaluation.poolSnapshot, goodSnapshot);
 });
 
 test('attachLp aborta por defecto si la proteccion falla', async () => {

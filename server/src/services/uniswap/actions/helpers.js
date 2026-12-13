@@ -952,10 +952,9 @@ const defaultSleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 /**
  * Carga el snapshot de una posición concreta de la wallet.
  *
- * Reintenta porque el caller típico es el finalize de un mint: la posición
- * acaba de existir y el escaneo puede no verla todavía. Devolver `null` en
- * ese caso hacía que la creación de la cobertura recibiera un stub inválido
- * y el LP quedara descubierto sin que nada lo registrara.
+ * Conserva los datos históricos del escaneo cuando están disponibles.
+ * Si el escaneo falla u omite el NFT, consulta el PositionManager por ID.
+ * Reintenta porque el proveedor RPC también puede tardar en ver un mint.
  */
 async function loadWalletPoolSnapshot(userId, {
   network,
@@ -967,22 +966,33 @@ async function loadWalletPoolSnapshot(userId, {
   sleep = defaultSleep,
   scanner = uniswapService,
 }) {
+  const lookup = { userId, wallet: walletAddress, network, version };
   let lastError = null;
+  let lastDirectError = null;
 
   for (let attempt = 1; attempt <= attempts; attempt += 1) {
     try {
-      const result = await scanner.scanPoolsCreatedByWallet({
-        userId,
-        wallet: walletAddress,
-        network,
-        version,
-      });
+      const result = await scanner.scanPoolsCreatedByWallet(lookup);
       const found = (result?.pools || []).find(
         (pool) => String(pool.identifier) === String(positionIdentifier)
       );
       if (found) return found;
     } catch (err) {
       lastError = err;
+    }
+    if (['v3', 'v4'].includes(version) && typeof scanner.inspectPositionByIdentifier === 'function') {
+      try {
+        const found = await scanner.inspectPositionByIdentifier({
+          ...lookup,
+          positionIdentifier: String(positionIdentifier),
+          lightweight: true,
+        });
+        if (found && found.status !== 'empty' && String(found.identifier) === String(positionIdentifier)) {
+          return found;
+        }
+      } catch (err) {
+        lastDirectError = err;
+      }
     }
     if (attempt < attempts) await sleep(delayMs);
   }
@@ -992,7 +1002,14 @@ async function loadWalletPoolSnapshot(userId, {
   // aparece" de cualquier otro fallo del servicio.
   const notFound = new ExternalServiceError(
     `No se encontro la posicion ${positionIdentifier} en la wallet tras ${attempts} intentos`,
-    { network, version, walletAddress, positionIdentifier, lastError: lastError?.message || null }
+    {
+      network,
+      version,
+      walletAddress,
+      positionIdentifier,
+      lastError: lastError?.message || null,
+      lastDirectError: lastDirectError?.message || null,
+    }
   );
   notFound.code = 'SNAPSHOT_NOT_FOUND';
   throw notFound;

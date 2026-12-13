@@ -373,9 +373,12 @@ class LpAdoptionService {
     strategyConfig: strategyOverrides,
     protection = { mode: 'none' },
   }) {
-    const pool = await this.loadWalletPoolSnapshot(userId, {
+    let pool = await this.loadWalletPoolSnapshot(userId, {
       network, version, walletAddress, positionIdentifier: String(positionIdentifier), attempts: 1,
     });
+    if (pool.source === 'direct_position_inspect') {
+      [pool] = await this.protectionService.annotatePoolsWithProtection({ userId, pools: [pool] });
+    }
     const ctx = await this._context(userId, network);
     const candidate = evaluateAdoptionCandidate(pool, ctx);
     if (!candidate.eligible) throw new ValidationError(candidate.blockedReason);
