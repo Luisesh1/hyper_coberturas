@@ -114,6 +114,7 @@ function decideNetProfitV1({
   deltaQty,
   actualQty,
   currentPrice,
+  hedgePriceUsd = currentPrice,
   rangeLowerPrice,
   rangeUpperPrice,
   expectedCostUsd = 0,
@@ -130,7 +131,8 @@ function decideNetProfitV1({
   const errorQty = targetQty - actual;
   const errorAbsQty = Math.abs(errorQty);
   const errorPct = targetQty > 0 ? errorAbsQty / targetQty : 0;
-  const errorUsd = errorAbsQty * price;
+  const usdPrice = Math.max(0, finite(hedgePriceUsd, 0));
+  const errorUsd = errorAbsQty * usdPrice;
   const thresholds = resolveThresholds({ currentPrice: price, rangeLowerPrice, rangeUpperPrice });
   const minNotionalUsd = Math.max(11, 3 * Math.max(0, finite(expectedCostUsd, 0)));
   const isTerminalClose = ['manual', 'deactivation', 'orphan'].includes(reason);
@@ -349,7 +351,7 @@ function decideNetProfitV1({
   // Se sostiene quieto hasta que el drift crezca lo suficiente para que su
   // correccion parcial supere el minimo. No cambia lo que se ejecuta —esa
   // orden no se enviaba igual—, solo deja de decidir lo imposible.
-  const adjustNotionalUsd = adjustAbsQty * price;
+  const adjustNotionalUsd = adjustAbsQty * usdPrice;
   if (adjustNotionalUsd < minNotionalUsd && !isTerminalClose) {
     return {
       decision: 'hold',

@@ -27,15 +27,16 @@ const executionMethods = {
     position: _position,
     actualQty,
     currentPrice,
+    hedgePriceUsd = currentPrice,
     metrics,
     band,
     strategyState,
     reason,
   }) {
-    if (!Number.isFinite(currentPrice) || currentPrice <= 0) {
+    if (!Number.isFinite(hedgePriceUsd) || hedgePriceUsd <= 0) {
       this.logger.error('delta_neutral_execute_rebalance_invalid_price', {
         protectionId: protection.id,
-        currentPrice,
+        hedgePriceUsd,
       });
       return strategyState;
     }
@@ -60,7 +61,7 @@ const executionMethods = {
 
     const policyTargetQty = Number(metrics.policyTargetQty ?? metrics.targetQty);
     const driftQty = Number(metrics.targetQty) - Number(actualQty);
-    const driftUsd = Math.abs(driftQty) * currentPrice;
+    const driftUsd = Math.abs(driftQty) * hedgePriceUsd;
     if (!Number.isFinite(driftQty) || Math.abs(driftQty) < 1e-8) {
       return strategyState;
     }
@@ -128,7 +129,7 @@ const executionMethods = {
           protection,
           tradingService,
           hl,
-          currentPrice,
+          currentPrice: hedgePriceUsd,
           driftQty,
           actualQty,
           executionId,
@@ -138,7 +139,7 @@ const executionMethods = {
           protection,
           tradingService,
           hl,
-          currentPrice,
+          currentPrice: hedgePriceUsd,
           driftQty,
           actualQty,
           executionId,
@@ -176,7 +177,7 @@ const executionMethods = {
         lastDecision: strategyState.lastDecision || 'rebalance_full',
         lastDecisionReason: strategyState.lastDecisionReason || reason,
         trackingErrorQty: policyTargetQty - Number(actualQty),
-        trackingErrorUsd: Math.abs(policyTargetQty - Number(actualQty)) * currentPrice,
+        trackingErrorUsd: Math.abs(policyTargetQty - Number(actualQty)) * hedgePriceUsd,
         executionMode,
       });
       await this._persistDecision(protection, {
@@ -186,11 +187,11 @@ const executionMethods = {
         snapshotStatus: protection.snapshotStatus || 'ready',
         executionSkippedBecause: err.message,
         executionMode,
-        estimatedCostUsd: estimateExecutionCostUsd(driftQty, currentPrice),
+        estimatedCostUsd: estimateExecutionCostUsd(driftQty, hedgePriceUsd),
         targetQty: policyTargetQty,
         actualQty,
         trackingErrorQty: policyTargetQty - Number(actualQty),
-        trackingErrorUsd: Math.abs(policyTargetQty - Number(actualQty)) * currentPrice,
+        trackingErrorUsd: Math.abs(policyTargetQty - Number(actualQty)) * hedgePriceUsd,
         currentPrice,
         finalStrategyStatus: failedState.status,
         riskGateTriggered: false,
@@ -231,7 +232,7 @@ const executionMethods = {
         : Number(strategyState.executionFeesUsd || 0) + reconciledExec.feeDelta,
       lastReconciledFillsAt: reconciledExec.lastFillTime,
       // Slippage NO viene en getUserFills — lo seguimos calculando como
-      // |fillPrice - currentPrice| * qty desde el executionSummary local.
+      // |fillPrice - hedgePriceUsd| * qty desde el executionSummary local.
       slippageUsd: Number(strategyState.slippageUsd || 0) + Number(executionSummary.slippageUsd || 0),
       lastRebalanceAt: Date.now(),
       lastRebalanceReason: reason,
@@ -300,13 +301,13 @@ const executionMethods = {
       strategyState: updatedState,
       priceCurrent: currentPrice,
       hedgeSize: actualQtyAfter,
-      hedgeNotionalUsd: actualQtyAfter * currentPrice,
+      hedgeNotionalUsd: actualQtyAfter * hedgePriceUsd,
       nextEligibleAttemptAt: null,
       cooldownReason: null,
       lastDecision: strategyState.lastDecision || 'rebalance_full',
       lastDecisionReason: strategyState.lastDecisionReason || reason,
       trackingErrorQty: policyTargetQty - Number(actualQtyAfter),
-      trackingErrorUsd: Math.abs(policyTargetQty - Number(actualQtyAfter)) * currentPrice,
+      trackingErrorUsd: Math.abs(policyTargetQty - Number(actualQtyAfter)) * hedgePriceUsd,
       executionMode,
     });
 
@@ -316,7 +317,7 @@ const executionMethods = {
       executionMode,
       twapSlicesPlanned: executionSummary.twapSlicesPlanned ?? null,
       twapSlicesCompleted: executionSummary.twapSlicesCompleted ?? null,
-      price: currentPrice,
+      price: hedgePriceUsd,
       rv4hPct: band.rv4hPct,
       rv24hPct: band.rv24hPct,
       effectiveBandPct: band.effectiveBandPct,
@@ -345,12 +346,12 @@ const executionMethods = {
       strategyStatus: updatedState.status,
       snapshotStatus: protection.snapshotStatus || 'ready',
       executionMode,
-      estimatedCostUsd: estimateExecutionCostUsd(driftQty, currentPrice),
+      estimatedCostUsd: estimateExecutionCostUsd(driftQty, hedgePriceUsd),
       realizedCostUsd: Number(executionSummary.executionFeeUsd || 0) + Number(executionSummary.slippageUsd || 0),
       targetQty: policyTargetQty,
       actualQty: actualQtyAfter,
       trackingErrorQty: policyTargetQty - Number(actualQtyAfter),
-      trackingErrorUsd: Math.abs(policyTargetQty - Number(actualQtyAfter)) * currentPrice,
+      trackingErrorUsd: Math.abs(policyTargetQty - Number(actualQtyAfter)) * hedgePriceUsd,
       currentPrice,
       finalStrategyStatus: updatedState.status,
       riskGateTriggered: false,

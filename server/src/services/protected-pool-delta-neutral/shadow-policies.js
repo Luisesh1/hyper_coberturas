@@ -75,6 +75,7 @@ function decideShadow(policy, {
   previous,
   deltaQty,
   currentPrice,
+  hedgePriceUsd,
   now,
   policyState,
   rangeLowerPrice,
@@ -108,12 +109,15 @@ function decideShadow(policy, {
         nextState: policyState,
       };
     }
+    const toUsd = lpValuation.toVolatilePriceUsd || Number;
+    const [lower, upper] = [rangeLowerPrice, rangeUpperPrice].map(toUsd).sort((a, b) => a - b);
     return decideTerminalRangeV1({
       valueAt: lpValuation.valueAt,
       volatileAt: lpValuation.volatileAt,
-      currentPrice,
-      rangeLowerPrice,
-      rangeUpperPrice,
+      currentPrice: toUsd(currentPrice),
+      markPrice: hedgePriceUsd,
+      rangeLowerPrice: lower,
+      rangeUpperPrice: upper,
       liquidity: lpValuation.liquidity,
       actualQty: previous.actualQty,
       hedgeNetUsd: previous.realizedPnlUsd + previous.unrealizedPnlUsd + previous.fundingUsd
@@ -134,6 +138,7 @@ function decideShadow(policy, {
       deltaQty,
       actualQty: previous.actualQty,
       currentPrice,
+      hedgePriceUsd,
       rangeLowerPrice,
       rangeUpperPrice,
       state: policyState,
@@ -148,6 +153,7 @@ function decideShadow(policy, {
       deltaQty,
       actualQty: previous.actualQty,
       currentPrice,
+      hedgePriceUsd,
       rangeLowerPrice,
       rangeUpperPrice,
       lpValueUsd,
@@ -156,7 +162,7 @@ function decideShadow(policy, {
       // notional salia al doble y la misma politica decidia distinto segun
       // estuviera viva o en sombra: la comparativa medi­ria el estimador, no la
       // politica.
-      expectedCostUsd: estimateExecutionCostUsd(deltaQty - previous.actualQty, currentPrice),
+      expectedCostUsd: estimateExecutionCostUsd(deltaQty - previous.actualQty, hedgePriceUsd),
       state: policyState,
       now,
     });
@@ -173,6 +179,7 @@ function decideShadow(policy, {
     multipliers,
     actualQty: previous.actualQty,
     currentPrice,
+    hedgePriceUsd,
     // Su propia foto de precio, no la del motor: la sombra mide el movimiento
     // desde SU ultimo rebalanceo simulado.
     referencePrice: policyState.lastSnapshotPrice ?? currentPrice,
@@ -296,6 +303,7 @@ function runShadowPolicies({
   liveActualQty = 0,
   deltaQty,
   currentPrice,
+  hedgePriceUsd = currentPrice,
   bid,
   ask,
   feeRate,
@@ -321,7 +329,9 @@ function runShadowPolicies({
 } = {}) {
   const delta = Number(deltaQty);
   const price = Number(currentPrice);
-  if (!Number.isFinite(delta) || !Number.isFinite(price) || price <= 0) return [];
+  const usdPrice = Number(hedgePriceUsd);
+  if (!Number.isFinite(delta) || !Number.isFinite(price) || price <= 0
+    || !Number.isFinite(usdPrice) || usdPrice <= 0) return [];
 
   const results = [];
   for (const policy of resolveShadowPolicies(livePolicy)) {
@@ -329,7 +339,7 @@ function runShadowPolicies({
     const persisted = memory?.get(key) || readPersistedShadow(strategyState, policy, declaredPolicy);
     // En frio la sombra arranca desde la posicion viva: desde este tick en
     // adelante diverge, pero no se inventa una apertura que no ocurrio.
-    const previous = createShadowState(persisted || { actualQty: liveActualQty, markPrice: price });
+    const previous = createShadowState(persisted || { actualQty: liveActualQty, markPrice: usdPrice });
     const policyState = persisted?.shadowPolicyState || {};
     const fundingSourceUsd = Number(persisted?.shadowFundingSourceUsd) || 0;
 
@@ -337,6 +347,7 @@ function runShadowPolicies({
       previous,
       deltaQty: delta,
       currentPrice: price,
+      hedgePriceUsd: usdPrice,
       now,
       policyState,
       rangeLowerPrice,
@@ -361,7 +372,7 @@ function runShadowPolicies({
       decision,
       previous,
       policyState,
-      currentPrice: price,
+      currentPrice: usdPrice,
       now,
       minOrderNotionalUsd,
       forceReason,
@@ -374,8 +385,8 @@ function runShadowPolicies({
     const nextFundingSourceUsd = Number(realFundingUsd);
     const state = simulateShadowFill(previous, {
       targetQty: filledTargetQty,
-      bid: Number(bid ?? price),
-      ask: Number(ask ?? price),
+      bid: Number(bid ?? usdPrice),
+      ask: Number(ask ?? usdPrice),
       feeRate: Number(feeRate) || FALLBACK_TAKER_FEE_RATE,
       now,
       // El funding se devenga sobre la posicion que se TENIA en la ventana, no

@@ -151,6 +151,7 @@ function decideRangeExitV1({
   deltaQty,
   actualQty = 0,
   currentPrice,
+  hedgePriceUsd = currentPrice,
   rangeLowerPrice,
   rangeUpperPrice,
   state = {},
@@ -288,7 +289,7 @@ function decideRangeExitV1({
       const retryTarget = retryRule === 'balanced' ? balanced : delta;
       const isFullClose = retryTarget <= RESIDUAL_QTY && held > RESIDUAL_QTY;
       const minNotional = Math.max(0, finite(minOrderNotionalUsd, DEFAULT_MIN_ORDER_NOTIONAL_USD));
-      if (isFullClose || commitGap * price >= minNotional) {
+      if (isFullClose || commitGap * hedgePriceUsd >= minNotional) {
         // Se reintenta con la regla que se ordeno, recalculada con los datos de
         // ahora: una reentrada equilibrada vuelve al equilibrado, no al delta.
         return rebalance('commit_incomplete', {
@@ -303,7 +304,7 @@ function decideRangeExitV1({
       // de `inside_range_hold` a proposito: por fuera se parecen, y confundir
       // "todo en orden" con "pendiente e inejecutable" es como se pierden estas
       // cosas de vista.
-      return hold('commit_below_min_notional', prior, { commitGapUsd: commitGap * price });
+      return hold('commit_below_min_notional', prior, { commitGapUsd: commitGap * hedgePriceUsd });
     }
     // Si habia un cruce a medio confirmar y el precio volvio, se descarta.
     if (prior.crossPendingZone) {

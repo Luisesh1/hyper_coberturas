@@ -80,8 +80,9 @@ const pricingMethods = {
     };
   },
 
-  _buildDigitalTwin(protection, marketContext) {
+  _buildDigitalTwin(protection, marketContext, poolPrice = null) {
     const snapshot = safeJsonClone(protection?.poolSnapshot || {});
+    if (poolPrice != null) snapshot.priceCurrent = poolPrice;
     const baseTwin = buildSyntheticLpState(snapshot, {
       volatilePriceUsd: marketContext?.hlPrice,
       targetHedgeRatio: protection.targetHedgeRatio ?? DEFAULT_TARGET_HEDGE_RATIO,
@@ -157,7 +158,7 @@ const pricingMethods = {
     if (Number.isFinite(snapshotPrice) && snapshotPrice > 0 && snapshotAgeMs <= MAX_SNAPSHOT_FALLBACK_AGE_MS) {
       return {
         currentPrice: snapshotPrice,
-        twin: this._buildDigitalTwin(protection, { hlPrice: snapshotPrice }),
+        twin: this._buildDigitalTwin(protection, null, snapshotPrice),
         spotSource: 'snapshot',
         spotFailureReason: null,
       };
@@ -168,7 +169,7 @@ const pricingMethods = {
     if (Number.isFinite(spotPrice) && spotPrice > 0) {
       return {
         currentPrice: spotPrice,
-        twin: this._buildDigitalTwin(protection, { hlPrice: spotPrice }),
+        twin: this._buildDigitalTwin(protection, null, spotPrice),
         spotSource: 'pool_spot',
         spotFailureReason: null,
       };

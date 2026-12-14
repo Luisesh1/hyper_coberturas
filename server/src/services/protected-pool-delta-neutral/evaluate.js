@@ -364,6 +364,7 @@ const evaluateMethods = {
       return null;
     }
 
+    const hedgePriceUsd = metrics.volatilePriceUsd ?? currentPrice;
     const rvStats = await this._getVolatilityStats(hl, activeProtection.inferredAsset);
     const band = deriveBandSettings(activeProtection, rvStats, metrics, currentPrice, this.bandTightening);
     const positionObservation = await this._observeHedgePosition({
@@ -377,7 +378,7 @@ const evaluateMethods = {
     const currentBoundarySide = getCurrentBoundarySide(activeProtection, currentPrice);
     const riskControls = await this._getRiskControls(activeProtection.userId);
     const marginModeVerified = position ? isIsolatedPosition(position) : true;
-    const distanceToLiqPct = computeLiquidationDistancePct(position, currentPrice);
+    const distanceToLiqPct = computeLiquidationDistancePct(position, hedgePriceUsd);
     // Con signo recibido: `cumFunding` de Hyperliquid es positivo al PAGAR.
     // El respaldo no se recorta a >= 0 porque el funding pagado es negativo.
     const fundingState = accumulateFundingUsd(position, strategyState);
@@ -477,7 +478,7 @@ const evaluateMethods = {
       && (activeProtection.strategyState?.executionIntent || strategyState.executionIntent) === 'live';
     const expectedPolicyCostUsd = estimateExecutionCostUsd(
       Number(metrics.deltaQty) - actualQty,
-      currentPrice
+      hedgePriceUsd
     );
     const netProfitDecision = isNetProfitLive
       ? decideNetProfitV1({
@@ -485,6 +486,7 @@ const evaluateMethods = {
         deltaQty: Number(metrics.deltaQty),
         actualQty,
         currentPrice,
+        hedgePriceUsd,
         rangeLowerPrice: activeProtection.rangeLowerPrice,
         rangeUpperPrice: activeProtection.rangeUpperPrice,
         lpValueUsd: Number(metrics.poolValueUsd),
@@ -511,6 +513,7 @@ const evaluateMethods = {
         deltaQty: Number(metrics.targetQty),
         actualQty,
         currentPrice,
+        hedgePriceUsd,
         rangeLowerPrice: activeProtection.rangeLowerPrice,
         rangeUpperPrice: activeProtection.rangeUpperPrice,
         state: strategyState.rangeExitPolicyState || {},
@@ -542,7 +545,7 @@ const evaluateMethods = {
         tickState: nextState,
         actualQty,
         currentPrice,
-        markPrice: Number(liveMarket?.hlPrice) || currentPrice,
+        markPrice: Number(liveMarket?.hlPrice) || hedgePriceUsd,
         rangeLowerPrice: activeProtection.rangeLowerPrice,
         rangeUpperPrice: activeProtection.rangeUpperPrice,
         forceRebalance,
@@ -596,7 +599,7 @@ const evaluateMethods = {
         || (isRangeExitLive && rangeExitDecision?.decision === 'rebalance')
         ? {
           trackingErrorQty: Number(executionMetrics.targetQty) - actualQty,
-          trackingErrorUsd: Math.abs(Number(executionMetrics.targetQty) - actualQty) * currentPrice,
+          trackingErrorUsd: Math.abs(Number(executionMetrics.targetQty) - actualQty) * hedgePriceUsd,
         }
         : null;
     const rebalanceDecision = isTerminalLive
@@ -606,7 +609,7 @@ const evaluateMethods = {
         decision: netProfitDecision.decision === 'rebalance' ? 'net_profit_rebalance' : 'hold',
         tracking: {
           trackingErrorQty: Number(metrics.deltaQty) - actualQty,
-          trackingErrorUsd: Math.abs(Number(metrics.deltaQty) - actualQty) * currentPrice,
+          trackingErrorUsd: Math.abs(Number(metrics.deltaQty) - actualQty) * hedgePriceUsd,
         },
         bands: {
           holdBandUsd: netProfitDecision.minNotionalUsd,
@@ -623,7 +626,7 @@ const evaluateMethods = {
           decision: rangeExitDecision.decision === 'rebalance' ? 'range_exit_rebalance' : 'hold',
           tracking: {
             trackingErrorQty: Number(metrics.deltaQty) - actualQty,
-            trackingErrorUsd: Math.abs(Number(metrics.deltaQty) - actualQty) * currentPrice,
+            trackingErrorUsd: Math.abs(Number(metrics.deltaQty) - actualQty) * hedgePriceUsd,
           },
           // Su piso economico no es un notional sino el corrimiento del
           // trigger, que ya se aplico dentro de la politica: reportar un
@@ -637,7 +640,7 @@ const evaluateMethods = {
           protection: activeProtection,
           metrics,
           actualQty,
-          currentPrice,
+          currentPrice: hedgePriceUsd,
           forceReason,
           forceRebalance,
         });
@@ -752,7 +755,7 @@ const evaluateMethods = {
         strategyState: nextState,
         priceCurrent: currentPrice,
         hedgeSize: actualQty,
-        hedgeNotionalUsd: actualQty * currentPrice,
+        hedgeNotionalUsd: actualQty * hedgePriceUsd,
         snapshotStatus: snapshotMeta.validation.status,
         snapshotFreshAt: snapshotMeta.snapshotFreshAt,
         snapshotHash: snapshotMeta.snapshotHash,
@@ -806,7 +809,7 @@ const evaluateMethods = {
         strategyState: nextState,
         priceCurrent: currentPrice,
         hedgeSize: actualQty,
-        hedgeNotionalUsd: actualQty * currentPrice,
+        hedgeNotionalUsd: actualQty * hedgePriceUsd,
         snapshotStatus: snapshotMeta.validation.status,
         snapshotFreshAt: snapshotMeta.snapshotFreshAt,
         snapshotHash: snapshotMeta.snapshotHash,
@@ -854,7 +857,7 @@ const evaluateMethods = {
         const toppedUp = await this._maybeTopUpMargin({
           protection: activeProtection,
           hl,
-          currentPrice,
+          currentPrice: hedgePriceUsd,
           actualQty,
           strategyState: nextState,
           riskControls,
@@ -883,7 +886,7 @@ const evaluateMethods = {
     const driftQty = isTerminalLive
       ? terminalReportedTargetQty - actualQty
       : Number(metrics.targetQty) - actualQty;
-    const driftUsd = Math.abs(driftQty) * currentPrice;
+    const driftUsd = Math.abs(driftQty) * hedgePriceUsd;
     const isReduceOnlyPath = driftQty < -1e-8;
 
     // Diagnostico de cobertura (Tarea 6 del plan 2026-08-10). El `hedge_beta`
@@ -993,6 +996,7 @@ const evaluateMethods = {
       multipliers: this.zoneHedgeMultipliers,
       actualQty,
       currentPrice,
+      hedgePriceUsd,
       referencePrice,
       hasPosition: Boolean(position),
       bandDecision: rebalanceDecision.decision,
@@ -1070,8 +1074,9 @@ const evaluateMethods = {
       liveActualQty: actualQty,
       deltaQty: Number(metrics.deltaQty),
       currentPrice,
-      bid: Number(liveMarket?.bbo?.bid ?? currentPrice),
-      ask: Number(liveMarket?.bbo?.ask ?? currentPrice),
+      hedgePriceUsd,
+      bid: Number(liveMarket?.bbo?.bid ?? hedgePriceUsd),
+      ask: Number(liveMarket?.bbo?.ask ?? hedgePriceUsd),
       feeRate: Number(liveMarket?.assetContext?.takerFeeRate) || 0.0005,
       realFundingUsd: fundingAccumUsd,
       now: Date.now(),
@@ -1196,7 +1201,7 @@ const evaluateMethods = {
       committedTargetQty: isTerminalLive
         ? nextState.terminalRangePolicyState?.committedTargetQty
         : nextState.rangeExitPolicyState?.committedTargetQty,
-      currentPrice,
+      currentPrice: hedgePriceUsd,
     });
 
     const nakedExposure = resolveNakedExposure({
@@ -1280,7 +1285,7 @@ const evaluateMethods = {
       ? resolveCapTrimTarget({
         actualQty,
         targetQty: Number(executionMetrics.targetQty),
-        currentPrice,
+        currentPrice: hedgePriceUsd,
         capUsd: nakedBreach.capUsd,
       })
       : null;
@@ -1307,7 +1312,7 @@ const evaluateMethods = {
       hl,
       strategyState: nextState,
       actualQty,
-      currentPrice,
+      currentPrice: hedgePriceUsd,
       tracking: executionTracking || tracking,
       bands: rebalanceDecision.bands,
       decision: rebalanceDecision.decision,
@@ -1561,7 +1566,7 @@ const evaluateMethods = {
       strategyState: nextState,
       priceCurrent: currentPrice,
       hedgeSize: actualQty,
-      hedgeNotionalUsd: actualQty * currentPrice,
+      hedgeNotionalUsd: actualQty * hedgePriceUsd,
       snapshotStatus: snapshotMeta.validation.status,
       snapshotFreshAt: snapshotMeta.snapshotFreshAt,
       snapshotHash: snapshotMeta.snapshotHash,
@@ -1655,7 +1660,7 @@ const evaluateMethods = {
       const preflightExtra = {};
       if (preflight.reason === 'insufficient_margin') {
         preflightExtra.withdrawable = preflight.withdrawable;
-        preflightExtra.requiredMargin = preflight.requiredMarginUsd ?? ((Math.max(Number(tracking.trackingErrorQty || 0), 0) * currentPrice)
+        preflightExtra.requiredMargin = preflight.requiredMarginUsd ?? ((Math.max(Number(tracking.trackingErrorQty || 0), 0) * hedgePriceUsd)
           / Math.max(Number(activeProtection.leverage || 1), 1));
         preflightExtra.positionObserved = positionObservation.positionObserved;
         preflightExtra.actualQty = actualQty;
@@ -1748,6 +1753,7 @@ const evaluateMethods = {
       position,
       actualQty,
       currentPrice,
+      hedgePriceUsd,
       metrics: clampedMetrics,
       band,
       strategyState: nextState,

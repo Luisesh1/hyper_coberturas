@@ -65,6 +65,7 @@ function decideLegacyZones({
   multipliers = {},
   actualQty,
   currentPrice,
+  hedgePriceUsd = currentPrice,
   referencePrice = null,
   hasPosition = true,
   bandDecision = 'rebalance_full',
@@ -91,7 +92,7 @@ function decideLegacyZones({
   const actual = Number(actualQty);
   const price = Number(currentPrice);
   const errorQty = targetQty - actual;
-  const errorUsd = Math.abs(errorQty) * price;
+  const errorUsd = Math.abs(errorQty) * Number(hedgePriceUsd);
   const reference = Number(referencePrice);
 
   // Sin un rebalanceo previo no hay foto contra la que medir el movimiento:

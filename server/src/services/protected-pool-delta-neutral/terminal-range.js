@@ -17,6 +17,7 @@
  */
 const {
   calculatePoolValueAtPrice,
+  getCurrentVolatilePriceUsd,
   resolveDeltaNeutralOrientation,
 } = require('../delta-neutral-math.service');
 const {
@@ -51,6 +52,7 @@ function buildLpValuation(snapshot) {
     return cache.get(p);
   };
   return {
+    toVolatilePriceUsd: (priceCurrent) => getCurrentVolatilePriceUsd({ priceCurrent }, orientation),
     valueAt: (price) => {
       const v = Number(at(price)?.poolValueUsd);
       return Number.isFinite(v) ? v : NaN;
@@ -87,10 +89,11 @@ function resolveTerminalConfig(strategyState = {}) {
  */
 function computeInitialTerminalQty(snapshot, { volatilePriceUsd } = {}) {
   const valuation = buildLpValuation(snapshot);
-  const lower = Number(snapshot?.rangeLowerPrice);
-  const upper = Number(snapshot?.rangeUpperPrice);
+  if (!valuation) return null;
+  const [lower, upper] = [snapshot?.rangeLowerPrice, snapshot?.rangeUpperPrice]
+    .map(valuation.toVolatilePriceUsd).sort((a, b) => a - b);
   const spot = Number(volatilePriceUsd);
-  if (!valuation || !(lower > 0 && upper > lower && spot > 0)) return null;
+  if (!(lower > 0 && upper > lower && spot > 0)) return null;
   const qty = balancedQty({ valueAt: valuation.valueAt, lower, upper, spot, execPrice: spot });
   return Number.isFinite(qty) ? qty : null;
 }
@@ -102,19 +105,14 @@ function computeInitialTerminalQty(snapshot, { volatilePriceUsd } = {}) {
  * pero `valueAt` espera el precio en USD del token volatil. Cuando el volatil
  * es token0 (WETH/USDC) los dos espacios coinciden; cuando la estable es token0
  * (USDC/WETH) hay que invertir y cruzar los bordes, o la secante se evalua
- * fuera del rango y sale el LP entero. `computeInitialTerminalQty` no lo hace
- * (deuda conocida de terminal_range); este helper si.
+ * fuera del rango y sale el LP entero.
  */
 function computeBalancedShortQty(snapshot) {
   const valuation = buildLpValuation(snapshot);
   if (!valuation) return null;
-  const orientation = resolveDeltaNeutralOrientation(snapshot);
-  const rawLower = Number(snapshot?.rangeLowerPrice);
-  const rawUpper = Number(snapshot?.rangeUpperPrice);
-  if (!(rawLower > 0 && rawUpper > rawLower)) return null;
-  const invert = orientation?.volatileTokenIndex === 1;
-  const lower = invert ? 1 / rawUpper : rawLower;
-  const upper = invert ? 1 / rawLower : rawUpper;
+  const [lower, upper] = [snapshot?.rangeLowerPrice, snapshot?.rangeUpperPrice]
+    .map(valuation.toVolatilePriceUsd).sort((a, b) => a - b);
+  if (!(lower > 0 && upper > lower)) return null;
   // spot/execPrice se cancelan en la secante: se pasa 1 a ambos.
   const qty = balancedQty({ valueAt: valuation.valueAt, lower, upper, spot: 1, execPrice: 1 });
   return Number.isFinite(qty) && qty > 0 ? qty : null;
@@ -148,10 +146,12 @@ function evaluateTerminalRange({
   now = Date.now(),
 }) {
   const valuation = buildLpValuation(snapshot);
-  const lower = Number(rangeLowerPrice);
-  const upper = Number(rangeUpperPrice);
-  const usable = valuation
-    && Number.isFinite(valuation.valueAt(currentPrice))
+  const spotUsd = valuation?.toVolatilePriceUsd(currentPrice);
+  const [lower, upper] = valuation
+    ? [rangeLowerPrice, rangeUpperPrice].map(valuation.toVolatilePriceUsd).sort((a, b) => a - b)
+    : [];
+  const usable = spotUsd > 0 && lower > 0 && upper > lower
+    && Number.isFinite(valuation.valueAt(spotUsd))
     && Number.isFinite(valuation.valueAt(lower))
     && Number.isFinite(valuation.valueAt(upper));
 
@@ -159,7 +159,7 @@ function evaluateTerminalRange({
     ? decideTerminalRangeV1({
       valueAt: valuation.valueAt,
       volatileAt: valuation.volatileAt,
-      currentPrice,
+      currentPrice: spotUsd,
       markPrice,
       rangeLowerPrice: lower,
       rangeUpperPrice: upper,
@@ -205,7 +205,7 @@ function evaluateTerminalRange({
     // Contra SU objetivo, no contra el delta: la divergencia con el delta es el
     // producto de esta politica, no un error de seguimiento.
     trackingErrorQty: target - Number(actualQty),
-    trackingErrorUsd: Math.abs(target - Number(actualQty)) * Number(currentPrice),
+    trackingErrorUsd: Math.abs(target - Number(actualQty)) * (Number(markPrice) || spotUsd || 0),
   };
   return {
     decision,
