@@ -1,9 +1,9 @@
 import { useEffect, useRef } from 'react';
+import { isPageActive, subscribePageActivity } from '../lib/pageActivity';
 
-const isHidden = () => typeof document !== 'undefined' && document.visibilityState === 'hidden';
-
-// Llama a `callback` cada `ms` mientras `enabled` y la pestaña del navegador
-// esté visible. Al volver a ser visible refresca enseguida.
+// Llama a `callback` cada `ms` mientras `enabled` y alguien esté mirando la
+// página (pestaña visible y con interacción reciente: ver `pageActivity`).
+// Al volver refresca enseguida.
 export function useVisibleInterval(callback, ms, enabled = true) {
   const saved = useRef(callback);
   useEffect(() => { saved.current = callback; }, [callback]);
@@ -11,13 +11,14 @@ export function useVisibleInterval(callback, ms, enabled = true) {
   useEffect(() => {
     if (!enabled || !ms) return undefined;
     const id = setInterval(() => {
-      if (!isHidden()) saved.current?.();
+      if (isPageActive()) saved.current?.();
     }, ms);
-    const onVisibility = () => { if (!isHidden()) saved.current?.(); };
-    document.addEventListener('visibilitychange', onVisibility);
+    const unsubscribe = subscribePageActivity((active) => {
+      if (active) saved.current?.();
+    });
     return () => {
       clearInterval(id);
-      document.removeEventListener('visibilitychange', onVisibility);
+      unsubscribe();
     };
   }, [ms, enabled]);
 }

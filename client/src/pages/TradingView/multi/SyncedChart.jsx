@@ -1,3 +1,4 @@
+import { isPageActive, subscribePageActivity } from '../../../lib/pageActivity';
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import {
   createChart, CandlestickSeries, CrosshairMode, LineStyle, TrackingModeExitMode,
@@ -296,7 +297,7 @@ export default function SyncedChart({
     let cancelled = false;
 
     async function tick() {
-      if (cancelled || document.hidden) return;
+      if (cancelled || !isPageActive()) return;
       const current = candlesRef.current;
       if (current.length === 0) return;
       try {
@@ -337,20 +338,18 @@ export default function SyncedChart({
       }
     }
 
-    // Al volver a la pestaña (o desbloquear el móvil) se recarga: mientras
-    // estuvo oculta no hubo polling y podría faltar más de una vela.
-    function onVisibility() {
-      if (!document.hidden) setReloadKey((k) => k + 1);
-    }
-
+    // Al volver (pestaña visible otra vez o interacción tras inactividad) se
+    // recarga: mientras tanto no hubo polling y podría faltar más de una vela.
     const firstId = setTimeout(tick, Math.min(intervalMs, 3_000));
     const intervalId = setInterval(tick, intervalMs);
-    document.addEventListener('visibilitychange', onVisibility);
+    const unsubscribe = subscribePageActivity((active) => {
+      if (active) setReloadKey((k) => k + 1);
+    });
     return () => {
       cancelled = true;
       clearTimeout(firstId);
       clearInterval(intervalId);
-      document.removeEventListener('visibilitychange', onVisibility);
+      unsubscribe();
     };
   }, [asset?.symbol, asset?.datasource, timeframe]);
 

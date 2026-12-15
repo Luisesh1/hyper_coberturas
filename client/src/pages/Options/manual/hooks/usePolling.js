@@ -1,12 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-
-function isHidden() {
-  return typeof document !== 'undefined' && document.visibilityState === 'hidden';
-}
+import { isPageActive, subscribePageActivity } from '../../../../lib/pageActivity';
 
 /**
- * Llama a `fetcher` al montar y cada `intervalMs`. Se pausa con la pestaña
- * oculta y refresca al volver. `key` reinicia el sondeo (y limpia los datos)
+ * Llama a `fetcher` al montar y cada `intervalMs`. Se pausa si nadie mira la
+ * página (pestaña oculta o sin interacción) y refresca al volver. `key` reinicia el sondeo (y limpia los datos)
  * cuando cambian los parámetros; `enabled: false` lo detiene.
  */
 export function usePolling(fetcher, { intervalMs, enabled = true, key = '' } = {}) {
@@ -38,17 +35,16 @@ export function usePolling(fetcher, { intervalMs, enabled = true, key = '' } = {
     const stop = () => { if (timer) { clearInterval(timer); timer = null; } };
     const start = () => {
       stop();
-      if (isHidden()) return;
+      if (!isPageActive()) return;
       run();
-      timer = setInterval(() => { if (!isHidden()) run(); }, intervalMs);
+      timer = setInterval(() => { if (isPageActive()) run(); }, intervalMs);
     };
-    const onVisibility = () => { if (isHidden()) stop(); else start(); };
     start();
-    document.addEventListener('visibilitychange', onVisibility);
+    const unsubscribe = subscribePageActivity((active) => { if (active) start(); else stop(); });
     return () => {
       stop();
       seq.current += 1; // descarta respuestas en vuelo
-      document.removeEventListener('visibilitychange', onVisibility);
+      unsubscribe();
     };
   }, [enabled, intervalMs, key, run]);
 

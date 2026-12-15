@@ -487,7 +487,11 @@ describe('SyncedChart · polling en vivo', () => {
     renderChart();
     await advance(0);
     expect(fullLoads()).toBe(1);
+    const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden');
     await act(async () => { document.dispatchEvent(new Event('visibilitychange')); });
+    visibility.mockReturnValue('visible');
+    await act(async () => { document.dispatchEvent(new Event('visibilitychange')); });
+    visibility.mockRestore();
     await advance(0);
     expect(fullLoads()).toBe(2);
   });

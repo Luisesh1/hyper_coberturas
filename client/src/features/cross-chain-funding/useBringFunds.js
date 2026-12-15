@@ -1,3 +1,4 @@
+import { isPageActive } from '../../lib/pageActivity';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { crossChainApi } from '../../services/api';
 import { getPublicClientForChain } from '../../lib/wallet/clients';
@@ -33,7 +34,7 @@ export default function useBringFunds({ planId, wallet, api = crossChainApi, pol
   useEffect(() => {
     if (!planId) return undefined;
     refresh().catch((err) => setError(errorMessage(err)));
-    const id = setInterval(() => { refresh().catch(() => {}); }, pollMs);
+    const id = setInterval(() => { if (isPageActive()) refresh().catch(() => {}); }, pollMs);
     return () => clearInterval(id);
   }, [planId, pollMs, refresh]);
 

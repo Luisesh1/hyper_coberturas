@@ -1,6 +1,7 @@
 'use strict';
 
 const { ethers } = require('ethers');
+const rpcUsage = require('./rpc-usage');
 
 /**
  * JsonRpcProvider que reparte las peticiones entre varios RPC.
@@ -248,6 +249,7 @@ class BalancedJsonRpcProvider extends ethers.JsonRpcProvider {
   }
 
   async _sendTo(ep, payload) {
+    rpcUsage.record({ endpoint: ep.label, chainId: this._chainId, payload });
     if (this._fetchImpl) return this._fetchImpl(ep.url, payload);
     const request = new ethers.FetchRequest(ep.url);
     request.body = JSON.stringify(payload);

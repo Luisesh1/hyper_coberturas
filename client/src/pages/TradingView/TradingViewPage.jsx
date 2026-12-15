@@ -1,3 +1,4 @@
+import { isPageActive } from '../../lib/pageActivity';
 import { useEffect, useRef, useState, useCallback } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { createChart, CandlestickSeries, CrosshairMode, PriceScaleMode } from 'lightweight-charts';
@@ -631,7 +632,7 @@ export default function TradingViewPage() {
     let cancelled = false;
 
     async function tick() {
-      if (cancelled || document.hidden) return;
+      if (cancelled || !isPageActive()) return;
       // Una recarga (p. ej. el salto a una vista histórica) invalida este tick.
       const seq = loadSeqRef.current;
       try {

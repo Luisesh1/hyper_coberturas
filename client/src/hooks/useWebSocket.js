@@ -6,11 +6,13 @@
  *   - Reconexión automática con backoff exponencial (2s → 4s → … → 30s)
  *   - Ping propio cada 25s para mantener viva la conexión
  *   - Watchdog: si no llega ningún mensaje en 60s → forzar reconexión
+ *   - Suspensión: sin nadie mirando la página 2 min se cierra; al volver, se reabre
  *   - URL relativa → pasa por el proxy de Vite (evita problemas CORS/host)
  */
 
 import { useEffect, useRef, useCallback, useState } from 'react';
 import { getToken } from '../services/sessionStore';
+import { isPageActive, subscribePageActivity } from '../lib/pageActivity';
 
 // Construir URL WS relativa al host actual (token se envía por mensaje, no por query)
 function getWsUrl() {
@@ -21,6 +23,10 @@ const PING_INTERVAL_MS      = 25_000;  // enviar ping cada 25s
 const STALE_THRESHOLD_MS    = 60_000;  // reconectar si no llegan datos en 60s
 const RECONNECT_BASE_MS     =  2_000;  // delay inicial de reconexión
 const RECONNECT_MAX_MS      = 30_000;  // delay máximo de reconexión
+// Sin nadie mirando la página, el socket se cierra tras este margen: el feed de
+// precios no se detiene nunca, y una pestaña olvidada lo recibía cada segundo
+// durante horas. Al volver se reabre y las páginas refrescan solas.
+const SUSPEND_AFTER_MS      = 2 * 60_000;
 
 export function useWebSocket(onMessage) {
   const wsRef          = useRef(null);
@@ -31,6 +37,8 @@ export function useWebSocket(onMessage) {
   const lastMsgAtRef   = useRef(null);
   const retryCountRef  = useRef(0);
   const unmountedRef   = useRef(false);
+  const suspendedRef   = useRef(false);
+  const suspendTimerRef = useRef(null);
 
   const [isConnected, setIsConnected] = useState(false);
 
@@ -55,7 +63,7 @@ export function useWebSocket(onMessage) {
   }
 
   const connect = useCallback(() => {
-    if (unmountedRef.current) return;
+    if (unmountedRef.current || suspendedRef.current) return;
     if (wsRef.current?.readyState === WebSocket.OPEN ||
         wsRef.current?.readyState === WebSocket.CONNECTING) return;
 
@@ -106,10 +114,13 @@ export function useWebSocket(onMessage) {
 
     // ── onclose ────────────────────────────────────────────────────────
     ws.onclose = () => {
+      // Un socket viejo que termina de cerrarse tras una reanudación no
+      // debe tocar los timers ni el estado del socket nuevo.
+      if (wsRef.current !== ws) return;
       clearInterval(pingRef.current);
       clearInterval(watchdogRef.current);
       setIsConnected(false);
-      if (!unmountedRef.current) scheduleReconnect(connect);
+      if (!unmountedRef.current && !suspendedRef.current) scheduleReconnect(connect);
     };
 
     // ── onerror ────────────────────────────────────────────────────────
@@ -121,9 +132,34 @@ export function useWebSocket(onMessage) {
 
   useEffect(() => {
     unmountedRef.current = false;
+    suspendedRef.current = false;
     connect();
+
+    const suspend = () => {
+      suspendedRef.current = true;
+      clearTimers();
+      wsRef.current?.close();
+    };
+    const resume = () => {
+      clearTimeout(suspendTimerRef.current);
+      suspendTimerRef.current = null;
+      if (!suspendedRef.current) return;
+      suspendedRef.current = false;
+      retryCountRef.current = 0;
+      connect();
+    };
+    const unsubscribe = subscribePageActivity((active) => {
+      if (active) { resume(); return; }
+      clearTimeout(suspendTimerRef.current);
+      suspendTimerRef.current = setTimeout(() => {
+        if (!isPageActive()) suspend();
+      }, SUSPEND_AFTER_MS);
+    });
+
     return () => {
       unmountedRef.current = true;
+      unsubscribe();
+      clearTimeout(suspendTimerRef.current);
       clearTimers();
       wsRef.current?.close();
     };
