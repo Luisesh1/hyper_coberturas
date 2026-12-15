@@ -148,6 +148,45 @@ services:
           cpus: "0.2"
           memory: 128M
 
+  # ── Ejecutor aislado de scripts de usuario ─────────────────────────
+  # Sin red, sin secretos (no añadir env_file) y sin `init`: como PID 1, el
+  # ejecutor es inmune a las señales que le mande un script.
+  # El servidor NO depende de el: las coberturas funcionan aunque falte.
+  strategy-runner:
+    build:
+      context: ./server
+      dockerfile: Dockerfile
+      target: runner
+    container_name: testbot-strategy-runner-prod
+    network_mode: none
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - "no-new-privileges:true"
+    pids_limit: 64
+    mem_limit: 1g
+    # Igual que mem_limit: sin swap.
+    memswap_limit: 1g
+    cpus: 1
+    user: node
+    tmpfs:
+      - /tmp
+    volumes:
+      - strategy_socket:/run/strategy
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
+    healthcheck:
+      test: ["CMD", "node", "-e", "require('http').get({socketPath:'/run/strategy/runner.sock',path:'/health'},r=>process.exit(r.statusCode===200?0:1)).on('error',()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
   # ── Backend Node.js (produccion, sin nodemon) ──────────────────────
   server:
     build:
@@ -161,6 +200,8 @@ services:
       # Fondeo cross-chain del asistente LP: off | read | execute.
       CROSS_CHAIN_FUNDING: ${CROSS_CHAIN_FUNDING:-execute}
       NODE_ENV: production
+      STRATEGY_RUNNER_MODE: socket
+      STRATEGY_RUNNER_SOCKET: /run/strategy/runner.sock
       # Seguro por defecto en piloto: anula cualquier flag en server/.env.
       # Requiere cambio de código y aprobación aparte para permitir órdenes reales.
       OPTIONS_LIVE_TRADING_ENABLED: "false"
@@ -170,6 +211,7 @@ services:
       DB_SSL: "false"
     volumes:
       - server_data:/app/data
+      - strategy_socket:/run/strategy:ro
     depends_on:
       postgres:
         condition: service_healthy
@@ -195,6 +237,8 @@ services:
     # Sin 'ports': solo nginx accede al backend internamente
 
 volumes:
+  strategy_socket:
+    name: testbot-strategy-socket
   postgres_data:
     name: testbot-postgres-data
   postgres_backups:

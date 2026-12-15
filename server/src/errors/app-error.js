@@ -45,6 +45,13 @@ class ConfigError extends AppError {
   }
 }
 
+/** El ejecutor de scripts no está disponible: no es un fallo del script. */
+class RunnerUnavailableError extends AppError {
+  constructor(message = 'El ejecutor de estrategias no está disponible', details = null) {
+    super(message, { status: 503, code: 'RUNNER_UNAVAILABLE', details });
+  }
+}
+
 module.exports = {
   AppError,
   ValidationError,
@@ -53,4 +60,5 @@ module.exports = {
   NotFoundError,
   ExternalServiceError,
   ConfigError,
+  RunnerUnavailableError,
 };

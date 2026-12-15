@@ -66,6 +66,46 @@ services:
       timeout: 5s
       retries: 10
 
+  # ── Ejecutor aislado de scripts de usuario ─────────────────────────
+  # Sin red, sin secretos (no añadir env_file) y sin `init`: como PID 1, el
+  # ejecutor es inmune a las señales que le mande un script.
+  # El servidor NO depende de el: las coberturas funcionan aunque falte.
+  # La imagen copia el motor: tras editarlo, `docker compose up -d --build strategy-runner`.
+  strategy-runner:
+    build:
+      context: ./server
+      dockerfile: Dockerfile
+      target: runner
+    container_name: testbot-strategy-runner
+    network_mode: none
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - "no-new-privileges:true"
+    pids_limit: 64
+    mem_limit: 1g
+    # Igual que mem_limit: sin swap.
+    memswap_limit: 1g
+    cpus: 1
+    user: node
+    tmpfs:
+      - /tmp
+    volumes:
+      - strategy_socket:/run/strategy
+    restart: "no"
+    logging:
+      driver: json-file
+      options:
+        max-size: "5m"
+        max-file: "3"
+    healthcheck:
+      test: ["CMD", "node", "-e", "require('http').get({socketPath:'/run/strategy/runner.sock',path:'/health'},r=>process.exit(r.statusCode===200?0:1)).on('error',()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
   # ── Backend Node.js (nodemon para hot reload) ──────────────────────
   server:
     build:
@@ -79,6 +119,8 @@ services:
       # Fondeo cross-chain del asistente LP: off | read | execute.
       CROSS_CHAIN_FUNDING: ${CROSS_CHAIN_FUNDING:-execute}
       NODE_ENV: development
+      STRATEGY_RUNNER_MODE: socket
+      STRATEGY_RUNNER_SOCKET: /run/strategy/runner.sock
       CLIENT_URL: "https://hypercover.luisesh1.duckdns.org"
       PGHOST: postgres
       PGPORT: "5432"
@@ -89,6 +131,7 @@ services:
       - ./server:/app
       - server_node_modules:/app/node_modules
       - ./server/data:/app/data
+      - strategy_socket:/run/strategy:ro
     depends_on:
       postgres:
         condition: service_healthy
@@ -125,6 +168,7 @@ services:
         max-file: "3"
 
 volumes:
+  strategy_socket:
   server_node_modules:
   frontend_node_modules:
   postgres_data:

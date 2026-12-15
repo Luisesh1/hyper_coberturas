@@ -165,6 +165,12 @@ const config = {
       : 'off',
     monitorIntervalMs: parseInt(process.env.CROSS_CHAIN_MONITOR_INTERVAL_MS, 10) || 20_000,
   },
+  // Ejecutor de scripts de usuario. `embedded` lanza el proceso hijo desde este
+  // servidor (desarrollo sin Docker y tests); en producción solo vale `socket`.
+  strategyRunner: {
+    mode: process.env.STRATEGY_RUNNER_MODE || (IS_PROD ? 'socket' : 'embedded'),
+    socketPath: process.env.STRATEGY_RUNNER_SOCKET || '/run/strategy/runner.sock',
+  },
   intervals: {
     hedgeMonitorMs: parseInt(process.env.HEDGE_MONITOR_INTERVAL_MS, 10) || 10_000,
     hedgeClosingTimeoutMs: parseInt(process.env.HEDGE_CLOSING_TIMEOUT_MS, 10) || 90_000,
@@ -276,7 +282,14 @@ const config = {
 function validateConfig() {
   const errors = [];
 
+  if (!['socket', 'embedded'].includes(config.strategyRunner.mode)) {
+    errors.push('STRATEGY_RUNNER_MODE debe ser socket o embedded');
+  }
+
   if (IS_PROD) {
+    if (config.strategyRunner.mode !== 'socket') {
+      errors.push('STRATEGY_RUNNER_MODE debe ser socket en producción: los scripts no pueden ejecutarse junto a las claves');
+    }
     if (!process.env.JWT_SECRET || INSECURE_VALUES.has(process.env.JWT_SECRET)) {
       errors.push('JWT_SECRET debe ser un valor seguro y único en producción');
     }
@@ -300,7 +313,7 @@ function validateConfig() {
   }
 
   if (errors.length > 0) {
-    const msg = `[Config] Errores de configuración en producción:\n  - ${errors.join('\n  - ')}`;
+    const msg = `[Config] Errores de configuración:\n  - ${errors.join('\n  - ')}`;
     throw new Error(msg);
   }
 }
