@@ -124,9 +124,13 @@ function mapActiveHedge(row) {
       const qty = firstFinite(row.active_protection_hedge_size, state.hedgeSize);
       const poolPrice = firstFinite(row.active_protection_price_current, state.priceCurrent);
       if (qty == null || poolPrice == null) return null;
+      // Los simbolos de la PROTECCION, no los del orquestador: el orquestador
+      // guarda el par en el orden en que se eligio (VVV/USDC en el #82) y el
+      // precio esta en el orden real del pool (USDC/VVV). Con los del
+      // orquestador el cambio de orientacion no se aplicaba.
       const orientation = resolveDeltaNeutralOrientation({
-        token0Symbol: row.token0_symbol,
-        token1Symbol: row.token1_symbol,
+        token0Symbol: row.active_protection_token0_symbol ?? row.token0_symbol,
+        token1Symbol: row.active_protection_token1_symbol ?? row.token1_symbol,
       });
       if (!orientation.eligible) return null;
       const priceUsd = getCurrentVolatilePriceUsd({ priceCurrent: poolPrice }, orientation);
@@ -272,6 +276,8 @@ async function getById(userId, id, executor) {
             p.center_dead_zone_pct AS active_protection_center_dead_zone_pct,
             p.hedge_size           AS active_protection_hedge_size,
             p.price_current        AS active_protection_price_current,
+            p.token0_symbol        AS active_protection_token0_symbol,
+            p.token1_symbol        AS active_protection_token1_symbol,
             p.strategy_state_json  AS active_protection_state_json,
             seg.id                 AS seg_id,
             seg.seq                AS seg_seq,
@@ -299,6 +305,8 @@ async function listForUser(userId, { includeArchived = false } = {}, executor) {
             p.center_dead_zone_pct AS active_protection_center_dead_zone_pct,
             p.hedge_size           AS active_protection_hedge_size,
             p.price_current        AS active_protection_price_current,
+            p.token0_symbol        AS active_protection_token0_symbol,
+            p.token1_symbol        AS active_protection_token1_symbol,
             p.strategy_state_json  AS active_protection_state_json,
             seg.id                 AS seg_id,
             seg.seq                AS seg_seq,

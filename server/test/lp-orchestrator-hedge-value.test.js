@@ -131,3 +131,19 @@ test('si no se sabe cual token es el estable no se inventa un valor', async () =
 
   assert.equal(orch.activeHedge.hedgeValueUsd, null);
 });
+
+test('manda el orden del pool de la proteccion, no el del orquestador', async () => {
+  // El #82 guarda VVV/USDC (orden elegido) y su proteccion USDC/VVV (orden
+  // real del pool, el del precio). Con los simbolos del orquestador seguia
+  // saliendo $0.27 y "sin cobertura".
+  const orch = await repo.getById(1, 55, fakeExecutor(baseRow({
+    token0_symbol: 'VVV',
+    token1_symbol: 'USDC',
+    active_protection_token0_symbol: 'USDC',
+    active_protection_token1_symbol: 'VVV',
+    active_protection_hedge_size: 6.28,
+    active_protection_price_current: 0.04312203536006899,
+  })));
+
+  assert.ok(Math.abs(orch.activeHedge.hedgeValueUsd - 145.63) < 0.05);
+});
