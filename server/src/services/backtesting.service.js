@@ -6,7 +6,7 @@ const { ValidationError } = require('../errors/app-error');
 
 const BUY_AND_HOLD_SOURCE = `module.exports.evaluate = async function evaluate(ctx) {
   const position = ctx.account.position();
-  const candles = ctx.market.candles({ limit: 100000 });
+  const candles = ctx.market.candles({ limit: 2 });
   if (!position && candles.length === 1) return signal.long({ tag: 'buy_hold_entry' });
   return signal.hold();
 };`;
@@ -120,6 +120,7 @@ async function buildBenchmarks({
   limit,
   from,
   to,
+  timeoutMs,
 }) {
   const benchmarkInputs = [
     {
@@ -154,6 +155,7 @@ async function buildBenchmarks({
         feeBps: benchmark.feeBps,
         slippageBps: benchmark.slippageBps,
         overlayRequests,
+        ...(timeoutMs ? { timeoutMs } : {}),
       });
 
       return [
@@ -294,6 +296,7 @@ async function simulateBacktest(userId, input = {}, { timeoutMs } = {}) {
     limit,
     from,
     to,
+    timeoutMs,
   });
 
   return {

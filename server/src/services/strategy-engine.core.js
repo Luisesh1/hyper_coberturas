@@ -93,9 +93,11 @@ function buildRuntimeContext(baseContext = {}, customIndicators = new Map()) {
     },
   };
 
+  // market se sustituye justo abajo: clonar el historico completo en cada vela es coste puro.
+  const { market: _market, ...restContext } = baseContext;
   return {
     ctx: {
-      ...clone(baseContext),
+      ...clone(restContext),
       indicators,
       market: {
         candles({ limit } = {}) {

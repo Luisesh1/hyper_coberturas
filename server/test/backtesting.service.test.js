@@ -287,3 +287,64 @@ test('simulateBacktest ejecuta estrategias agnosticas con asset y timeframe de l
     backtestsRepository.upsert = originalUpsert;
   }
 });
+
+test('simulateBacktest propaga timeoutMs a ambas simulaciones de benchmark', async () => {
+  const originalResolveRuntimeStrategy = strategiesService.resolveRuntimeStrategy;
+  const originalBuildValidationContext = strategiesService.buildValidationContext;
+  const originalSimulateBacktest = strategyEngine.simulateBacktest;
+
+  strategiesService.resolveRuntimeStrategy = async () => ({
+    strategy: {
+      id: null,
+      name: 'Draft Alpha',
+      assetUniverse: ['BTC'],
+      timeframe: '15m',
+      defaultParams: {},
+      scriptSource: 'module.exports.evaluate = async () => signal.hold();',
+    },
+    strategyId: null,
+    mode: 'draft',
+    shouldPersist: false,
+  });
+  strategiesService.buildValidationContext = async () => ({
+    asset: 'BTC',
+    timeframe: '15m',
+    customIndicators: [],
+    context: {
+      market: {
+        candles: [
+          { time: 1000, closeTime: 2000, open: 100, high: 101, low: 99, close: 100 },
+          { time: 2000, closeTime: 3000, open: 100, high: 102, low: 98, close: 101 },
+        ],
+      },
+      account: { position: null },
+      params: {},
+    },
+  });
+
+  const calls = [];
+  strategyEngine.simulateBacktest = async (input) => {
+    calls.push(input);
+    return {
+      metrics: {},
+      candles: [],
+      trades: [],
+      signals: [],
+      positionSegments: [],
+      equitySeries: [],
+      drawdownSeries: [],
+      overlays: [],
+      assumptions: {},
+    };
+  };
+
+  try {
+    await backtestingService.simulateBacktest(1, { draftStrategy: { name: 'Draft Alpha' } }, { timeoutMs: 300000 });
+    assert.equal(calls.length, 3);
+    assert.deepEqual(calls.map((call) => call.timeoutMs), [300000, 300000, 300000]);
+  } finally {
+    strategiesService.resolveRuntimeStrategy = originalResolveRuntimeStrategy;
+    strategiesService.buildValidationContext = originalBuildValidationContext;
+    strategyEngine.simulateBacktest = originalSimulateBacktest;
+  }
+});
