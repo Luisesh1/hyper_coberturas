@@ -148,16 +148,20 @@ services:
           cpus: "0.2"
           memory: 128M
 
-  # ── Ejecutor aislado de scripts de usuario ─────────────────────────
+  # ── Ejecutores aislados de scripts de usuario ──────────────────────
+  # Dos contenedores iguales: los bots en real (strategy-runner-live) no
+  # comparten CPU, memoria ni pids con el editor y los backtests.
   # Sin red, sin secretos (no añadir env_file) y sin `init`: como PID 1, el
   # ejecutor es inmune a las señales que le mande un script.
   # El servidor NO depende de el: las coberturas funcionan aunque falte.
-  strategy-runner:
+  strategy-runner: &strategy-runner
     build:
       context: ./server
       dockerfile: Dockerfile
       target: runner
     container_name: testbot-strategy-runner-prod
+    environment:
+      STRATEGY_RUNNER_LANES: interactive,batch
     network_mode: none
     read_only: true
     cap_drop:
@@ -169,6 +173,8 @@ services:
     # Igual que mem_limit: sin swap.
     memswap_limit: 1g
     cpus: 1
+    # Si falta CPU en la maquina, ceden primero los backtests.
+    cpu_shares: 256
     user: node
     tmpfs:
       - /tmp
@@ -187,6 +193,15 @@ services:
       retries: 3
       start_period: 10s
 
+  strategy-runner-live:
+    <<: *strategy-runner
+    container_name: testbot-strategy-runner-live-prod
+    environment:
+      STRATEGY_RUNNER_LANES: live
+    cpu_shares: 1024
+    volumes:
+      - strategy_live_socket:/run/strategy
+
   # ── Backend Node.js (produccion, sin nodemon) ──────────────────────
   server:
     build:
@@ -202,6 +217,7 @@ services:
       NODE_ENV: production
       STRATEGY_RUNNER_MODE: socket
       STRATEGY_RUNNER_SOCKET: /run/strategy/runner.sock
+      STRATEGY_RUNNER_LIVE_SOCKET: /run/strategy-live/runner.sock
       # Seguro por defecto en piloto: anula cualquier flag en server/.env.
       # Requiere cambio de código y aprobación aparte para permitir órdenes reales.
       OPTIONS_LIVE_TRADING_ENABLED: "false"
@@ -212,6 +228,7 @@ services:
     volumes:
       - server_data:/app/data
       - strategy_socket:/run/strategy:ro
+      - strategy_live_socket:/run/strategy-live:ro
     depends_on:
       postgres:
         condition: service_healthy
@@ -239,6 +256,8 @@ services:
 volumes:
   strategy_socket:
     name: testbot-strategy-socket
+  strategy_live_socket:
+    name: testbot-strategy-live-socket
   postgres_data:
     name: testbot-postgres-data
   postgres_backups:

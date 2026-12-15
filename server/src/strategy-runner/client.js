@@ -4,15 +4,16 @@ const path = require('node:path');
 const config = require('../config');
 const { ValidationError, RunnerUnavailableError } = require('../errors/app-error');
 const {
-  LANES, MAX_REQUEST_BYTES, MAX_RESPONSE_BYTES, assertJob, createRunner, parseUntrustedJson,
+  LANES, MAX_REQUEST_BYTES, RESULT_LIMITS, assertJob, createRunner, parseUntrustedJson,
 } = require('./run-job');
 const { resultSchemas } = require('./schemas');
 
 // Margen sobre cola + plazo antes de dar por colgado al ejecutor.
 const RESPONSE_GRACE_MS = 30_000;
 const MAX_BATCH_WAIT_MS = 60 * 60_000;
+const MAX_ERROR_LENGTH = 500;
 
-function post(socketPath, requestPath, token, body, waitMs) {
+function post(socketPath, requestPath, { token, body, waitMs, maxBytes }) {
   return new Promise((resolve, reject) => {
     const req = http.request({
       socketPath,
@@ -26,8 +27,8 @@ function post(socketPath, requestPath, token, body, waitMs) {
       let size = 0;
       res.on('data', (chunk) => {
         size += chunk.length;
-        if (size > MAX_RESPONSE_BYTES) {
-          reject(new ValidationError('El resultado del script supera el máximo de 64 MB'));
+        if (size > maxBytes) {
+          reject(new ValidationError('El resultado del script supera el tamaño máximo'));
           req.destroy();
           return;
         }
@@ -48,7 +49,9 @@ async function runOverSocket(socketPath, { type, lane, timeoutMs, body }) {
   try {
     // Se lee en cada trabajo: el ejecutor genera otro al reiniciarse.
     const token = await fs.readFile(path.join(path.dirname(socketPath), 'token'), 'utf8');
-    response = await post(socketPath, `/jobs?${query}`, token, body, waitMs);
+    response = await post(socketPath, `/jobs?${query}`, {
+      token, body, waitMs, maxBytes: RESULT_LIMITS[type].bytes,
+    });
   } catch (error) {
     if (error instanceof ValidationError) throw error;
     throw new RunnerUnavailableError(undefined, { cause: error.code || error.name });
@@ -56,17 +59,37 @@ async function runOverSocket(socketPath, { type, lane, timeoutMs, body }) {
   if (![200, 413, 422].includes(response.status)) {
     throw new RunnerUnavailableError(undefined, { status: response.status });
   }
-  const message = parseUntrustedJson(response.data);
-  if (response.status !== 200) {
-    throw new ValidationError(String(message?.error?.message || 'Error al ejecutar script'));
-  }
-  return message?.result;
+  if (response.status === 200) return response.data;
+  const message = parseUntrustedJson(response.data, 'validate');
+  throw new ValidationError(String(message?.error?.message || 'Error al ejecutar script'));
 }
 
-function createRunnerClient({ mode, socketPath }) {
-  const execute = mode === 'embedded'
-    ? createRunner().run
-    : (request) => runOverSocket(socketPath, request);
+/** Lo que el hijo dice de sí mismo: `{ ok, result }` o `{ ok, error }`. */
+function readResult(line, type) {
+  const message = parseUntrustedJson(line, type);
+  if (message?.ok === false && typeof message.error?.message === 'string') {
+    throw new ValidationError(message.error.message.slice(0, MAX_ERROR_LENGTH) || 'Error al ejecutar script');
+  }
+  if (message?.ok !== true || !message.result || typeof message.result !== 'object') {
+    throw new ValidationError('El script devolvió un resultado que no se puede leer');
+  }
+  const parsed = resultSchemas[type].safeParse(message.result);
+  if (!parsed.success) {
+    const [issue] = parsed.error.issues;
+    throw new ValidationError(`El script devolvió un resultado no válido: ${issue.path.join('.')}: ${issue.message}`);
+  }
+  return parsed.data;
+}
+
+/**
+ * Los bots (`live`) tienen su propio ejecutor. Si el de un carril no responde,
+ * el trabajo falla: nunca pasa al otro.
+ */
+function createRunnerClient({ mode, socketPath, liveSocketPath }) {
+  const local = mode === 'embedded' ? createRunner() : null;
+  const execute = (request) => (local
+    ? local.run({ ...request, bytes: request.body.length, readBody: async () => request.body })
+    : runOverSocket(request.lane === 'live' ? liveSocketPath : socketPath, request));
 
   /**
    * Ejecuta un script de usuario fuera de este proceso. Rechaza con
@@ -79,12 +102,7 @@ function createRunnerClient({ mode, socketPath }) {
     if (body.length > MAX_REQUEST_BYTES) {
       throw new ValidationError('Los datos del script superan el máximo de 32 MB');
     }
-    const parsed = resultSchemas[type].safeParse(await execute({ type, lane, timeoutMs, body }));
-    if (!parsed.success) {
-      const [issue] = parsed.error.issues;
-      throw new ValidationError(`El script devolvió un resultado no válido: ${issue.path.join('.')}: ${issue.message}`);
-    }
-    return parsed.data;
+    return readResult(await execute({ type, lane, timeoutMs, body }), type);
   }
 
   return { runJob };

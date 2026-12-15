@@ -17,16 +17,17 @@ COPY package*.json ./
 # non-root se aplica solo en el target de produccion.
 FROM base AS development
 RUN npm ci
-# Punto de montaje del socket del ejecutor. Mismo propietario en todas las
+# Puntos de montaje de los sockets de los ejecutores. Mismo propietario en todas las
 # imagenes: el volumen lo hereda del primer contenedor que lo monta.
-RUN install -d -o node -g node -m 0700 /run/strategy
+RUN install -d -o node -g node -m 0700 /run/strategy /run/strategy-live
 # El codigo se monta como volumen en docker-compose
 EXPOSE 3001
 STOPSIGNAL SIGTERM
 CMD ["node_modules/.bin/nodemon", "--signal", "SIGTERM", "index.js"]
 
 # === Ejecutor de scripts de usuario (sin red, secretos ni node_modules) ===
-# Ver el servicio strategy-runner en docker-compose: los limites van alli.
+# Dos contenedores usan esta imagen: ver strategy-runner y strategy-runner-live
+# en docker-compose. Los limites van alli.
 FROM node:22-alpine@sha256:8ea2348b068a9544dae7317b4f3aafcdc032df1647bb7d768a05a5cad1a7683f AS runner
 WORKDIR /app
 COPY src/strategy-runner/run-job.js src/strategy-runner/child.js src/strategy-runner/server.js src/strategy-runner/
@@ -42,7 +43,7 @@ CMD ["node", "--disable-sigusr1", "src/strategy-runner/server.js"]
 FROM base AS production
 RUN npm ci --omit=dev
 COPY . .
-RUN chown -R node:node /app && install -d -o node -g node -m 0700 /run/strategy
+RUN chown -R node:node /app && install -d -o node -g node -m 0700 /run/strategy /run/strategy-live
 USER node
 EXPOSE 3001
 STOPSIGNAL SIGTERM

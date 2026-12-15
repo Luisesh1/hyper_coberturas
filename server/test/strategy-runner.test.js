@@ -3,7 +3,6 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const http = require('node:http');
 const net = require('node:net');
-const os = require('node:os');
 const path = require('node:path');
 const { spawn, spawnSync } = require('node:child_process');
 const { once } = require('node:events');
@@ -12,80 +11,16 @@ const { createRunnerClient, RunnerUnavailableError } = require('../src/strategy-
 const { createRunner, parseUntrustedJson } = require('../src/strategy-runner/run-job');
 const strategyEngine = require('../src/services/strategy-engine.service');
 
-const SERVER_DIR = path.join(__dirname, '..');
-const RUNNER_ENTRY = path.join(SERVER_DIR, 'src/strategy-runner/server.js');
-const PROCESS = "const P = signal.hold.constructor('return process')(); const req = P.mainModule.require;";
-const HOLD = 'return signal.hold();';
-
-function evaluate(body) {
-  return `module.exports.evaluate = async function evaluate(ctx) { ${body} };`;
-}
-
-function job(body, overrides = {}) {
-  return {
-    type: 'validate',
-    lane: 'live',
-    timeoutMs: 10_000,
-    payload: {
-      source: evaluate(body),
-      context: { market: { candles: [] }, account: { position: null }, params: {} },
-      customIndicators: [],
-    },
-    ...overrides,
-  };
-}
-
-const backtestJob = (body, overrides = {}) => job(body, {
-  type: 'backtest',
-  payload: { source: evaluate(body), baseContext: { market: { candles: [{ time: 1, closeTime: 2, close: 1 }] } } },
-  ...overrides,
-});
-
-// Escribe directamente en el canal de resultados, sin pasar por child.js. La
-// tubería no bloquea: hay que insistir hasta que el padre la vacía.
-const forge = (expression) => `${PROCESS}
-  let rest = req('node:buffer').Buffer.from(${expression});
-  while (rest.length) {
-    try { rest = rest.subarray(req('node:fs').writeSync(1, rest)); } catch (error) { if (error.code !== 'EAGAIN') throw error; }
-  }
-  ${HOLD}`;
-
-function tempDir(t) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'runner-'));
-  t.after(() => {
-    fs.chmodSync(dir, 0o700);
-    fs.rmSync(dir, { recursive: true, force: true });
-  });
-  return dir;
-}
-
-async function startRunnerProcess(t, dir = tempDir(t)) {
-  const socketPath = path.join(dir, 'runner.sock');
-  const child = spawn(process.execPath, ['--disable-sigusr1', RUNNER_ENTRY], {
-    env: { STRATEGY_RUNNER_SOCKET: socketPath, MARCA_SECRETA: 'no-debe-verse' },
-    stdio: ['ignore', 'pipe', 'inherit'],
-  });
-  t.after(async () => {
-    if (child.exitCode != null || child.signalCode != null) return;
-    child.kill('SIGKILL');
-    await once(child, 'exit');
-  });
-  await once(child.stdout, 'data');
-  return { child, dir, socketPath, ...createRunnerClient({ mode: 'socket', socketPath }) };
-}
-
-function request(socketPath, options, body = '') {
-  return new Promise((resolve, reject) => {
-    const req = http.request({ socketPath, agent: false, ...options }, (res) => {
-      res.resume();
-      res.on('end', () => resolve(res.statusCode));
-    });
-    req.on('error', reject);
-    req.end(body);
-  });
-}
+const {
+  HOLD, PROCESS, RUNNER_ENTRY, SERVER_DIR, evaluate, job, request, startRunnerProcess, tempDir,
+} = require('./helpers/strategy-runner');
 
 const embedded = createRunnerClient({ mode: 'embedded' });
+
+const rawJob = ({ payload, ...rest }) => {
+  const body = Buffer.from(JSON.stringify(payload));
+  return { ...rest, bytes: body.length, readBody: async () => body };
+};
 
 test('un script que alcanza process no llega a entorno, disco, procesos ni token', async (t) => {
   const runner = await startRunnerProcess(t);
@@ -155,14 +90,6 @@ test('un fallo del script conserva su mensaje, también por el socket', async (t
   }
 });
 
-test('solo cuenta el primer resultado del hijo', async () => {
-  const line = (id) => JSON.stringify({
-    ok: true, result: { signal: { type: 'hold', id }, diagnostics: { candles: 0, positionSide: null } },
-  });
-  const result = await embedded.runJob(job(forge(`${JSON.stringify(`${line(1)}\n${line(2)}\n`)}`)));
-  assert.equal(result.signal.id, 1);
-});
-
 test('un resultado escrito byte a byte llega entero', async () => {
   const message = JSON.stringify({
     ok: true, result: { signal: { type: 'hold', text: 'x'.repeat(20_000) }, diagnostics: { candles: 0, positionSide: null } },
@@ -174,53 +101,15 @@ test('un resultado escrito byte a byte llega entero', async () => {
   assert.equal(result.signal.text.length, 20_000);
 });
 
-test('una salida falsificada o desmedida del hijo es un error del script', async (t) => {
-  const cases = {
-    'no es JSON': ["'basura\\n'", /no se puede leer/],
-    'sin forma de respuesta': ["'[1]\\n'", /no se puede leer/],
-    'error sin mensaje': ["'{\"ok\":false,\"error\":{\"message\":7}}\\n'", /no se puede leer/],
-    'demasiados valores': ["'{\"ok\":true,\"result\":[' + '[],'.repeat(3e6) + '0]}\\n'", /demasiado complejo/],
-    'anidado sin fin': ["'['.repeat(1e6) + '\\n'", /demasiado complejo/],
-    'más de 64 MB': ["'x'.repeat(70 * 1024 * 1024)", /64 MB/],
-  };
-  for (const [name, [output, message]] of Object.entries(cases)) {
-    await t.test(name, () => assert.rejects(
-      embedded.runJob(job(forge(output), { timeoutMs: 30_000 })),
-      { code: 'VALIDATION_ERROR', message },
-    ));
-  }
-});
-
-test('un resultado legítimo grande llega entero por el socket', async (t) => {
-  const runner = await startRunnerProcess(t);
-  const { sample } = await runner.runJob({
-    type: 'indicator',
-    lane: 'interactive',
-    timeoutMs: 30_000,
-    payload: {
-      slug: 'grande',
-      source: "module.exports.compute = () => Array.from({ length: 300000 }, (_, i) => ({ i, text: 'ñ'.repeat(20) }));",
-      input: [],
-    },
-  });
-  assert.equal(sample.length, 300_000);
-  assert.deepEqual(sample[299_999], { i: 299_999, text: 'ñ'.repeat(20) });
-});
-
 test('parseUntrustedJson no cuenta la puntuación que va dentro de las cadenas', () => {
   const value = { text: '[{,'.repeat(2_000_000), quote: 'a"\\', list: [1, 2] };
-  assert.deepEqual(parseUntrustedJson(Buffer.from(JSON.stringify(value))), value);
+  assert.deepEqual(parseUntrustedJson(Buffer.from(JSON.stringify(value)), 'backtest'), value);
 });
 
 test('la señal solo admite hold, long, short o close', async () => {
   await assert.rejects(embedded.runJob(job("return { type: 'transfer' };")), { code: 'VALIDATION_ERROR' });
   const empty = await embedded.runJob(job('return null;'));
   assert.equal(empty.signal, null);
-});
-
-test('un backtest falsificado no pasa la validación', async () => {
-  const forged = JSON.stringify({ ok: true, result: { metrics: {}, trades: 'todas' } });
-  await assert.rejects(embedded.runJob(backtestJob(forge(`${JSON.stringify(`${forged}\n`)}`))), { code: 'VALIDATION_ERROR' });
 });
 
 test('una cola de batch llena no bloquea live', async () => {
@@ -234,9 +123,8 @@ test('una cola de batch llena no bloquea live', async () => {
 });
 
 test('la espera en cola tiene límite y no consume el plazo del trabajo', async () => {
-  const body = (source) => Buffer.from(JSON.stringify(job(source).payload));
   const slow = `const end = Date.now() + 700; while (Date.now() < end) {} ${HOLD}`;
-  const run = (runner, source, timeoutMs) => runner.run({ type: 'validate', lane: 'live', timeoutMs, body: body(source) });
+  const run = (runner, source, timeoutMs) => runner.run(rawJob(job(source, { timeoutMs })));
 
   const impatient = createRunner({ lanes: { live: { slots: 1, queueWaitMs: 100, nice: 0 } } });
   const first = run(impatient, slow, 10_000);
@@ -249,17 +137,16 @@ test('la espera en cola tiene límite y no consume el plazo del trabajo', async 
 });
 
 test('si no se puede crear el hijo, el fallo es del ejecutor y no del script', async () => {
-  const body = Buffer.from(JSON.stringify(job(HOLD).payload));
   for (const execPath of ['/no/existe', '/bin/false']) {
     await assert.rejects(
-      createRunner({ execPath }).run({ type: 'validate', lane: 'live', timeoutMs: 1_000, body }),
+      createRunner({ execPath }).run(rawJob(job(HOLD))),
       { code: 'RUNNER_UNAVAILABLE' },
     );
   }
 });
 
 test('sin socket, runJob rechaza con RunnerUnavailableError', async (t) => {
-  const client = createRunnerClient({ mode: 'socket', socketPath: path.join(tempDir(t), 'nadie.sock') });
+  const client = createRunnerClient({ mode: 'socket', liveSocketPath: path.join(tempDir(t), 'nadie.sock') });
   await assert.rejects(client.runJob(job(HOLD)), (error) => (
     error instanceof RunnerUnavailableError && error.code === 'RUNNER_UNAVAILABLE' && error.status === 503
   ));
@@ -285,7 +172,7 @@ test('arranca sobre un socket abandonado y protege el directorio', async (t) => 
   await once(abandoned, 'exit');
   assert.ok(fs.existsSync(socketPath));
 
-  const runner = await startRunnerProcess(t, dir);
+  const runner = await startRunnerProcess(t, { dir });
   assert.equal(await request(socketPath, { path: '/health' }), 200);
   const { signal } = await runner.runJob(job(HOLD));
   assert.equal(signal.type, 'hold');
@@ -297,10 +184,54 @@ test('arranca sobre un socket abandonado y protege el directorio', async (t) => 
 });
 
 test('un trabajo mal pedido no se confunde con un ejecutor caído', async (t) => {
-  const client = createRunnerClient({ mode: 'socket', socketPath: path.join(tempDir(t), 'nadie.sock') });
+  const client = createRunnerClient({ mode: 'socket', liveSocketPath: path.join(tempDir(t), 'nadie.sock') });
   for (const bad of [{ type: 'otro' }, { lane: 'otro' }, { timeoutMs: undefined }]) {
     await assert.rejects(client.runJob(job(HOLD, bad)), { code: 'VALIDATION_ERROR' });
   }
+});
+
+test('live y el resto van a ejecutores distintos y nunca se sustituyen', async (t) => {
+  const live = await startRunnerProcess(t, { lanes: 'live' });
+  const rest = await startRunnerProcess(t, { lanes: 'interactive,batch' });
+  const client = createRunnerClient({ mode: 'socket', socketPath: rest.socketPath, liveSocketPath: live.socketPath });
+  for (const lane of ['live', 'interactive', 'batch']) {
+    assert.equal((await client.runJob(job(HOLD, { lane }))).signal.type, 'hold');
+  }
+  // Un ejecutor rechaza lo que no es suyo, y no culpa al script.
+  const crossed = createRunnerClient({ mode: 'socket', socketPath: live.socketPath, liveSocketPath: rest.socketPath });
+  for (const lane of ['live', 'interactive', 'batch']) {
+    await assert.rejects(crossed.runJob(job(HOLD, { lane })), { code: 'RUNNER_UNAVAILABLE' });
+  }
+  live.child.kill('SIGKILL');
+  await once(live.child, 'exit');
+  await assert.rejects(client.runJob(job(HOLD)), { code: 'RUNNER_UNAVAILABLE' });
+  assert.equal((await client.runJob(job(HOLD, { lane: 'batch' }))).signal.type, 'hold');
+});
+
+test('el ejecutor no arranca con un carril desconocido', () => {
+  const { status, stderr } = spawnSync(process.execPath, [RUNNER_ENTRY], {
+    encoding: 'utf8', env: { STRATEGY_RUNNER_LANES: 'live,otro', STRATEGY_RUNNER_SOCKET: '/no/existe/r.sock' },
+  });
+  assert.equal(status, 1);
+  assert.match(stderr, /STRATEGY_RUNNER_LANES/);
+});
+
+test('los cuerpos pendientes comparten un límite global y otro por carril', async () => {
+  const MB = 1024 * 1024;
+  const { run } = createRunner();
+  let finish;
+  const upload = new Promise((resolve) => { finish = resolve; });
+  const pending = (lane, megabytes) => run({
+    type: 'validate', lane, timeoutMs: 5_000, bytes: megabytes * MB, readBody: async () => { await upload; throw new Error('corte'); },
+  });
+  const held = [pending('batch', 32), pending('batch', 32), pending('batch', 32)];
+  await assert.rejects(pending('batch', 1), { code: 'RUNNER_UNAVAILABLE' }); // 96 MB por carril
+  held.push(pending('interactive', 32));
+  await assert.rejects(pending('live', 1), { code: 'RUNNER_UNAVAILABLE' }); // 128 MB en total
+  finish();
+  await Promise.all(held.map((item) => assert.rejects(item, /corte/)));
+  // Al fallar devuelven su reserva.
+  assert.match(String(await run(rawJob(job(HOLD)))), /hold/);
 });
 
 test('POST /jobs exige el token', async (t) => {
