@@ -21,7 +21,18 @@
 | 4 | `2026-12-15-strategy-lab-04-contract-v2.md` | Contrato v2, paridad, barridos |
 | 5 | `2026-12-15-strategy-lab-05-shadow-live.md` | Sombra, requisitos, real |
 
-Se ejecutan en orden. La maqueta de UX (artifact) se aprueba antes de la primera tarea de pantalla de cada fase.
+Se ejecutan en orden.
+
+## UX aprobada
+
+El usuario aprobó la maqueta el 2026-12-15: `docs/superpowers/mockups/2026-12-15-strategy-lab.html`. Es la referencia visual de todas las tareas de pantalla; no hace falta otra maqueta salvo que algo no esté en ella. Su código de estrategia de ejemplo es ilustrativo: manda el plan 04.
+
+- «Laboratorio» sustituye en el menú a Backtesting y Bots, e incluye el editor de estrategias. Laboratorio, Bots y Config no muestran el panel lateral de precios.
+- Pasar a real o actualizar un bot real sin cumplir los requisitos exige un motivo de al menos 20 caracteres.
+- En móvil, «Estrategias» es el séptimo botón de la barra de TradingView.
+- «Real» en rojo sólido y «Sombra» con borde violeta, siempre con la palabra. Ganadoras con línea continua y perdedoras discontinua, con signo y texto.
+- En la interfaz se dice «prueba» para un experimento concreto y «clave» para un token de agente.
+- Por corregir al construirla: con tres capas, las etiquetas de la gráfica no deben encimarse. Multi-TF no está en la maqueta, pero sí en el alcance.
 
 ## Puntos de parada: los decide el usuario
 
