@@ -10,6 +10,10 @@ const {
   resolveLivePolicy,
   resolveNoOpZone,
 } = require('../services/protected-pool-delta-neutral.helpers');
+const {
+  getCurrentVolatilePriceUsd,
+  resolveDeltaNeutralOrientation,
+} = require('../services/delta-neutral-math.service');
 
 function exec(executor) {
   return executor || db;
@@ -110,11 +114,24 @@ function mapActiveHedge(row) {
     // habria mostrado $253 de cobertura sobre un LP descubierto — exactamente
     // la clase de dato que miente sin fallar.
     hedgeQty: firstFinite(row.active_protection_hedge_size, state.hedgeSize),
+    //
+    // `price_current` es el precio del POOL (token1 por token0), no el del
+    // activo en USD. Con el estable como token0 —USDC/VVV en Base— el pool
+    // cotiza ~0.043 VVV por USDC, y 6.28 VVV x 0.043 = $0.27 pintaba "sin
+    // cobertura" sobre un short de $145. Se pasa a USD con la misma
+    // orientacion que usa el motor; si no se puede resolver, `null`.
     hedgeValueUsd: (() => {
       const qty = firstFinite(row.active_protection_hedge_size, state.hedgeSize);
-      const price = firstFinite(row.active_protection_price_current, state.priceCurrent);
-      if (qty == null || price == null) return null;
-      return Math.abs(qty) * price;
+      const poolPrice = firstFinite(row.active_protection_price_current, state.priceCurrent);
+      if (qty == null || poolPrice == null) return null;
+      const orientation = resolveDeltaNeutralOrientation({
+        token0Symbol: row.token0_symbol,
+        token1Symbol: row.token1_symbol,
+      });
+      if (!orientation.eligible) return null;
+      const priceUsd = getCurrentVolatilePriceUsd({ priceCurrent: poolPrice }, orientation);
+      if (priceUsd == null) return null;
+      return Math.abs(qty) * priceUsd;
     })(),
   };
 }

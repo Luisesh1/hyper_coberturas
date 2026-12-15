@@ -156,6 +156,7 @@ export default function ProtectionOpsPanel({ orchestratorId, hasProtection }) {
                     <span className={styles.negative}> · costo total: ${formatNumber(totalRebalanceCost, 2)}</span>
                   )}
                 </span>
+                <div className={styles.tableWrap}>
                 <table className={styles.table}>
                   <thead>
                     <tr>
@@ -173,7 +174,7 @@ export default function ProtectionOpsPanel({ orchestratorId, hasProtection }) {
                     {rebalances.map((r) => (
                       <tr key={r.id}>
                         <td className={styles.muted}>{formatTs(r.createdAt)}</td>
-                        <td className={styles.reason}>
+                        <td className={styles.reason} title={REBALANCE_REASON_LABELS[r.reason] || r.reason || undefined}>
                           {REBALANCE_REASON_LABELS[r.reason] || r.reason || '—'}
                         </td>
                         <td>{r.price != null ? formatNumber(r.price, 2) : '—'}</td>
@@ -190,6 +191,7 @@ export default function ProtectionOpsPanel({ orchestratorId, hasProtection }) {
                     ))}
                   </tbody>
                 </table>
+                </div>
               </div>
             )}
 
@@ -200,6 +202,7 @@ export default function ProtectionOpsPanel({ orchestratorId, hasProtection }) {
                   Ciclos de hedge ({allCycles.length})
                   <span className={signClass(totalCyclePnl)}> · PnL total: {formatUsd(totalCyclePnl)}</span>
                 </span>
+                <div className={styles.tableWrap}>
                 <table className={styles.table}>
                   <thead>
                     <tr>
@@ -238,6 +241,7 @@ export default function ProtectionOpsPanel({ orchestratorId, hasProtection }) {
                     ))}
                   </tbody>
                 </table>
+                </div>
               </div>
             )}
 

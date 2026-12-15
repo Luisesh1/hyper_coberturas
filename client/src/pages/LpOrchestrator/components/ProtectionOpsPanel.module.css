@@ -57,6 +57,7 @@
 
 /* ───────── Sections ───────── */
 .section {
+  min-width: 0;
   display: flex;
   flex-direction: column;
   gap: 6px;
@@ -73,6 +74,15 @@
 }
 
 /* ───────── Table ───────── */
+/* Ocho columnas no caben en la tarjeta: la tabla se desplaza en horizontal
+   en vez de cortarse por la derecha. `min-width: 0` deja que el hijo flex
+   encoja hasta el ancho de la tarjeta para que el scroll aparezca. */
+.tableWrap {
+  min-width: 0;
+  max-width: 100%;
+  overflow-x: auto;
+}
+
 .table {
   width: 100%;
   border-collapse: collapse;

@@ -1,6 +1,7 @@
 import { getRangeBarData } from '../../UniswapPools/utils/pool-helpers';
 import { formatCompactPrice } from '../../UniswapPools/utils/pool-formatters';
 import { formatNumber, formatDuration } from '../../../utils/formatters';
+import { toUsdQuotedPool } from './usdQuotedPool';
 import styles from './OrchestratorRangeBar.module.css';
 
 function getBoundedPinLeft(pct) {
@@ -80,11 +81,13 @@ export function computeNoOpBand({
  * cuyo color refleja la zona en la que se encuentra (verde / ámbar / rojo).
  */
 export default function OrchestratorRangeBar({
-  pool,
+  pool: rawPool,
   edgeMarginPct = 40,
   activeForMs = null,
   hedge = null,
 }) {
+  // Siempre en estable por volatil: ver `toUsdQuotedPool`.
+  const pool = toUsdQuotedPool(rawPool);
   const rangeBar = getRangeBarData(pool);
   if (!rangeBar) return null;
 

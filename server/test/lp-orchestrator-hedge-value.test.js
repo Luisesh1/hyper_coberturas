@@ -108,3 +108,26 @@ test('sin proteccion vinculada no hay bloque de cobertura', async () => {
   // Y eso es distinto de "cobertura en cero": aqui no hay a quien preguntarle.
   assert.equal(orch.activeProtectedPoolId, null);
 });
+
+test('pool con el estable como token0: el precio del pool se invierte a USD', async () => {
+  // Caso real del orquestador #82 (USDC/VVV en Base v4): el pool cotiza VVV
+  // por USDC (~0.0431). Multiplicar directo daba $0.27 y la caratula decia
+  // "sin cobertura" sobre un short de 6.28 VVV a ~$23.19 = $145.6.
+  const orch = await repo.getById(1, 55, fakeExecutor(baseRow({
+    token0_symbol: 'USDC',
+    token1_symbol: 'VVV',
+    active_protection_hedge_size: 6.28,
+    active_protection_price_current: 0.04312203536006899,
+  })));
+
+  assert.ok(Math.abs(orch.activeHedge.hedgeValueUsd - 145.63) < 0.05);
+});
+
+test('si no se sabe cual token es el estable no se inventa un valor', async () => {
+  const orch = await repo.getById(1, 55, fakeExecutor(baseRow({
+    token0_symbol: 'ETH',
+    token1_symbol: 'ARB',
+  })));
+
+  assert.equal(orch.activeHedge.hedgeValueUsd, null);
+});
