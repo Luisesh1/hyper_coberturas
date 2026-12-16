@@ -51,6 +51,25 @@
 - [ ] Tests que fallan: el experimento 21 → 429; reinicio a mitad → una sola finalización; cancelar en marcha → `cancelled`; datasource `binance` → 400; ajeno → 404.
 - [ ] Implementar, pasar, commit `feat(lab): run experiments from a durable queue`.
 
+### Task 3b: Backtests que se adaptan a la máquina
+
+**Files:** Create `server/src/strategy-runner/governor.js`, `server/test/strategy-runner.governor.test.js`. Modify `strategy-runner/{run-job,server}.js`, `lab/experiment-worker.service.js`, `lab/simulation.service.js`, los dos compose.
+
+**Interfaces:** Produces `createGovernor({ readMemory, readPressure, now, config }) -> { mode(), slots(), onChange(fn) }` con `mode` en `normal | ahorro | espera`; `/health` del ejecutor añade `{ mode, reason }`.
+
+**Decisiones:**
+- Vive en el ejecutor de `interactive,batch`; el de bots en real (`live`) nunca se regula ni se congela.
+- Lee `MemAvailable` de `/proc/meminfo` y `/proc/pressure/{cpu,memory}` (de la máquina, no del contenedor). Sin `/proc/pressure`, usa `/proc/loadavg` entre núcleos. Si no puede leer nada, `ahorro`.
+- Valores iniciales, configurables por entorno: reserva libre para el resto 512 MB; `ahorro` si cabe un solo trabajo más o presión de CPU > 20 %; `espera` si queda menos que la reserva o presión > 50 %. Para volver a un modo más rápido hacen falta 15 s seguidos de margen.
+- En `espera`, los hijos `batch` se congelan con `SIGSTOP` y siguen con `SIGCONT`; el plazo cuenta solo tiempo activo. Congelar libera CPU, no memoria: si la memoria sigue bajando 30 s, se cancela el más reciente y vuelve a la cola sin gastar intento.
+- `interactive` pasa por delante de `batch`.
+- Prueba idéntica (versión, configuración, huella de velas y `ENGINE_VERSION`) → se reutiliza el resultado, con aviso y opción de repetir.
+- Los barridos guardan métricas; operaciones y curva se recalculan al abrir una combinación.
+
+- [ ] Tests que fallan (lecturas simuladas): cada transición y sus 15 s; congelado no vence el plazo; `live` no se ve afectado; sin `/proc/pressure`; memoria que sigue bajando → a la cola sin gastar intento; resultado idéntico con y sin congelaciones; repetición reutilizada.
+- [ ] Ensayo aislado en Docker con 2 GB y 1 CPU y con 4 GB y 2 CPU: 10 backtests de 20.000 velas con el ejecutor `live` evaluando cada segundo. El percentil 95 de `live` no debe subir más de un 20 % y no debe morir ningún proceso por memoria. Anotar tiempos.
+- [ ] Commit `feat(lab): adapt backtests to available resources`.
+
 ### Task 4: API y decisiones
 
 **Files:** Create `server/src/routes/lab.routes.js`, `server/src/schemas/lab.schema.js`, `server/src/services/lab/decisions.service.js`, `server/test/lab.routes.test.js`. Modify `server/src/routes/index.js`, `client/src/services/api.js` (`labApi`).

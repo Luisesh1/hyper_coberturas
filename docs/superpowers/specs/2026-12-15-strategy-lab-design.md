@@ -208,6 +208,16 @@ del diseño.
 - Las velas usadas se guardan una vez y se identifican por huella, para repetir
   la prueba con los mismos datos. Si la fuente no cubre el periodo pedido, el
   resultado muestra el periodo real; no se acorta en silencio.
+- **Uso de recursos (pedido del usuario, 2026-12-15):** un backtest nunca debe
+  saturar la máquina; se acepta que tarde más. Orden de prioridad: coberturas y
+  bots, simulaciones de la gráfica, experimentos. El ejecutor de backtests mide
+  la memoria libre y la presión de CPU de la máquina y trabaja en uno de tres
+  modos: `normal` (hasta 2 a la vez), `ahorro` (1) y `espera` (no empieza
+  ninguno y congela los que corren hasta que haya margen). El tiempo congelado
+  no cuenta para el plazo. La cola muestra el motivo de la espera.
+- **Menos trabajo, no solo más lento:** una prueba idéntica reutiliza el
+  resultado guardado; las comparativas se calculan una tras otra; los barridos
+  guardan solo métricas y el detalle se recalcula al abrirlo.
 - Cada combinación de un barrido elegida para seguir se convierte en una
   versión nueva.
 - `strategy_decisions`: versión, decisión (`continuar`, `descartar`,

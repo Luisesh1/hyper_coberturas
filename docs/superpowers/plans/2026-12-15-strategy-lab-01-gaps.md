@@ -107,6 +107,16 @@ assert.ok(liveFinishedBeforeBatchQueueDrained); // batch lleno no bloquea live
 - [ ] **Step 2:** Implementar. El script abre `BEGIN TRANSACTION READ ONLY`, muestra dirección abreviada, alias, recuentos y qué bots activos se pausarían, y nunca descifra claves.
 - [ ] **Step 3:** Commit `feat(ops): read-only report of accounts shared by bots and hedges`.
 
+### Task 6b: Backtests con consumo acotado
+
+**Files:** Modify `server/src/strategy-runner/{run-job,server}.js`, `server/src/services/backtesting.service.js`, los dos compose, `DEPLOYMENT.md`. Tests en `strategy-runner.test.js` y `backtesting.service.test.js`.
+
+**Decisiones:** anticipo pequeño de la Task 3b de la fase 2, pedido por el usuario: antes lento que saturar. Un backtest a la vez por defecto (`STRATEGY_RUNNER_BATCH_SLOTS`, 1 a 2). Las dos comparativas se calculan una tras otra, no a la vez. Memoria y CPU del ejecutor de backtests configurables en compose (`STRATEGY_RUNNER_MEMORY`, por defecto `768m`; `STRATEGY_RUNNER_CPUS`, por defecto `0.75`). El ejecutor de bots en real no cambia.
+
+- [ ] **Step 1: tests que fallan:** dos trabajos `batch` no corren a la vez por defecto y sí con 2; valor fuera de rango no arranca; las comparativas no se solapan; resultados idénticos a los de antes.
+- [ ] **Step 2:** Implementar. Medir en un contenedor aislado con esos límites un backtest de 5.000 y otro de 20.000 velas con 13 indicadores: tiempo, pico de memoria, sin cierre por memoria. Si 768 MB no bastan, informar en vez de subirlo en silencio.
+- [ ] **Step 3:** Commit `feat(backtest): bound resource usage`.
+
 **Parada 1:** fusionar 1A. **Parada 2:** ejecutar el informe en producción.
 
 ---
