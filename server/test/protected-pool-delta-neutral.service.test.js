@@ -1,6 +1,8 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 
+const walletPurpose = require('../src/services/wallet-purpose/wallet-purpose.service');
+const walletPurposesRepository = require('../src/repositories/wallet-purposes.repository');
 const {
   ProtectedPoolDeltaNeutralService,
   computeVolatilityStats,
@@ -963,3 +965,45 @@ test('_executeRebalance se bloquea si pierde una posición existente antes de or
   assert.equal(reads, 2);
   assert.equal(orders, 0);
 });
+
+// ── Cierre forzado a mano ────────────────────────────────────────────────────
+
+/** `purpose`: uso de la wallet, o un Error si no se puede leer. */
+async function forceClose(t, { status, purpose }) {
+  const address = `0x${'a'.repeat(40)}`;
+  const { get } = walletPurposesRepository;
+  t.after(() => { walletPurposesRepository.get = get; walletPurpose.forgetAll(); });
+  walletPurpose.forgetAll();
+  walletPurposesRepository.get = async () => {
+    if (purpose instanceof Error) throw purpose;
+    return purpose;
+  };
+  const closes = [];
+  let szi = '-0.5';
+  const service = new ProtectedPoolDeltaNeutralService({
+    protectedPoolRepository: { updateStrategyState: async () => {}, deactivate: async () => {} },
+    hlRegistry: { getOrCreate: async () => ({ address, getPosition: async () => ({ szi }), getUserFills: async () => [] }) },
+    getTradingService: async () => ({ closePosition: async (args) => { closes.push(args); szi = '0'; return { closePrice: 2500 }; } }),
+    logger: { info: () => {}, warn: () => {}, error: () => {} },
+  });
+  const result = await service.forceCloseHedge(buildDeltaNeutralProtection({ status })).catch((err) => err);
+  return { result, closes };
+}
+
+test('forceCloseHedge no toca una wallet que ahora es de bots si la protección está inactiva', async (t) => {
+  const { result, closes } = await forceClose(t, { status: 'inactive', purpose: 'bots' });
+  assert.equal(result.status, 400);
+  assert.match(result.message, /bots/);
+  assert.deepEqual(closes, []);
+});
+
+for (const [name, options] of [
+  ['una protección activa, diga lo que diga el uso', { status: 'active', purpose: 'bots' }],
+  ['una inactiva si no se puede leer el uso', { status: 'inactive', purpose: new Error('base caída') }],
+  ['una inactiva con la wallet de coberturas', { status: 'inactive', purpose: 'hedge' }],
+]) {
+  test(`forceCloseHedge cierra siempre ${name}`, async (t) => {
+    const { closes } = await forceClose(t, options);
+    assert.equal(closes.length, 1);
+  });
+}

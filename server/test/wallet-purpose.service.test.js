@@ -8,6 +8,7 @@ const assert = require('node:assert/strict');
 const walletPurpose = require('../src/services/wallet-purpose/wallet-purpose.service');
 const accountsService = require('../src/services/hyperliquid-accounts.service');
 const HyperliquidService = require('../src/services/hyperliquid.service');
+const purposesRepository = require('../src/repositories/wallet-purposes.repository');
 const hedgeRepository = require('../src/repositories/hedge.repository');
 const { createSchema } = require('./helpers/pg-schema');
 const { UNAVAILABLE } = walletPurpose;
@@ -177,6 +178,35 @@ test('una wallet de bots con coberturas vivas y sin bots se puede corregir aunqu
   assert.deepEqual(await purposes(), { [OTHER]: 'hedge' });
   await walletPurpose.assertOrderAllowed({ address: OTHER, origin: 'hedge' });
   await assert.rejects(walletPurpose.setPurpose(1, 3, 'bots'), { status: 400 });
+});
+
+test('si otro la corrigió a coberturas un momento antes, pedir coberturas no falla', { skip }, async (t) => {
+  const { pool, purposes, addHedge } = await setup(t);
+  await pool.query(`INSERT INTO wallet_purposes VALUES ('${OTHER}', 'bots', 1)`);
+  HyperliquidService.prototype.getOpenOrders = async () => [{ oid: 1 }];
+  await addHedge(1, 3);
+  // Se lee 'bots' y, antes de tomar el candado, otra petición la corrige.
+  const { get } = purposesRepository;
+  t.after(() => { purposesRepository.get = get; });
+  purposesRepository.get = async (...args) => {
+    purposesRepository.get = get;
+    const read = await get(...args);
+    await pool.query("UPDATE wallet_purposes SET purpose = 'hedge'");
+    return read;
+  };
+  await walletPurpose.setPurpose(1, 3, 'hedge');
+  assert.deepEqual(await purposes(), { [OTHER]: 'hedge' });
+});
+
+test('isConfirmedForBots: solo si consta ahora; sin poder leerlo, no, aunque se recuerde', { skip }, async (t) => {
+  const { pool } = await setup(t);
+  assert.equal(await walletPurpose.isConfirmedForBots(OTHER), false);
+  await pool.query(`INSERT INTO wallet_purposes VALUES ('${OTHER}', 'bots', 1)`);
+  assert.equal(await walletPurpose.isConfirmedForBots(OTHER.toUpperCase().replace('0X', '0x')), true);
+  const { get } = purposesRepository;
+  t.after(() => { purposesRepository.get = get; });
+  purposesRepository.get = async () => { throw new Error('base caída'); };
+  assert.equal(await walletPurpose.isConfirmedForBots(OTHER), false);
 });
 
 test('cuentas: reservar al crearla, cambiar la dirección o borrarla solo sin usos vivos', { skip }, async (t) => {

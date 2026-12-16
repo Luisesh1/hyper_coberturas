@@ -321,20 +321,23 @@ async function releaseIfOrphan(address, { hl = null } = {}) {
 
 /**
  * Una wallet de bots con coberturas vivas y sin bots pasa a coberturas, aunque
- * tenga posiciones u órdenes: son de ellas. Devuelve si la ha corregido.
+ * tenga posiciones u órdenes: son de ellas. Devuelve si ha quedado para
+ * coberturas, también si alguien acababa de corregirla.
  */
 async function correctToHedge(userId, accountId) {
-  const corrected = await db.transaction(async (client) => {
+  const result = await db.transaction(async (client) => {
     const { address } = await lockAccount(client, userId, accountId);
-    if (await repository.lock(address, client) !== 'bots') return null;
+    const current = await repository.lock(address, client);
+    if (current === 'hedge') return { address, corrected: false };
+    if (current !== 'bots') return null;
     const kinds = (await liveUses(client, { address })).map(({ kind }) => kind);
     if (kinds.includes('bot') || !kinds.some((kind) => HEDGE_KINDS.includes(kind))) return null;
     await repository.reassign(address, 'hedge', Date.now(), client);
-    return address;
+    return { address, corrected: true };
   });
-  if (!corrected) return false;
-  markChanged(corrected);
-  logger.warn('wallet_purpose_corrected', { address: corrected, by: 'user' });
+  if (!result) return false;
+  markChanged(result.address);
+  if (result.corrected) logger.warn('wallet_purpose_corrected', { address: result.address, by: 'user' });
   return true;
 }
 
@@ -350,6 +353,18 @@ async function setPurpose(userId, accountId, purpose) {
 async function isReservedForOther(address, purpose) {
   const current = await repository.get(normalizeAddress(address));
   return current !== null && current !== purpose;
+}
+
+/** Si consta ahora mismo que la wallet es de bots. Si no se puede leer, false: no es motivo para impedir un cierre. */
+async function isConfirmedForBots(address) {
+  const reading = readPurpose(normalizeAddress(address));
+  try {
+    return await withinLimit(reading, limits.otherWaitMs) === 'bots';
+  } catch (err) {
+    reading.catch(() => {});
+    logger.warn('wallet_purpose_unchecked', { address, error: err.message });
+    return false;
+  }
 }
 
 /** Añade `purpose` ('hedge', 'bots' o null) a cada cuenta. */
@@ -375,6 +390,7 @@ module.exports = {
   attachPurposes,
   claim,
   forgetAll,
+  isConfirmedForBots,
   isReservedForOther,
   limits,
   prepareClaim,
