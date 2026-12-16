@@ -184,10 +184,10 @@ test('arranca sobre un socket abandonado y protege el directorio', async (t) => 
   const { signal } = await runner.runJob(job(HOLD));
   assert.equal(signal.type, 'hold');
   const mode = (file) => fs.statSync(file).mode & 0o777;
-  assert.equal(mode(path.join(dir, 'token')), 0o600);
-  assert.equal(mode(socketPath), 0o600);
+  assert.equal(mode(path.join(dir, 'token')), 0o640);
+  assert.equal(mode(socketPath), 0o660);
   // Sin escritura: un hijo no puede crear sockets propios junto al del ejecutor.
-  assert.equal(mode(dir), 0o500);
+  assert.equal(mode(dir), 0o550);
 });
 
 test('un trabajo mal pedido no se confunde con un ejecutor caído', async (t) => {

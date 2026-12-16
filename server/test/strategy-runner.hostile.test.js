@@ -12,7 +12,7 @@ const { once } = require('node:events');
 
 const { createRunnerClient } = require('../src/strategy-runner/client');
 const {
-  HOLD, PROCESS, SERVER_DIR, backtestJob, forge, job, startRunnerProcess,
+  HOLD, PROCESS, RUNNER_ENTRY, SERVER_DIR, backtestJob, forge, job, startRunnerProcess,
 } = require('./helpers/strategy-runner');
 
 const embedded = createRunnerClient({ mode: 'embedded' });
@@ -312,4 +312,71 @@ test('el rechazo por complejidad dice qué límite se superó', async () => {
   assert.match(await message(free(lists(60, 39_000, "'{}'"))), /memoria/);
   assert.match(await message(free(lists(1, 20_000, "'{\"k' + i + '\":0}'"))), /claves distintas/);
   assert.match(await message(free(lists(4, 39_000, "'\"t' + Math.random() + '\"'"))), /textos distintos/);
+});
+
+test('con la cola de conexiones llena, el cliente insiste en vez de dar por caído al ejecutor', async (t) => {
+  const runner = await startRunnerProcess(t);
+  runner.child.kill('SIGSTOP');
+  const held = [];
+  for (let code = null; code !== 'EAGAIN';) {
+    assert.ok(held.length < 5_000, 'la cola no se llena');
+    const socket = net.connect(runner.socketPath);
+    held.push(socket);
+    code = await new Promise((resolve) => {
+      socket.on('connect', () => resolve(null));
+      socket.on('error', (error) => resolve(error.code));
+    });
+  }
+  const started = Date.now();
+  const pending = runner.runJob(job(HOLD)).then(({ signal }) => signal.type, (error) => error.code);
+  setTimeout(() => {
+    held.forEach((socket) => socket.destroy());
+    runner.child.kill('SIGCONT');
+  }, 1_000);
+  assert.equal(await pending, 'hold');
+  assert.ok(Date.now() - started >= 1_000);
+});
+
+test('un socket sin nadie detrás falla pronto', async (t) => {
+  const runner = await startRunnerProcess(t);
+  runner.child.kill('SIGKILL');
+  await once(runner.child, 'exit');
+  const started = Date.now();
+  await assert.rejects(runner.runJob(job(HOLD)), { code: 'RUNNER_UNAVAILABLE', details: { cause: 'ECONNREFUSED' } });
+  assert.ok(Date.now() - started < 5_000);
+});
+
+test('el ejecutor no arranca si se le piden usuarios propios y no puede darlos', { skip: process.getuid() === 0 }, () => {
+  const child = spawnSync(process.execPath, [RUNNER_ENTRY], {
+    encoding: 'utf8', timeout: 5_000, env: { STRATEGY_RUNNER_SOCKET: '/nada/runner.sock', STRATEGY_RUNNER_CHILD_UID: '20000' },
+  });
+  assert.equal(child.status, 1);
+  assert.match(child.stderr, /STRATEGY_RUNNER_CHILD_UID/);
+});
+
+// Solo con root: en el contenedor del ejecutor, o en las pruebas sobre Node 22.
+test('cada hueco usa un usuario sin privilegios que no alcanza el socket, el token ni a los demás', { skip: process.getuid() !== 0 }, async (t) => {
+  const runner = await startRunnerProcess(t, { env: { STRATEGY_RUNNER_CHILD_UID: '20000' } });
+  const probe = `${PROCESS}
+    const net = req('node:net');
+    const { setTimeout: later } = req('node:timers');
+    const connect = await new Promise((resolve) => {
+      net.connect(${JSON.stringify(runner.socketPath)}).on('connect', () => resolve('CONECTA')).on('error', (error) => resolve(error.code));
+    });
+    await new Promise((resolve) => later(resolve, 800));
+    return signal.hold({ connect, uid: P.getuid(), gid: P.getgid(), groups: P.getgroups().join(), nice: req('node:os').getPriority() });`;
+  const lanes = ['live', 'live', 'interactive', 'batch', 'batch'];
+  for (let round = 0; round < 2; round += 1) {
+    const signals = (await Promise.all(lanes.map((lane) => runner.runJob(job(probe, { lane }))))).map(({ signal }) => signal);
+    t.diagnostic(JSON.stringify(signals));
+    assert.deepEqual(signals.map(({ connect }) => connect), Array(5).fill('EACCES'));
+    assert.deepEqual(signals.map(({ uid }) => uid).sort(), [20000, 20001, 20002, 20003, 20004]);
+    for (const { uid, gid, groups } of signals) { assert.equal(gid, uid); assert.ok(['', String(gid)].includes(groups), groups); }
+    assert.deepEqual(signals.map(({ nice }) => nice), [0, 0, 0, 10, 10]);
+  }
+  await assert.rejects(
+    runner.runJob(job('while (true) {}', { timeoutMs: 500 })),
+    { code: 'VALIDATION_ERROR', message: /timeout/ },
+  );
+  assert.equal(spawnSync('pgrep', ['-P', String(runner.child.pid)], { encoding: 'utf8' }).stdout.trim(), '');
 });

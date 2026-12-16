@@ -1,7 +1,7 @@
 const fs = require('node:fs/promises');
 const http = require('node:http');
 const path = require('node:path');
-const { setImmediate: yieldLoop } = require('node:timers/promises');
+const { setImmediate: yieldLoop, setTimeout: sleep } = require('node:timers/promises');
 const config = require('../config');
 const { ValidationError, RunnerUnavailableError } = require('../errors/app-error');
 const {
@@ -13,15 +13,19 @@ const { resultSchemas } = require('./schemas');
 const RESPONSE_GRACE_MS = 30_000;
 const MAX_BATCH_WAIT_MS = 60 * 60_000;
 const MAX_ERROR_LENGTH = 500;
+// Cuánto insistir si falla la conexión, antes de haber enviado nada. EAGAIN: el
+// ejecutor vive, con la cola de conexiones llena. ECONNREFUSED: nadie escucha;
+// puede estar reiniciándose.
+const CONNECT_RETRY_MS = { EAGAIN: 30_000, ECONNREFUSED: 2_000 };
 
-function post(socketPath, requestPath, { token, body, waitMs, maxBytes }) {
+function post(socketPath, requestPath, { token, body, signal, maxBytes }) {
   return new Promise((resolve, reject) => {
     const req = http.request({
       socketPath,
       path: requestPath,
       method: 'POST',
       agent: false,
-      signal: AbortSignal.timeout(waitMs),
+      signal,
       headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json', 'Content-Length': body.length },
     }, (res) => {
       const chunks = [];
@@ -43,15 +47,28 @@ function post(socketPath, requestPath, { token, body, waitMs, maxBytes }) {
   });
 }
 
+async function postJob(socketPath, requestPath, options) {
+  const started = Date.now();
+  for (let delay = 20; ; delay = Math.min(delay * 2, 500)) {
+    try {
+      // Se lee en cada intento: el ejecutor genera otro al reiniciarse.
+      const token = await fs.readFile(path.join(path.dirname(socketPath), 'token'), 'utf8');
+      return await post(socketPath, requestPath, { ...options, token });
+    } catch (error) {
+      const retryMs = error.syscall === 'connect' ? CONNECT_RETRY_MS[error.code] : undefined;
+      if (retryMs === undefined || Date.now() - started + delay > retryMs) throw error;
+    }
+    await sleep(delay);
+  }
+}
+
 async function runOverSocket(socketPath, { type, lane, timeoutMs, body }) {
   const query = new URLSearchParams({ type, lane, timeoutMs });
   const waitMs = (LANES[lane].queueWaitMs ?? MAX_BATCH_WAIT_MS) + timeoutMs + RESPONSE_GRACE_MS;
   let response;
   try {
-    // Se lee en cada trabajo: el ejecutor genera otro al reiniciarse.
-    const token = await fs.readFile(path.join(path.dirname(socketPath), 'token'), 'utf8');
-    response = await post(socketPath, `/jobs?${query}`, {
-      token, body, waitMs, maxBytes: RESULT_LIMITS[type].bytes,
+    response = await postJob(socketPath, `/jobs?${query}`, {
+      body, signal: AbortSignal.timeout(waitMs), maxBytes: RESULT_LIMITS[type].bytes,
     });
   } catch (error) {
     if (error instanceof ValidationError) throw error;

@@ -1,5 +1,6 @@
 const logger = require('./logger.service');
 const backtestingService = require('./backtesting.service');
+const { storeResult } = require('./backtest-delivery');
 
 const jobs = new Map();
 let processing = false;
@@ -20,11 +21,11 @@ function generateJobId() {
  * recojan tiene un minuto garantizado.
  */
 function allowDiscard(job) {
-  job.lease?.allowDiscard(() => {
+  job.result.allowDiscard(() => {
     job.status = 'failed';
     job.result = null;
     job.error = 'El resultado se descartó para liberar memoria. Vuelve a ejecutar el backtest.';
-  });
+  }, UNDELIVERED_GRACE_MS);
 }
 
 function enqueue(userId, input) {
@@ -46,7 +47,6 @@ function enqueue(userId, input) {
     startedAt: null,
     completedAt: null,
     waiters: new Set(),
-    lease: null,
   };
   jobs.set(jobId, job);
   queue.push(job);
@@ -70,20 +70,24 @@ async function processNext() {
   logger.info('backtest_job_started', { jobId: job.id, userId: job.userId });
 
   try {
-    const result = await backtestingService.simulateBacktest(job.userId, job.input, {
-      timeoutMs: 300_000,
-      waitMs: MEMORY_WAIT_MS,
-      onLease: (lease) => { job.lease = lease; },
+    let trades = 0;
+    job.result = await storeResult(async (onLease) => {
+      const result = await backtestingService.simulateBacktest(job.userId, job.input, {
+        timeoutMs: 300_000,
+        waitMs: MEMORY_WAIT_MS,
+        onLease,
+      });
+      trades = result.metrics?.trades || 0;
+      return result;
     });
     job.status = 'completed';
-    job.result = result;
     job.completedAt = Date.now();
-    setTimeout(() => allowDiscard(job), UNDELIVERED_GRACE_MS).unref();
+    allowDiscard(job);
     const durationSec = ((job.completedAt - job.startedAt) / 1000).toFixed(1);
     logger.info('backtest_job_completed', {
       jobId: job.id,
       userId: job.userId,
-      trades: result.metrics?.trades || 0,
+      trades,
       durationSec,
     });
   } catch (err) {
@@ -152,12 +156,10 @@ function sanitizeJob(job) {
   return base;
 }
 
+/** `result` va serializado: se envía con sendStored (backtest-delivery.js). */
 function deliver(job) {
   const data = sanitizeJob(job);
-  if (job.status === 'completed') {
-    data.result = job.result;
-    allowDiscard(job);
-  }
+  if (job.status === 'completed') data.result = job.result;
   return data;
 }
 
@@ -165,7 +167,7 @@ function cleanup() {
   const now = Date.now();
   for (const [id, job] of jobs) {
     if (job.completedAt && now - job.completedAt > JOB_TTL_MS) {
-      job.lease?.release();
+      job.result?.release();
       jobs.delete(id);
     }
   }

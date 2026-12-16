@@ -164,8 +164,15 @@ services:
       STRATEGY_RUNNER_LANES: interactive,batch
     network_mode: none
     read_only: true
+    # Root sin poderes: solo cambiar de usuario para cada script y poder matarlo.
+    # Los scripts corren sin ninguna capacidad ni acceso al socket o al token.
+    user: "0:1000"
     cap_drop:
       - ALL
+    cap_add:
+      - SETUID
+      - SETGID
+      - KILL
     security_opt:
       - "no-new-privileges:true"
     pids_limit: 64
@@ -175,9 +182,13 @@ services:
     cpus: 1
     # Si falta CPU en la maquina, ceden primero los backtests.
     cpu_shares: 256
-    user: node
+    # Nada donde un script pueda dejar algo a otro: /tmp es de root, sin /dev/shm y
+    # sin poder crear colas en /dev/mqueue.
     tmpfs:
-      - /tmp
+      - /tmp:mode=0700
+    ipc: none
+    sysctls:
+      fs.mqueue.queues_max: 0
     volumes:
       - strategy_socket:/run/strategy
     restart: unless-stopped

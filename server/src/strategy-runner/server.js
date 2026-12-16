@@ -1,8 +1,11 @@
 /**
  * Servidor de los contenedores del ejecutor: HTTP sobre un socket Unix.
- * Debe arrancar con --disable-sigusr1: un script podría pedir con esa señal el
- * depurador de este proceso y alcanzarlo por loopback. Los scripts también
- * alcanzan el socket, así que nada anterior al token puede lanzar excepciones.
+ * En su contenedor corre como root sin más capacidades que SETUID, SETGID y
+ * KILL, y cada script con un usuario propio: los permisos del directorio dejan
+ * el socket y el token fuera de su alcance. Lo demás son capas adicionales, por
+ * si esa falta (fuera de Docker no existe): --disable-sigusr1, sin el que un
+ * script podría abrir el depurador de este proceso y alcanzarlo por loopback;
+ * los límites de conexiones, y que nada anterior al token lance excepciones.
  */
 const fs = require('node:fs');
 const http = require('node:http');
@@ -11,8 +14,7 @@ const { randomBytes, timingSafeEqual } = require('node:crypto');
 const { LANES, MAX_REQUEST_BYTES, createRunner } = require('./run-job');
 
 const DELIVERY_TIMEOUT_MS = 60_000;
-// Los scripts alcanzan el socket. Cada hijo abre como mucho 32 descriptores, así
-// que entre todos no llegan a este tope y el servidor siempre puede entrar.
+// Cada hijo abre como mucho 32 descriptores: entre todos no llegan a este tope.
 const MAX_CONNECTIONS = 512;
 const SERVER_OPTIONS = {
   maxHeaderSize: 4_096,
@@ -88,17 +90,30 @@ function parseLanes(value) {
   return Object.fromEntries(names.map((name) => [name, LANES[name]]));
 }
 
-async function startServer({ socketPath, lanes }) {
+function parseChildUid(value) {
+  if (!value) return undefined;
+  const uid = Number(value);
+  if (!Number.isInteger(uid) || uid < 10_000) throw new Error('STRATEGY_RUNNER_CHILD_UID debe ser un uid a partir de 10000');
+  // Sin root no podría cambiar de usuario: mejor no arrancar que fingirlo.
+  if (process.getuid() !== 0) throw new Error('STRATEGY_RUNNER_CHILD_UID exige arrancar como root');
+  return uid;
+}
+
+async function startServer({ socketPath, lanes, childUid }) {
   const dir = path.dirname(socketPath);
   const tokenPath = path.join(dir, 'token');
   const token = randomBytes(32).toString('hex');
-  const runner = createRunner({ lanes });
+  const runner = createRunner({ lanes, childUid });
 
   // Un solo ejecutor por volumen: lo que haya aquí es de un arranque anterior.
-  fs.chmodSync(dir, 0o700);
+  // El grupo (node en el contenedor) es el del servidor principal; los scripts
+  // no están en él. Se repite aquí por si el volumen nació con otro dueño.
+  fs.chownSync(dir, process.getuid(), process.getgid());
+  fs.chmodSync(dir, 0o750);
   fs.rmSync(socketPath, { force: true });
   fs.rmSync(tokenPath, { force: true });
   fs.writeFileSync(tokenPath, token, { mode: 0o600, flag: 'wx' });
+  fs.chmodSync(tokenPath, 0o640);
 
   const server = http.createServer(SERVER_OPTIONS, (req, res) => {
     res.on('error', () => {});
@@ -118,16 +133,17 @@ async function startServer({ socketPath, lanes }) {
     server.once('error', fail);
     server.listen(socketPath, resolve);
   });
-  fs.chmodSync(socketPath, 0o600);
+  fs.chmodSync(socketPath, 0o660);
   // Node no limita los sockets con --permission: sin escritura en el
   // directorio, un hijo no puede dejar los suyos en el volumen compartido.
-  fs.chmodSync(dir, 0o500);
+  fs.chmodSync(dir, 0o550);
 }
 
 async function main() {
   for (const name of ['SIGTERM', 'SIGINT']) process.on(name, () => process.exit(0));
   const lanes = parseLanes(process.env.STRATEGY_RUNNER_LANES);
-  await startServer({ socketPath: process.env.STRATEGY_RUNNER_SOCKET || '/run/strategy/runner.sock', lanes });
+  const childUid = parseChildUid(process.env.STRATEGY_RUNNER_CHILD_UID);
+  await startServer({ socketPath: process.env.STRATEGY_RUNNER_SOCKET || '/run/strategy/runner.sock', lanes, childUid });
   console.log(`[strategy-runner] escuchando: ${Object.keys(lanes).join(', ')}`);
 }
 

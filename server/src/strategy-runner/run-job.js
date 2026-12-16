@@ -3,7 +3,6 @@
  * Lo usan los contenedores del ejecutor (server.js) y el modo `embedded`
  * (client.js). Sin dependencias de npm: el contenedor no lleva node_modules.
  */
-const os = require('node:os');
 const path = require('node:path');
 const { isUtf8 } = require('node:buffer');
 const { randomInt } = require('node:crypto');
@@ -47,8 +46,9 @@ const CHILD_PATH = path.join(__dirname, 'child.js');
 // Conexiones y ficheros de cada hijo. Node arranca con unos 17.
 const MAX_CHILD_DESCRIPTORS = 32;
 // `ulimit` baja también el límite duro, que sin privilegios no se puede subir.
-// `env -i`: algunos sh añaden variables. Los dos `exec` conservan el pid.
-const LAUNCHER = ['-c', `ulimit -n ${MAX_CHILD_DESCRIPTORS} && exec env -i "$@"`, 'sh'];
+// La prioridad se fija aquí: el padre no puede cambiar la de otro usuario.
+// `env -i`: algunos sh añaden variables. Los `exec` conservan el pid.
+const launcher = (nice) => ['-c', `ulimit -n ${MAX_CHILD_DESCRIPTORS} && exec nice -n ${nice} env -i "$@"`, 'sh'];
 const CHILD_ARGV = [
   '--permission',
   `--allow-fs-read=${__dirname}`,
@@ -211,7 +211,7 @@ function parseResult(buffer) {
  * el proceso ya no existe. Usa tuberías y no el canal IPC de `fork`: Node
  * acumula los mensajes IPC sin límite antes de entregarlos.
  */
-function runChild({ execPath, type, body, timeoutMs, nice, signal }) {
+function runChild({ execPath, type, body, timeoutMs, nice, uid, signal }) {
   return new Promise((resolve, reject) => {
     let child;
     let outcome = null;
@@ -240,8 +240,10 @@ function runChild({ execPath, type, body, timeoutMs, nice, signal }) {
     const onAbort = () => settle({ error: notStarted('cancelado') });
 
     try {
-      child = spawn('/bin/sh', [...LAUNCHER, execPath, ...CHILD_ARGV, type, String(timeoutMs)], {
+      child = spawn('/bin/sh', [...launcher(nice), execPath, ...CHILD_ARGV, type, String(timeoutMs)], {
         cwd: '/', env: {}, stdio: ['pipe', 'pipe', 'ignore'],
+        // Al cambiar de usuario, Node vacía también los grupos suplementarios.
+        ...(uid === undefined ? {} : { uid, gid: uid }),
       });
     } catch (error) {
       reject(notStarted(error.code));
@@ -292,27 +294,33 @@ function runChild({ execPath, type, body, timeoutMs, nice, signal }) {
     timer = setTimeout(() => settle({ error: notStarted('arranque') }), BOOT_TIMEOUT_MS);
     signal?.addEventListener('abort', onAbort);
     if (signal?.aborted) onAbort();
-    try {
-      if (nice) os.setPriority(child.pid, nice);
-    } catch { /* el proceso ya terminó */ }
   });
 }
 
-/** `lanes`: carriles que atiende. Rechaza los demás en vez de mezclarlos. */
-function createRunner({ lanes = LANES, execPath = process.execPath } = {}) {
-  const states = new Map(Object.keys(lanes).map((name) => [name, { active: 0, queue: [], pendingBytes: 0 }]));
+/**
+ * `lanes`: carriles que atiende. Rechaza los demás en vez de mezclarlos.
+ * `childUid`: con él, cada hueco ejecuta a sus hijos con un usuario propio
+ * (childUid, childUid + 1…), que no alcanza a este proceso ni a los de otros
+ * huecos. Exige ser root. Sin él (modo `embedded`), los hijos comparten usuario
+ * con este proceso y solo los contiene --permission.
+ */
+function createRunner({ lanes = LANES, execPath = process.execPath, childUid } = {}) {
+  let slotCount = 0;
+  const states = new Map(Object.entries(lanes).map(([name, { slots }]) => {
+    const freeSlots = Array.from({ length: slots }, () => slotCount++);
+    return [name, { freeSlots, queue: [], pendingBytes: 0 }];
+  }));
   let pendingBytes = 0;
   const busy = () => new RunnerUnavailableError('El ejecutor de estrategias está ocupado');
 
   function next(lane) {
     const state = states.get(lane);
-    while (state.active < lanes[lane].slots && state.queue.length) {
-      state.active += 1;
-      state.queue.shift().start();
+    while (state.freeSlots.length && state.queue.length) {
+      state.queue.shift().start(state.freeSlots.pop());
     }
   }
 
-  /** Espera un hueco del carril. Quien lo recibe debe liberarlo. */
+  /** Espera un hueco del carril y da su número. Quien lo recibe debe devolverlo. */
   function acquire(lane, signal) {
     const { queue } = states.get(lane);
     return new Promise((resolve, reject) => {
@@ -327,7 +335,7 @@ function createRunner({ lanes = LANES, execPath = process.execPath } = {}) {
         queue.splice(queue.indexOf(entry), 1);
         reject(busy());
       };
-      entry.start = () => { cleanup(); resolve(); };
+      entry.start = (slot) => { cleanup(); resolve(slot); };
       if (signal?.aborted) {
         reject(busy());
         return;
@@ -354,14 +362,15 @@ function createRunner({ lanes = LANES, execPath = process.execPath } = {}) {
     state.pendingBytes += bytes;
     try {
       const body = await readBody();
-      await acquire(lane, signal);
+      const slot = await acquire(lane, signal);
       try {
-        const line = await runChild({ execPath, type, body, timeoutMs, nice: lanes[lane].nice, signal });
+        const uid = childUid === undefined ? undefined : childUid + slot;
+        const line = await runChild({ execPath, type, body, timeoutMs, nice: lanes[lane].nice, uid, signal });
         assertSafeResult(line, type);
         await deliver?.(line);
         return line;
       } finally {
-        state.active -= 1;
+        state.freeSlots.push(slot);
         next(lane);
       }
     } finally {

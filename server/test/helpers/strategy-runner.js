@@ -53,10 +53,10 @@ function tempDir(t) {
   return dir;
 }
 
-async function startRunnerProcess(t, { dir = tempDir(t), lanes = 'live,interactive,batch' } = {}) {
+async function startRunnerProcess(t, { dir = tempDir(t), lanes = 'live,interactive,batch', env = {} } = {}) {
   const socketPath = path.join(dir, 'runner.sock');
   const child = spawn(process.execPath, ['--disable-sigusr1', RUNNER_ENTRY], {
-    env: { STRATEGY_RUNNER_SOCKET: socketPath, STRATEGY_RUNNER_LANES: lanes, MARCA_SECRETA: 'no-debe-verse' },
+    env: { STRATEGY_RUNNER_SOCKET: socketPath, STRATEGY_RUNNER_LANES: lanes, MARCA_SECRETA: 'no-debe-verse', ...env },
     stdio: ['ignore', 'pipe', 'inherit'],
   });
   t.after(async () => {

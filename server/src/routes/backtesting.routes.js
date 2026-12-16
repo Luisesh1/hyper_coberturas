@@ -3,10 +3,19 @@ const asyncHandler = require('../middleware/async-handler');
 const { authenticate } = require('../middleware/auth.middleware');
 const backtestingService = require('../services/backtesting.service');
 const backtestQueue = require('../services/backtest-queue.service');
-const { untilResponseCloses } = require('../services/backtest-budget');
+const { respondWithBacktest, sendStored } = require('../services/backtest-delivery');
 
 const router = Router();
 router.use(authenticate);
+
+function sendJob(res, userId, { result, ...job }, { pendingStatus = 200 } = {}) {
+  if (result) {
+    sendStored(res, result, { userId, job });
+    return;
+  }
+  const pending = job.status === 'pending' || job.status === 'running';
+  res.status(pending ? pendingStatus : 200).json({ success: true, data: job });
+}
 
 // Ejecuta una sola vez mediante la cola. Si termina rápido conserva la UX
 // síncrona; si excede 15s devuelve el mismo job para continuar por polling.
@@ -14,13 +23,12 @@ router.post('/run', asyncHandler(async (req, res) => {
   const userId = req.user.userId;
   const { jobId } = backtestQueue.enqueue(userId, req.body);
   const job = await backtestQueue.waitForJob(jobId, userId, { timeoutMs: 15_000 });
-  const pending = job?.status === 'pending' || job?.status === 'running';
-  res.status(pending ? 202 : 200).json({ success: true, data: job });
+  sendJob(res, userId, job, { pendingStatus: 202 });
 }));
 
 router.post('/simulate', asyncHandler(async (req, res) => {
-  const data = await backtestingService.simulateBacktest(req.user.userId, req.body, { onLease: untilResponseCloses(res) });
-  res.json({ success: true, data });
+  const { userId } = req.user;
+  await respondWithBacktest(res, userId, (onLease) => backtestingService.simulateBacktest(userId, req.body, { onLease }));
 }));
 
 router.post('/queue', asyncHandler(async (req, res) => {
@@ -38,7 +46,7 @@ router.get('/jobs/:jobId', asyncHandler(async (req, res) => {
   if (!job) {
     return res.status(404).json({ success: false, error: 'Job no encontrado' });
   }
-  res.json({ success: true, data: job });
+  sendJob(res, req.user.userId, job);
 }));
 
 module.exports = router;

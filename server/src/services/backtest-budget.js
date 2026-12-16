@@ -20,13 +20,17 @@ const waiting = [];
 // Reservas de resultados guardados que se pueden descartar, de antigua a nueva.
 const discardable = new Map();
 
+/** Descarta resultados guardados solo si con ellos basta para que quepa. */
 function makeRoom(bytes) {
+  let reclaimable = 0;
+  for (const lease of discardable.keys()) reclaimable += lease.bytes;
+  if (used + bytes - reclaimable > CAPACITY) return false;
   for (const [lease, discard] of discardable) {
     if (used + bytes <= CAPACITY) break;
     discard();
-    lease.release();
+    lease.free();
   }
-  return used + bytes <= CAPACITY;
+  return true;
 }
 
 // Pasa el primero que quepa: uno grande no bloquea a los pequeños.
@@ -43,19 +47,32 @@ function createLease(bytes) {
   used += bytes;
   let released = false;
   const lease = {
+    bytes,
     remaining: bytes,
     spend(amount) { lease.remaining -= amount; },
+    /** Ajusta la reserva a lo que de verdad se conserva. */
+    resize(size) {
+      if (released) return;
+      used += size - lease.bytes;
+      lease.bytes = size;
+      admit();
+    },
     /** Cede la memoria si otra operación la necesita; antes llama a `discard`. */
     allowDiscard(discard) {
       if (released) return;
       discardable.set(lease, discard);
       admit();
     },
-    release() {
+    forbidDiscard() { discardable.delete(lease); },
+    /** Sin avisar a los que esperan: lo usa makeRoom a mitad de su cuenta. */
+    free() {
       if (released) return;
       released = true;
       discardable.delete(lease);
-      used -= bytes;
+      used -= lease.bytes;
+    },
+    release() {
+      lease.free();
       admit();
     },
   };
@@ -103,21 +120,4 @@ async function withBacktestBudget(candles, { waitMs, onLease } = {}, task) {
   }
 }
 
-const DELIVERY_TIMEOUT_MS = 120_000;
-
-/** Para `onLease`: conserva la reserva hasta que la respuesta HTTP sale entera. */
-function untilResponseCloses(res) {
-  return (lease) => {
-    if (res.destroyed) {
-      lease.release();
-      return;
-    }
-    const timer = setTimeout(() => res.destroy(), DELIVERY_TIMEOUT_MS);
-    res.on('close', () => {
-      clearTimeout(timer);
-      lease.release();
-    });
-  };
-}
-
-module.exports = { untilResponseCloses, withBacktestBudget };
+module.exports = { withBacktestBudget };

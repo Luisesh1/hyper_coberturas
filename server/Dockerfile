@@ -17,9 +17,9 @@ COPY package*.json ./
 # non-root se aplica solo en el target de produccion.
 FROM base AS development
 RUN npm ci
-# Puntos de montaje de los sockets de los ejecutores. Mismo propietario en todas las
-# imagenes: el volumen lo hereda del primer contenedor que lo monta.
-RUN install -d -o node -g node -m 0700 /run/strategy /run/strategy-live
+# Puntos de montaje de los sockets de los ejecutores: solo root y el grupo node.
+# Igual en todas las imagenes: el volumen lo hereda del primero que lo monta.
+RUN install -d -o root -g node -m 0750 /run/strategy /run/strategy-live
 # El codigo se monta como volumen en docker-compose
 EXPOSE 3001
 STOPSIGNAL SIGTERM
@@ -33,8 +33,13 @@ WORKDIR /app
 COPY src/strategy-runner/run-job.js src/strategy-runner/child.js src/strategy-runner/server.js src/strategy-runner/
 COPY src/services/strategy-engine.core.js src/services/indicator-library.js src/services/
 COPY src/errors/app-error.js src/errors/
-RUN install -d -o node -g node -m 0700 /run/strategy
-USER node
+# a+rX: los scripts corren con otros usuarios y Node lee este codigo como ellos.
+RUN chmod -R a+rX /app && install -d -o root -g node -m 0750 /run/strategy
+# Root con el grupo node, solo para dar a cada script un usuario propio: hueco N =
+# 20000 + N. Sin root, el ejecutor no arranca. docker-compose le quita las
+# capacidades salvo SETUID, SETGID y KILL.
+USER 0:1000
+ENV STRATEGY_RUNNER_CHILD_UID=20000
 STOPSIGNAL SIGTERM
 # --disable-sigusr1: un script no debe poder abrir el depurador de este proceso.
 CMD ["node", "--disable-sigusr1", "src/strategy-runner/server.js"]
@@ -43,7 +48,7 @@ CMD ["node", "--disable-sigusr1", "src/strategy-runner/server.js"]
 FROM base AS production
 RUN npm ci --omit=dev
 COPY . .
-RUN chown -R node:node /app && install -d -o node -g node -m 0700 /run/strategy /run/strategy-live
+RUN chown -R node:node /app && install -d -o root -g node -m 0750 /run/strategy /run/strategy-live
 USER node
 EXPOSE 3001
 STOPSIGNAL SIGTERM
