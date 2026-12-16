@@ -37,6 +37,11 @@ async function lock(address, client) {
   return rows[0]?.purpose ?? null;
 }
 
+/** Cambia el uso de una wallet ya asignada y bloqueada. */
+async function reassign(address, purpose, now, client) {
+  await client.query('UPDATE wallet_purposes SET purpose = $2, assigned_at = $3 WHERE address = $1', [address, purpose, now]);
+}
+
 async function remove(address, executor) {
   await exec(executor).query('DELETE FROM wallet_purposes WHERE address = $1', [address]);
 }
@@ -61,4 +66,4 @@ async function returnNotice(id) {
   await db.query('UPDATE wallet_purpose_notices SET sent_at = NULL WHERE id = $1', [id]);
 }
 
-module.exports = { claim, get, listByAddresses, listPendingNotices, lock, remove, returnNotice, takeNotice };
+module.exports = { claim, get, listByAddresses, listPendingNotices, lock, reassign, remove, returnNotice, takeNotice };

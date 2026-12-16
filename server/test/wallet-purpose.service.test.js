@@ -59,6 +59,18 @@ async function setup(t) {
   };
 }
 
+/** Repite una comprobación hasta que pase, o falla a los 3 s. */
+async function eventually(check) {
+  for (const deadline = Date.now() + 3_000; ;) {
+    try {
+      return await check();
+    } catch (err) {
+      if (Date.now() > deadline) throw err;
+      await new Promise((resolve) => { setTimeout(resolve, 10); });
+    }
+  }
+}
+
 const rejectsWith = (promise, message, status = 400) => assert.rejects(promise, (err) => {
   if (message instanceof RegExp) assert.match(err.message, message);
   else assert.equal(err.message, message);
@@ -151,6 +163,22 @@ test('liberar: solo sin usos vivos de nadie, posiciones ni órdenes; si no se pu
   assert.deepEqual(await purposes(), {});
 });
 
+test('una wallet de bots con coberturas vivas y sin bots se puede corregir aunque tenga posiciones', { skip }, async (t) => {
+  const { pool, purposes, addHedge, addBot } = await setup(t);
+  await pool.query(`INSERT INTO wallet_purposes VALUES ('${OTHER}', 'bots', 1)`);
+  HyperliquidService.prototype.getOpenOrders = async () => [{ oid: 1 }];
+  await rejectsWith(walletPurpose.setPurpose(1, 3, 'hedge'), /no puede haber posiciones ni órdenes/); // sin coberturas, como siempre
+  await addHedge(1, 3);
+  await addBot(1, 3);
+  await assert.rejects(walletPurpose.setPurpose(1, 3, 'hedge'), { status: 400 });
+  await pool.query('UPDATE bot_instances SET archived_at = 1');
+  await rejectsWith(walletPurpose.assertOrderAllowed({ address: OTHER, origin: 'hedge' }), UNAVAILABLE);
+  await walletPurpose.setPurpose(1, 3, 'hedge');
+  assert.deepEqual(await purposes(), { [OTHER]: 'hedge' });
+  await walletPurpose.assertOrderAllowed({ address: OTHER, origin: 'hedge' });
+  await assert.rejects(walletPurpose.setPurpose(1, 3, 'bots'), { status: 400 });
+});
+
 test('cuentas: reservar al crearla, cambiar la dirección o borrarla solo sin usos vivos', { skip }, async (t) => {
   const { pool, claim, purposes, addOrchestrator } = await setup(t);
   const fresh = `0x${'7'.repeat(40)}`;
@@ -168,13 +196,21 @@ test('cuentas: reservar al crearla, cambiar la dirección o borrarla solo sin us
   assert.equal(edited.alias, 'Nuevo alias');
 
   // Sin usos: se puede, y la wallet queda libre si nadie más la tiene.
+  // La respuesta no espera a Hyperliquid: la wallet se libera después.
+  let answer;
+  HyperliquidService.prototype.getOpenOrders = () => new Promise((resolve) => { answer = resolve; });
   await accountsService.updateAccount(1, created.id, { address: `0x${'9'.repeat(40)}` });
-  assert.equal((await purposes())[fresh], undefined);
+  await eventually(() => assert.ok(answer));
+  assert.equal((await purposes())[fresh], 'bots');
+  HyperliquidService.prototype.getOpenOrders = EMPTY.getOpenOrders;
+  answer([]);
+  await eventually(async () => assert.equal((await purposes())[fresh], undefined));
   await pool.query("UPDATE lp_orchestrators SET status = 'archived'");
   await accountsService.deleteAccount(1, 1);
+  await walletPurpose.releaseIfOrphan(SHARED);
   assert.equal((await purposes())[SHARED.toLowerCase()], 'hedge', 'la cuenta 2 es la misma wallet');
   await accountsService.deleteAccount(2, 2);
-  assert.deepEqual(await purposes(), {});
+  await eventually(async () => assert.deepEqual(await purposes(), {}));
 });
 
 test('sin elegir cuenta, una cobertura no recibe la predeterminada si es de bots', { skip }, async (t) => {

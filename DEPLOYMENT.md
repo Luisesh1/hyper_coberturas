@@ -356,6 +356,37 @@ reescriben migraciones ya aplicadas), asi que es seguro correrlas sin
 intervencion manual. Si una migracion fuera destructiva, sacarla del flujo
 automatico y aplicarla a mano siguiendo la regla de backup de la seccion 5.
 
+#### Uso de las wallets: volver a una version anterior y actualizar otra vez
+
+Desde la migracion 053 cada wallet de Hyperliquid es para coberturas o para
+bots (tabla `wallet_purposes`). Una version anterior a la 053 arranca igual con
+esa tabla, pero la ignora: puede crear coberturas en una wallet de bots, o
+activar bots en una de coberturas. Por eso, mientras este la version anterior,
+no crear coberturas ni activar bots en cuentas con el otro uso.
+
+La 053 no se repite al actualizar otra vez. En su lugar, el servidor revisa en
+cada arranque las wallets de bots con coberturas vivas: las pasa a coberturas,
+pausa sus bots activos sin cerrar nada y avisa por Telegram. Despues de
+actualizar, comprobarlo (solo lectura):
+
+```bash
+docker compose -f docker-compose.prod.yml logs server | grep wallet_purpose
+docker compose -f docker-compose.prod.yml exec -T postgres psql -U testbot -d testbot \
+  -c "SELECT address, purpose FROM wallet_purposes ORDER BY purpose, address"
+```
+
+- `wallet_purpose_corrected` con `corrected: true`: corregida. Revisar las
+  posiciones de los bots pausados: nadie las gestiona.
+- `corrected: false` o `wallet_purpose_check_failed`: no se pudo corregir. Esas
+  coberturas pueden cerrar, reducir y cancelar, pero no abrir. Reiniciar el
+  servidor para que lo intente otra vez o, si la cuenta no tiene bots sin
+  archivar, cambiar su uso a coberturas
+  (`PUT /api/settings/hyperliquid-accounts/:id/purpose` con `{"purpose":"hedge"}`).
+
+Una wallet de coberturas con bots activados por la version anterior no se
+corrige sola: esos bots no pueden enviar ordenes, tampoco de cierre. Pausarlos y
+revisar sus posiciones.
+
 ### 3.8.6 Volver a deploy manual
 
 Si hace falta desactivar el flujo automatico temporalmente, basta con

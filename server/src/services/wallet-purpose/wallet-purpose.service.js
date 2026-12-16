@@ -29,6 +29,8 @@ const UNAVAILABLE = 'Esta cuenta no está disponible para ese uso';
 /** Último uso leído de la base: { purpose, at }. Solo se guarda lo confirmado. */
 const known = new Map();
 const pending = new Map();
+/** Cuántas veces ha cambiado cada wallet en este proceso: una lectura anterior al último cambio no vale. */
+const changes = new Map();
 let hedgeCooldownUntil = 0;
 
 const normalizeAddress = (address) => String(address ?? '').trim().toLowerCase();
@@ -46,20 +48,38 @@ function remember(address, purpose) {
 
 /** Una sola consulta a la vez por wallet y tipo: con la base caída no se acumulan. */
 function once(key, run) {
-  if (!pending.has(key)) pending.set(key, run().finally(() => pending.delete(key)));
+  if (!pending.has(key)) {
+    const running = run().finally(() => { if (pending.get(key) === running) pending.delete(key); });
+    pending.set(key, running);
+  }
   return pending.get(key);
 }
 
-const readPurpose = (address) => once(`read:${address}`, async () => remember(address, await repository.get(address)));
+/** El uso de la wallet acaba de cambiar: olvida lo recordado y descarta las lecturas en curso. */
+function markChanged(address) {
+  changes.set(address, (changes.get(address) ?? 0) + 1);
+  known.delete(address);
+  pending.delete(`read:${address}`);
+  pending.delete(`hedge:${address}`);
+}
+
+/** Recuerda lo que da `read()`; si la wallet cambió mientras tanto, vuelve a leer. */
+async function readCurrent(address, read) {
+  const version = changes.get(address);
+  const purpose = await read();
+  return changes.get(address) === version ? remember(address, purpose) : readCurrent(address, read);
+}
+
+const readPurpose = (address) => once(`read:${address}`, () => readCurrent(address, () => repository.get(address)));
 
 /** Lee el uso; si no tiene, lo asigna a coberturas: la está usando una. */
-const readOrClaimForHedge = (address) => once(`hedge:${address}`, async () => {
+const readOrClaimForHedge = (address) => once(`hedge:${address}`, () => readCurrent(address, async () => {
   const current = await repository.get(address);
-  if (current) return remember(address, current);
+  if (current) return current;
   const { purpose, created } = await repository.claim(address, 'hedge', Date.now());
   if (created) logger.info('wallet_purpose_claimed', { address, purpose, by: 'order' });
-  return remember(address, purpose);
-});
+  return purpose;
+}));
 
 async function withinLimit(promise, ms) {
   let timer;
@@ -118,6 +138,8 @@ async function confirmedPurpose(address) {
 async function assertOrderAllowed({ address, origin, reducing = false, signer = null }) {
   const wallet = normalizeAddress(address);
   if (origin === 'hedge') {
+    // Cerrar, reducir o cancelar no se impide nunca: dejaría la posición sin gestionar.
+    if (reducing) return;
     if (await purposeForHedge(wallet) === 'bots') throw new ValidationError(UNAVAILABLE);
     return;
   }
@@ -211,7 +233,7 @@ async function claim(client, { userId, accountId, purpose, hl = null, empty = nu
   if (current !== purpose) throw new ValidationError(UNAVAILABLE);
   if (!created) return;
   // Lo recordado deja de valer; si la transacción se deshace, se volverá a leer.
-  known.delete(address);
+  markChanged(address);
   if (purpose === 'bots' && (await liveUses(client, { address })).some(({ kind }) => HEDGE_KINDS.includes(kind))) {
     throw new ValidationError(UNAVAILABLE);
   }
@@ -270,7 +292,7 @@ async function release(userId, accountId, { hl = null } = {}) {
     if (account.address !== address) throw new AppError('La cuenta cambió mientras se comprobaba. Vuelve a intentarlo.', { status: 409, code: 'ACCOUNT_CHANGED' });
     await releaseAddress(client, address, userId);
   });
-  remember(address, null);
+  markChanged(address);
 }
 
 /**
@@ -287,18 +309,40 @@ async function releaseIfOrphan(address, { hl = null } = {}) {
     if (await repository.get(wallet) === null || await isShared(db)) return;
     await assertEmptyWallet(wallet, hl);
     await db.transaction(async (client) => {
+      // Primero el candado: si la están volviendo a añadir, se espera y se ve su cuenta.
+      await repository.lock(wallet, client);
       if (!(await isShared(client))) await releaseAddress(client, wallet, null);
     });
-    known.delete(wallet);
+    markChanged(wallet);
   } catch (err) {
     logger.warn('wallet_purpose_kept', { address: wallet, error: err.message });
   }
+}
+
+/**
+ * Una wallet de bots con coberturas vivas y sin bots pasa a coberturas, aunque
+ * tenga posiciones u órdenes: son de ellas. Devuelve si la ha corregido.
+ */
+async function correctToHedge(userId, accountId) {
+  const corrected = await db.transaction(async (client) => {
+    const { address } = await lockAccount(client, userId, accountId);
+    if (await repository.lock(address, client) !== 'bots') return null;
+    const kinds = (await liveUses(client, { address })).map(({ kind }) => kind);
+    if (kinds.includes('bot') || !kinds.some((kind) => HEDGE_KINDS.includes(kind))) return null;
+    await repository.reassign(address, 'hedge', Date.now(), client);
+    return address;
+  });
+  if (!corrected) return false;
+  markChanged(corrected);
+  logger.warn('wallet_purpose_corrected', { address: corrected, by: 'user' });
+  return true;
 }
 
 /** Cambia el uso elegido por el usuario: 'hedge', 'bots' o null (sin asignar). */
 async function setPurpose(userId, accountId, purpose) {
   const address = await accountAddress(userId, accountId);
   if (await repository.get(address) === purpose) return;
+  if (purpose === 'hedge' && await correctToHedge(userId, accountId)) return;
   await release(userId, accountId);
   if (purpose) await withClaim({ userId, accountId, purpose }, async () => {});
 }
@@ -318,6 +362,7 @@ async function attachPurposes(accounts) {
 function forgetAll() {
   known.clear();
   pending.clear();
+  changes.clear();
   hedgeCooldownUntil = 0;
 }
 

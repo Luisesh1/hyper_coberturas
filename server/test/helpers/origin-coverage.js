@@ -117,8 +117,8 @@ const originOf = (node) => {
 };
 
 /**
- * @returns {{ problems: string[], readers: string[], signs: string[] }} `readers`:
- *   clientes obtenidos sin origen; `signs`: métodos que firman que el archivo nombra.
+ * @returns {{ problems: string[], readers: string[], signs: string[], origins: string[] }}
+ *   `readers`: clientes obtenidos sin origen; `origins`: el de cada uno que lo lleva; `signs`: métodos que firman que el archivo nombra.
  */
 function analyze(source, signingMethods) {
   const ast = parse(source);
@@ -126,6 +126,7 @@ function analyze(source, signingMethods) {
   const problems = [];
   const readers = [];
   const signs = new Set();
+  const origins = [];
   const at = (node, text) => `línea ${node.loc.start.line}: ${text}`;
   const some = (modules, pattern, member) => [...modules].some((item) => {
     const [path, ...members] = item.split('#');
@@ -146,6 +147,8 @@ function analyze(source, signingMethods) {
 
     if (node.type === 'CallExpression') {
       const name = nameOf(node.callee);
+      const origin = name === 'withOrigin' ? literal(node.arguments[0]) : originOf(node.arguments[2]);
+      if (ORIGINS.includes(origin)) origins.push(origin);
       const modules = resolve(node.callee);
       const isFactory = some(modules, FACTORY, 'getTradingService') || name === 'getTradingService';
       const isRegistry = some(modules, REGISTRY, 'getOrCreate');
@@ -177,7 +180,7 @@ function analyze(source, signingMethods) {
       if (some(modules, REGISTRY) || some(modules, FACTORY)) problems.push(at(node, 'acceso dinámico al registro'));
     }
   });
-  return { problems, readers, signs: [...signs].sort() };
+  return { problems, readers, signs: [...signs].sort(), origins };
 }
 
 module.exports = { analyze, callersOf };

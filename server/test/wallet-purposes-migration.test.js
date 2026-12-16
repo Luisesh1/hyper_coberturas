@@ -14,6 +14,7 @@ const { sendPendingNotices } = require('../src/services/wallet-purpose/notices')
 const telegramRegistry = require('../src/services/telegram.registry');
 const { pinLegacyBotsAtStartup } = require('../src/services/lab/pin-legacy-bots');
 const db = require('../src/db');
+const { correctBotWalletsAtStartup } = require('../src/services/wallet-purpose/assign');
 const { createSchema } = require('./helpers/pg-schema');
 
 const DATABASE_URL = process.env.BOTS_TEST_DATABASE_URL;
@@ -107,14 +108,82 @@ test('coberturas sin cuenta reconocible: sus posibles wallets quedan sin asignar
   assert.match(notice.message, /Bot #11 RSI &lt;b&gt; \(ETH\)/);
 });
 
-test('un fallo con los datos de una wallet no impide arrancar ni asignar las demás', { skip }, async (t) => {
-  const { pool, migrate } = await setup(t, `${TYPICAL}
-    CREATE FUNCTION boom() RETURNS trigger AS $$ BEGIN RAISE EXCEPTION 'dato raro'; END $$ LANGUAGE plpgsql;
-    CREATE TRIGGER boom BEFORE UPDATE ON bot_instances FOR EACH ROW EXECUTE FUNCTION boom();`);
+const trigger = (table, when, event = 'UPDATE') => `
+  CREATE FUNCTION boom_${table}() RETURNS trigger AS $$ BEGIN RAISE EXCEPTION 'dato raro'; END $$ LANGUAGE plpgsql;
+  CREATE TRIGGER boom BEFORE ${event} ON ${table} FOR EACH ROW ${when} EXECUTE FUNCTION boom_${table}();`;
+const isApplied = async (pool) => (await pool.query('SELECT 1 FROM schema_migrations WHERE version = 53')).rows.length === 1;
+
+test('si la pausa completa falla, se pausa con lo mínimo, se asigna y se avisa', { skip }, async (t) => {
+  const { pool, migrate } = await setup(t, `${TYPICAL} ${trigger('bot_runs', '', 'INSERT')}`);
   await migrate();
-  assert.deepEqual(await purposes(pool), { [W(3)]: 'bots', [W(5)]: 'hedge' }, 'la mixta, sin asignar');
+  assert.deepEqual(await purposes(pool), { [MIXED.toLowerCase()]: 'hedge', [W(3)]: 'bots', [W(5)]: 'hedge' });
+  assert.equal((await bots(pool))[11].status, 'paused');
+  assert.match((await notices(pool))[0].message, /Bots pausados[^]*Bot #11/);
+  assert.ok(await isApplied(pool));
+});
+
+test('un bot que no se puede pausar, o una wallet que no se puede asignar, se avisa a su dueño y no impide arrancar', { skip }, async (t) => {
+  const { pool, migrate } = await setup(t, `${TYPICAL} ${trigger('bot_instances', '')}`);
+  await migrate();
+  assert.deepEqual(await purposes(pool), { [MIXED.toLowerCase()]: 'hedge', [W(3)]: 'bots', [W(5)]: 'hedge' });
   assert.equal((await bots(pool))[11].status, 'active');
-  assert.equal((await pool.query('SELECT 1 FROM schema_migrations WHERE version = 53')).rows.length, 1);
+  const [notice, ...more] = await notices(pool);
+  assert.deepEqual([notice.user_id, more], [2, []]);
+  assert.match(notice.message, /No se pudieron pausar estos bots[^]*Bot #11/);
+  assert.ok(await isApplied(pool));
+
+  // Al asignar: mismo `up`, con la inserción de una wallet fallando.
+  await pool.query('DELETE FROM wallet_purposes; DELETE FROM wallet_purpose_notices');
+  await pool.query(trigger('wallet_purposes', `WHEN (NEW.address = '${W(3)}')`, 'INSERT'));
+  await db.transaction(up);
+  assert.deepEqual(await purposes(pool), { [MIXED.toLowerCase()]: 'hedge', [W(5)]: 'hedge' });
+  const owner = (await notices(pool)).find(({ user_id: userId }) => userId === 1);
+  assert.match(owner.message, /No se pudo asignar el uso de estas cuentas[^]*0x3333\.\.\.3333/);
+});
+
+test('si falla toda la asignación, arranca igual y avisa a cada usuario con cuentas', { skip }, async (t) => {
+  const { pool, migrate } = await setup(t, TYPICAL);
+  await pool.query('ALTER TABLE lp_orchestrators RENAME COLUMN inferred_asset TO otro');
+  await migrate();
+  assert.deepEqual(await purposes(pool), {});
+  const all = await notices(pool);
+  assert.deepEqual(all.map(({ user_id: userId }) => userId), [1, 2]);
+  assert.match(all[0].message, /No se pudo asignar el uso de tus cuentas/);
+  assert.ok(await isApplied(pool));
+});
+
+test('al arrancar, una wallet de bots con coberturas vivas pasa a coberturas; sus bots, a pausa; un aviso', { skip }, async (t) => {
+  const { pool, migrate } = await setup(t, TYPICAL);
+  await migrate();
+  await pool.query(`DELETE FROM wallet_purpose_notices; UPDATE wallet_purposes SET purpose = 'bots'; UPDATE bot_instances SET status = 'active' WHERE id = 11`);
+  const before = await snapshot(pool);
+  await correctBotWalletsAtStartup(db.transaction);
+  await correctBotWalletsAtStartup(db.transaction);
+  assert.deepEqual(await purposes(pool), { [MIXED.toLowerCase()]: 'hedge', [W(3)]: 'bots', [W(5)]: 'hedge' });
+  assert.deepEqual(await snapshot(pool), before);
+  const after = await bots(pool);
+  assert.deepEqual([after[11].status, after[11].system_pause_reason, after[13].status], ['paused', 'mixed_account', 'active']);
+  const all = await notices(pool);
+  assert.deepEqual(all.map(({ user_id: userId }) => userId), [1, 1, 2], 'el usuario 1 tiene dos wallets corregidas');
+  assert.ok(all.filter(({ user_id: userId }) => userId === 1).every(({ message }) => !/Bot #/.test(message)), 'los bots de otro no se nombran');
+  assert.match(all[2].message, /Bot #11/);
+});
+
+test('la revisión al arrancar no espera a un candado ajeno ni impide arrancar', { skip }, async (t) => {
+  const { pool, migrate } = await setup(t, TYPICAL);
+  await migrate();
+  await pool.query("UPDATE wallet_purposes SET purpose = 'bots'");
+  const client = await pool.connect();
+  await client.query('BEGIN; SELECT 1 FROM wallet_purposes FOR UPDATE');
+  const started = Date.now();
+  await correctBotWalletsAtStartup(db.transaction);
+  const elapsed = Date.now() - started;
+  await client.query('ROLLBACK');
+  client.release(); // antes de los assert: cerrar el pool espera a que se devuelva
+  assert.ok(elapsed < 4_500, `${elapsed} ms`);
+  await correctBotWalletsAtStartup(async () => { throw new Error('base caída'); });
+  await correctBotWalletsAtStartup(db.transaction);
+  assert.equal((await purposes(pool))[W(5)], 'hedge');
 });
 
 test('con un candado ocupado la migración falla, para repetirse en el siguiente arranque', async () => {

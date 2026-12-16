@@ -13,8 +13,20 @@ function botLines(bots) {
   return lines;
 }
 
-/** Un solo mensaje por usuario, en el HTML de Telegram. */
-function buildMigrationNotice({ mixed, uncertain, unresolved }) {
+const shortAddress = (address) => `${address.slice(0, 6)}...${address.slice(-4)}`;
+const toText = (blocks) => blocks.map((lines) => lines.join('\n')).join('\n\n');
+const notPausedBlock = (bots) => [
+  '⚠️ <b>No se pudieron pausar estos bots: páusalos a mano</b>',
+  ...botLines(bots),
+  'Su cuenta no es solo para bots, así que no pueden enviar órdenes, tampoco de cierre. Revisa sus posiciones.',
+];
+
+/**
+ * Un solo mensaje por usuario, en el HTML de Telegram. Bots pausados por cuenta
+ * mixta (`mixed`) o dudosa (`uncertain`), coberturas sin cuenta reconocible
+ * (`unresolved`), bots que no se pudieron pausar y wallets que no se pudieron asignar.
+ */
+function buildMigrationNotice({ mixed, uncertain, unresolved, notPaused, notAssigned }) {
   const blocks = [];
   if (mixed.length) {
     blocks.push([
@@ -30,7 +42,33 @@ function buildMigrationNotice({ mixed, uncertain, unresolved }) {
       ...(uncertain.length ? ['Por seguridad se han pausado estos bots, por si comparten cuenta. Revisa sus posiciones: nadie las gestiona.', ...botLines(uncertain)] : []),
     ]);
   }
-  return blocks.map((lines) => lines.join('\n')).join('\n\n');
+  if (notPaused.length) blocks.push(notPausedBlock(notPaused));
+  if (notAssigned.length) {
+    blocks.push([
+      '⚠️ <b>No se pudo asignar el uso de estas cuentas</b>',
+      ...notAssigned.slice(0, MAX_LISTED).map((address) => `• ${shortAddress(address)}`),
+      'Quedan sin asignar: las coberturas siguen funcionando, pero sus bots no pueden enviar órdenes, tampoco de cierre. Revisa las posiciones de esos bots y elige el uso de la cuenta.',
+    ]);
+  }
+  return toText(blocks);
 }
 
-module.exports = { MIXED_ACCOUNT, MIXED_MESSAGE, UNCERTAIN_MESSAGE, buildMigrationNotice };
+/** Una cuenta de bots con coberturas vivas, corregida al arrancar. */
+function buildCorrectionNotice({ address, corrected, paused, failed }) {
+  const blocks = [[
+    `⚠️ <b>La cuenta ${shortAddress(address)} estaba reservada para bots y tiene coberturas</b>`,
+    corrected
+      ? 'Ahora queda para coberturas. No se ha cerrado nada.'
+      : 'No se pudo corregir: sus coberturas pueden cerrar y reducir, pero no abrir. Cambia el uso de la cuenta a coberturas.',
+    ...(paused.length ? ['Se han pausado estos bots. Nadie gestiona ahora sus posiciones: revísalas.', ...botLines(paused)] : []),
+  ]];
+  if (failed.length) blocks.push(notPausedBlock(failed));
+  return toText(blocks);
+}
+
+const UNASSIGNED_NOTICE = [
+  '⚠️ <b>No se pudo asignar el uso de tus cuentas de Hyperliquid</b>',
+  'Las coberturas siguen funcionando. Los bots no pueden enviar órdenes, tampoco de cierre, hasta que su cuenta tenga uso asignado: revisa sus posiciones.',
+].join('\n');
+
+module.exports = { MIXED_ACCOUNT, MIXED_MESSAGE, UNASSIGNED_NOTICE, UNCERTAIN_MESSAGE, buildCorrectionNotice, buildMigrationNotice };

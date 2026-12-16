@@ -230,7 +230,7 @@ async function updateAccount(userId, accountId, { alias, address, privateKey, is
         client
       );
     });
-    if (changesAddress) await walletPurpose.releaseIfOrphan(current.address);
+    if (changesAddress) walletPurpose.releaseIfOrphan(current.address); // sin esperar: pregunta a Hyperliquid y no lanza
     return mapAccountRow(row);
   } catch (err) {
     if (err?.code === '23505') {
@@ -293,7 +293,7 @@ async function deleteAccount(userId, accountId) {
     }
     throw err;
   }
-  await walletPurpose.releaseIfOrphan(current.address);
+  walletPurpose.releaseIfOrphan(current.address); // sin esperar: pregunta a Hyperliquid y no lanza
   return mapAccountRow(deleted);
 }
 

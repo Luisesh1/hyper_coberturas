@@ -118,6 +118,48 @@ test('abrir a mano en una wallet de bots no cambia antes su apalancamiento', asy
   assert.equal(state.posted.length, 0);
 });
 
+test('cerrar, reducir o cancelar una cobertura no se impide nunca, ni espera a la base', async (t) => {
+  const { state, as } = setup(t, 'bots');
+  const hedge = as('hedge');
+  const reduce = async () => {
+    await hedge.placeOrder({ ...ORDER, reduceOnly: true });
+    await hedge.placeSL({ ...ORDER, triggerPx: '9' });
+    await hedge.cancelOrder(1, 2);
+  };
+  await rejected(hedge.placeOrder(ORDER)); // queda en memoria que es de bots
+  await reduce();
+  state.purpose = new Error('base caída');
+  await reduce();
+  repository.get = () => new Promise(() => {});
+  await reduce();
+  assert.equal(state.posted.length, 9);
+});
+
+test('una lectura lenta no recupera un uso anterior al último cambio', async (t) => {
+  const { state, as } = setup(t, 'bots');
+  const db = require('../src/db');
+  const original = { query: db.query, transaction: db.transaction, remove: repository.remove, lock: repository.lock };
+  t.after(() => { Object.assign(db, { query: original.query, transaction: original.transaction }); Object.assign(repository, { remove: original.remove, lock: original.lock }); });
+  const rows = async (sql) => ({ rows: /FROM hyperliquid_accounts WHERE user_id/.test(sql) ? [{ id: 1, address: ADDRESS }] : [] });
+  db.query = rows;
+  db.transaction = (run) => run({ query: rows });
+  repository.lock = async () => state.purpose;
+  repository.remove = async () => { state.purpose = null; };
+
+  let answer;
+  const { get } = repository;
+  repository.get = () => new Promise((resolve) => { answer = resolve; }); // una orden lee «bots»…
+  const order = as('hedge').placeOrder(ORDER);
+  await new Promise(setImmediate);
+  repository.get = get;
+  await walletPurpose.release(1, 1, { hl: { getClearinghouseState: async () => ({ assetPositions: [] }), getOpenOrders: async () => [] } });
+  answer('bots'); // …y la respuesta llega después de liberarla
+  await order;
+  repository.get = async () => { throw new Error('base caída'); };
+  await as('hedge').placeOrder(ORDER);
+  assert.equal(state.posted.length, 2);
+});
+
 test('con la base caída, la cobertura sigue y el bot no, salvo con un uso ya confirmado', async (t) => {
   const { state, as } = setup(t, new Error('base caída'));
   await as('hedge').placeOrder(ORDER);
@@ -229,18 +271,41 @@ const READERS = [
   'websocket/wsServer.js',
 ];
 
+// Quién obtiene clientes con origen, cuál y cuántas veces. Uno equivocado aunque
+// válido bloquearía coberturas vivas o dejaría a un bot operar en su wallet.
+const ORIGINS = {
+  'routes/trading.routes.js': ['manual', 1],
+  'services/telegram-command.service.js': ['manual', 1],
+  'services/hedge.registry.js': ['hedge', 1],
+  'services/uniswap-protection.service.js': ['hedge', 2],
+  'services/delta-neutral-integrity.service.js': ['hedge', 1],
+  'services/protected-pool-delta-neutral.service.js': ['hedge', 4],
+  'services/protected-pool-delta-neutral/evaluate.js': ['hedge', 2],
+  'services/bot.service.js': ['bot', 1],
+  'services/bot-protection.mixin.js': ['bot', 1],
+  'scripts/verify-hedge-fix-live.js': ['hedge', 1],
+  'scripts/debug-delta-neutral-position-gap.js': ['hedge', 1],
+  'scripts/ops/desvincular-y-archivar.js': ['hedge', 1],
+  'scripts/ops/margin-probe.js': ['hedge', 1],
+  'scripts/ops/margin-topup.js': ['hedge', 1],
+};
+
 test('cobertura: todo el que firma obtiene su cliente con origen', () => {
   const signers = [];
   const readers = [];
+  const found = {};
   for (const file of fs.readdirSync(SRC, { recursive: true }).filter((name) => /\.[cm]?js$/.test(name))) {
-    const { problems, readers: withoutOrigin, signs } = analyze(read(file), SIGNING);
+    const { problems, readers: withoutOrigin, signs, origins } = analyze(read(file), SIGNING);
     assert.deepEqual(problems, [], file);
     if (signs.length) signers.push(file);
+    if (origins.length) found[file] = [[...new Set(origins)].join(), origins.length];
+    if (/delta-neutral|hedge|protection\.service/.test(file)) assert.ok(origins.every((origin) => origin === 'hedge'), `${file} opera coberturas: solo hedge`);
     if (withoutOrigin.length) readers.push(file);
     if (signs.length) assert.deepEqual(withoutOrigin, [], `${file} firma (${signs}) con un cliente sin origen`);
   }
   assert.deepEqual(signers.sort(), Object.keys(SIGNERS).sort(), 'archivos que nombran un método que firma');
   assert.deepEqual(readers.sort(), [...READERS].sort(), 'archivos con un cliente sin origen');
+  assert.deepEqual(found, ORIGINS, 'origen con el que firma cada archivo');
 });
 
 test('cobertura: conoce todos los métodos que firman', () => {
@@ -281,5 +346,5 @@ test('cobertura: detecta también las rutas disimuladas', () => {
 
   const fine = `${registry} ${factory} const tg = require('./telegram.registry');
     async () => { await tg.getOrCreate(1); (await hlRegistry.getOrCreate(1, 2, { origin: 'hedge' })).placeOrder({}); (await getTradingService(1, 2, { origin: 'bot' })).closePosition({}); };`;
-  assert.deepEqual(analyze(fine, SIGNING), { problems: [], readers: [], signs: ['closePosition', 'placeOrder'] });
+  assert.deepEqual(analyze(fine, SIGNING), { problems: [], readers: [], signs: ['closePosition', 'placeOrder'], origins: ['hedge', 'bot'] });
 });
