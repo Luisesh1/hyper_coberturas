@@ -8,7 +8,7 @@ import styles from './StrategyEditor.module.css';
 
 export function StrategyEditor({
   form, errors, saveError, showBotsNotice, archiveReason,
-  isSaving, isValidating, isBacktesting,
+  isSaving, isArchiving, isValidating, isBacktesting,
   onUpdate, onSave, onSaveVersion, onArchive, onValidate, onBacktest,
 }) {
   const handleSubmit = (e) => { e.preventDefault(); onSave(); };
@@ -80,7 +80,7 @@ export function StrategyEditor({
         <button type="button" className="btn btn-secondary" onClick={onBacktest} disabled={isBacktesting}>
           {isBacktesting ? <><Spinner size={14} /> Calculando…</> : 'Backtest'}
         </button>
-        {form.id && <ReasonedAction className="btn-secondary" reason={archiveReason} onClick={onArchive}>Archivar</ReasonedAction>}
+        {form.id && <ReasonedAction className="btn-secondary" reason={archiveReason} disabled={isArchiving} onClick={onArchive}>{isArchiving ? 'Archivando…' : 'Archivar'}</ReasonedAction>}
       </div>
 
       {isBacktesting && (

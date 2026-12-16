@@ -34,7 +34,7 @@ function StrategyStudioPage() {
   const [isSavingVersion, setIsSavingVersion] = useState(false);
   const [note, setNote] = useState('');
   const [versionsKey, setVersionsKey] = useState(0);
-  const [hasNewCode, setHasNewCode] = useState(false); // se guardó algo que sus bots aún no usan
+  const [newCodeId, setNewCodeId] = useState(null); // estrategia con algo guardado que sus bots aún no usan
   const { dialog, confirm } = useConfirmAction();
 
   const loadData = useCallback(async () => {
@@ -72,7 +72,7 @@ function StrategyStudioPage() {
     }
     show();
     setNote('');
-    setHasNewCode(false);
+    setNewCodeId(null);
     setActiveTab((tab) => (tab === 'indicator' ? 'strategy' : tab));
     setSidebarOpen(false);
   };
@@ -83,7 +83,8 @@ function StrategyStudioPage() {
   };
 
   const handleSave = async () => {
-    if (await strategyForm.save()) setHasNewCode(true);
+    const saved = await strategyForm.save();
+    if (saved) setNewCodeId(saved.id);
   };
 
   const handleArchive = async () => {
@@ -104,7 +105,7 @@ function StrategyStudioPage() {
     let { id } = form;
     if (!id || strategyForm.isDirty) {
       ({ id } = await strategyForm.persist());
-      setHasNewCode(true);
+      setNewCodeId(id);
       loadData();
     }
     const versions = await strategiesApi.listVersions(id);
@@ -113,7 +114,7 @@ function StrategyStudioPage() {
       addNotification('info', `No se ha creado otra versión: este contenido ya estaba guardado como v${version.number}.`);
     } else {
       addNotification('success', `Versión guardada: v${version.number}`);
-      setHasNewCode(true);
+      setNewCodeId(id);
     }
     setIsSavingVersion(false);
     setNote('');
@@ -202,9 +203,10 @@ function StrategyStudioPage() {
                 form={form}
                 errors={strategyForm.errors}
                 saveError={strategyForm.saveError}
-                showBotsNotice={hasNewCode && ownBots.length > 0}
+                showBotsNotice={newCodeId !== null && newCodeId === form.id && ownBots.length > 0}
                 archiveReason={archiveReason(ownBots)}
                 isSaving={strategyForm.isSaving}
+                isArchiving={strategyForm.isArchiving}
                 isValidating={strategyForm.isValidating}
                 isBacktesting={strategyForm.isBacktesting}
                 onUpdate={strategyForm.update}

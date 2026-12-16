@@ -82,6 +82,8 @@ export function useStrategyForm({ strategies, onReload, addNotification }) {
   const [errors, setErrors] = useState({});
   const [saveError, setSaveError] = useState('');
   const [isSaving, setIsSaving] = useState(false);
+  const [isArchiving, setIsArchiving] = useState(false);
+  const archiving = useRef(false);
   const [isValidating, setIsValidating] = useState(false);
   const [isBacktesting, setIsBacktesting] = useState(false);
   const [validationResult, setValidationResult] = useState(null);
@@ -210,13 +212,19 @@ export function useStrategyForm({ strategies, onReload, addNotification }) {
   }, [form.name, validate, persist, onReload, addNotification]);
 
   const archive = useCallback(async () => {
-    if (!selected) return;
+    if (!selected || archiving.current) return;
+    archiving.current = true;
+    setIsArchiving(true);
     try {
       await strategiesApi.remove(selected.id);
       addNotification('info', `Estrategia archivada: ${selected.name}`);
-      select(null);
+      // Entretanto se pudo abrir otra: esa no se toca.
+      if (Number(currentForm.current.id) === Number(selected.id)) select(null);
     } catch (err) {
-      addNotification('error', `No se ha podido archivar: ${err.message}`);
+      addNotification('error', `No se ha podido archivar «${selected.name}»: ${err.message}`);
+    } finally {
+      archiving.current = false;
+      setIsArchiving(false);
     }
     await onReload();
   }, [selected, addNotification, select, onReload]);
@@ -295,6 +303,7 @@ export function useStrategyForm({ strategies, onReload, addNotification }) {
     selected,
     selectedId,
     isSaving,
+    isArchiving,
     isValidating,
     isBacktesting,
     validationResult,

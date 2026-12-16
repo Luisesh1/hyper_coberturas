@@ -200,4 +200,18 @@ describe('useStrategyForm: guardar y validar', () => {
     expect(addNotification).toHaveBeenCalledWith('info', 'Estrategia archivada: Estrategia 1');
     expect(form().form.id).toBeNull();
   });
+
+  it('un archivado lento no borra la estrategia abierta después, y no se pide dos veces', async () => {
+    const removing = deferred();
+    strategiesApi.remove.mockReturnValue(removing.promise);
+    let done;
+    await act(async () => { done = form().archive(); form().archive(); });
+    expect(strategiesApi.remove).toHaveBeenCalledTimes(1);
+    expect(form().isArchiving).toBe(true);
+    act(() => form().select(strategy(2)));
+    act(() => form().update('name', 'A medias'));
+    await act(async () => { removing.resolve({ archived: true }); await done; });
+    expect(form().form.name).toBe('A medias');
+    expect(form().isArchiving).toBe(false);
+  });
 });

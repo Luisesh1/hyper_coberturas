@@ -239,4 +239,18 @@ describe('StrategyStudioPage', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Eliminar' }));
     expect(screen.getByRole('dialog', { name: 'Eliminar indicador' })).toBeTruthy();
   });
+
+  it('el aviso de los bots no sale en otra estrategia abierta mientras se guardaba', async () => {
+    const [first] = await strategiesApi.list();
+    strategiesApi.list.mockResolvedValue([first, { ...first, id: 12, name: 'Otra' }]);
+    botsApi.list.mockResolvedValue([bot(), bot({ id: 22, strategyId: 12 })]);
+    let finish;
+    strategiesApi.update.mockReturnValue(new Promise((resolve) => { finish = resolve; }));
+    await open();
+    await userEvent.click(screen.getByRole('button', { name: 'Guardar' }));
+    await userEvent.click(screen.getByRole('button', { name: /^Otra/ }));
+    finish(first);
+    await waitFor(() => expect(addNotification).toHaveBeenCalledWith('success', expect.stringContaining('guardada')));
+    expect(screen.queryByText(/Los bots siguen/)).toBeNull();
+  });
 });
