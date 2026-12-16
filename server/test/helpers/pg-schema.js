@@ -1,15 +1,13 @@
 /**
  * Esquema temporal en un Postgres desechable con todas las migraciones. El
  * módulo db apunta a él, con transacciones reales, hasta que acaba el test.
+ * `migrate: false` lo deja vacío.
  */
-const fs = require('fs');
-const path = require('path');
 
-const MIGRATIONS_DIR = path.join(__dirname, '../../src/db/migrations');
-
-async function createSchema(t, databaseUrl, { max = 8 } = {}) {
+async function createSchema(t, databaseUrl, { max = 8, migrate = true } = {}) {
   const { Pool } = require('pg');
   const db = require('../../src/db');
+  const { runMigrations } = require('../../src/db/migrator');
   const schema = `lab_test_${process.pid}_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
   const admin = new Pool({ connectionString: databaseUrl, max: 1 });
   await admin.query(`CREATE SCHEMA ${schema}`);
@@ -36,9 +34,7 @@ async function createSchema(t, databaseUrl, { max = 8 } = {}) {
     await admin.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`);
     await admin.end();
   });
-  for (const file of fs.readdirSync(MIGRATIONS_DIR).filter((f) => /^\d+_.*\.sql$/.test(f)).sort()) {
-    await pool.query(fs.readFileSync(path.join(MIGRATIONS_DIR, file), 'utf8'));
-  }
+  if (migrate) await runMigrations(pool);
   return pool;
 }
 
