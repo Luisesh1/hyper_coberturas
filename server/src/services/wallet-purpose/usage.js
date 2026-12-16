@@ -42,10 +42,16 @@
  *  - bot_instances.hyperliquid_account_id: NOT NULL, ON DELETE CASCADE.
  *  - creacion en curso: plan_json.protection.accountId hasta que existe la fila
  *    del orquestador.
- * Los accountId dentro de JSON solo se aceptan en esa ruta exacta, como entero
- * positivo dentro del rango de int4; cualquier otra cosa (JSON roto, texto,
- * decimal, anidado) queda como referencia sin resolver. Requiere PostgreSQL 16
- * (IS JSON), la version del proyecto.
+ * Los dos JSON (protection_config_json y plan_json) se leen como TEXTO y se
+ * interpretan en JS con try/catch: un cast a jsonb en SQL falla con textos
+ * validos para IS JSON (\u0000, sustitutos sueltos) y tumbaria la consulta
+ * entera. El accountId solo se acepta en la ruta exacta (nivel superior de la
+ * config; protection.accountId del plan), como entero positivo dentro de int4;
+ * cualquier otra cosa queda como referencia sin resolver. Un orquestador sin
+ * proteccion (config NULL, null o enabled:false) no usa Hyperliquid y no genera
+ * referencia; una config sin clave "enabled" cuenta como activa, igual que el
+ * codigo (enabled !== false). Un plan standalone termina en el mint: nunca abre
+ * cobertura (create-saga.js, commit).
  *
  * Nunca se seleccionan claves cifradas, tokens ni emails.
  */
@@ -60,30 +66,8 @@ const NOTICE_CREATE_STATUSES = Object.freeze(['compensated', 'needs_reconcile'])
 
 const sqlList = (list) => list.map((s) => `'${s}'`).join(', ');
 
-// Entero positivo exacto dentro de int4 desde una expresion jsonb, o NULL.
-const intFrom = (e) => `CASE WHEN jsonb_typeof(${e}) = 'number' AND (${e})::text ~ '^[1-9][0-9]{0,9}$'
-         THEN CASE WHEN (${e})::text::bigint <= 2147483647 THEN (${e})::text::int END END`;
-
 const WALLET_USAGE_SQL = `
-WITH orch AS (
-  SELECT o.id, o.user_id, o.name, o.inferred_asset, o.status,
-         o.hyperliquid_account_id AS col_id,
-         ${intFrom('x.j -> \'accountId\'')} AS cfg_id
-    FROM lp_orchestrators o
-    CROSS JOIN LATERAL (
-      SELECT CASE WHEN o.protection_config_json IS JSON OBJECT
-                  THEN o.protection_config_json::jsonb END AS j
-    ) x
-   WHERE o.status <> 'archived'
-),
-creates AS (
-  SELECT p.id, p.user_id, p.status,
-         CASE WHEN p.plan_json IS JSON OBJECT THEN p.plan_json::jsonb END AS pj
-    FROM position_action_operations p
-   WHERE p.kind = 'orchestrated_lp_create'
-     AND NOT EXISTS (SELECT 1 FROM lp_orchestrators lo WHERE lo.creation_operation_id = p.id)
-),
-refs AS (
+WITH refs AS (
   SELECT 'hedge'::text AS kind, h.id::int AS ref_id, h.user_id::int AS ref_user_id,
          h.hyperliquid_account_id::int AS account_ref,
          h.label AS ref_name, h.asset, h.status AS ref_status
@@ -95,27 +79,6 @@ refs AS (
     FROM protected_uniswap_pools p
    WHERE p.status = 'active'
   UNION ALL
-  SELECT 'orchestrator', o.id::int, o.user_id::int, o.col_id::int, o.name, o.inferred_asset, o.status
-    FROM orch o
-   WHERE o.col_id IS NOT NULL OR o.cfg_id IS NULL
-  UNION ALL
-  SELECT 'orchestrator', o.id::int, o.user_id::int, o.cfg_id, o.name, o.inferred_asset, o.status
-    FROM orch o
-   WHERE o.cfg_id IS NOT NULL AND o.cfg_id IS DISTINCT FROM o.col_id
-  UNION ALL
-  SELECT 'creation', c.id::int, c.user_id::int,
-         ${intFrom('c.pj #> \'{protection,accountId}\'')},
-         c.pj ->> 'name', NULL, c.status
-    FROM creates c
-   WHERE c.status NOT IN (${sqlList(TERMINAL_CREATE_STATUSES)})
-     AND COALESCE(c.pj #>> '{protection,enabled}', 'true') <> 'false'
-  UNION ALL
-  SELECT 'creation_notice', c.id::int, c.user_id::int,
-         ${intFrom('c.pj #> \'{protection,accountId}\'')},
-         c.pj ->> 'name', NULL, c.status
-    FROM creates c
-   WHERE c.status IN (${sqlList(NOTICE_CREATE_STATUSES)})
-  UNION ALL
   SELECT 'bot', b.id::int, b.user_id::int, b.hyperliquid_account_id::int, s.name, b.asset, b.status
     FROM bot_instances b
     LEFT JOIN strategies s ON s.id = b.strategy_id
@@ -123,20 +86,136 @@ refs AS (
 SELECT a.id::int AS account_id, a.user_id::int AS account_user_id, a.alias,
        lower(btrim(a.address)) AS address, a.id::int AS account_ref,
        r.kind, r.ref_id, r.ref_user_id, r.ref_name, r.asset, r.ref_status,
-       'ok'::text AS link
+       'ok'::text AS link, NULL::text AS json_text
   FROM hyperliquid_accounts a
   LEFT JOIN refs r ON r.account_ref = a.id AND r.ref_user_id = a.user_id
 UNION ALL
 SELECT a2.id::int, a2.user_id::int, NULL, lower(btrim(a2.address)), r.account_ref,
        r.kind, r.ref_id, r.ref_user_id, r.ref_name, r.asset, r.ref_status,
-       CASE WHEN a2.id IS NULL THEN 'missing' ELSE 'other_user' END
+       CASE WHEN a2.id IS NULL OR r.ref_user_id IS NULL THEN 'missing' ELSE 'other_user' END,
+       NULL
   FROM refs r
   LEFT JOIN hyperliquid_accounts a2 ON a2.id = r.account_ref
  WHERE NOT EXISTS (
    SELECT 1 FROM hyperliquid_accounts a
     WHERE a.id = r.account_ref AND a.user_id = r.ref_user_id)
+UNION ALL
+-- Orquestadores no archivados: la configuracion de proteccion se devuelve como
+-- TEXTO y se interpreta en JS (ver rawRowToRefs). Un cast a jsonb en SQL falla
+-- con textos que IS JSON acepta (\\u0000, sustitutos sueltos) y tumbaria todo.
+SELECT NULL::int, NULL::int, NULL, NULL, o.hyperliquid_account_id::int,
+       'orchestrator_raw', o.id::int, o.user_id::int, o.name, o.inferred_asset, o.status,
+       'raw', o.protection_config_json
+  FROM lp_orchestrators o
+ WHERE o.status <> 'archived'
+UNION ALL
+-- Creaciones de LP orquestado sin orquestador todavia: solo las de estado no
+-- terminal (cuentan) o de aviso (compensated / needs_reconcile). Las demas ni
+-- se leen. El plan se devuelve como texto y JS solo conserva lo necesario.
+SELECT NULL::int, NULL::int, NULL, NULL, NULL::int,
+       'creation_raw', c.id::int, c.user_id::int, NULL, NULL, c.status,
+       'raw', c.plan_json
+  FROM position_action_operations c
+ WHERE c.kind = 'orchestrated_lp_create'
+   AND (c.status NOT IN (${sqlList(TERMINAL_CREATE_STATUSES)}) OR c.status IN (${sqlList(NOTICE_CREATE_STATUSES)}))
+   AND NOT EXISTS (SELECT 1 FROM lp_orchestrators lo WHERE lo.creation_operation_id = c.id)
  ORDER BY 4 NULLS LAST, 6, 7
 `;
+
+
+function parseJson(text) {
+  if (text == null) return { ok: true, value: null };
+  try {
+    return { ok: true, value: JSON.parse(text) };
+  } catch {
+    return { ok: false, value: null };
+  }
+}
+
+const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+
+// Entero positivo exacto dentro del rango de int4, o null.
+function validAccountId(v) {
+  return typeof v === 'number' && Number.isInteger(v) && v >= 1 && v <= 2147483647 ? v : null;
+}
+
+/**
+ * Convierte una fila "en bruto" (orquestador o creacion con su JSON como texto)
+ * en 0..n filas normales. Solo se conserva lo necesario del JSON.
+ * Una referencia con cuenta es { account: <id> }; sin cuenta valida, { account: null }.
+ */
+function rawRowToRefs(r) {
+  const base = {
+    ref_id: r.ref_id, ref_user_id: r.ref_user_id, ref_name: r.ref_name,
+    asset: r.asset, ref_status: r.ref_status,
+  };
+  const out = [];
+  if (r.kind === 'orchestrator_raw') {
+    const col = r.account_ref ?? null;
+    const parsed = parseJson(r.json_text);
+    let state = 'none'; // sin proteccion
+    let cfgId = null;
+    if (!parsed.ok) state = 'broken';
+    else if (parsed.value === null) state = 'none';
+    else if (!isObject(parsed.value)) state = 'broken';
+    else if (parsed.value.enabled === false) state = 'none';
+    else { state = 'enabled'; cfgId = validAccountId(parsed.value.accountId); }
+
+    if (col != null) out.push({ ...base, kind: 'orchestrator', account: col });
+    if (cfgId != null && cfgId !== col) out.push({ ...base, kind: 'orchestrator', account: cfgId });
+    if (col == null && cfgId == null && (state === 'broken' || state === 'enabled')) {
+      out.push({ ...base, kind: 'orchestrator', account: null }); // sin resolver
+    }
+    if (col != null && (state === 'broken' || (state === 'enabled' && cfgId == null))) {
+      out.push({ ...base, kind: 'config_notice', account: col });
+    }
+    return out;
+  }
+  // creation_raw
+  const notice = r.ref_status === 'compensated' || r.ref_status === 'needs_reconcile';
+  const parsed = parseJson(r.json_text);
+  if (!parsed.ok || !isObject(parsed.value)) {
+    out.push({ ...base, kind: notice ? 'creation_notice' : 'creation', account: null });
+    return out;
+  }
+  const plan = parsed.value;
+  if (plan.mode === 'standalone') return out; // termina en el mint: sin cobertura
+  const prot = isObject(plan.protection) ? plan.protection : {};
+  if (prot.enabled === false) return out;
+  out.push({ ...base, kind: notice ? 'creation_notice' : 'creation', account: validAccountId(prot.accountId) });
+  return out;
+}
+
+/** Resuelve las filas en bruto contra las cuentas, aplicando la comprobacion de propietario. */
+function expandRawRows(rows) {
+  const accounts = new Map();
+  for (const r of rows) {
+    if (r.account_id != null && (r.link === 'ok' || !r.link) && !accounts.has(r.account_id)) {
+      accounts.set(r.account_id, r);
+    }
+  }
+  const out = [];
+  for (const r of rows) {
+    if (r.link !== 'raw') { out.push(r); continue; }
+    for (const ref of rawRowToRefs(r)) {
+      const acc = ref.account == null ? null : accounts.get(ref.account);
+      const common = {
+        kind: ref.kind, ref_id: ref.ref_id, ref_user_id: ref.ref_user_id, ref_name: ref.ref_name,
+        asset: ref.asset, ref_status: ref.ref_status, account_ref: ref.account,
+      };
+      if (!acc || ref.ref_user_id == null) {
+        out.push({ ...common, account_id: null, account_user_id: null, alias: null, address: null, link: 'missing' });
+      } else if (acc.account_user_id !== ref.ref_user_id) {
+        out.push({ ...common, account_id: acc.account_id, account_user_id: acc.account_user_id,
+          alias: null, address: acc.address, link: 'other_user' });
+      } else {
+        out.push({ ...common, account_id: acc.account_id, account_user_id: acc.account_user_id,
+          alias: acc.alias, address: acc.address, link: 'ok' });
+      }
+    }
+  }
+  return out;
+}
 
 const HEDGE_KINDS = ['hedge', 'protection', 'orchestrator', 'creation'];
 const VALID_ADDRESS = /^0x[0-9a-f]{40}$/;
@@ -183,7 +262,7 @@ function classifyWalletUsage(rows) {
     return groups.get(key);
   };
 
-  for (const r of rows || []) {
+  for (const r of expandRawRows(rows || [])) {
     const addr = r.address == null ? null : String(r.address).trim().toLowerCase();
     let link = r.link;
     if (!link) link = addr === null ? 'missing' : 'ok';
@@ -206,7 +285,7 @@ function classifyWalletUsage(rows) {
       ownerUserId: link === 'other_user' ? r.account_user_id : null,
       address: addr,
     };
-    if (r.kind === 'creation_notice') { g.notices.push(item); continue; }
+    if (r.kind === 'creation_notice' || r.kind === 'config_notice') { g.notices.push(item); continue; }
 
     pushUnique(g.userIds, r.ref_user_id);
     g.items.push(item);

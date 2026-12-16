@@ -247,3 +247,97 @@ test('el script escucha los errores del cliente para salir limpio', () => {
   const src = fs.readFileSync(path.join(__dirname, '../src/scripts/ops/wallet-purpose-report.js'), 'utf8');
   assert.match(src, /client\.on\('error'/);
 });
+
+// --- Ronda 2: filas con JSON en bruto (se interpretan en JS) ---
+const rawOrch = (cfg, over = {}) => row({
+  account_id: null, account_user_id: null, alias: null, address: null, account_ref: null,
+  kind: 'orchestrator_raw', ref_id: 30, ref_user_id: 1, ref_name: 'orq', asset: 'ETH', ref_status: 'active',
+  link: 'raw', json_text: cfg, ...over,
+});
+const rawCreate = (plan, over = {}) => row({
+  account_id: null, account_user_id: null, alias: null, address: null, account_ref: null,
+  kind: 'creation_raw', ref_id: 40, ref_user_id: 1, ref_name: null, asset: null, ref_status: 'committing',
+  link: 'raw', json_text: plan, ...over,
+});
+
+test('orquestador sin proteccion (config NULL, null o enabled:false) no es una referencia sin resolver', () => {
+  for (const cfg of [null, 'null', '{"enabled":false}']) {
+    const out = classifyWalletUsage([row({}), rawOrch(cfg)]);
+    const sum = summarizeWalletUsage(out);
+    assert.equal(sum.complete, true, `cfg=${cfg}`);
+    assert.equal(out.some((w) => w.group === 'unresolved'), false);
+    assert.equal(find(out, A).orchestrators, 0);
+  }
+});
+
+test('orquestador con proteccion activa sin cuenta valida sigue sin resolver (sin clave enabled = activa)', () => {
+  for (const cfg of ['{"enabled":true}', '{}', 'not json {{', '[]', '{"accountId":"1"}', '{"accountId":1.5}',
+    '{"accountId":0}', '{"accountId":99999999999}', '{"protection":{"accountId":1}}']) {
+    const sum = summarizeWalletUsage(classifyWalletUsage([row({}), rawOrch(cfg)]));
+    assert.equal(sum.complete, false, `cfg=${cfg}`);
+    assert.equal(sum.unresolvedHedgeRefs[0].kind, 'orchestrator');
+  }
+});
+
+test('orquestador con cuenta en la config se resuelve; la comprobacion de propietario sigue', () => {
+  const ok = classifyWalletUsage([row({}), rawOrch('{"enabled":true,"accountId":1}')]);
+  assert.equal(find(ok, A).orchestrators, 1);
+  const otro = classifyWalletUsage([row({}), rawOrch('{"accountId":1}', { ref_user_id: 2 })]);
+  assert.equal(find(otro, A).orchestrators, 0);
+  assert.equal(summarizeWalletUsage(otro).otherUserRefs.length, 1);
+});
+
+test('config rota junto a una cuenta valida en la columna: cuenta la columna y avisa', () => {
+  const out = classifyWalletUsage([row({}), rawOrch('not json {{', { account_ref: 1 })]);
+  assert.equal(find(out, A).orchestrators, 1);
+  const sum = summarizeWalletUsage(out);
+  assert.equal(sum.complete, true);
+  assert.equal(sum.notices.length, 1);
+  assert.equal(sum.notices[0].kind, 'config_notice');
+  assert.match(formatReport(out), /AVISOS/);
+});
+
+test('plan de creacion: JSON con \\u0000 o sustituto suelto se lee en JS; roto = sin resolver', () => {
+  const plan = (name) => `{"name":"${name}","protection":{"enabled":true,"accountId":1}}`;
+  for (const name of ['a\\u0000b', '\\ud83d']) {
+    const out = classifyWalletUsage([row({}), rawCreate(plan(name))]);
+    assert.equal(find(out, A).creations, 1, name);
+  }
+  const roto = summarizeWalletUsage(classifyWalletUsage([row({}), rawCreate('not json')]));
+  assert.equal(roto.complete, false);
+  assert.equal(roto.unresolvedHedgeRefs[0].kind, 'creation');
+});
+
+test('plan standalone o sin proteccion no abre cobertura; compensada solo avisa', () => {
+  const standalone = classifyWalletUsage([row({}), rawCreate('{"mode":"standalone","protection":{"accountId":1}}')]);
+  assert.equal(find(standalone, A).creations, 0);
+  assert.equal(summarizeWalletUsage(standalone).complete, true);
+  const sinProt = classifyWalletUsage([row({}), rawCreate('{"protection":{"enabled":false}}')]);
+  assert.equal(summarizeWalletUsage(sinProt).complete, true);
+  const comp = classifyWalletUsage([row({}), rawCreate('{"protection":{"accountId":1}}', { ref_status: 'compensated' })]);
+  assert.equal(find(comp, A).creations, 0);
+  assert.equal(summarizeWalletUsage(comp).notices.length, 1);
+  const compRota = classifyWalletUsage([row({}), rawCreate('not json', { ref_status: 'compensated' })]);
+  assert.equal(summarizeWalletUsage(compRota).complete, true);
+});
+
+test('referencia con user_id NULL en cuenta existente es sin resolver, no de otro usuario', () => {
+  const out = classifyWalletUsage([
+    row({}),
+    row({ kind: 'hedge', ref_id: 8, ref_user_id: null, ref_status: 'open', link: 'missing' }),
+  ]);
+  const sum = summarizeWalletUsage(out);
+  assert.equal(sum.complete, false);
+  assert.equal(sum.otherUserRefs.length, 0);
+  const raw = classifyWalletUsage([row({}), rawOrch('{"accountId":1}', { ref_user_id: null })]);
+  assert.equal(summarizeWalletUsage(raw).complete, false);
+  assert.equal(summarizeWalletUsage(raw).otherUserRefs.length, 0);
+});
+
+test('cuenta con direccion invalida: el informe lista tambien sus bots', () => {
+  const text = formatReport(classifyWalletUsage([
+    row({ account_id: 3, address: '', alias: 'rota', kind: 'bot', ref_id: 77, ref_user_id: 1, ref_status: 'active', ref_name: 'EMA', asset: 'SOL' }),
+  ]));
+  assert.match(text, /DIRECCIÓN INVÁLIDA/);
+  assert.match(text, /bot #77 "EMA"/);
+});

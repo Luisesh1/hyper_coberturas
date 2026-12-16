@@ -37,12 +37,14 @@ INSERT INTO hedges(id,user_id,hyperliquid_account_id,asset,entry_price,exit_pric
  (3,1,5,'ETH',1,1,1,'cancelled',1),
  (4,1,NULL,'SOL',1,1,1,'open',1),
  (5,2,8,'BTC',1,1,1,'open',1),
- (6,1,9,'ETH',1,1,1,'error',1);
+ (6,1,9,'ETH',1,1,1,'error',1),
+ (7,NULL,5,'ETH',1,1,1,'open',1);
 INSERT INTO bot_instances(id,user_id,strategy_id,hyperliquid_account_id,asset,status,created_at,updated_at) VALUES
  (11,3,3,3,'ETH','active',1,1),
  (12,3,3,3,'BTC','paused',1,1),
  (13,1,1,4,'ETH','active',1,1),
- (14,1,1,6,'ETH','active',1,1);
+ (14,1,1,6,'ETH','active',1,1),
+ (15,2,2,8,'SOL','active',1,1);
 -- orquestadores: columna, config valida, y configs que NO deben resolverse
 INSERT INTO lp_orchestrators(id,user_id,hyperliquid_account_id,name,network,version,wallet_address,token0_address,token1_address,token0_symbol,token1_symbol,inferred_asset,status,initial_total_usd,strategy_config_json,protection_config_json,accounting_json,created_at,updated_at) VALUES
  (1,2,4,'cruzado-col','n','v3','0x','0x','0x','A','B','ETH','active',1,'{}',NULL,'{}',1,1),
@@ -54,6 +56,12 @@ INSERT INTO lp_orchestrators(id,user_id,hyperliquid_account_id,name,network,vers
  (7,1,NULL,'id-anidado','n','v3','0x','0x','0x','A','B','ETH','active',1,'{}','{"protection":{"accountId":7}}','{}',1,1),
  (8,1,NULL,'id-enorme','n','v3','0x','0x','0x','A','B','ETH','active',1,'{}','{"accountId":99999999999}','{}',1,1),
  (9,1,NULL,'id-cero','n','v3','0x','0x','0x','A','B','ETH','active',1,'{}','{"accountId":0}','{}',1,1),
+ (11,1,NULL,'sin-prot-false','n','v3','0x','0x','0x','A','B','ETH','active',1,'{}','{"enabled":false}','{}',1,1),
+ (12,1,NULL,'sin-prot-null','n','v3','0x','0x','0x','A','B','ETH','active',1,'{}',NULL,'{}',1,1),
+ (13,1,NULL,'sin-prot-jsonnull','n','v3','0x','0x','0x','A','B','ETH','active',1,'{}','null','{}',1,1),
+ (14,1,7,'col-y-cfg-rota','n','v3','0x','0x','0x','A','B','ETH','active',1,'{}','not json {{','{}',1,1),
+ (15,1,NULL,'enabled-sin-id','n','v3','0x','0x','0x','A','B','ETH','active',1,'{}','{"enabled":true}','{}',1,1),
+ (16,1,NULL,'sin-clave-enabled','n','v3','0x','0x','0x','A','B','ETH','active',1,'{}','{}','{}',1,1),
  (10,1,5,'archivado','n','v3','0x','0x','0x','A','B','ETH','archived',1,'{}',NULL,'{}',1,1);
 INSERT INTO position_action_operations(id,user_id,operation_key,kind,action,network,version,wallet_address,tx_hashes_json,status,step,plan_json,created_at,updated_at) VALUES
  (101,1,'k101','orchestrated_lp_create','a','n','v3','0x','[]','committing','s','{"name":"wiz","protection":{"enabled":true,"accountId":6}}',1,1),
@@ -63,6 +71,11 @@ INSERT INTO position_action_operations(id,user_id,operation_key,kind,action,netw
  (105,1,'k105','orchestrated_lp_create','a','n','v3','0x','[]','failed','s','{"protection":{"accountId":9}}',1,1),
  (106,2,'k106','orchestrated_lp_create','a','n','v3','0x','[]','queued','s','{"protection":{"enabled":true,"accountId":4}}',1,1),
  (107,1,'k107','orchestrated_lp_create','a','n','v3','0x','[]','committing','s','{"protection":{"enabled":false,"accountId":5}}',1,1),
+ (109,1,'k109','orchestrated_lp_create','a','n','v3','0x','[]','done','s','{"name":"a\\u0000b","protection":{"accountId":9}}',1,1),
+ (110,1,'k110','orchestrated_lp_create','a','n','v3','0x','[]','committing','s','{"name":"\\ud83d","protection":{"enabled":true,"accountId":7}}',1,1),
+ (111,1,'k111','orchestrated_lp_create','a','n','v3','0x','[]','compensated','s','{"name":"\\u0000","protection":{"accountId":9}}',1,1),
+ (112,1,'k112','orchestrated_lp_create','a','n','v3','0x','[]','committing','s','{"mode":"standalone","protection":{"accountId":4}}',1,1),
+ (113,1,'k113','orchestrated_lp_create','a','n','v3','0x','[]','committing','s','{"name":"\\u0000","protection":{"enabled":true,"accountId":6}}',1,1),
  (108,1,'k108','orchestrated_lp_create','a','n','v3','0x','[]','committing','s','{"protection":{"enabled":true,"accountId":5}}',1,1);
 UPDATE lp_orchestrators SET creation_operation_id = 108 WHERE id = 10;
 `;
@@ -86,9 +99,13 @@ test('WALLET_USAGE_SQL contra Postgres real y migraciones reales', { skip }, asy
 
   // Dentro de una transaccion de solo lectura, como en el informe y la migracion.
   await client.query('BEGIN TRANSACTION READ ONLY');
-  const wallets = await loadWalletUsage(client);
-  await assert.rejects(client.query('DELETE FROM bot_instances'), /read-only/);
-  await client.query('ROLLBACK');
+  let wallets;
+  try {
+    wallets = await loadWalletUsage(client);
+    await assert.rejects(client.query('DELETE FROM bot_instances'), /read-only/);
+  } finally {
+    await client.query('ROLLBACK');
+  }
   const by = (a) => wallets.find((w) => w.address === a);
   const sum = summarizeWalletUsage(wallets);
 
@@ -119,36 +136,40 @@ test('WALLET_USAGE_SQL contra Postgres real y migraciones reales', { skip }, asy
 
   // Creacion en curso suma como cobertura -> mixta con el bot activo 14.
   const creating = by(H('6'));
-  assert.equal(creating.creations, 1);
+  assert.equal(creating.creations, 2); // planes 101 y 113 (este con \u0000)
   assert.equal(creating.mixed, true);
   assert.deepEqual(creating.botsToPause.map((b) => b.id), [14]);
 
   // Config valida resuelve; el orquestador parado cuenta (se marca en el informe, no aqui).
   const cfg = by(H('7'));
-  assert.equal(cfg.orchestrators, 1);
+  assert.equal(cfg.orchestrators, 2); // orq 3 por config y orq 14 por columna (su config rota solo avisa)
+  assert.equal(cfg.creations, 1); // plan 110 con sustituto suelto en el nombre
   assert.equal(cfg.purpose, 'hedge');
 
   // Hedge en error cuenta como cobertura; compensada solo es aviso.
   const hedgeOnly = by(H('9'));
   assert.equal(hedgeOnly.hedges, 1);
   assert.equal(hedgeOnly.creations, 0);
-  assert.deepEqual(sum.notices.map((n) => n.id), [102]);
+  assert.deepEqual(sum.notices.map((n) => `${n.kind}:${n.id}`).sort(), ['config_notice:14', 'creation_notice:102', 'creation_notice:111']);
 
-  // Sin resolver: hedge NULL, 6 orquestadores con config no valida/ruta distinta, plan roto.
+  // Sin resolver: hedges NULL, orquestadores con proteccion activa sin cuenta valida, plan roto.
+  // Los orquestadores 11, 12 y 13 (sin proteccion) y el plan standalone 112 no aparecen en ninguna parte.
   const un = wallets.find((x) => x.group === 'unresolved');
   assert.deepEqual(
     un.items.map((i) => `${i.kind}:${i.id}`).sort(),
-    ['creation:103', 'hedge:4', 'orchestrator:4', 'orchestrator:5', 'orchestrator:6', 'orchestrator:7', 'orchestrator:8', 'orchestrator:9'].sort(),
+    ['creation:103', 'hedge:4', 'hedge:7', 'orchestrator:4', 'orchestrator:5', 'orchestrator:6', 'orchestrator:7', 'orchestrator:8', 'orchestrator:9', 'orchestrator:15', 'orchestrator:16'].sort(),
   );
   // Direccion vacia: grupo propio, su hedge no se pierde.
   const inv = wallets.find((x) => x.group === 'invalid_address');
   assert.deepEqual(inv.accounts.map((a) => a.id), [8]);
   assert.equal(inv.hedges, 1);
+  assert.equal(inv.bots, 1);
 
   assert.equal(sum.complete, false);
-  assert.equal(sum.unresolvedHedgeRefs.length, 9);
+  assert.equal(sum.unresolvedHedgeRefs.length, 12);
   // Candidatos del usuario 1: sus wallets y sus bots activos.
   const c1 = sum.candidates.find((c) => c.userId === 1);
+  assert.equal(sum.otherUserRefs.some((r) => r.id === 7), false); // user_id NULL no es de otro usuario
   assert.deepEqual(c1.activeBots.map((b) => b.id).sort((a, b) => a - b), [13, 14]);
   // Nada de claves en las filas devueltas.
   assert.doesNotMatch(JSON.stringify(wallets), /SECRET/);

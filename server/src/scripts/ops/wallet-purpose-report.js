@@ -114,7 +114,9 @@ function formatReport(wallets) {
     lines.push(`REFERENCIAS DE COBERTURA SIN WALLET RESOLUBLE (${pending}): la cuenta no existe, no está indicada o su dirección no es válida.`);
     for (const it of summary.unresolvedHedgeRefs) {
       const why = it.reason === 'invalid_address' ? 'cuenta con dirección inválida'
-        : it.accountRef == null ? 'sin cuenta' : `cuenta #${it.accountRef} inexistente`;
+        : it.accountRef == null ? 'sin cuenta'
+          : it.userId == null ? `apunta a la cuenta #${it.accountRef}, pero no tiene usuario propio: no se sabe de quién es`
+            : `cuenta #${it.accountRef} inexistente`;
       lines.push(`  - ${describeItem(it)}: ${why}`);
     }
     lines.push('  Candidatos a revisar (wallets y bots activos del mismo usuario; podrían ser la cuenta real):');
@@ -130,6 +132,10 @@ function formatReport(wallets) {
     lines.push('');
     lines.push(`CUENTAS CON DIRECCIÓN INVÁLIDA (${invalid.accounts.length}): vacía o mal formada; no se pueden agrupar.`);
     for (const a of invalid.accounts) lines.push(`  - cuenta #${a.id} "${a.alias}" (usuario ${a.userId})`);
+    if (invalid.items.length > 0) {
+      lines.push('  Lo que usa esas cuentas (no se puede saber con qué otras cuentas comparten wallet):');
+      for (const it of invalid.items) lines.push(`    - ${describeItem(it)}`);
+    }
   }
 
   const crossUser = summary.otherUserRefs;
@@ -143,8 +149,12 @@ function formatReport(wallets) {
 
   if (summary.notices.length > 0) {
     lines.push('');
-    lines.push(`AVISOS (${summary.notices.length}): creaciones de LP ya terminadas, no cuentan como uso.`);
+    lines.push(`AVISOS (${summary.notices.length}): no cuentan como uso, pero conviene mirarlos.`);
     for (const it of summary.notices) {
+      if (it.kind === 'config_notice') {
+        lines.push(`  - orquestador #${it.id} "${it.name ?? '?'}" (usuario ${it.userId}): su configuración de protección está rota o sin cuenta válida; se cuenta con la cuenta de su columna #${it.accountRef}`);
+        continue;
+      }
       const what = it.status === 'compensated'
         ? 'compensada: puede haber un LP vivo sin orquestador que se reintente'
         : 'pendiente de conciliación manual';
