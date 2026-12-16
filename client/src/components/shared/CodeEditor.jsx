@@ -53,6 +53,7 @@ export function CodeEditor({ value, onChange, minHeight = '200px', maxHeight, re
 
   // Track whether the last change was internal (from editor) to avoid loops
   const internalUpdate = useRef(false);
+  const isSyncing = useRef(false);
 
   useEffect(() => {
     if (!containerRef.current) return;
@@ -80,7 +81,8 @@ export function CodeEditor({ value, onChange, minHeight = '200px', maxHeight, re
         syntaxHighlighting(defaultHighlightStyle, { fallback: true }),
         keymap.of([indentWithTab, ...defaultKeymap]),
         EditorView.updateListener.of((update) => {
-          if (update.docChanged) {
+          // Lo que llega de fuera no es una edición del usuario.
+          if (update.docChanged && !isSyncing.current) {
             internalUpdate.current = true;
             onChangeRef.current?.(update.state.doc.toString());
           }
@@ -111,9 +113,11 @@ export function CodeEditor({ value, onChange, minHeight = '200px', maxHeight, re
     }
     const current = view.state.doc.toString();
     if (value !== current) {
+      isSyncing.current = true;
       view.dispatch({
         changes: { from: 0, to: current.length, insert: value || '' },
       });
+      isSyncing.current = false;
     }
   }, [value]);
 

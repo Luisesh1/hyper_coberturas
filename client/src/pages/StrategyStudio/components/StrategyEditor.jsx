@@ -60,7 +60,7 @@ export function StrategyEditor({
 
       {saveError && (
         <Notice tone="error" role="alert" actions={<button type="button" className="btn btn-secondary" onClick={onSave} disabled={isSaving}>Reintentar</button>}>
-          No se ha guardado: {saveError} Tu texto sigue aquí.
+          No se ha guardado: {saveError}<div>Tu texto sigue aquí.</div>
         </Notice>
       )}
       {showBotsNotice && (

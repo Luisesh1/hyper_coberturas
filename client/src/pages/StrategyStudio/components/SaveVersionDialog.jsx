@@ -47,7 +47,7 @@ export function SaveVersionDialog({ strategyName, isDirty, note, onNoteChange, o
           <span className={ui.fieldLabel}>¿Qué cambia? (opcional)</span>
           <textarea rows={3} maxLength={MAX_NOTE} value={note} onChange={(e) => onNoteChange(e.target.value)} placeholder="Stop más amplio" disabled={isSaving} />
         </label>
-        {error && <Notice tone="error" role="alert">{error} Tu texto sigue aquí.</Notice>}
+        {error && <Notice tone="error" role="alert">{error}<div>Tu texto sigue aquí.</div></Notice>}
       </form>
     </ModalShell>
   );

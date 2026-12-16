@@ -116,6 +116,7 @@
 }
 
 .itemName {
+  white-space: nowrap;
   font-size: 0.84rem;
   font-weight: 700;
   color: var(--text-primary);

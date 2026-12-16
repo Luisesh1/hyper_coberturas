@@ -37,7 +37,8 @@ function formatSignedUsd(value) {
   return `${sign}$${formatNumber(Math.abs(numeric), 2)}`;
 }
 
-export function BotLiveStatus({ bot, runs = [] }) {
+/** `isErrorShown`: el aviso de la ficha ya enseña ese texto. */
+export function BotLiveStatus({ bot, runs = [], isErrorShown = false }) {
   if (!bot) {
     return (
       <div className={styles.panel}>
@@ -62,7 +63,7 @@ export function BotLiveStatus({ bot, runs = [] }) {
     { label: 'Última evaluación', value: formatDate(bot.lastEvaluatedAt) },
     { label: 'Última vela', value: formatDate(bot.lastCandleAt) },
     { label: 'Última señal', value: SIGNALS[bot.lastSignal?.type] || bot.lastSignal?.type || '—' },
-    { label: 'Error', value: bot.lastError || 'Sin error', isError: !!bot.lastError },
+    { label: 'Error', value: (isErrorShown && 'Ver el aviso de arriba') || bot.lastError || 'Sin error', isError: !!bot.lastError },
     { label: 'Motivo de la pausa', value: pauseReason(bot) || '—', isError: !!bot.runtime?.systemPauseReason },
     { label: 'Próximo reintento', value: formatDate(bot.runtime?.nextRetryAt) },
     { label: 'Fallos seguidos', value: String(bot.runtime?.consecutiveFailures ?? 0), tone: (bot.runtime?.consecutiveFailures ?? 0) > 0 ? 'retrying' : null },

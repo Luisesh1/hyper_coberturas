@@ -39,3 +39,8 @@
 .warn .icon { color: var(--status-warn); }
 .error { background: var(--status-error-bg); border-color: var(--red-border); }
 .error .icon { color: var(--status-error); }
+
+@media (max-width: 768px) {
+  .actions > button,
+  .actions > a { min-height: 44px; }
+}

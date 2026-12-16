@@ -25,7 +25,7 @@ function ConfigDrawer({
     <aside className={styles.drawer}>
       <div className={styles.header}>
         <span className={styles.headerTitle}>Configuracion</span>
-        <button type="button" className={styles.closeBtn} onClick={onClose}>&times;</button>
+        <button type="button" className={styles.closeBtn} aria-label="Cerrar configuración" onClick={onClose}>&times;</button>
       </div>
 
       <div className={styles.presets}>

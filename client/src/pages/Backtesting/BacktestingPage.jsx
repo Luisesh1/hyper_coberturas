@@ -62,6 +62,12 @@ function BacktestingPage() {
     }
   }, [execute, form]);
 
+  // En pantallas estrechas el panel tapa la espera y el motivo de un fallo.
+  const waitingJobId = pendingJob?.jobId;
+  useEffect(() => {
+    if ((waitingJobId || runError) && window.innerWidth <= 1100) setConfigOpen(false);
+  }, [waitingJobId, runError]);
+
   const metrics = activeResult?.metrics || null;
 
   const visibleTrades = useMemo(
@@ -132,7 +138,7 @@ function BacktestingPage() {
               description={form.strategyId
                 ? 'Presiona Simular o Ctrl+Enter para comenzar.'
                 : 'Selecciona una estrategia en el panel de configuración para comenzar.'}
-              action={form.strategyId ? 'Simular' : 'Abrir configuración'}
+              action={pendingJob || isRunning ? null : (form.strategyId ? 'Simular' : 'Abrir configuración')}
               onAction={form.strategyId ? handleRun : toggleConfig}
             />
           )}

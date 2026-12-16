@@ -1,6 +1,7 @@
 .wrapper {
   display: inline-flex;
   flex-direction: column;
+  align-items: flex-start;
   gap: var(--sp-1);
   min-width: 0;
   max-width: 260px;
@@ -16,6 +17,6 @@
 }
 
 @media (max-width: 768px) {
-  .wrapper { flex: 1 1 40%; max-width: none; }
+  .wrapper { flex: 1 1 40%; max-width: none; align-items: stretch; }
   .button { min-height: 44px; }
 }

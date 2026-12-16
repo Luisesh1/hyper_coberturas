@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { botsApi, strategiesApi } from '../../services/api';
 import { useTradingContext } from '../../context/TradingContext';
@@ -17,7 +17,7 @@ import { BotActionBar } from './components/BotActionBar';
 import { BotLiveStatus } from './components/BotLiveStatus';
 import { BotRunLogs } from './components/BotRunLogs';
 import { TIMEFRAMES } from '../../config/timeframes';
-import { saveBlock, statusLabel, versionLabel } from './botView';
+import { describeMixedAccount, saveBlock, statusLabel, versionLabel } from './botView';
 import styles from './BotsPage.module.css';
 
 const NEW_BOT = 'nuevo';
@@ -89,6 +89,16 @@ function BotsPage({ selectedAsset }) {
     if (bot) select(bot);
     else route.clear();
   }, [isLoading, loadError, bots, route, selectedId, select]);
+
+  // En el teléfono la ficha sustituye a la lista: se empieza a leer por arriba.
+  const detailRef = useRef(null);
+  useEffect(() => {
+    if (!isNarrow || route.value === null) return;
+    // La cabecera de la app es fija y su alto cambia con el ancho. scrollIntoView no
+    // la esquiva: con el `overflow: clip` de la app se ignora scroll-margin-top.
+    const header = document.querySelector('header')?.offsetHeight || 0;
+    window.scrollTo({ top: detailRef.current.getBoundingClientRect().top + window.scrollY - header - 8 });
+  }, [isNarrow, route.value, selectedId]);
 
   useEffect(() => {
     if (!lastBotEvent) return;
@@ -164,7 +174,7 @@ function BotsPage({ selectedAsset }) {
           />
         </div>
 
-        <div className={styles.main}>
+        <div ref={detailRef} className={styles.main}>
           <button type="button" className={styles.back} onClick={route.close} aria-label="Volver a la lista de bots">‹ Bots</button>
 
           {selected && (
@@ -292,7 +302,7 @@ function BotsPage({ selectedAsset }) {
 
           {selected && (
             <div className={styles.bottomGrid}>
-              <BotLiveStatus bot={selected} runs={botForm.runs} />
+              <BotLiveStatus bot={selected} runs={botForm.runs} isErrorShown={Boolean(describeMixedAccount(selected, accountOf(selected.accountId)))} />
               <BotRunLogs runs={botForm.runs} />
             </div>
           )}
