@@ -1,4 +1,5 @@
 const db = require('../db');
+const { NotFoundError } = require('../errors/app-error');
 
 /**
  * Versiones inmutables de estrategia. La tabla rechaza UPDATE y DELETE, así que
@@ -31,13 +32,21 @@ function mapRow(row) {
   };
 }
 
+/**
+ * Alta de una versión. Solo se inserta si la estrategia es del usuario que la
+ * crea; si no, NotFoundError (igual que una estrategia inexistente). La tabla
+ * no admite correcciones posteriores, así que la propiedad se comprueba aquí.
+ * Un padre de otra estrategia lo rechaza la clave compuesta (23503).
+ */
 async function create(client, row) {
   const { rows } = await client.query(
     `INSERT INTO strategy_versions (
        strategy_id, number, parent_version_id, script_source, params_json,
        indicators_json, contract, content_hash, change_note, created_by_user_id, created_at
      )
-     VALUES ($1, $2, $3, $4, $5::jsonb, $6::jsonb, $7, $8, $9, $10, $11)
+     SELECT s.id, $2, $3, $4, $5::jsonb, $6::jsonb, $7, $8, $9, s.user_id, $11
+       FROM strategies s
+      WHERE s.id = $1 AND s.user_id = $10
      RETURNING id, strategy_id, number, parent_version_id, script_source,
                params_json, indicators_json, contract, content_hash,
                change_note, created_by_user_id, created_at`,
@@ -55,6 +64,7 @@ async function create(client, row) {
       row.now ?? Date.now(),
     ]
   );
+  if (!rows[0]) throw new NotFoundError('Estrategia no encontrada');
   return mapRow(rows[0]);
 }
 
@@ -93,11 +103,13 @@ async function findByHash(client, strategyId, hash) {
 /**
  * Siguiente número de versión. Bloquea la fila de la estrategia hasta el fin
  * de la transacción, de modo que dos altas simultáneas se turnan y no repiten.
+ * NO KEY UPDATE (no UPDATE): choca consigo mismo pero no con el FOR KEY SHARE
+ * que toma el alta de un bot, así que no hay deadlock ni se frena a los bots.
  * Devuelve null si la estrategia no existe.
  */
 async function nextNumber(client, strategyId) {
   const { rows: locked } = await client.query(
-    'SELECT id FROM strategies WHERE id = $1 FOR UPDATE',
+    'SELECT id FROM strategies WHERE id = $1 FOR NO KEY UPDATE',
     [strategyId]
   );
   if (!locked[0]) return null;

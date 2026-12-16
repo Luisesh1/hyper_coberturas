@@ -96,6 +96,14 @@ jobs:
             }
           })().catch((err) => { console.error(err.message); process.exitCode = 1; });
           NODE
+      - name: Comprobar que los tests con Postgres no se pueden saltar
+        run: |
+          for name in TEST_DATABASE_URL BOTS_TEST_DATABASE_URL WALLET_USAGE_TEST_DATABASE_URL; do
+            if [ -z "${!name:-}" ]; then
+              echo "::error::$name vacío: sus tests se saltarían sin avisar"
+              exit 1
+            fi
+          done
       - name: Tests con Postgres real (versiones, bots, uso de wallets)
         working-directory: server
         run: >-

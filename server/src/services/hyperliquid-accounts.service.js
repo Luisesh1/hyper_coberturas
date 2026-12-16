@@ -251,9 +251,10 @@ async function deleteAccount(userId, accountId) {
       return row;
     });
   } catch (err) {
-    // Bots y protecciones de LP ya no se borran en cascada con la cuenta (RESTRICT).
+    // Coberturas, bots y protecciones de LP ya no se borran en cascada con la cuenta (RESTRICT);
+    // el 23503 puede venir de cualquiera de ellas, por eso el texto las nombra todas.
     if (err?.code === '23503') {
-      throw new ValidationError('No se puede eliminar una cuenta con bots o protecciones de LP asociados, ni siquiera archivados.');
+      throw new ValidationError('No se puede eliminar esta cuenta: tiene coberturas, bots o protecciones de LP asociados, también archivados. Su historial se conserva y por eso la cuenta no se puede borrar.');
     }
     throw err;
   }

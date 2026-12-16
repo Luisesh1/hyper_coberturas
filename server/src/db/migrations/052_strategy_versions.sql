@@ -17,7 +17,7 @@ CREATE TABLE IF NOT EXISTS strategy_versions (
   id                 SERIAL PRIMARY KEY,
   strategy_id        INTEGER NOT NULL REFERENCES strategies(id) ON DELETE RESTRICT,
   number             INTEGER NOT NULL CHECK (number > 0),
-  parent_version_id  INTEGER REFERENCES strategy_versions(id) ON DELETE RESTRICT,
+  parent_version_id  INTEGER,
   script_source      TEXT NOT NULL,
   params_json        JSONB NOT NULL DEFAULT '{}'::jsonb,
   indicators_json    JSONB NOT NULL DEFAULT '[]'::jsonb,
@@ -26,7 +26,13 @@ CREATE TABLE IF NOT EXISTS strategy_versions (
   change_note        TEXT,
   created_by_user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
   created_at         BIGINT NOT NULL,
-  CONSTRAINT strategy_versions_strategy_number_key UNIQUE (strategy_id, number)
+  CONSTRAINT strategy_versions_strategy_number_key UNIQUE (strategy_id, number),
+  -- Destino de la clave compuesta del padre.
+  CONSTRAINT strategy_versions_strategy_id_id_key UNIQUE (strategy_id, id),
+  -- El padre ha de ser una versión de la MISMA estrategia (con padre NULL no se comprueba).
+  CONSTRAINT strategy_versions_parent_same_strategy_fkey
+    FOREIGN KEY (strategy_id, parent_version_id)
+    REFERENCES strategy_versions (strategy_id, id) ON DELETE RESTRICT
 );
 
 CREATE INDEX IF NOT EXISTS strategy_versions_strategy_hash_idx

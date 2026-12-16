@@ -270,3 +270,59 @@ test('el bot nuevo es legacy, sin archivar ni posición gestionada', { skip }, a
   await pool.query('UPDATE strategies SET archived_at = 5 WHERE id = 2');
   await pool.query('UPDATE bot_instances SET archived_at = 5 WHERE id = 9');
 });
+
+test('create no acepta una estrategia ajena ni una versión padre de otra estrategia', { skip }, async (t) => {
+  const pool = await withSchema(t);
+  const repo = require('../src/repositories/strategy-versions.repository');
+  const { NotFoundError } = require('../src/errors/app-error');
+  await pool.query(FIXTURES);
+
+  // La estrategia 1 es del usuario 1: el usuario 2 no puede colgarle una versión.
+  await assert.rejects(repo.create(pool, versionRow({ strategyId: 1, createdByUserId: 2 })), NotFoundError);
+  await assert.rejects(repo.create(pool, versionRow({ strategyId: 999, createdByUserId: 1 })), NotFoundError);
+  assert.equal((await pool.query('SELECT count(*)::int AS n FROM strategy_versions')).rows[0].n, 0);
+
+  // El padre ha de ser de la misma estrategia.
+  const other = await repo.create(pool, versionRow({ strategyId: 2, contentHash: 'otra' }));
+  await assert.rejects(
+    repo.create(pool, versionRow({ strategyId: 1, parentVersionId: other.id, contentHash: 'hija' })),
+    { code: '23503' });
+  const own = await repo.create(pool, versionRow({ strategyId: 1, contentHash: 'propia' }));
+  const child = await repo.create(pool, versionRow({ strategyId: 1, number: 2, parentVersionId: own.id, contentHash: 'hija' }));
+  assert.equal(child.parentVersionId, own.id);
+  assert.equal((await pool.query('SELECT count(*)::int AS n FROM strategy_versions')).rows[0].n, 3);
+});
+
+test('nextNumber no se bloquea mutuamente con dos altas de bot en la misma estrategia', { skip }, async (t) => {
+  const pool = await withSchema(t);
+  const repo = require('../src/repositories/strategy-versions.repository');
+  await pool.query(FIXTURES);
+  const [a, b] = [await pool.connect(), await pool.connect()];
+  const insertBot = (client, id) => client.query(
+    `INSERT INTO bot_instances(id,user_id,strategy_id,hyperliquid_account_id,asset,created_at,updated_at)
+     VALUES ($1,1,1,3,'SOL',1,1)`, [id]);
+  try {
+  await a.query('BEGIN');
+  await b.query('BEGIN');
+  await insertBot(a, 21);
+  await insertBot(b, 22);
+  // Con FOR UPDATE esto da 40P01 (deadlock detectado); con FOR NO KEY UPDATE, uno espera al otro.
+  const runs = [['a', a], ['b', b]].map(([name, client]) =>
+    repo.nextNumber(client, 1).then((n) => ({ name, client, n }), async (err) => {
+      await a.query('ROLLBACK').catch(() => {});
+      await b.query('ROLLBACK').catch(() => {});
+      throw err;
+    }));
+  const first = await Promise.race(runs).catch((err) => assert.fail(`nextNumber falló: ${err.code} ${err.message}`));
+  await first.client.query('COMMIT');
+  const second = await Promise.all(runs).then((all) => all.find((r) => r.name !== first.name));
+  await second.client.query('COMMIT');
+  assert.equal(first.n, 1);
+  assert.equal(second.n, 1, 'ninguno guardó aún: el segundo ve el mismo siguiente número, pero sin deadlock');
+  } finally {
+    await a.query('ROLLBACK').catch(() => {});
+    await b.query('ROLLBACK').catch(() => {});
+    a.release();
+    b.release();
+  }
+});

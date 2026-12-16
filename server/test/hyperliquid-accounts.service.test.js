@@ -191,7 +191,7 @@ test('deleteAccount promociona otra cuenta cuando se elimina la default', async 
   }
 });
 
-test('deleteAccount explica en español que la cuenta tiene bots o protecciones, no un error de base de datos', async () => {
+test('deleteAccount explica en español que el historial de la cuenta se conserva, no un error de base de datos', async () => {
   const releaseRepo = withPatched(accountsRepository, {
     countByUser: async () => 1,
     getById: async () => ({ id: 1, user_id: 1, alias: 'Principal', address: '0xAA', is_default: false, private_key_encrypted: null }),
@@ -209,7 +209,7 @@ test('deleteAccount explica en español que la cuenta tiene bots o protecciones,
   try {
     await assert.rejects(service.deleteAccount(1, 1), (err) => {
       assert.equal(err.status, 400);
-      assert.equal(err.message, 'No se puede eliminar una cuenta con bots o protecciones de LP asociados, ni siquiera archivados.');
+      assert.equal(err.message, 'No se puede eliminar esta cuenta: tiene coberturas, bots o protecciones de LP asociados, también archivados. Su historial se conserva y por eso la cuenta no se puede borrar.');
       return true;
     });
   } finally {
