@@ -1,4 +1,5 @@
 require('dotenv').config();
+const { resolveHyperliquidNetwork } = require('./hyperliquid-network');
 
 // ------------------------------------------------------------------
 // Valores inseguros que NUNCA deben usarse en producción
@@ -14,6 +15,9 @@ const INSECURE_VALUES = new Set([
 function getDefaultDevEncryptionKey() {
   return 'dev-settings-encryption-key-change-me';
 }
+
+const HL_API_URL = process.env.HL_API_URL || 'https://api.hyperliquid.xyz';
+const HL_WS_URL = process.env.HL_WS_URL || 'wss://api.hyperliquid.xyz/ws';
 
 const IS_PROD = process.env.NODE_ENV === 'production';
 
@@ -106,8 +110,14 @@ const config = {
     })(),
   },
   hyperliquid: {
-    apiUrl: process.env.HL_API_URL || 'https://api.hyperliquid.xyz',
-    wsUrl: process.env.HL_WS_URL || 'wss://api.hyperliquid.xyz/ws',
+    apiUrl: HL_API_URL,
+    wsUrl: HL_WS_URL,
+    // Red con la que se firman las órdenes ('a' mainnet / 'b' testnet).
+    isTestnet: resolveHyperliquidNetwork({
+      apiUrl: HL_API_URL,
+      wsUrl: HL_WS_URL,
+      network: process.env.HL_NETWORK,
+    }).isTestnet,
     infoRetryMaxAttempts: parseInt(process.env.HL_INFO_RETRY_MAX_ATTEMPTS, 10) || 3,
     infoRetryBaseMs: parseInt(process.env.HL_INFO_RETRY_BASE_MS, 10) || 350,
   },

@@ -352,7 +352,7 @@ class HyperliquidService {
     const actionHash = ethers.keccak256(data);
 
     const phantomAgent = {
-      source: 'a', // 'a' = arbitrum mainnet
+      source: config.hyperliquid.isTestnet ? 'b' : 'a', // 'a' = mainnet, 'b' = testnet
       connectionId: actionHash,
     };
 
