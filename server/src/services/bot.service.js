@@ -469,6 +469,8 @@ class BotRuntime extends EventEmitter {
         await sleep(INLINE_RETRY_DELAY_MS * (attempt + 1));
       }
     }
+    // Un fallo del script también prueba que el ejecutor ha vuelto.
+    await this._endRunnerOutage();
     throw new RuntimeStageError('strategy', normalizeErrorMessage(lastError), {
       action: /timeout|excedi[oó]/i.test(normalizeErrorMessage(lastError)) ? 'strategy_timeout' : 'strategy_failed',
       cause: lastError,
@@ -616,6 +618,23 @@ class BotRuntime extends EventEmitter {
     await this._persistEvaluation({
       runtime: { ...runtime, context },
     }).catch((err) => logger.warn('bot persistRuntime failed', { botId: this.bot?.id, error: err.message }));
+  }
+
+  /** Fallo de orden con el bot ya pausado o parado por el usuario: solo se deja constancia. */
+  async _recordInactiveFailure(error, { candle, signal }) {
+    const action = this._buildFailureAction(error);
+    await this.persistRuntime({ lastError: error.message })
+      .catch((err) => logger.warn('bot persistRuntime failed', { botId: this.bot?.id, error: err.message }));
+    await this.appendRun('error', action, signal, candle, {
+      stage: error.stage,
+      message: error.message,
+      actionTaken: 'Bot pausado por el usuario: sin reintento, revisa la posición en el exchange',
+    }).catch((err) => logger.warn('bot appendRun failed', { botId: this.bot?.id, error: err.message }));
+    this._emitRuntimeEvent('runtime_warning', {
+      stage: error.stage,
+      message: error.message,
+      actionTaken: 'Fallo al enviar la orden con el bot pausado: revisa la posición en el exchange',
+    });
   }
 
   async _handleRuntimeFailure(error, { candle = null, signal = null } = {}) {
@@ -840,6 +859,10 @@ class BotRuntime extends EventEmitter {
       const current = await botsRepository.getById(this.userId, this.bot.id).catch(() => null);
       if (current && current.status !== 'active') {
         this.bot = { ...this.bot, ...mapBotRow(current) };
+        // Sin reintento ni cambio de estado, pero un fallo de orden queda registrado.
+        if (['execution', 'protection'].includes(error.stage)) {
+          await this._recordInactiveFailure(error, { candle: latestCandle, signal });
+        }
         return null;
       }
       await this._handleRuntimeFailure(error, { candle: latestCandle, signal });
@@ -904,6 +927,15 @@ class BotRuntime extends EventEmitter {
         });
       }
       closedTrade = this._buildClosedTradeDetails(closeResult, { reason: 'signal_reverse' });
+      // El usuario pudo pausar o parar durante el cierre: no se abre la contraria.
+      const current = await botsRepository.getById(this.userId, this.bot.id);
+      if (!current || current.status !== 'active') {
+        if (current) this.bot = { ...this.bot, ...mapBotRow(current) };
+        return {
+          action: 'close',
+          details: { side: position.side, closedTrade, reason: 'paused_before_reverse_open' },
+        };
+      }
     }
 
     const referencePrice = Number(candle.close);

@@ -762,3 +762,111 @@ for (const action of ['pause', 'stop']) {
     });
   }
 }
+
+const SHORT_POSITION = { asset: 'BTC', side: 'short', size: 1 };
+
+function patchTrading(handlers) {
+  return withPatched(tradingFactory, {
+    getTradingService: async () => ({
+      openPosition: async () => ({}),
+      closePosition: async () => ({ action: 'close', closedSide: 'short', closedSize: 1 }),
+      setSLTP: async () => ({}),
+      ...handlers,
+    }),
+  });
+}
+
+for (const action of ['pause', 'stop']) {
+  test(`${action}() durante la orden: un fallo de proteccion no se pierde`, async () => {
+    const calls = [];
+    const scenario = setupRunnerScenario(createBotRow({ stop_loss_pct: 2 }), async () => ({ signal: { type: 'long' } }));
+    const releaseTrading = patchTrading({
+      openPosition: async () => { calls.push('open'); await scenario.runtime[action](); return {}; },
+      setSLTP: async () => { calls.push('sltp'); throw new Error('SLTP rechazado'); },
+    });
+    try {
+      await scenario.runtime.evaluateLatest({ force: true });
+      const expected = action === 'pause' ? 'paused' : 'stopped';
+      assert.equal(scenario.harness.currentRow.status, expected);
+      assert.deepEqual(calls.slice(0, 2), ['open', 'sltp']);
+      assert.equal(scenario.harness.runs.some((row) => row.status === 'error' && row.action === 'execution_failed'), true);
+      assert.equal(scenario.harness.currentRow.last_error, 'SLTP rechazado');
+      assert.equal(events(scenario, 'runtime_warning'), 1);
+      assert.equal(scenario.harness.currentRow.next_retry_at, null);
+    } finally {
+      releaseTrading();
+      scenario.release();
+    }
+  });
+
+  test(`${action}() durante la orden: un fallo al abrir tras invertir queda registrado`, async () => {
+    const scenario = setupRunnerScenario(createBotRow(), async () => ({ signal: { type: 'long' } }));
+    const releaseBalance = withPatched(balanceCacheService, {
+      getSnapshot: async () => ({ positions: [SHORT_POSITION], accountValue: 1000 }),
+    });
+    const releaseTrading = patchTrading({
+      openPosition: async () => { await scenario.runtime[action](); throw new Error('Open rechazado'); },
+    });
+    try {
+      await scenario.runtime.evaluateLatest({ force: true });
+      assert.equal(scenario.harness.runs.some((row) => row.status === 'error' && row.action === 'execution_failed'), true);
+      assert.equal(scenario.harness.currentRow.last_error, 'Open rechazado');
+      assert.equal(events(scenario, 'runtime_warning'), 1);
+    } finally {
+      releaseTrading();
+      releaseBalance();
+      scenario.release();
+    }
+  });
+
+  test(`${action}() durante el cierre de una inversion: no abre la posicion contraria`, async () => {
+    const calls = [];
+    const scenario = setupRunnerScenario(createBotRow(), async () => ({ signal: { type: 'long' } }));
+    const releaseBalance = withPatched(balanceCacheService, {
+      getSnapshot: async () => ({ positions: [SHORT_POSITION], accountValue: 1000 }),
+    });
+    const releaseTrading = patchTrading({
+      closePosition: async () => {
+        calls.push('close');
+        await scenario.runtime[action]();
+        return { action: 'close', closedSide: 'short', closedSize: 1 };
+      },
+      openPosition: async () => { calls.push('open'); return {}; },
+    });
+    try {
+      await scenario.runtime.evaluateLatest({ force: true });
+      assert.deepEqual(calls, ['close']);
+      assert.equal(scenario.harness.currentRow.status, action === 'pause' ? 'paused' : 'stopped');
+      const row = scenario.harness.runs.find((run) => run.action === 'close');
+      assert.ok(row, 'el cierre queda registrado');
+      assert.equal(JSON.parse(row.details_json).closedTrade.side, 'short');
+    } finally {
+      releaseTrading();
+      releaseBalance();
+      scenario.release();
+    }
+  });
+}
+
+test('un error del script entre dos caidas cierra la primera: la segunda avisa y empieza el backoff', async () => {
+  const script = ['unreachable', 'script', 'script', 'unreachable'];
+  let index = 0;
+  const scenario = setupRunnerScenario(createBotRow(), async () => {
+    const step = script[index++];
+    if (step === 'unreachable') throw runnerError('unreachable');
+    throw new Error('Script roto');
+  });
+  try {
+    // El error del script se reintenta una vez en línea: gasta dos llamadas.
+    for (let i = 0; i < 2; i += 1) await scenario.runtime.evaluateLatest({ force: true });
+    assert.equal(runsOf(scenario, 'runner_unavailable'), 1);
+    assert.equal(scenario.runtime.bot.runtime.context.runnerOutage, undefined);
+    const before = Date.now();
+    await scenario.runtime.evaluateLatest({ force: true });
+    assert.equal(runsOf(scenario, 'runner_unavailable'), 2);
+    assert.equal(scenario.runtime.bot.runtime.context.runnerOutage.attempts, 1);
+    assert.ok(scenario.runtime.bot.runtime.nextRetryAt <= before + 17_000);
+  } finally {
+    scenario.release();
+  }
+});
