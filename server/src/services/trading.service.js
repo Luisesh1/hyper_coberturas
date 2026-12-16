@@ -32,6 +32,13 @@ function deriveCloid(seed, suffix = '') {
   return `0x${crypto.createHash('sha256').update(`${seed}:${suffix}`).digest('hex').slice(0, 32)}`;
 }
 
+/** 'sl' o 'tp' según el `orderType` de frontendOpenOrders ("Stop Market", "Take Profit Limit"...). */
+function triggerKind(orderType) {
+  if (/^stop/i.test(orderType || '')) return 'sl';
+  if (/^take profit/i.test(orderType || '')) return 'tp';
+  return null;
+}
+
 class TradingService {
   /**
    * @param {number} userId
@@ -311,6 +318,36 @@ class TradingService {
       orders: state.openOrders,
       lastUpdatedAt: state.lastUpdatedAt,
     };
+  }
+
+  /**
+   * SL/TP ya puestos en el exchange para una posición. Lee directo (el snapshot
+   * cacheado convierte un fallo de lectura en "sin órdenes") y lanza si no puede
+   * leerlos o interpretarlos: sin esa certeza no se debe colocar otro.
+   * @returns {Promise<Array<{kind:'sl'|'tp', triggerPx:number, size:number, coversPosition:boolean, timestamp:number}>>}
+   */
+  async getProtectionOrders({ asset, side }) {
+    const orders = await this.hl.getFrontendOpenOrders();
+    if (!Array.isArray(orders)) throw new Error('Respuesta inválida al leer las órdenes abiertas');
+    const closingSide = side === 'long' ? 'A' : 'B';
+    return orders
+      .filter((order) => String(order.coin || '').toUpperCase() === asset.toUpperCase()
+        && order.side === closingSide && order.isTrigger && order.reduceOnly)
+      .map((order) => {
+        const kind = triggerKind(order.orderType);
+        const size = Number(order.sz);
+        if (!kind || !Number.isFinite(size)) {
+          throw new Error(`Orden trigger no reconocida en ${order.coin}: ${order.orderType}`);
+        }
+        return {
+          kind,
+          triggerPx: Number(order.triggerPx),
+          size,
+          // Los TP/SL "de posición" llegan con sz 0 y cubren todo lo que haya.
+          coversPosition: Boolean(order.isPositionTpsl) && size === 0,
+          timestamp: Number(order.timestamp),
+        };
+      });
   }
 
   async setSLTP({ asset, side, size, slPrice, tpPrice }) {

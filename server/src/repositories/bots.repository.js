@@ -174,6 +174,37 @@ async function updateRuntime(userId, botId, payload) {
   return rows[0] || null;
 }
 
+/**
+ * Guarda o borra (marker null) la marca de posición sin SL/TP. Solo toca esa
+ * clave del contexto: no puede cambiar el estado ni pisar otra escritura.
+ */
+async function updatePendingProtection(userId, botId, marker, now) {
+  const { rows } = await db.query(
+    `UPDATE bot_instances
+        SET runtime_context_json = (
+              (COALESCE(NULLIF(runtime_context_json, ''), '{}')::jsonb - 'pendingProtection') || $3::jsonb
+            )::text,
+            updated_at = $4
+      WHERE user_id = $1 AND id = $2
+      RETURNING *`,
+    [userId, botId, JSON.stringify(marker ? { pendingProtection: marker } : {}), now]
+  );
+  return rows[0] || null;
+}
+
+/** Deja constancia de un error sin tocar el estado del bot. */
+async function updateLastError(userId, botId, lastError, now) {
+  const { rows } = await db.query(
+    `UPDATE bot_instances
+        SET last_error = $3,
+            updated_at = $4
+      WHERE user_id = $1 AND id = $2
+      RETURNING *`,
+    [userId, botId, lastError, now]
+  );
+  return rows[0] || null;
+}
+
 async function appendRun(userId, botId, payload) {
   const { rows } = await db.query(
     `INSERT INTO bot_runs (
@@ -219,5 +250,7 @@ module.exports = {
   listRuns,
   remove,
   update,
+  updateLastError,
+  updatePendingProtection,
   updateRuntime,
 };

@@ -33,6 +33,21 @@ test('HyperliquidService reintenta lecturas /info cuando recibe 429', async () =
   }
 });
 
+test('getFrontendOpenOrders pide las ordenes con datos de trigger y propaga el fallo', async () => {
+  const originalPost = httpClient.post;
+  const bodies = [];
+  httpClient.post = async (_url, body) => { bodies.push(body); return { data: [{ oid: 1 }] }; };
+  try {
+    const service = new HyperliquidService({});
+    assert.deepEqual(await service.getFrontendOpenOrders('0xabc'), [{ oid: 1 }]);
+    assert.deepEqual(bodies, [{ type: 'frontendOpenOrders', user: '0xabc' }]);
+    httpClient.post = async () => ({ data: { status: 'err', response: 'nope' } });
+    await assert.rejects(service.getFrontendOpenOrders('0xabc'));
+  } finally {
+    httpClient.post = originalPost;
+  }
+});
+
 // ------------------------------------------------------------------
 // Firma por red: 'a' = mainnet, 'b' = testnet
 // ------------------------------------------------------------------

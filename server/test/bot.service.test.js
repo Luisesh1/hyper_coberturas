@@ -92,6 +92,19 @@ function createHarness(initialRow = createBotRow()) {
       });
       return currentRow;
     },
+    updatePendingProtection: async (_userId, _botId, marker, now) => {
+      const { pendingProtection: _old, ...context } = JSON.parse(currentRow.runtime_context_json);
+      currentRow = createBotRow({
+        ...currentRow,
+        runtime_context_json: JSON.stringify(marker ? { ...context, pendingProtection: marker } : context),
+        updated_at: now,
+      });
+      return currentRow;
+    },
+    updateLastError: async (_userId, _botId, lastError, now) => {
+      currentRow = createBotRow({ ...currentRow, last_error: lastError, updated_at: now });
+      return currentRow;
+    },
     appendRun: async (_userId, botId, payload) => {
       const row = {
         id: runId += 1,
@@ -870,3 +883,484 @@ test('un error del script entre dos caidas cierra la primera: la segunda avisa y
     scenario.release();
   }
 });
+
+// --- Posiciones sin SL/TP -------------------------------------------------
+
+/**
+ * Exchange de mentira con posicion y ordenes trigger. `failSetSLTP` decide si
+ * falla cada llamada; `partial` deja puesto el stop antes de fallar.
+ */
+function setupProtectionScenario(rowOverrides = {}) {
+  const ex = {
+    position: null, orders: [], calls: [], signal: 'long',
+    failSetSLTP: true, partial: false, snapshotDown: false, ordersDown: false, openError: null, openFillsOnError: false,
+    closeResult: null, snapshotHook: null, sltpHook: null,
+  };
+  const payloads = [];
+  const candles = buildClosedCandles();
+  const scenario = setupRunnerScenario(
+    createBotRow({ stop_loss_pct: 2, take_profit_pct: 4, ...rowOverrides }),
+    async () => ({ signal: { type: ex.signal } }),
+  );
+  scenario.runtime.tg = {
+    notifyBotRuntimeEvent: (event, _bot, payload) => { scenario.events.push(event); payloads.push({ event, ...payload }); },
+  };
+  const place = (kind, triggerPx, size) => ex.orders.push({
+    kind, triggerPx, size, coversPosition: false, timestamp: Date.now(),
+  });
+  const releases = [
+    withPatched(marketDataService, { getCandles: async () => candles }),
+    withPatched(balanceCacheService, {
+      getSnapshot: async () => {
+        await ex.snapshotHook?.();
+        if (ex.snapshotDown) throw new Error('Balance down');
+        return { positions: ex.position ? [ex.position] : [], accountValue: 1000, openOrders: [] };
+      },
+      getCachedSnapshot: () => ex.cached || null,
+    }),
+    withPatched(tradingFactory, {
+      getTradingService: async () => ({
+        openPosition: async ({ side, size }) => {
+          ex.calls.push('open');
+          if (!ex.openError || ex.openFillsOnError) {
+            ex.position = { asset: 'BTC', side, size: side === 'long' ? size : -size };
+          }
+          if (ex.openError) throw new Error(ex.openError);
+          return {};
+        },
+        closePosition: async () => {
+          ex.calls.push('close');
+          const closed = ex.position;
+          if (!closed) throw new Error('No existe posicion abierta en BTC');
+          if (!ex.closeResult?.partial) ex.position = null;
+          return { action: 'close', closedSide: closed.side, closedSize: 1, pnl: 12.5, ...ex.closeResult };
+        },
+        setSLTP: async (args) => {
+          ex.calls.push('sltp');
+          ex.lastSLTP = args;
+          await ex.sltpHook?.();
+          if (ex.failSetSLTP) {
+            if (ex.partial && args.slPrice) place('sl', args.slPrice, args.size);
+            throw new Error('SLTP rechazado');
+          }
+          if (args.slPrice) place('sl', args.slPrice, args.size);
+          if (args.tpPrice) place('tp', args.tpPrice, args.size);
+          return {};
+        },
+        getProtectionOrders: async () => {
+          if (ex.ordersDown) throw new Error('Orders down');
+          return ex.orders.map((order) => ({ ...order }));
+        },
+      }),
+    }),
+  ];
+  const marker = () => JSON.parse(scenario.harness.currentRow.runtime_context_json).pendingProtection;
+  return {
+    ...scenario, ex, payloads, marker,
+    evaluate: () => scenario.runtime.evaluateLatest({ force: true }),
+    count: (name) => ex.calls.filter((call) => call === name).length,
+    release: () => { releases.forEach((fn) => fn()); scenario.release(); },
+  };
+}
+
+/** Registra un test que arranca con la entrada llena y el SL/TP rechazado (tambien en la recuperacion). */
+function unprotectedTest(name, options, body) {
+  test(name, async () => {
+    const s = setupProtectionScenario(options.row);
+    Object.assign(s.ex, options.exchange);
+    try {
+      await s.evaluate();
+      assert.equal(s.count('open'), 1);
+      assert.equal(s.marker()?.side, 'long', 'la posicion sin proteccion queda marcada');
+      await body(s);
+    } finally {
+      s.release();
+    }
+  });
+}
+
+unprotectedTest('sin SL/TP: un hold no recupera el bot y avisa una sola vez', {}, async (s) => {
+  const reference = s.marker().referencePrice;
+  assert.ok(reference > 0);
+  assert.ok(s.marker().since <= Date.now());
+  const warnings = s.payloads.filter((item) => item.event === 'runtime_warning');
+  assert.equal(warnings.length, 1);
+  assert.match(warnings[0].message, /abierta sin SL\/TP/);
+  for (const signal of ['hold', 'long', 'hold']) {
+    s.ex.signal = signal;
+    const before = s.count('sltp');
+    await s.evaluate();
+    assert.equal(s.count('sltp'), before + 1, 'cada evaluacion reintenta');
+    assert.match(s.runtime.bot.lastError, /sin SL\/TP/);
+    assert.equal(s.runtime.bot.runtime.state, 'degraded');
+    assert.ok(s.runtime.bot.runtime.nextRetryAt > Date.now());
+  }
+  assert.equal(s.count('open'), 1);
+  assert.equal(events(s, 'runtime_recovered'), 0);
+  assert.equal(events(s, 'runtime_warning'), 1);
+  assert.equal(events(s, 'runtime_retry_scheduled'), 1);
+  assert.equal(s.harness.runs.some((row) => row.action === 'runtime_recovered'), false);
+
+  s.ex.failSetSLTP = false;
+  // El tamano sale del exchange y los precios de la referencia guardada.
+  s.ex.position.size = 0.4;
+  await s.evaluate();
+  assert.equal(s.ex.lastSLTP.size, 0.4);
+  assert.equal(s.ex.lastSLTP.slPrice, reference * 0.98);
+  assert.equal(s.ex.lastSLTP.tpPrice, reference * 1.04);
+  await s.evaluate();
+  assert.equal(events(s, 'runtime_recovered'), 1);
+  assert.equal(runsOf(s, 'protection_confirmed'), 1);
+  assert.equal(s.marker(), undefined);
+  assert.equal(s.runtime.bot.lastError, null);
+  assert.equal(s.runtime.bot.runtime.state, 'healthy');
+});
+
+unprotectedTest('sin SL/TP: en la misma vela se reintenta sin volver a ejecutar la estrategia', {}, async (s) => {
+  s.harness.currentRow.next_retry_at = null;
+  s.runtime.bot.runtime.nextRetryAt = null;
+  s.ex.signal = 'close';
+  await s.runtime.evaluateLatest();
+  assert.equal(s.count('sltp'), 3);
+  assert.equal(s.count('close'), 0);
+  assert.ok(s.marker());
+  assert.ok(s.runtime.bot.runtime.nextRetryAt > Date.now() + 25_000, 'el backoff crece');
+  s.harness.currentRow.next_retry_at = null;
+  s.runtime.bot.runtime.nextRetryAt = null;
+  s.ex.failSetSLTP = false;
+  await s.runtime.evaluateLatest();
+  assert.equal(s.marker(), undefined);
+  assert.equal(events(s, 'runtime_recovered'), 1);
+  assert.equal(s.runtime.bot.lastError, null);
+});
+
+unprotectedTest('si el usuario cierra la posicion a mano, no se vuelve a entrar en la misma vela', {}, async (s) => {
+  s.ex.position = null;
+  s.harness.currentRow.next_retry_at = null;
+  s.runtime.bot.runtime.nextRetryAt = null;
+  await s.runtime.evaluateLatest();
+  assert.equal(s.count('open'), 1);
+  assert.equal(s.marker(), undefined);
+  assert.equal(s.runtime.bot.lastError, null);
+  assert.equal(s.runtime.bot.runtime.state, 'healthy');
+});
+
+for (const action of ['pause', 'stop']) {
+  unprotectedTest(`sin SL/TP: ${action}() y activate() conservan la marca y reintentan sin otra entrada`, {}, async (s) => {
+    const placed = s.count('sltp');
+    await s.runtime[action]();
+    assert.ok(s.marker());
+    assert.match(s.harness.currentRow.last_error, /sin SL\/TP/);
+    await s.evaluate();
+    assert.equal(s.count('sltp'), placed, 'parado no envia ordenes');
+    await s.runtime.activate();
+    s.runtime.stopLoop();
+    assert.ok(s.marker());
+    s.ex.failSetSLTP = false;
+    await s.evaluate();
+    assert.equal(s.count('sltp'), placed + 1);
+    assert.equal(s.count('open'), 1);
+    assert.equal(s.marker(), undefined);
+    assert.equal(events(s, 'runtime_recovered'), 1);
+  });
+
+  unprotectedTest(`sin SL/TP: ${action}() en pleno reintento no envia la orden y conserva la marca`, {}, async (s) => {
+    const placed = s.count('sltp');
+    s.ex.snapshotHook = async () => { s.ex.snapshotHook = null; await s.runtime[action](); };
+    await s.evaluate();
+    assert.equal(s.count('sltp'), placed);
+    assert.ok(s.marker());
+    assert.equal(s.harness.currentRow.status, action === 'pause' ? 'paused' : 'stopped');
+  });
+
+  test(`${action}() durante la entrada: la marca se guarda y la recuperacion no envia ordenes`, async () => {
+    const s = setupProtectionScenario();
+    s.ex.sltpHook = async () => { s.ex.sltpHook = null; await s.runtime[action](); };
+    try {
+      await s.evaluate();
+      assert.equal(s.count('sltp'), 1);
+      assert.equal(s.marker()?.side, 'long');
+      assert.equal(s.harness.currentRow.status, action === 'pause' ? 'paused' : 'stopped');
+      assert.match(s.harness.currentRow.last_error, /sin SL\/TP/);
+    } finally {
+      s.release();
+    }
+  });
+}
+
+unprotectedTest('la marca sobrevive a un reinicio del proceso', {}, async (s) => {
+  const restarted = new BotRuntime(1, s.harness.currentRow, { tg: null });
+  s.ex.failSetSLTP = false;
+  await restarted.evaluateLatest({ force: true });
+  assert.equal(s.marker(), undefined);
+  assert.equal(s.ex.orders.length, 2);
+  assert.equal(s.count('open'), 1);
+});
+
+unprotectedTest('si el stop ya estaba puesto, solo se coloca el take-profit', { exchange: { partial: true } }, async (s) => {
+  assert.equal(s.ex.orders.length, 1, 'la recuperacion inmediata tampoco duplica el stop');
+  s.ex.failSetSLTP = false;
+  await s.evaluate();
+  assert.equal(s.ex.lastSLTP.slPrice, undefined);
+  assert.ok(s.ex.lastSLTP.tpPrice > 0);
+  assert.deepEqual(s.ex.orders.map((order) => order.kind), ['sl', 'tp']);
+  assert.equal(s.marker(), undefined);
+});
+
+unprotectedTest('con SL y TP ya puestos se confirma sin enviar nada', {}, async (s) => {
+  const placed = s.count('sltp');
+  s.ex.orders = ['sl', 'tp'].map((kind) => ({
+    kind, triggerPx: 50, size: 0, coversPosition: true, timestamp: Date.now(),
+  }));
+  await s.evaluate();
+  assert.equal(s.count('sltp'), placed);
+  assert.equal(s.marker(), undefined);
+  assert.equal(events(s, 'runtime_recovered'), 1);
+});
+
+unprotectedTest('un stop de otra posicion o que no cubre todo el tamano no basta', {}, async (s) => {
+  s.ex.failSetSLTP = false;
+  s.ex.position.size = 1;
+  s.ex.orders = [
+    { kind: 'sl', triggerPx: 50, size: 1, coversPosition: false, timestamp: Date.now() - 3_600_000 },
+    { kind: 'sl', triggerPx: 51, size: 0.75, coversPosition: false, timestamp: Date.now() },
+    { kind: 'tp', triggerPx: 500, size: 1, coversPosition: false, timestamp: Date.now() },
+  ];
+  await s.evaluate();
+  assert.equal(s.ex.lastSLTP.size, 0.25);
+  assert.ok(s.ex.lastSLTP.slPrice > 0);
+  assert.equal(s.ex.lastSLTP.tpPrice, undefined);
+  assert.equal(s.marker(), undefined);
+});
+
+unprotectedTest('si no se pueden leer las ordenes no se coloca nada', {}, async (s) => {
+  const placed = s.count('sltp');
+  s.ex.failSetSLTP = false;
+  s.ex.ordersDown = true;
+  s.ex.signal = 'hold';
+  await s.evaluate();
+  assert.equal(s.count('sltp'), placed);
+  assert.ok(s.marker());
+  assert.match(s.runtime.bot.lastError, /sin SL\/TP/);
+  assert.equal(events(s, 'runtime_recovered'), 0);
+});
+
+for (const [label, position] of [['cerrada', null], ['del otro lado', { asset: 'BTC', side: 'short', size: -1 }]]) {
+  unprotectedTest(`posicion ${label}: se borra la marca sin colocar nada`, {}, async (s) => {
+    const placed = s.count('sltp');
+    s.ex.position = position;
+    s.ex.signal = 'hold';
+    await s.evaluate();
+    assert.equal(s.count('sltp'), placed);
+    assert.equal(s.marker(), undefined);
+    assert.equal(s.runtime.bot.runtime.state, 'healthy');
+  });
+}
+
+unprotectedTest('si falla la lectura de la cuenta la marca sigue y no hay segunda entrada', {}, async (s) => {
+  const placed = s.count('sltp');
+  s.ex.snapshotDown = true;
+  await s.evaluate();
+  assert.ok(s.marker());
+  // Un snapshot viejo en cache, sin la posicion, tampoco debe provocar otra entrada.
+  s.ex.cached = { positions: [], accountValue: 1000 };
+  await s.evaluate();
+  assert.ok(s.marker());
+  assert.equal(s.count('open'), 1);
+  assert.equal(s.count('sltp'), placed);
+  assert.match(s.runtime.bot.lastError, /sin SL\/TP/);
+  assert.equal(events(s, 'runtime_recovered'), 0);
+});
+
+unprotectedTest('una senal close cierra la posicion sin proteccion y borra la marca', {}, async (s) => {
+  s.ex.signal = 'close';
+  await s.evaluate();
+  assert.equal(s.count('close'), 1);
+  assert.equal(s.ex.position, null);
+  assert.equal(s.marker(), undefined);
+  assert.equal(s.runtime.bot.lastError, null);
+});
+
+unprotectedTest('un cierre parcial mantiene la marca', {}, async (s) => {
+  s.ex.signal = 'close';
+  s.ex.closeResult = { partial: true };
+  await s.evaluate();
+  assert.equal(s.count('close'), 1);
+  assert.ok(s.marker());
+  assert.equal(events(s, 'runtime_recovered'), 0);
+});
+
+unprotectedTest('una senal contraria invierte y la nueva posicion queda protegida', {}, async (s) => {
+  s.ex.signal = 'short';
+  s.ex.sltpHook = async () => { if (s.ex.position?.side === 'short') s.ex.failSetSLTP = false; };
+  await s.evaluate();
+  assert.equal(s.count('close'), 1);
+  assert.equal(s.count('open'), 2);
+  assert.equal(s.marker(), undefined);
+  assert.equal(s.runtime.bot.runtime.state, 'healthy');
+});
+
+unprotectedTest('la pausa automatica avisa de que la posicion sigue abierta sin SL/TP', {}, async (s) => {
+  const context = JSON.parse(s.harness.currentRow.runtime_context_json);
+  context.degradedStartedAt = Date.now() - config.bots.maxDegradedMs - 1_000;
+  s.harness.currentRow.runtime_context_json = JSON.stringify(context);
+  s.ex.signal = 'hold';
+  await s.evaluate();
+  assert.equal(s.harness.currentRow.status, 'paused');
+  assert.match(s.harness.currentRow.system_pause_reason, /sigue abierta sin SL\/TP/);
+  const paused = s.payloads.filter((item) => item.event === 'runtime_paused');
+  assert.equal(paused.length, 1);
+  assert.match(paused[0].message, /sigue abierta sin SL\/TP/);
+  assert.ok(s.marker());
+});
+
+unprotectedTest('la pausa por otros fallos tambien avisa de la posicion sin SL/TP', {}, async (s) => {
+  const releaseMarket = withPatched(marketDataService, { getCandles: async () => { throw new Error('Market down'); } });
+  try {
+    for (let i = 0; i < 4; i += 1) await s.evaluate();
+  } finally {
+    releaseMarket();
+  }
+  assert.equal(s.harness.currentRow.status, 'paused');
+  assert.match(s.harness.currentRow.system_pause_reason, /Market down.*sigue abierta sin SL\/TP/);
+  assert.ok(s.marker());
+});
+
+unprotectedTest('con el ejecutor caido se sigue reintentando la proteccion', {}, async (s) => {
+  const releaseEngine = withPatched(strategyEngine, { validateStrategy: async () => { throw runnerError('unreachable'); } });
+  try {
+    const placed = s.count('sltp');
+    await s.evaluate();
+    assert.equal(s.count('sltp'), placed + 1);
+    assert.ok(s.marker());
+    s.ex.failSetSLTP = false;
+    await s.evaluate();
+    assert.equal(s.marker(), undefined);
+    assert.equal(s.runtime.bot.runtime.state, 'degraded', 'la caida del ejecutor sigue');
+  } finally {
+    releaseEngine();
+  }
+});
+
+unprotectedTest('si el bot cambia de activo, la marca no se aplica al activo nuevo', {}, async (s) => {
+  s.harness.currentRow.asset = 'ETH';
+  s.ex.position = { asset: 'ETH', side: 'long', size: 3 };
+  s.ex.signal = 'hold';
+  const placed = s.count('sltp');
+  await s.evaluate();
+  assert.equal(s.count('sltp'), placed);
+  assert.equal(s.marker(), undefined);
+  assert.match(s.payloads.filter((item) => item.event === 'runtime_warning').at(-1).message, /BTC.*sin SL\/TP/);
+});
+
+test('entrada dada por fallida pero llena: se marca y se sigue reintentando', async () => {
+  const s = setupProtectionScenario();
+  Object.assign(s.ex, { openError: 'timeout', openFillsOnError: true });
+  try {
+    await s.evaluate();
+    assert.equal(s.marker()?.side, 'long');
+    await s.evaluate();
+    assert.equal(events(s, 'runtime_recovered'), 0);
+    assert.equal(s.count('open'), 1);
+    s.ex.failSetSLTP = false;
+    await s.evaluate();
+    assert.equal(s.marker(), undefined);
+    assert.equal(events(s, 'runtime_recovered'), 1);
+  } finally {
+    s.release();
+  }
+});
+
+test('entrada dudosa sin poder leer la cuenta: la siguiente lectura decide', async () => {
+  for (const filled of [true, false]) {
+    const s = setupProtectionScenario();
+    Object.assign(s.ex, { openError: 'timeout', openFillsOnError: filled });
+    let reads = 0;
+    s.ex.snapshotHook = async () => { reads += 1; s.ex.snapshotDown = reads > 1; };
+    try {
+      await s.evaluate();
+      assert.equal(s.marker()?.side, 'long');
+      s.ex.snapshotHook = null;
+      s.ex.snapshotDown = false;
+      s.ex.signal = 'hold';
+      await s.evaluate();
+      assert.equal(Boolean(s.marker()), filled);
+      const open = s.payloads.filter((item) => /está abierta sin SL\/TP/.test(item.message || '') && item.event === 'runtime_warning');
+      assert.equal(open.length, filled ? 1 : 0);
+    } finally {
+      s.release();
+    }
+  }
+});
+
+test('un bot sin SL/TP configurado nunca lleva marca', async () => {
+  const s = setupProtectionScenario({ stop_loss_pct: null, take_profit_pct: null });
+  Object.assign(s.ex, { openError: 'timeout', openFillsOnError: true });
+  try {
+    await s.evaluate();
+    assert.equal(s.marker(), undefined);
+    assert.equal(s.count('sltp'), 0);
+    assert.equal(s.runtime.bot.runtime.state, 'healthy');
+  } finally {
+    s.release();
+  }
+});
+
+test('activate() o stop() durante el registro de un fallo con el bot pausado no se revierte', async () => {
+  for (const [action, expected] of [['activate', 'active'], ['stop', 'stopped']]) {
+    const s = setupProtectionScenario();
+    const original = botsRepository.getById;
+    let paused = false;
+    s.ex.sltpHook = async () => { s.ex.sltpHook = null; await s.runtime.pause(); paused = true; };
+    // La evaluacion lee 'paused'; justo despues, antes de que escriba, el usuario cambia el estado.
+    const releaseRepo = withPatched(botsRepository, {
+      getById: async (...args) => {
+        const row = await original(...args);
+        if (paused && row.status === 'paused') setImmediate(() => { s.harness.currentRow.status = expected; });
+        return row;
+      },
+      updateLastError: async (_user, _bot, lastError) => {
+        await new Promise((resolve) => setTimeout(resolve, 5));
+        s.harness.currentRow.last_error = lastError;
+        return s.harness.currentRow;
+      },
+      updateRuntime: async (_user, _bot, payload) => {
+        if (paused) await new Promise((resolve) => setTimeout(resolve, 5));
+        s.harness.currentRow.status = payload.status;
+        s.harness.currentRow.runtime_context_json = payload.runtimeContextJson;
+        s.harness.currentRow.last_error = payload.lastError;
+        return s.harness.currentRow;
+      },
+    });
+    try {
+      await s.evaluate();
+      assert.equal(s.harness.currentRow.status, expected, action);
+      assert.equal(s.runtime.bot.status, expected);
+    } finally {
+      releaseRepo();
+      s.release();
+    }
+  }
+});
+
+for (const paused of [false, true]) {
+  test(`reverse que cierra y no logra abrir: el error guarda la operacion cerrada (${paused ? 'pausado' : 'activo'})`, async () => {
+    const s = setupProtectionScenario();
+    s.ex.position = { asset: 'BTC', side: 'short', size: -1 };
+    s.ex.openError = 'Open rechazado';
+    if (paused) {
+      let reads = 0;
+      s.ex.snapshotHook = async () => { reads += 1; if (reads === 2) await s.runtime.pause(); };
+    }
+    try {
+      await s.evaluate();
+      const row = s.harness.runs.find((run) => run.status === 'error');
+      const { closedTrade } = JSON.parse(row.details_json);
+      assert.equal(closedTrade.side, 'short');
+      assert.equal(closedTrade.pnl, 12.5);
+      assert.equal(s.marker(), undefined);
+    } finally {
+      s.release();
+    }
+  });
+}

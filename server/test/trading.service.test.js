@@ -257,3 +257,32 @@ test('cancelOrder refresca cache y devuelve la cuenta', async () => {
     release();
   }
 });
+
+test('getProtectionOrders devuelve solo los trigger reduce-only del lado de cierre', async () => {
+  const base = { coin: 'BTC', side: 'A', isTrigger: true, reduceOnly: true, sz: '0.5', triggerPx: '49000.0', timestamp: 5 };
+  const rows = [
+    { ...base, orderType: 'Stop Market' },
+    { ...base, orderType: 'Take Profit Limit', triggerPx: '60000.0', sz: '0.0', isPositionTpsl: true },
+    { ...base, orderType: 'Stop Market', side: 'B' },
+    { ...base, orderType: 'Stop Market', coin: 'ETH' },
+    { ...base, orderType: 'Stop Market', reduceOnly: false },
+    { ...base, orderType: 'Limit', isTrigger: false },
+  ];
+  const { service } = createTrading({ hl: { getFrontendOpenOrders: async () => rows } });
+  assert.deepEqual(await service.getProtectionOrders({ asset: 'btc', side: 'long' }), [
+    { kind: 'sl', triggerPx: 49000, size: 0.5, coversPosition: false, timestamp: 5 },
+    { kind: 'tp', triggerPx: 60000, size: 0, coversPosition: true, timestamp: 5 },
+  ]);
+});
+
+test('getProtectionOrders falla si no puede leer o interpretar las ordenes', async () => {
+  const odd = { coin: 'BTC', side: 'B', isTrigger: true, reduceOnly: true, orderType: 'Raro', sz: '1' };
+  for (const getFrontendOpenOrders of [
+    async () => { throw new Error('HL down'); },
+    async () => null,
+    async () => [odd],
+  ]) {
+    const { service } = createTrading({ hl: { getFrontendOpenOrders } });
+    await assert.rejects(service.getProtectionOrders({ asset: 'BTC', side: 'short' }));
+  }
+});

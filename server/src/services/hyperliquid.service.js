@@ -399,6 +399,16 @@ class HyperliquidService {
     return this._post(INFO_URL, { type: 'openOrders', user: userAddress }, { endpoint: 'openOrders' });
   }
 
+  /**
+   * Ordenes abiertas con los datos de trigger (`isTrigger`, `orderType`,
+   * `triggerPx`, `isPositionTpsl`), que `openOrders` no trae.
+   */
+  async getFrontendOpenOrders(address) {
+    const userAddress = address || this.address;
+    if (!userAddress) throw new Error('Direccion de wallet no configurada');
+    return this._post(INFO_URL, { type: 'frontendOpenOrders', user: userAddress }, { endpoint: 'frontendOpenOrders' });
+  }
+
   /** Obtiene el precio mark y el funding rate de un activo */
   async getMetaAndAssetCtxs() {
     return this._post(INFO_URL, { type: 'metaAndAssetCtxs' }, { endpoint: 'metaAndAssetCtxs' });

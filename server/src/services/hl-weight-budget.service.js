@@ -34,6 +34,7 @@ const WEIGHTS = Object.freeze({
   userAbstraction: 2,
   // weight 20 (mas extras)
   openOrders: 20,
+  frontendOpenOrders: 20,
   userFills: 20,
   meta: 20,
   metaAndAssetCtxs: 20,
