@@ -28,6 +28,11 @@ const backtestWith = (field, expression) => {
   return `${JSON.stringify(before)} + ${expression} + ${JSON.stringify(`${after}\n`)}`;
 };
 
+/** `count` listas de `length` elementos; `item` es una expresión que puede usar \`i\`. */
+const lists = (count, length, item) => `'[' + Array.from({ length: ${count} }, () => '[' + Array.from({ length: ${length} }, (_, i) => ${item}).join() + ']').join() + ']'`;
+const free = (value) => backtestWith('assumptions', `'{"a":' + ${value} + '}'`);
+const meta = (value) => backtestWith('signals', `'[{"type":"hold","meta":{"a":' + ${value} + '}}]'`);
+
 test('salida falsificada del hijo: error del script por los dos caminos', async (t) => {
   const runner = await startRunnerProcess(t);
   const cases = {
@@ -74,6 +79,20 @@ test('el servidor principal sobrevive a resultados hostiles con poca memoria', a
     'métricas falsas': backtestWith('metrics', `'{' + Array.from({ length: 9e5 }, (_, i) => '"k' + i + '":"x"').join() + '}'`),
     'claves únicas': backtestWith('assumptions', `'{"a":[' + Array.from({ length: 6e5 }, (_, i) => '{"k' + i + '":0}').join() + ']}'`),
     'claves numéricas': backtestWith('assumptions', `'{"a":[' + '{"900":0},'.repeat(9e5) + '0]}'`),
+    // Clases de JSON barato de escribir y caro de guardar, en campos libres.
+    'claves numéricas escapadas': free(lists(24, 39_000, `'{"\\\\u00390":0}'`)),
+    'claves numéricas sueltas': free(lists(24, 39_000, `'{"32":0}'`)),
+    'claves numéricas en la meta': meta(lists(4, 39_000, `'{"\\\\u0033\\\\u0032":0}'`)),
+    'claves repetidas': free(lists(20, 39_000, `'{"a":0,"a":0,"a":0}'`)),
+    'claves en otro orden': free(lists(6, 39_000, `'{' + [...'abcdefgh'].sort(() => Math.random() - 0.5).map((k) => '"' + k + '":0').join() + '}'`)),
+    'objetos con muchas claves largas': free(lists(1, 400, `'{' + Array.from({ length: 200 }, (_, k) => '"' + 'k'.repeat(200) + i + '_' + k + '":0').join() + '}'`)),
+    'anidado hasta el límite': free(lists(24, 900, `'['.repeat(90) + ']'.repeat(90)`)),
+    'objetos vacíos': free(lists(24, 39_000, `'{}'`)),
+    'listas vacías': free(lists(24, 39_000, `'[]'`)),
+    'cadenas largas': free(`'["' + 'x'.repeat(30e6) + '"]'`),
+    'cadenas de dos bytes': free(`'["\\u4e00' + 'x'.repeat(30e6) + '"]'`),
+    'números enormes': free(lists(1, 1000, `'9'.repeat(30000)`)),
+    'campos que no existen': backtestWith('trades', `'[' + '{"side":"long","pnl":1,"x":{}},'.repeat(39_000) + '{"side":"long","pnl":1,"x":{}}]'`),
     'el máximo que llega a interpretarse': backtestWith('overlays', `'[' + ('[' + '{},'.repeat(4e4 - 1) + '{}],').repeat(24) + '0]'`),
     'series anidadas': backtestWith('overlays', `'[' + '{"series":[0]},'.repeat(4e5) + '0]'`),
   };
@@ -121,7 +140,7 @@ test('un backtest de 20.000 velas con todos los indicadores cabe en los límites
       trades: [{ side: 'long', pnl: 1.5 }],
       signals: rows((i, time) => ({ time, closeTime: time + 1, type: 'hold', meta: { type: 'hold', meta: { ...values, motivo: 'vela ' + i }, candleIndex: i }, action: 'hold', price: 64333.09 })),
       positionSegments: [], equitySeries: points, drawdownSeries: points,
-      overlays: Array.from({ length: 13 }, (_, k) => ({ id: 'o' + k, series: [{ id: 's', points }] })),
+      overlays: Array.from({ length: 13 }, (_, k) => ({ id: 'o' + k, kind: 'builtin', slug: 'ema', pane: 'price', params: { period: 20 }, series: [{ id: 's', label: 'ema', points }] })),
       assumptions: {},
     } }) + '\\n';
   })()`), { timeoutMs: 60_000 }));
@@ -224,4 +243,73 @@ test('un script no puede ampliar sus hilos para acaparar la CPU del contenedor',
     const { user } = P.cpuUsage(cpu);
     return signal.hold({ cores: user / 1000 / (Date.now() - started) });`));
   assert.ok(signal.cores < 1.6, `usó ${signal.cores} núcleos`);
+});
+
+test('una inundación de conexiones sin token no agota el ejecutor ni deja fuera al servidor', async (t) => {
+  const runner = await startRunnerProcess(t);
+  const flood = `${PROCESS}
+    const net = req('node:net');
+    const { setTimeout: later } = req('node:timers');
+    const header = 'GET /health HTTP/1.1\\r\\nX: ' + 'a'.repeat(15000);
+    let open = 0;
+    const end = Date.now() + 4000;
+    while (Date.now() < end) {
+      await new Promise((resolve) => {
+        const socket = net.connect(${JSON.stringify(runner.socketPath)});
+        socket.on('connect', () => { open += 1; socket.write(header); resolve(); });
+        socket.on('error', () => later(resolve, 5));
+      });
+    }
+    return signal.hold({ open });`;
+  const lanes = ['live', 'live', 'interactive', 'batch', 'batch'];
+  const floods = lanes.map((lane) => runner.runJob(job(flood, { lane, timeoutMs: 20_000 })));
+  await new Promise((resolve) => setTimeout(resolve, 1_500));
+
+  const descriptors = fs.readdirSync(`/proc/${runner.child.pid}/fd`).length;
+  assert.ok(descriptors < 400, `el ejecutor tiene ${descriptors} descriptores abiertos`);
+  for (let i = 0; i < 10; i += 1) assert.equal(await runner.request(runner.socketPath, { path: '/health' }), 200);
+  // Todos los huecos están ocupados: estos trabajos entran y esperan su turno.
+  const queued = lanes.map((lane) => runner.runJob(job(HOLD, { lane })));
+  for (const { signal } of await Promise.all(queued)) assert.equal(signal.type, 'hold');
+  t.diagnostic(`conexiones por hijo: ${(await Promise.all(floods)).map(({ signal }) => signal.open)}`);
+  assert.equal(runner.child.exitCode, null);
+});
+
+test('un script no puede subir su límite de descriptores', async () => {
+  const { signal } = await embedded.runJob(job(`${PROCESS}
+    const net = req('node:net');
+    let open = 0; let code = null;
+    const held = [];
+    while (!code && open < 500) {
+      const server = net.createServer(); held.push(server);
+      code = await new Promise((resolve) => {
+        server.on('error', (error) => resolve(error.code));
+        server.listen(0, '127.0.0.1', () => { open += 1; resolve(null); });
+      });
+    }
+    return signal.hold({ open, code, env: Object.keys(P.env).length });`));
+  assert.equal(signal.code, 'EMFILE');
+  assert.ok(signal.open < 32, String(signal.open));
+  assert.equal(signal.env, 0);
+});
+
+test('una petición a medias se corta pronto', async (t) => {
+  const { socketPath } = await startRunnerProcess(t);
+  const socket = net.connect(socketPath);
+  socket.on('error', () => {});
+  socket.write('POST /jobs HTTP/1.1\r\nHost: x\r\n');
+  const started = Date.now();
+  socket.resume();
+  await once(socket, 'close');
+  assert.ok(Date.now() - started < 10_000);
+});
+
+test('el rechazo por complejidad dice qué límite se superó', async () => {
+  const message = (output) => embedded.runJob(backtestJob(forge(output), { timeoutMs: 30_000 }))
+    .then(() => 'ACEPTADO', (error) => error.message);
+  assert.match(await message("'['.repeat(500) + '\\n'"), /niveles anidados/);
+  assert.match(await message(backtestWith('trades', "'[' + '0,'.repeat(5e4) + '0]'")), /40\.?001 elementos/);
+  assert.match(await message(free(lists(60, 39_000, "'{}'"))), /memoria/);
+  assert.match(await message(free(lists(1, 20_000, "'{\"k' + i + '\":0}'"))), /claves distintas/);
+  assert.match(await message(free(lists(4, 39_000, "'\"t' + Math.random() + '\"'"))), /textos distintos/);
 });

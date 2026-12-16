@@ -2,6 +2,7 @@ const strategiesRepository = require('../repositories/strategies.repository');
 const indicatorsRepository = require('../repositories/strategy-indicators.repository');
 const backtestsRepository = require('../repositories/strategy-backtests.repository');
 const strategyEngine = require('./strategy-engine.service');
+const { withBacktestBudget } = require('./backtest-budget');
 const marketDataService = require('./market-data.service');
 const { ValidationError, NotFoundError } = require('../errors/app-error');
 
@@ -308,27 +309,30 @@ async function backtestStrategy(userId, strategyId, options = {}) {
     limit: options.limit || 300,
     force: true,
   });
-  const result = await strategyEngine.backtestStrategy({
-    source: strategy.scriptSource,
-    baseContext: validationContext.context,
-    customIndicators: validationContext.customIndicators,
-    tradeSize: Number(options.tradeSize || validationContext.context.params.size || 1),
-  });
+  const { candles } = validationContext.context.market;
+  return withBacktestBudget(candles, {}, async (lease) => {
+    const result = await strategyEngine.backtestStrategy({
+      source: strategy.scriptSource,
+      baseContext: validationContext.context,
+      customIndicators: validationContext.customIndicators,
+      tradeSize: Number(options.tradeSize || validationContext.context.params.size || 1),
+      lease,
+    });
 
-  const candles = validationContext.context.market.candles;
-  await backtestsRepository.upsert(userId, strategyId, {
-    summaryJson: JSON.stringify(result.metrics),
-    rangeStart: candles[0]?.time || null,
-    rangeEnd: candles[candles.length - 1]?.closeTime || null,
-    now: Date.now(),
-  });
+    await backtestsRepository.upsert(userId, strategyId, {
+      summaryJson: JSON.stringify(result.metrics),
+      rangeStart: candles[0]?.time || null,
+      rangeEnd: candles[candles.length - 1]?.closeTime || null,
+      now: Date.now(),
+    });
 
-  return {
-    asset: validationContext.asset,
-    timeframe: validationContext.timeframe,
-    metrics: result.metrics,
-    trades: result.trades,
-  };
+    return {
+      asset: validationContext.asset,
+      timeframe: validationContext.timeframe,
+      metrics: result.metrics,
+      trades: result.trades,
+    };
+  });
 }
 
 module.exports = {

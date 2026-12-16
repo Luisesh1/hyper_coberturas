@@ -11,6 +11,15 @@ const { randomBytes, timingSafeEqual } = require('node:crypto');
 const { LANES, MAX_REQUEST_BYTES, createRunner } = require('./run-job');
 
 const DELIVERY_TIMEOUT_MS = 60_000;
+// Los scripts alcanzan el socket. Cada hijo abre como mucho 32 descriptores, así
+// que entre todos no llegan a este tope y el servidor siempre puede entrar.
+const MAX_CONNECTIONS = 512;
+const SERVER_OPTIONS = {
+  maxHeaderSize: 4_096,
+  headersTimeout: 3_000,
+  requestTimeout: 30_000,
+  connectionsCheckingInterval: 1_000,
+};
 
 /** Termina cuando la respuesta sale entera o se corta la conexión. */
 function send(res, status, data) {
@@ -91,12 +100,13 @@ async function startServer({ socketPath, lanes }) {
   fs.rmSync(tokenPath, { force: true });
   fs.writeFileSync(tokenPath, token, { mode: 0o600, flag: 'wx' });
 
-  const server = http.createServer((req, res) => {
+  const server = http.createServer(SERVER_OPTIONS, (req, res) => {
     res.on('error', () => {});
     handle(req, res, { token, runner })
       .catch(() => reject(res, 400, 'Petición no válida'))
       .catch(() => res.destroy());
   });
+  server.maxConnections = MAX_CONNECTIONS;
   server.on('clientError', (_error, socket) => {
     if (!socket.writable) {
       socket.destroy();

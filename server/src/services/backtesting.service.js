@@ -2,6 +2,7 @@ const backtestsRepository = require('../repositories/strategy-backtests.reposito
 const strategyEngine = require('./strategy-engine.service');
 const strategiesService = require('./strategies.service');
 const marketDataService = require('./market-data.service');
+const { withBacktestBudget } = require('./backtest-budget');
 const { ValidationError } = require('../errors/app-error');
 
 const BUY_AND_HOLD_SOURCE = `module.exports.evaluate = async function evaluate(ctx) {
@@ -121,6 +122,7 @@ async function buildBenchmarks({
   from,
   to,
   timeoutMs,
+  lease,
 }) {
   const benchmarkInputs = [
     {
@@ -154,7 +156,9 @@ async function buildBenchmarks({
         takeProfitPct,
         feeBps: benchmark.feeBps,
         slippageBps: benchmark.slippageBps,
-        overlayRequests,
+        // Las comparativas no muestran indicadores: pedirlos solo gasta memoria.
+        overlayRequests: [],
+        lease,
         ...(timeoutMs ? { timeoutMs } : {}),
       });
 
@@ -200,7 +204,11 @@ async function buildBenchmarks({
   return Object.fromEntries(results);
 }
 
-async function simulateBacktest(userId, input = {}, { timeoutMs } = {}) {
+/**
+ * `waitMs`: espera máxima si no hay memoria para otro backtest. `onLease`: ver
+ * withBacktestBudget.
+ */
+async function simulateBacktest(userId, input = {}, { timeoutMs, waitMs, onLease } = {}) {
   const { strategy, strategyId, mode: strategyMode, shouldPersist } = await resolveStrategyForSimulation(userId, input);
   if (!strategy) {
     throw new ValidationError('strategyId o draftStrategy es requerido');
@@ -250,66 +258,14 @@ async function simulateBacktest(userId, input = {}, { timeoutMs } = {}) {
     : (['usd', 'qty', 'pct_equity'].includes(input.sizingMode) ? input.sizingMode : 'usd');
   const pctEquity = strategyUsesFullEquity ? 100 : normalizeNumber(input.pctEquity, 10);
 
-  const result = await strategyEngine.simulateBacktest({
-    source: strategy.scriptSource,
-    baseContext: validationContext.context,
-    customIndicators: validationContext.customIndicators,
-    sizingMode,
-    sizeUsd,
-    pctEquity,
-    leverage,
-    marginMode,
-    stopLossPct,
-    takeProfitPct,
-    feeBps,
-    slippageBps,
-    overlayRequests,
-    ...(timeoutMs ? { timeoutMs } : {}),
-  });
-
-  const candles = validationContext.context.market.candles;
-  if (shouldPersist && strategyId) {
-    await backtestsRepository.upsert(userId, strategyId, {
-      summaryJson: JSON.stringify(result.metrics),
-      rangeStart: candles[0]?.time || null,
-      rangeEnd: candles[candles.length - 1]?.closeTime || null,
-      now: Date.now(),
-    });
-  }
-
-  const benchmarks = await buildBenchmarks({
-    strategy,
-    validationContext,
-    sizingMode,
-    sizeUsd,
-    pctEquity,
-    leverage,
-    marginMode,
-    stopLossPct,
-    takeProfitPct,
-    feeBps,
-    slippageBps,
-    overlayRequests,
-    asset,
-    datasource,
-    timeframe,
-    limit,
-    from,
-    to,
-    timeoutMs,
-  });
-
-  return {
-    config: buildConfig({
-      strategy,
-      strategyId,
-      strategyMode,
-      asset,
-      datasource,
-      timeframe,
-      params: validationContext.context.params,
-      sizeUsd,
+  const { candles } = validationContext.context.market;
+  return withBacktestBudget(candles, { waitMs, onLease }, async (lease) => {
+    const result = await strategyEngine.simulateBacktest({
+      source: strategy.scriptSource,
+      baseContext: validationContext.context,
+      customIndicators: validationContext.customIndicators,
       sizingMode,
+      sizeUsd,
       pctEquity,
       leverage,
       marginMode,
@@ -317,14 +273,70 @@ async function simulateBacktest(userId, input = {}, { timeoutMs } = {}) {
       takeProfitPct,
       feeBps,
       slippageBps,
+      overlayRequests,
+      lease,
+      ...(timeoutMs ? { timeoutMs } : {}),
+    });
+
+    if (shouldPersist && strategyId) {
+      await backtestsRepository.upsert(userId, strategyId, {
+        summaryJson: JSON.stringify(result.metrics),
+        rangeStart: candles[0]?.time || null,
+        rangeEnd: candles[candles.length - 1]?.closeTime || null,
+        now: Date.now(),
+      });
+    }
+
+    const benchmarks = await buildBenchmarks({
+      strategy,
+      validationContext,
+      sizingMode,
+      sizeUsd,
+      pctEquity,
+      leverage,
+      marginMode,
+      stopLossPct,
+      takeProfitPct,
+      feeBps,
+      slippageBps,
+      overlayRequests,
+      asset,
+      datasource,
+      timeframe,
       limit,
       from,
       to,
-      overlayRequests,
-    }),
-    ...result,
-    benchmarks,
-  };
+      timeoutMs,
+      lease,
+    });
+
+    return {
+      config: buildConfig({
+        strategy,
+        strategyId,
+        strategyMode,
+        asset,
+        datasource,
+        timeframe,
+        params: validationContext.context.params,
+        sizeUsd,
+        sizingMode,
+        pctEquity,
+        leverage,
+        marginMode,
+        stopLossPct,
+        takeProfitPct,
+        feeBps,
+        slippageBps,
+        limit,
+        from,
+        to,
+        overlayRequests,
+      }),
+      ...result,
+      benchmarks,
+    };
+  });
 }
 
 module.exports = {

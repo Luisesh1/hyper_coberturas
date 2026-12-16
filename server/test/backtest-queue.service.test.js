@@ -23,3 +23,48 @@ test('enqueue + waitForJob ejecuta el backtest exactamente una vez', async (t) =
   assert.equal(job.result.metrics.trades, 2);
   assert.equal(executions, 1);
 });
+
+test('los resultados guardados ceden su memoria, el más antiguo entregado primero', async (t) => {
+  const { withBacktestBudget } = require('../src/services/backtest-budget');
+  const originalSimulate = backtestingService.simulateBacktest;
+  // 9.000 velas reservan 92 MB: caben dos, no tres.
+  backtestingService.simulateBacktest = (_userId, _input, options) => (
+    withBacktestBudget(Array(9_000).fill({}), options, async () => ({ metrics: { trades: 1 } })));
+  t.after(() => { backtestingService.simulateBacktest = originalSimulate; });
+
+  const run = async (userId) => {
+    const { jobId } = queue.enqueue(userId, { asset: 'BTC', scriptSource: 'x' });
+    return queue.waitForJob(jobId, userId, { timeoutMs: 300 });
+  };
+  const first = await run(911);
+  const second = await run(912);
+  assert.equal(first.status, 'completed');
+  assert.equal(second.status, 'completed');
+  assert.equal((await run(913)).status, 'completed');
+
+  const lost = queue.getJob(first.id, 911);
+  assert.equal(lost.status, 'failed');
+  assert.match(lost.error, /Vuelve a ejecutar/);
+  assert.equal(queue.getJob(second.id, 912).status, 'completed');
+  assert.equal('result' in queue.getUserJobs(912)[0], false);
+});
+
+test('sin memoria libre, un backtest espera y luego falla con un 429 claro', async () => {
+  const { withBacktestBudget } = require('../src/services/backtest-budget');
+  const big = Array(20_000).fill({});
+  let finish;
+  const running = withBacktestBudget(big, {}, () => new Promise((resolve) => { finish = resolve; }));
+  await assert.rejects(withBacktestBudget(big, { waitMs: 50 }, async () => 'no'), {
+    status: 429, code: 'BACKTEST_BUSY', message: /demasiados backtests/,
+  });
+  // Uno pequeño cabe aunque haya uno grande esperando.
+  const waiting = withBacktestBudget(big, { waitMs: 5_000 }, async () => 'después');
+  assert.equal(await withBacktestBudget(Array(100).fill({}), { waitMs: 50 }, async () => 'pequeño'), 'pequeño');
+  finish();
+  await running;
+  assert.equal(await waiting, 'después');
+  await assert.rejects(withBacktestBudget(Array(20_001).fill({}), {}, async () => 'no'), { code: 'VALIDATION_ERROR' });
+  // Un fallo también devuelve la reserva.
+  await assert.rejects(withBacktestBudget(big, {}, async () => { throw new Error('corte'); }), /corte/);
+  assert.equal(await withBacktestBudget(big, { waitMs: 50 }, async () => 'libre'), 'libre');
+});

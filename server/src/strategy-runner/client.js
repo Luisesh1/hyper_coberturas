@@ -1,10 +1,11 @@
 const fs = require('node:fs/promises');
 const http = require('node:http');
 const path = require('node:path');
+const { setImmediate: yieldLoop } = require('node:timers/promises');
 const config = require('../config');
 const { ValidationError, RunnerUnavailableError } = require('../errors/app-error');
 const {
-  LANES, MAX_REQUEST_BYTES, RESULT_LIMITS, assertJob, createRunner, parseUntrustedJson,
+  LANES, MAX_REQUEST_BYTES, RESULT_LIMITS, assertJob, assertSafeResult, createRunner, parseResult,
 } = require('./run-job');
 const { resultSchemas } = require('./schemas');
 
@@ -60,19 +61,28 @@ async function runOverSocket(socketPath, { type, lane, timeoutMs, body }) {
     throw new RunnerUnavailableError(undefined, { status: response.status });
   }
   if (response.status === 200) return response.data;
-  const message = parseUntrustedJson(response.data, 'validate');
+  assertSafeResult(response.data, 'validate');
+  const message = parseResult(response.data);
   throw new ValidationError(String(message?.error?.message || 'Error al ejecutar script'));
 }
 
-/** Lo que el hijo dice de sí mismo: `{ ok, result }` o `{ ok, error }`. */
-function readResult(line, type) {
-  const message = parseUntrustedJson(line, type);
+/**
+ * Lo que el hijo dice de sí mismo: `{ ok, result }` o `{ ok, error }`. Con un
+ * resultado máximo, cada paso tarda cientos de ms: entre uno y otro se cede el
+ * turno a las coberturas, que corren en este mismo proceso.
+ */
+async function readResult(line, type, lease) {
+  const memory = assertSafeResult(line, type, lease?.remaining);
+  lease?.spend(memory);
+  await yieldLoop();
+  const message = parseResult(line);
   if (message?.ok === false && typeof message.error?.message === 'string') {
     throw new ValidationError(message.error.message.slice(0, MAX_ERROR_LENGTH) || 'Error al ejecutar script');
   }
   if (message?.ok !== true || !message.result || typeof message.result !== 'object') {
     throw new ValidationError('El script devolvió un resultado que no se puede leer');
   }
+  await yieldLoop();
   const parsed = resultSchemas[type].safeParse(message.result);
   if (!parsed.success) {
     const [issue] = parsed.error.issues;
@@ -94,15 +104,16 @@ function createRunnerClient({ mode, socketPath, liveSocketPath }) {
   /**
    * Ejecuta un script de usuario fuera de este proceso. Rechaza con
    * ValidationError si falla el script y con RunnerUnavailableError si no hay
-   * ejecutor que lo atienda.
+   * ejecutor que lo atienda. `lease` es la reserva de memoria del resultado
+   * (ver backtest-budget.js).
    */
-  async function runJob({ type, payload, lane, timeoutMs }) {
+  async function runJob({ type, payload, lane, timeoutMs, lease }) {
     assertJob({ type, lane, timeoutMs });
     const body = Buffer.from(JSON.stringify(payload));
     if (body.length > MAX_REQUEST_BYTES) {
       throw new ValidationError('Los datos del script superan el máximo de 32 MB');
     }
-    return readResult(await execute({ type, lane, timeoutMs, body }), type);
+    return readResult(await execute({ type, lane, timeoutMs, body }), type, lease);
   }
 
   return { runJob };

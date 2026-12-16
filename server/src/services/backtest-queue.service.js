@@ -8,9 +8,23 @@ let nextJobId = 1;
 
 const JOB_TTL_MS = 30 * 60 * 1000; // 30 min
 const CLEANUP_INTERVAL_MS = 5 * 60 * 1000; // 5 min
+const MEMORY_WAIT_MS = 5 * 60 * 1000; // la cola puede esperar; una persona, no
+const UNDELIVERED_GRACE_MS = 60 * 1000;
 
 function generateJobId() {
   return `bt-${Date.now()}-${nextJobId++}`;
+}
+
+/**
+ * El resultado se guarda mientras nadie necesite su memoria. Antes de que lo
+ * recojan tiene un minuto garantizado.
+ */
+function allowDiscard(job) {
+  job.lease?.allowDiscard(() => {
+    job.status = 'failed';
+    job.result = null;
+    job.error = 'El resultado se descartó para liberar memoria. Vuelve a ejecutar el backtest.';
+  });
 }
 
 function enqueue(userId, input) {
@@ -32,6 +46,7 @@ function enqueue(userId, input) {
     startedAt: null,
     completedAt: null,
     waiters: new Set(),
+    lease: null,
   };
   jobs.set(jobId, job);
   queue.push(job);
@@ -55,10 +70,15 @@ async function processNext() {
   logger.info('backtest_job_started', { jobId: job.id, userId: job.userId });
 
   try {
-    const result = await backtestingService.simulateBacktest(job.userId, job.input, { timeoutMs: 300_000 });
+    const result = await backtestingService.simulateBacktest(job.userId, job.input, {
+      timeoutMs: 300_000,
+      waitMs: MEMORY_WAIT_MS,
+      onLease: (lease) => { job.lease = lease; },
+    });
     job.status = 'completed';
     job.result = result;
     job.completedAt = Date.now();
+    setTimeout(() => allowDiscard(job), UNDELIVERED_GRACE_MS).unref();
     const durationSec = ((job.completedAt - job.startedAt) / 1000).toFixed(1);
     logger.info('backtest_job_completed', {
       jobId: job.id,
@@ -72,6 +92,9 @@ async function processNext() {
     job.completedAt = Date.now();
     logger.warn('backtest_job_failed', { jobId: job.id, error: job.error });
   } finally {
+    // Solo lo que muestra sanitizeJob: el código puede pesar 1 MB por trabajo.
+    const { asset, timeframe, strategyId } = job.input || {};
+    job.input = { asset, timeframe, strategyId };
     for (const notify of job.waiters) notify();
     job.waiters.clear();
     processing = false;
@@ -83,7 +106,7 @@ function waitForJob(jobId, userId, { timeoutMs = 15_000 } = {}) {
   const job = jobs.get(jobId);
   if (!job || job.userId !== userId) return Promise.resolve(null);
   if (job.status === 'completed' || job.status === 'failed') {
-    return Promise.resolve(sanitizeJob(job));
+    return Promise.resolve(deliver(job));
   }
 
   return new Promise((resolve) => {
@@ -91,7 +114,7 @@ function waitForJob(jobId, userId, { timeoutMs = 15_000 } = {}) {
     const finish = () => {
       if (timer) clearTimeout(timer);
       job.waiters.delete(finish);
-      resolve(sanitizeJob(job));
+      resolve(deliver(job));
     };
     job.waiters.add(finish);
     timer = setTimeout(finish, Math.max(0, Number(timeoutMs) || 0));
@@ -102,9 +125,10 @@ function waitForJob(jobId, userId, { timeoutMs = 15_000 } = {}) {
 function getJob(jobId, userId) {
   const job = jobs.get(jobId);
   if (!job || job.userId !== userId) return null;
-  return sanitizeJob(job);
+  return deliver(job);
 }
 
+/** Sin resultados: diez juntos no caben en memoria. Se piden con getJob. */
 function getUserJobs(userId) {
   return Array.from(jobs.values())
     .filter((j) => j.userId === userId)
@@ -124,15 +148,24 @@ function sanitizeJob(job) {
     timeframe: job.input?.timeframe || '',
     strategyId: job.input?.strategyId || null,
   };
-  if (job.status === 'completed') base.result = job.result;
   if (job.status === 'failed') base.error = job.error;
   return base;
+}
+
+function deliver(job) {
+  const data = sanitizeJob(job);
+  if (job.status === 'completed') {
+    data.result = job.result;
+    allowDiscard(job);
+  }
+  return data;
 }
 
 function cleanup() {
   const now = Date.now();
   for (const [id, job] of jobs) {
     if (job.completedAt && now - job.completedAt > JOB_TTL_MS) {
+      job.lease?.release();
       jobs.delete(id);
     }
   }

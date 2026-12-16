@@ -315,7 +315,7 @@ function buildOverlayResults(candles, overlayRequests, customIndicators) {
         pane: request?.pane || 'price',
         params: clone(request?.params || {}),
         series: [],
-        error: error.message,
+        error: String(error.message).slice(0, 500),
       };
     }
   });

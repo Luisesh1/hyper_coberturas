@@ -1,10 +1,16 @@
 const { z } = require('zod');
-const { MAX_LIST_LENGTH: MAX_TRADES } = require('./run-job');
+const { MAX_CANDLES, MAX_LIST_LENGTH: MAX_TRADES } = require('./run-job');
 
-const MAX_CANDLES = 20_000;
 const MAX_METRICS = 100;
 const MAX_OVERLAYS = 50;
 const MAX_SERIES = 50;
+const FREEFORM_DEPTH = 8;
+
+/** `undefined` si el valor es válido, o su primer problema. */
+function firstIssue(schema, value) {
+  const parsed = schema.safeParse(value);
+  return parsed.success ? undefined : parsed.error.issues[0];
+}
 
 /**
  * Lista que se detiene en el primer elemento inválido. z.array() los recorre
@@ -12,46 +18,116 @@ const MAX_SERIES = 50;
  * memoria del servidor.
  */
 function list(item, max) {
-  return z.custom(
-    (value) => Array.isArray(value) && value.length <= max && value.every((entry) => item.safeParse(entry).success),
-    { error: `debe ser una lista válida de ${max} elementos como máximo` },
-  );
+  return z.unknown().superRefine((value, context) => {
+    if (!Array.isArray(value) || value.length > max) {
+      context.addIssue({ code: 'custom', message: `debe ser una lista de ${max} elementos como máximo` });
+      return;
+    }
+    for (let i = 0; i < value.length; i += 1) {
+      const issue = firstIssue(item, value[i]);
+      if (issue) {
+        context.addIssue({ code: 'custom', path: [i, ...issue.path], message: issue.message });
+        return;
+      }
+    }
+  });
 }
 
-const nullableNumber = z.number().nullable();
-const row = z.looseObject({});
-const points = list(z.looseObject({ value: nullableNumber }), MAX_CANDLES);
+/** Recorre un valor libre y se detiene al agotar el presupuesto. */
+function fits(value, budget, depth = 0) {
+  budget.values -= 1;
+  if (typeof value === 'string') budget.characters -= value.length;
+  if (budget.values < 0 || budget.characters < 0 || depth > FREEFORM_DEPTH) return false;
+  if (!value || typeof value !== 'object') return true;
+  for (const key in value) {
+    budget.characters -= key.length;
+    if (!fits(value[key], budget, depth + 1)) return false;
+  }
+  return true;
+}
 
-const signalSchema = z.looseObject({
-  type: z.enum(['hold', 'long', 'short', 'close'], { error: 'el tipo de señal debe ser hold, long, short o close' }),
+/** Datos que el script escribe con la forma que quiera, con presupuesto propio. */
+function freeform(values, characters) {
+  return [
+    (value) => fits(value, { values, characters }),
+    { error: `tiene demasiados datos (máximo ${values} valores, ${characters} caracteres y ${FREEFORM_DEPTH} niveles)` },
+  ];
+}
+
+const number = z.number({ error: 'debe ser un número' }).nullish();
+const text = z.string({ error: 'debe ser un texto' }).max(300, { error: 'es un texto demasiado largo' });
+const side = z.enum(['long', 'short'], { error: 'debe ser long o short' });
+const signalType = z.enum(['hold', 'long', 'short', 'close'], { error: 'el tipo de señal debe ser hold, long, short o close' });
+const meta = z.looseObject({}).refine(...freeform(500, 16_000)).nullish();
+
+/** Objeto sin campos libres: rechaza los que no conoce. */
+const strict = (shape) => z.strictObject(shape, {
+  error: (issue) => (issue.code === 'unrecognized_keys' ? 'tiene campos desconocidos' : 'debe ser un objeto'),
 });
+
+const points = list(strict({ time: number, value: number }), MAX_CANDLES);
 
 function isMetrics(value) {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
   const entries = Object.values(value);
-  return entries.length <= MAX_METRICS && entries.every((entry) => nullableNumber.safeParse(entry).success);
+  return entries.length <= MAX_METRICS && entries.every((entry) => entry === null || typeof entry === 'number');
 }
 
 /** Forma del resultado de cada tipo de trabajo. Lo escribe código de usuario. */
 const resultSchemas = {
-  validate: z.object({
+  validate: strict({
     // Una estrategia que no devuelve nada equivale a hold para quien la llama.
-    signal: signalSchema.nullish(),
-    diagnostics: z.object({ candles: z.number(), positionSide: z.string().nullable() }),
+    signal: z.looseObject({ type: signalType }).refine(...freeform(5_000, 200_000)).nullish(),
+    diagnostics: strict({ candles: z.number(), positionSide: text.nullish() }),
   }),
-  indicator: z.object({ sample: z.unknown() }),
-  backtest: z.object({
+  indicator: strict({ sample: z.unknown() }),
+  backtest: strict({
     metrics: z.custom(isMetrics, { error: 'métricas no válidas' }),
-    candles: list(row, MAX_CANDLES),
-    trades: list(z.looseObject({ side: z.enum(['long', 'short']), pnl: nullableNumber }), MAX_TRADES),
-    signals: list(signalSchema, MAX_CANDLES),
-    positionSegments: list(row, MAX_TRADES),
+    candles: list(strict({
+      time: number, closeTime: number, open: number, high: number, low: number, close: number, volume: number, trades: number,
+    }), MAX_CANDLES),
+    trades: list(strict({
+      side,
+      entryPrice: number,
+      exitPrice: number,
+      entryTime: number,
+      exitTime: number,
+      openedAt: number,
+      closedAt: number,
+      qty: number,
+      sizeUsd: number,
+      marginUsed: number,
+      leverage: number,
+      marginMode: text.nullish(),
+      reason: text.nullish(),
+      fees: number,
+      slippage: number,
+      barsHeld: number,
+      pnl: number,
+      equity: number,
+      equityAfter: number,
+      meta,
+    }), MAX_TRADES),
+    signals: list(strict({
+      time: number, closeTime: number, type: signalType, meta, action: text.nullish(), price: number,
+    }), MAX_CANDLES),
+    positionSegments: list(strict({
+      side, entryTime: number, exitTime: number, entryPrice: number, exitPrice: number, pnl: number, reason: text.nullish(),
+    }), MAX_TRADES),
     equitySeries: points,
     drawdownSeries: points,
-    overlays: list(z.looseObject({
-      series: list(z.looseObject({ points: list(row, MAX_CANDLES) }), MAX_SERIES),
+    overlays: list(strict({
+      id: z.union([text, z.number()]).nullish(),
+      kind: text,
+      slug: text,
+      pane: text.nullish(),
+      params: meta,
+      series: list(strict({ id: text, label: text.nullish(), points }), MAX_SERIES),
+      error: z.string().max(500).nullish(),
     }), MAX_OVERLAYS),
-    assumptions: row,
+    assumptions: strict({
+      entryMode: text.nullish(), stopTpMode: text.nullish(), sameCandleConflictPolicy: text.nullish(),
+    }),
   }),
 };
 

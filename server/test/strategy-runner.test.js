@@ -8,7 +8,7 @@ const { spawn, spawnSync } = require('node:child_process');
 const { once } = require('node:events');
 
 const { createRunnerClient, RunnerUnavailableError } = require('../src/strategy-runner/client');
-const { createRunner, parseUntrustedJson } = require('../src/strategy-runner/run-job');
+const { createRunner, assertSafeResult } = require('../src/strategy-runner/run-job');
 const strategyEngine = require('../src/services/strategy-engine.service');
 
 const {
@@ -101,9 +101,16 @@ test('un resultado escrito byte a byte llega entero', async () => {
   assert.equal(result.signal.text.length, 20_000);
 });
 
-test('parseUntrustedJson no cuenta la puntuación que va dentro de las cadenas', () => {
-  const value = { text: '[{,'.repeat(2_000_000), quote: 'a"\\', list: [1, 2] };
-  assert.deepEqual(parseUntrustedJson(Buffer.from(JSON.stringify(value)), 'backtest'), value);
+test('assertSafeResult no cuenta la puntuación que va dentro de las cadenas', () => {
+  const check = (value) => assertSafeResult(Buffer.from(JSON.stringify(value)), 'backtest');
+  const text = '[{,'.repeat(2_000_000);
+  assert.ok(check({ text, quote: 'a"\\', control: '\u0001\n', suelto: '\ud800', list: [1, 2] }) < text.length + 5_000);
+});
+
+test('assertSafeResult solo admite JSON compacto y canónico', () => {
+  for (const raw of ['{"\\u0039":0}', '{"\\u0061":0}', '{"a\\/b":0}', '{"a" :0}', '{ "a":0}', '[1,\n2]', '["\\u00e9"]', ']', '{"a":0,"a":0}', `[${'9'.repeat(40)}]`, '{"\\x":0}']) {
+    assert.throws(() => assertSafeResult(Buffer.from(raw), 'backtest'), { code: 'VALIDATION_ERROR' }, raw);
+  }
 });
 
 test('la señal solo admite hold, long, short o close', async () => {

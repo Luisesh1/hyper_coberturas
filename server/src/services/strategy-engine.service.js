@@ -1,6 +1,17 @@
 const { runJob } = require('../strategy-runner/client');
+const { withBacktestBudget } = require('./backtest-budget');
 
 const DEFAULT_TIMEOUT_MS = 1_500;
+
+/**
+ * Sin `lease`, la reserva de memoria solo dura hasta devolver el resultado:
+ * quien lo conserve o lance varios a la vez debe pedir la suya con
+ * withBacktestBudget.
+ */
+function runBacktestJob(job, lease) {
+  if (lease) return runJob({ ...job, type: 'backtest', lease });
+  return withBacktestBudget(job.payload.baseContext?.market?.candles, {}, (own) => runBacktestJob(job, own));
+}
 
 async function validateStrategy({ source, context, customIndicators = [], lane = 'interactive' }) {
   return runJob({
@@ -11,13 +22,12 @@ async function validateStrategy({ source, context, customIndicators = [], lane =
   });
 }
 
-async function backtestStrategy({ source, baseContext, customIndicators = [], tradeSize, lane = 'batch' }) {
-  return runJob({
-    type: 'backtest',
+async function backtestStrategy({ source, baseContext, customIndicators = [], tradeSize, lane = 'batch', lease }) {
+  return runBacktestJob({
     lane,
     timeoutMs: 5_000,
     payload: { source, baseContext, customIndicators, tradeSize },
-  });
+  }, lease);
 }
 
 async function simulateBacktest({
@@ -37,9 +47,9 @@ async function simulateBacktest({
   overlayRequests = [],
   timeoutMs = 8_000,
   lane = 'batch',
+  lease,
 }) {
-  return runJob({
-    type: 'backtest',
+  return runBacktestJob({
     lane,
     timeoutMs,
     payload: {
@@ -58,7 +68,7 @@ async function simulateBacktest({
       slippageBps,
       overlayRequests,
     },
-  });
+  }, lease);
 }
 
 async function validateIndicator({ slug, source, input, params, lane = 'interactive' }) {

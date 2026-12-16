@@ -3,6 +3,7 @@ const asyncHandler = require('../middleware/async-handler');
 const { authenticate } = require('../middleware/auth.middleware');
 const backtestingService = require('../services/backtesting.service');
 const backtestQueue = require('../services/backtest-queue.service');
+const { untilResponseCloses } = require('../services/backtest-budget');
 
 const router = Router();
 router.use(authenticate);
@@ -18,7 +19,7 @@ router.post('/run', asyncHandler(async (req, res) => {
 }));
 
 router.post('/simulate', asyncHandler(async (req, res) => {
-  const data = await backtestingService.simulateBacktest(req.user.userId, req.body);
+  const data = await backtestingService.simulateBacktest(req.user.userId, req.body, { onLease: untilResponseCloses(res) });
   res.json({ success: true, data });
 }));
 
