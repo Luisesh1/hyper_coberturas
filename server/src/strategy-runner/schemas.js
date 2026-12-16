@@ -57,7 +57,8 @@ function freeform(values, characters) {
 const number = z.number({ error: 'debe ser un número' }).nullish();
 const text = z.string({ error: 'debe ser un texto' }).max(300, { error: 'es un texto demasiado largo' });
 const side = z.enum(['long', 'short'], { error: 'debe ser long o short' });
-const signalType = z.enum(['hold', 'long', 'short', 'close'], { error: 'el tipo de señal debe ser hold, long, short o close' });
+const SIGNAL_TYPES = ['hold', 'long', 'short', 'close'];
+const signalType = z.enum(SIGNAL_TYPES, { error: 'el tipo de señal debe ser hold, long, short o close' });
 const meta = z.looseObject({}).refine(...freeform(500, 16_000)).nullish();
 
 /** Objeto sin campos libres: rechaza los que no conoce. */
@@ -75,6 +76,12 @@ const riskHistory = list(strict({
   from: instant, to: instant, stopPrice: level, takeProfitPrice: level,
 }).refine((segment) => segment.to >= segment.from, { error: 'el tramo acaba antes de empezar' }), MAX_RISK_SEGMENTS);
 
+/**
+ * Lo que no es una señal conocida significa hold, igual que en el backtest y en
+ * bot.service.js. Se descarta entero: no queda nada más que limitar.
+ */
+const toSignal = (value) => (value == null || SIGNAL_TYPES.includes(value.type) ? value : { type: 'hold' });
+
 const points = list(strict({ time: number, value: number }), MAX_CANDLES);
 
 function isMetrics(value) {
@@ -87,7 +94,7 @@ function isMetrics(value) {
 const resultSchemas = {
   validate: strict({
     // Una estrategia que no devuelve nada equivale a hold para quien la llama.
-    signal: z.looseObject({ type: signalType }).refine(...freeform(5_000, 200_000)).nullish(),
+    signal: z.preprocess(toSignal, z.looseObject({ type: signalType }).refine(...freeform(5_000, 200_000)).nullish()),
     diagnostics: strict({ candles: z.number(), positionSide: text.nullish() }),
   }),
   indicator: strict({ sample: z.unknown() }),

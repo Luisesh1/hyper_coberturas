@@ -17,6 +17,7 @@ const {
   STRATEGY_SOURCE: SQZMOM_EMA55_SOURCE,
   getDefaultParams: getSqzmomEma55Params,
 } = require('../src/scripts/seed-sqzmom-ema55-strategy');
+const { evaluate, startRunnerProcess } = require('./helpers/strategy-runner');
 
 function withPatched(object, patches) {
   const originals = {};
@@ -661,6 +662,7 @@ test('una segunda caida tras recuperarse vuelve a avisar y el backoff empieza de
 
     // Tambien tras una activacion manual
     await scenario.runtime.activate();
+    scenario.runtime.stopLoop(); // su bucle seguiría evaluando durante otros tests
     await scenario.runtime.evaluateLatest({ force: true });
     assert.equal(events(scenario, 'runtime_warning'), 3);
     assert.equal(runsOf(scenario, 'runner_unavailable'), 3);
@@ -2224,3 +2226,173 @@ for (const signal of ['close', 'long']) {
     }
   }));
 }
+
+// --- C1: lo que puede devolver una estrategia, por el ejecutor de verdad ---
+
+const HOLD_RETURNS = [
+  'null', 'undefined', '0', '5', 'NaN', 'false', 'true', "''", "'hold'", "'long'", "'x'.repeat(2_000)",
+  '[]', "['long']", 'Array(2_000).fill(1)', '{}', "{ reason: 'wait' }",
+  '{ type: null }', '{ type: undefined }', "{ type: 'none' }", "{ type: 'buy' }", "{ type: 'LONG' }", "{ type: ['long'] }",
+  "{ type: { a: 1 } }", '{ type: 1 }', "{ type: 'hold', sizeMultiplier: 'x', reason: 7, meta: 'texto' }",
+  'new Date(0)', "Object.assign([], { type: 'long' })",
+];
+// [lo que devuelve la estrategia, veces el tamaño configurado]
+const LONG_RETURNS = [
+  ["{ type: 'long' }", 1],
+  ["{ type: 'long', sizeMultiplier: null, reason: { a: 1 }, meta: 'texto' }", 1],
+  ["{ type: 'long', sizeMultiplier: 'abc', reason: 5, meta: [1, 2] }", 1],
+  ["{ type: 'long', sizeMultiplier: {}, meta: 3 }", 1],
+  ["{ type: 'long', sizeMultiplier: -2, meta: null }", 1],
+  ["{ type: 'long', sizeMultiplier: Infinity }", 1],
+  ["{ type: 'long', sizeMultiplier: '2' }", 2],
+  ["{ type: 'long', sizeMultiplier: 0.5, meta: { partialTarget: 'x' } }", 0.5],
+  ["{ type: new String('long') }", 1],
+];
+
+/** La misma estrategia en un bot, por el socket del ejecutor, y en un backtest de una vela. */
+async function runStrategyReturn(runner, expression) {
+  const source = evaluate(`return ${expression};`);
+  const orders = [];
+  const scenario = setupRunnerScenario(createBotRow(), ({ lane, ...payload }) => runner.runJob({
+    type: 'validate', lane, timeoutMs: 10_000, payload: { ...payload, source },
+  }));
+  const releaseTrading = withPatched(tradingFactory, {
+    getTradingService: async () => ({ openPosition: async (order) => { orders.push(order); return {}; } }),
+  });
+  try {
+    await scenario.runtime.evaluateLatest({ force: true });
+    const [candle] = buildClosedCandles(1);
+    const backtest = await runner.runJob({
+      type: 'backtest',
+      lane: 'batch',
+      timeoutMs: 10_000,
+      payload: { source, baseContext: { market: { candles: [candle] } }, sizeUsd: 100 },
+    });
+    return { bot: scenario.runtime.bot, actions: scenario.harness.runs.map((run) => run.action), orders, backtest };
+  } finally {
+    releaseTrading();
+    scenario.release();
+  }
+}
+
+test('C1: una señal que no se reconoce es hold, en el bot y en el backtest', async (t) => {
+  const runner = await startRunnerProcess(t);
+  for (const expression of HOLD_RETURNS) {
+    await t.test(expression, async () => {
+      const { bot, actions, orders, backtest } = await runStrategyReturn(runner, expression);
+      assert.equal(bot.lastError, null);
+      assert.equal(bot.runtime.consecutiveFailures, 0);
+      assert.equal(bot.runtime.state, 'healthy');
+      assert.deepEqual(actions, ['hold']);
+      assert.equal(orders.length, 0);
+      assert.deepEqual(backtest.signals.map((row) => row.type), ['hold']);
+      assert.equal(backtest.trades.length, 0);
+    });
+  }
+});
+
+test('C1: una entrada con campos raros opera con el mismo tamaño en el bot y en el backtest', async (t) => {
+  const runner = await startRunnerProcess(t);
+  for (const [expression, times] of LONG_RETURNS) {
+    await t.test(expression, async () => {
+      const { bot, actions, orders, backtest } = await runStrategyReturn(runner, expression);
+      assert.equal(bot.lastError, null);
+      assert.deepEqual(actions, ['open_long']);
+      assert.equal(orders.length, 1);
+      const referencePrice = Number(buildClosedCandles().at(-1).close);
+      assert.ok(Math.abs((orders[0].size * referencePrice) - (100 * times)) < 1e-6, String(orders[0].size * referencePrice));
+      assert.equal(backtest.trades[0].side, 'long');
+      assert.equal(backtest.trades[0].sizeUsd, 100 * times);
+    });
+  }
+});
+
+// --- I1: filas escritas por la versión anterior ---
+
+// Nunca borraba degradedStartedAt al recuperarse: la fila queda sana con la fecha de hace días.
+const OLD_HEALTHY_ROW = {
+  runtime_state: 'healthy',
+  last_recovery_action: 'runtime_recovered',
+  runtime_context_json: JSON.stringify({
+    degradedStartedAt: Date.now() - (5 * 24 * 3_600_000),
+    lastFailureAt: Date.now() - (5 * 24 * 3_600_000),
+    stage: 'execution',
+    message: 'Exchange rechaza',
+  }),
+};
+
+function setupOldRow(trading, position = null) {
+  const scenario = setupRunnerScenario(
+    createBotRow({ ...OLD_HEALTHY_ROW, stop_loss_pct: 1, take_profit_pct: 2 }),
+    async () => ({ signal: { type: 'long' } }),
+  );
+  const releases = [
+    withPatched(balanceCacheService, {
+      getSnapshot: async () => ({ positions: position ? [position] : [], accountValue: 1000 }),
+      getCachedSnapshot: () => ({ positions: [], accountValue: 1000 }),
+    }),
+    withPatched(tradingFactory, { getTradingService: async () => trading }),
+  ];
+  return { ...scenario, release: () => { releases.forEach((fn) => fn()); scenario.release(); } };
+}
+
+function assertFreshDegradation({ runtime }, startedAt) {
+  assert.equal(runtime.bot.status, 'active');
+  assert.equal(runtime.bot.runtime.state, 'degraded');
+  assert.ok(runtime.bot.runtime.context.degradedStartedAt >= startedAt);
+}
+
+test('I1: con una fila sana de la version anterior, el primer fallo de orden no pausa el bot', async () => {
+  const startedAt = Date.now();
+  const scenario = setupOldRow({
+    getMidPrice: async () => 100,
+    openPosition: async () => { throw Object.assign(new Error('Exchange rechaza'), { exchangeRejected: true }); },
+  });
+  try {
+    await scenario.runtime.evaluateLatest({ force: true });
+    assertFreshDegradation(scenario, startedAt);
+    assert.equal(scenario.runtime.bot.runtime.consecutiveFailures, 1);
+  } finally {
+    scenario.release();
+  }
+});
+
+test('I1: con una fila sana de la version anterior, una posicion sin SL/TP se sigue protegiendo', async () => {
+  const startedAt = Date.now();
+  const size = 1;
+  const scenario = setupOldRow({
+    getProtectionOrders: async () => { throw new Error('ordenes no disponibles'); },
+  }, { asset: 'BTC', side: 'long', size: String(size), entryPrice: '100' });
+  const row = scenario.harness.currentRow;
+  row.runtime_context_json = JSON.stringify({
+    ...JSON.parse(row.runtime_context_json),
+    pendingProtection: {
+      asset: 'BTC', accountId: 3, side: 'long', referencePrice: 100, requestedSize: size, midPrice: 100,
+      since: startedAt - 1_000, filled: true, confirmed: true, entryPrice: 100, entrySize: size, attempts: 1, missing: ['sl', 'tp'],
+    },
+  });
+  try {
+    await scenario.runtime.evaluateLatest({ force: true });
+    assertFreshDegradation(scenario, startedAt);
+    assert.equal(scenario.runtime.bot.runtime.context.pendingProtection.confirmed, true);
+  } finally {
+    scenario.release();
+  }
+});
+
+test('I1: un respaldo de cache antes del fallo tampoco arrastra la fecha vieja', async () => {
+  const startedAt = Date.now();
+  const scenario = setupOldRow({
+    getMidPrice: async () => 100,
+    openPosition: async () => { throw Object.assign(new Error('Exchange rechaza'), { exchangeRejected: true }); },
+  });
+  const releaseBalance = withPatched(balanceCacheService, { getSnapshot: async () => { throw new Error('Balance down'); } });
+  try {
+    await scenario.runtime.evaluateLatest({ force: true });
+    assert.ok(scenario.harness.runs.some((run) => run.action === 'fallback_cache_used'));
+    assertFreshDegradation(scenario, startedAt);
+  } finally {
+    releaseBalance();
+    scenario.release();
+  }
+});

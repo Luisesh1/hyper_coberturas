@@ -1,5 +1,21 @@
 const db = require('../db');
 
+/** Postgres no admite \0 en un texto, ni tampoco medio emoji (surrogate suelto) en un jsonb. */
+function cleanText(value) {
+  return typeof value === 'string' ? value.toWellFormed().replaceAll('\0', '') : value;
+}
+
+function toCleanJson(value) {
+  return JSON.stringify(value, (_key, item) => cleanText(item));
+}
+
+// Contexto guardado, como jsonb. La versión anterior no limpiaba los textos: se
+// quitan aquí sus \u0000 y \ud8xx sueltos (`\\` salta las barras escapadas).
+const STORED_CONTEXT = String.raw`regexp_replace(
+                COALESCE(NULLIF(runtime_context_json, ''), '{}'),
+                '(\\\\)|\\u(?:0000|d[89a-f][0-9a-f][0-9a-f])', '\1', 'g'
+              )::jsonb`;
+
 const SELECT_BASE = `
   SELECT b.*,
          s.name AS strategy_name,
@@ -154,8 +170,8 @@ async function updateRuntime(userId, botId, payload) {
             system_pause_reason = $14,
             runtime_context_json = (
               ($15::jsonb - 'pendingProtection') || CASE
-                WHEN COALESCE(NULLIF(runtime_context_json, ''), '{}')::jsonb ? 'pendingProtection'
-                THEN jsonb_build_object('pendingProtection', runtime_context_json::jsonb -> 'pendingProtection')
+                WHEN ${STORED_CONTEXT} ? 'pendingProtection'
+                THEN jsonb_build_object('pendingProtection', ${STORED_CONTEXT} -> 'pendingProtection')
                 ELSE '{}'::jsonb
               END
             )::text,
@@ -168,7 +184,7 @@ async function updateRuntime(userId, botId, payload) {
       payload.status,
       payload.lastCandleAt,
       payload.lastSignalHash,
-      payload.lastError,
+      cleanText(payload.lastError),
       payload.lastEvaluatedAt,
       payload.lastSignalJson,
       payload.runtimeState,
@@ -176,8 +192,8 @@ async function updateRuntime(userId, botId, payload) {
       payload.nextRetryAt,
       payload.lastRecoveryAt,
       payload.lastRecoveryAction,
-      payload.systemPauseReason,
-      payload.runtimeContextJson,
+      cleanText(payload.systemPauseReason),
+      toCleanJson(JSON.parse(payload.runtimeContextJson)),
       payload.updatedAt,
       payload.onlyIfActive === true,
     ]
@@ -194,14 +210,14 @@ async function updatePendingProtection(userId, botId, marker, now, operatedCandl
   const { rows } = await db.query(
     `UPDATE bot_instances
         SET runtime_context_json = (
-              (COALESCE(NULLIF(runtime_context_json, ''), '{}')::jsonb - 'pendingProtection') || $3::jsonb
+              (${STORED_CONTEXT} - 'pendingProtection') || $3::jsonb
             )::text,
             last_candle_at = CASE WHEN $5::bigint IS NULL THEN last_candle_at
                                   ELSE GREATEST(last_candle_at, $5::bigint) END,
             updated_at = $4
       WHERE user_id = $1 AND id = $2
       RETURNING *`,
-    [userId, botId, JSON.stringify(marker ? { pendingProtection: marker } : {}), now, operatedCandle]
+    [userId, botId, toCleanJson(marker ? { pendingProtection: marker } : {}), now, operatedCandle]
   );
   return rows[0] || null;
 }
@@ -214,7 +230,7 @@ async function updateLastError(userId, botId, lastError, now, { onlyIfInactive =
             updated_at = $4
       WHERE user_id = $1 AND id = $2 AND (NOT $5::boolean OR status <> 'active')
       RETURNING *`,
-    [userId, botId, lastError, now, onlyIfInactive]
+    [userId, botId, cleanText(lastError), now, onlyIfInactive]
   );
   return rows[0] || null;
 }

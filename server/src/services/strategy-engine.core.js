@@ -235,6 +235,12 @@ function buildBacktestMetrics(trades = [], equitySeries = [], drawdownSeries = [
   };
 }
 
+/** Lo que devuelve evaluate(), tal como lo recibe un bot: sin objeto, es hold. */
+function readSignal(value) {
+  const signal = clone(value);
+  return signal && typeof signal === 'object' && !Array.isArray(signal) ? signal : { type: 'hold' };
+}
+
 function signalToSide(type) {
   return type === 'long' || type === 'short' ? type : null;
 }
@@ -701,9 +707,9 @@ async function runBacktest(payload) {
       account: { position: positionForCtx },
       params,
     }, customIndicators);
-    const currentSignal = await exports.evaluate(runtime.ctx) || signal.hold();
+    const currentSignal = readSignal(await exports.evaluate(runtime.ctx));
     const signalType = signalToSide(currentSignal.type) || (currentSignal.type === 'close' ? 'close' : 'hold');
-    const signalMeta = { ...clone(currentSignal), candleIndex: index };
+    const signalMeta = { ...currentSignal, candleIndex: index };
     const signalRow = {
       time: candle.time,
       closeTime: candle.closeTime,

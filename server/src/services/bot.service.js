@@ -40,14 +40,19 @@ function defaultRuntime() {
 }
 
 function normalizeRuntime(row = {}) {
+  const state = row.runtime_state || 'healthy';
+  const context = { ...parseJson(row.runtime_context_json, {}) };
+  // La versión anterior no la borraba al recuperarse: en un bot sano es de un
+  // incidente ya cerrado y haría que el siguiente fallo lo pausara de golpe.
+  if (state === 'healthy') delete context.degradedStartedAt;
   return {
-    state: row.runtime_state || 'healthy',
+    state,
     consecutiveFailures: Number(row.consecutive_failures || 0),
     nextRetryAt: row.next_retry_at ? Number(row.next_retry_at) : null,
     lastRecoveryAt: row.last_recovery_at ? Number(row.last_recovery_at) : null,
     lastRecoveryAction: row.last_recovery_action || null,
     systemPauseReason: row.system_pause_reason || null,
-    context: parseJson(row.runtime_context_json, {}),
+    context,
   };
 }
 

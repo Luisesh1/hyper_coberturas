@@ -54,7 +54,7 @@ test('salida falsificada del hijo: error del script por los dos caminos', async 
   }
   for (const [mode, client] of Object.entries({ embedded, socket: runner })) {
     await t.test(`señal y backtest con otra forma (${mode})`, async () => {
-      await assert.rejects(client.runJob(job("return { type: 'transfer' };")), { code: 'VALIDATION_ERROR' });
+      await assert.rejects(client.runJob(job("return { type: 'hold', lista: Array(6_000).fill(1) };")), { code: 'VALIDATION_ERROR' });
       await assert.rejects(client.runJob(backtestJob(forge(backtestWith('trades', "'\"todas\"'")))), { code: 'VALIDATION_ERROR' });
       await assert.rejects(
         client.runJob(job(`return signal.hold({ relleno: 'x'.repeat(2 * 1024 * 1024) });`)),

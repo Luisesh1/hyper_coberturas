@@ -22,6 +22,35 @@ function runtimePayload(overrides = {}) {
   };
 }
 
+// Un script puede poner en su error medio emoji o un byte nulo: jsonb rechaza los dos.
+const DIRTY = 'fallo \ud83d y \0 nulo \u{1F600} C:\\u0000 fin';
+const CLEAN = 'fallo \ufffd y  nulo \u{1F600} C:\\u0000 fin';
+
+test('las escrituras de estado limpian los textos que Postgres rechaza', async (t) => {
+  const db = require('../src/db');
+  const repo = require('../src/repositories/bots.repository');
+  const originalQuery = db.query;
+  const calls = [];
+  db.query = async (_text, params) => { calls.push(params); return { rows: [{}] }; };
+  t.after(() => { db.query = originalQuery; });
+
+  const context = { message: DIRTY, degradedStartedAt: 5, runnerOutage: { note: [DIRTY] }, none: null };
+  await repo.updateRuntime(1, 2, runtimePayload({
+    lastError: DIRTY, systemPauseReason: DIRTY, runtimeContextJson: JSON.stringify(context),
+  }));
+  await repo.updatePendingProtection(1, 2, { ...MARKER, lastRetryError: DIRTY }, 3);
+  await repo.updateLastError(1, 2, DIRTY, 3);
+  await repo.updateLastError(1, 2, null, 3);
+
+  const [runtime, marker, lastError, cleared] = calls;
+  assert.equal(runtime[5], CLEAN);
+  assert.equal(runtime[13], CLEAN);
+  assert.deepEqual(JSON.parse(runtime[14]), { message: CLEAN, degradedStartedAt: 5, runnerOutage: { note: [CLEAN] }, none: null });
+  assert.deepEqual(JSON.parse(marker[2]), { pendingProtection: { ...MARKER, lastRetryError: CLEAN } });
+  assert.equal(lastError[2], CLEAN);
+  assert.equal(cleared[2], null);
+});
+
 test('marca de proteccion de los bots contra Postgres', { skip }, async (t) => {
   const { Pool } = require('pg');
   const db = require('../src/db');
@@ -75,5 +104,31 @@ test('marca de proteccion de los bots contra Postgres', { skip }, async (t) => {
     assert.equal(Number(cleared.last_candle_at), 70);
     const late = await repo.updateRuntime(1, id, runtimePayload({ runtimeContextJson: JSON.stringify({ pendingProtection: MARKER }) }));
     assert.deepEqual(context(late), {});
+  });
+
+  await t.test('medio emoji o un byte nulo en un mensaje no impiden guardar', async () => {
+    const id = await newBot();
+    const marked = await repo.updatePendingProtection(1, id, { ...MARKER, lastRetryError: DIRTY }, 3);
+    assert.equal(context(marked).pendingProtection.lastRetryError, CLEAN);
+    const row = await repo.updateRuntime(1, id, runtimePayload({
+      lastError: DIRTY, systemPauseReason: DIRTY, nextRetryAt: 99, runtimeContextJson: JSON.stringify({ message: DIRTY }),
+    }));
+    assert.equal(Number(row.next_retry_at), 99, 'el backoff se guarda');
+    assert.equal(row.last_error, CLEAN);
+    assert.equal(row.system_pause_reason, CLEAN);
+    assert.equal(context(row).message, CLEAN);
+    assert.equal((await repo.updateLastError(1, id, DIRTY, 5)).last_error, CLEAN);
+  });
+
+  await t.test('una fila que ya los tenia, de la version anterior, se puede seguir escribiendo', async () => {
+    const id = await newBot();
+    const store = (value) => scoped.query('UPDATE bot_instances SET runtime_context_json = $2 WHERE id = $1', [id, JSON.stringify(value)]);
+    await store({ message: DIRTY, path: 'a\\\\b "\0"' });
+    const marked = await repo.updatePendingProtection(1, id, MARKER, 3);
+    assert.deepEqual(context(marked), {
+      message: 'fallo  y  nulo \u{1F600} C:\\u0000 fin', path: 'a\\\\b ""', pendingProtection: MARKER,
+    });
+    await store({ message: DIRTY });
+    assert.deepEqual(context(await repo.updateRuntime(1, id, runtimePayload({ runtimeContextJson: '{"stage":"x"}' }))), { stage: 'x' });
   });
 });

@@ -113,8 +113,15 @@ test('assertSafeResult solo admite JSON compacto y canónico', () => {
   }
 });
 
-test('la señal solo admite hold, long, short o close', async () => {
-  await assert.rejects(embedded.runJob(job("return { type: 'transfer' };")), { code: 'VALIDATION_ERROR' });
+test('una señal desconocida se reduce a hold, sin sus datos y sin saltarse los límites', async () => {
+  const unknown = await embedded.runJob(job("return { type: 'transfer', reason: 'x' };"));
+  assert.deepEqual(unknown.signal, { type: 'hold' });
+  for (const type of ['transfer', 'hold']) {
+    await assert.rejects(embedded.runJob(job(`return { type: '${type}', text: 'x'.repeat(1024 * 1024) };`)), /tamaño|supera el máximo/);
+    await assert.rejects(embedded.runJob(job(`let deep = 1; for (let i = 0; i < 40; i += 1) deep = { deep }; return { type: '${type}', deep };`)), /niveles/);
+    await assert.rejects(embedded.runJob(job(`return { type: '${type}', list: Array(45_000).fill(1) };`)), /demasiado complejo/);
+  }
+  await assert.rejects(embedded.runJob(job("return { type: 'hold', list: Array(6_000).fill(1) };")), /demasiados datos/);
   const empty = await embedded.runJob(job('return null;'));
   assert.equal(empty.signal, null);
 });
