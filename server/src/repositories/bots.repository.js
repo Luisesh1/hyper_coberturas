@@ -8,7 +8,7 @@ const { AppError, ValidationError } = require('../errors/app-error');
 // necesita una pausa. Con margen: son consultas por clave primaria.
 const ACTIVATION_LIMITS = "SET LOCAL lock_timeout = '2s'; SET LOCAL statement_timeout = '2s'";
 const TIMEOUT_CODES = ['55P03', '57014']; // lock_not_available, query_canceled
-const NO_VERSION = 'El bot no tiene una versión de estrategia asignada. Pulsa «Actualizar» para guardar la actual y asignársela antes de activarlo.';
+const NO_VERSION = 'El bot no tiene una versión de estrategia asignada. Pulsa «Actualizar bot» para guardar la actual y asignársela antes de activarlo.';
 /** Deshace la transacción en curso sin ser un fallo. */
 const SUPERSEDED = new Error('La activación ya no procede');
 
@@ -251,8 +251,8 @@ async function archive(userId, botId, { expectedUpdatedAt, now }) {
       [userId, botId]
     );
     if (!rows[0]) return false;
-    if (rows[0].status === 'active') throw new ValidationError('No se puede eliminar un bot activo. Deténlo primero.');
-    if (rows[0].updated_at !== expectedUpdatedAt) throw changedMeanwhile('eliminaba');
+    if (rows[0].status === 'active') throw new ValidationError('No se puede archivar un bot activo. Deténlo primero.');
+    if (rows[0].updated_at !== expectedUpdatedAt) throw changedMeanwhile('archivaba');
     await client.query(
       'UPDATE bot_instances SET archived_at = $3, managed_position_json = NULL, updated_at = $3 WHERE user_id = $1 AND id = $2',
       [userId, botId, now]

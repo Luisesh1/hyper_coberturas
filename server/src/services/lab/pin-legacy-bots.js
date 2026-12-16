@@ -6,7 +6,7 @@
 const logger = require('../logger.service');
 const { MIXED_ACCOUNT } = require('../wallet-purpose/messages');
 
-const NO_VERSION_REASON = 'Este bot no tiene una versión de estrategia asignada y no puede operar. Pulsa «Actualizar» para guardar la versión actual y asignársela, y después actívalo. Si tiene una posición abierta, antes tienes que cerrarla: el bot no la gestiona.';
+const NO_VERSION_REASON = 'Este bot no tiene una versión de estrategia asignada y no puede operar. Pulsa «Actualizar bot» para guardar la versión actual y asignársela, y después actívalo. Si tiene una posición abierta, antes tienes que cerrarla: el bot no la gestiona.';
 const LOCK_KEY = 5_209_001;
 
 function unprotectedNote(contextJson) {

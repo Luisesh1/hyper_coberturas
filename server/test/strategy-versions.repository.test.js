@@ -253,7 +253,10 @@ test('el repositorio crea, lee y busca versiones sin salirse del usuario', { ski
   assert.deepEqual(await repo.getById(1, v2.id), v2);
   assert.equal(await repo.getById(2, v2.id), null, 'un recurso ajeno es como uno inexistente');
   assert.equal(await repo.getById(1, 999999), null);
-  assert.deepEqual((await repo.listByStrategy(1, 1)).map((v) => v.number), [2, 1]);
+  const { scriptSource: _s, params: _p, indicators: _i, ...summary } = v1;
+  const listed = await repo.listByStrategy(1, 1);
+  assert.deepEqual(listed.map((v) => v.number), [2, 1]);
+  assert.deepEqual(listed[1], summary, 'la lista no trae el contenido');
   assert.deepEqual(await repo.listByStrategy(2, 1), []);
   assert.deepEqual(await repo.findByHash(pool, 1, 'h1'), v1);
   assert.equal(await repo.findByHash(pool, 1, 'nada'), null);

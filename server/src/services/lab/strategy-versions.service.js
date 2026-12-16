@@ -233,7 +233,7 @@ async function getVersion(userId, versionId) {
   return version;
 }
 
-/** También las de una estrategia archivada. */
+/** Resumen de cada versión, sin su contenido (getVersion). También las de una estrategia archivada. */
 async function listVersions(userId, strategyId) {
   const id = strategiesService.parseId(strategyId);
   if (!id || !await strategiesRepository.getById(userId, id)) throw new NotFoundError('Estrategia no encontrada');

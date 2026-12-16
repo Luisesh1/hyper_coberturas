@@ -14,8 +14,7 @@ const SELECT_VERSION = `
          v.change_note, v.created_by_user_id, v.created_at
     FROM strategy_versions v`;
 
-function mapRow(row) {
-  if (!row) return null;
+function mapSummary(row) {
   return {
     id: row.id,
     strategyId: row.strategy_id,
@@ -25,6 +24,13 @@ function mapRow(row) {
     contentHash: row.content_hash,
     createdAt: Number(row.created_at),
     createdBy: row.created_by_user_id,
+  };
+}
+
+function mapRow(row) {
+  if (!row) return null;
+  return {
+    ...mapSummary(row),
     scriptSource: row.script_source,
     params: row.params_json,
     indicators: row.indicators_json,
@@ -96,15 +102,18 @@ async function assertAssignable(client, userId, strategyId, versionId) {
   if (!rows[0]) throw new ValidationError('La versión no es de la estrategia del bot');
 }
 
+/** Sin código, parámetros ni indicadores, que pueden pesar 1 MB por versión: se piden con getById. */
 async function listByStrategy(userId, strategyId) {
   const { rows } = await db.query(
-    `${SELECT_VERSION}
+    `SELECT v.id, v.strategy_id, v.number, v.parent_version_id, v.contract, v.content_hash,
+            v.change_note, v.created_by_user_id, v.created_at
+       FROM strategy_versions v
        JOIN strategies s ON s.id = v.strategy_id
       WHERE s.user_id = $1 AND v.strategy_id = $2
       ORDER BY v.number DESC`,
     [userId, strategyId]
   );
-  return rows.map(mapRow);
+  return rows.map((row) => ({ ...mapSummary(row), contract: row.contract }));
 }
 
 async function findByHash(client, strategyId, hash) {

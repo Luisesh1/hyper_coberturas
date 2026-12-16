@@ -332,9 +332,9 @@ async function updateBotVersion(userId, botId) {
 async function deleteBot(userId, botId) {
   const row = await getBotRow(userId, botId);
   if (row.status === 'active') {
-    throw new ValidationError('No se puede eliminar un bot activo. Deténlo primero.');
+    throw new ValidationError('No se puede archivar un bot activo. Deténlo primero.');
   }
-  await assertNoPosition(userId, row, 'eliminar el bot');
+  await assertNoPosition(userId, row, 'archivar el bot');
   const archived = await botsRepository.archive(userId, row.id, { expectedUpdatedAt: row.updated_at, now: Date.now() });
   if (!archived) throw new NotFoundError('Bot no encontrado');
   return { removed: true };
