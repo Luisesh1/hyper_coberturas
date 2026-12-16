@@ -71,13 +71,10 @@ posiciones u órdenes que existan únicamente en Hyperliquid, y pausar un bot no
 cierra su posición abierta.
 
 Las reglas viven en `src/services/wallet-purpose/usage.js` (`WALLET_USAGE_SQL`,
-`classifyWalletUsage`, `summarizeWalletUsage`, `loadWalletUsage(client)`). El
-migrador actual sólo ejecuta `.sql`: la migración de propósito de wallets será
-un `NNN_nombre.js` con `up(client)` dentro de la misma transacción (tarea 10) y
-llamará a `loadWalletUsage(client)` con ese cliente. Los grupos con
-`address: null` (`group` = `unresolved`, `invalid_address`, `other_user`) no son
-wallets y la migración debe tratarlos aparte y negarse a seguir si
-`summarizeWalletUsage(...).complete` es false.
+`classifyWalletUsage`, `summarizeWalletUsage`, `loadWalletUsage(client)`) y son
+las mismas que aplica la migración `053_wallet_purposes.js`. Si hay coberturas
+sin cuenta resuelta, la migración no falla: deja sin asignar (y pausa los bots
+de) las wallets sólo de bots de ese usuario y le avisa por Telegram.
 
 Test SQL opt-in contra Postgres real y todas las migraciones:
 `WALLET_USAGE_TEST_DATABASE_URL=postgres://... node --test test/wallet-usage.sql.test.js`

@@ -6,26 +6,22 @@
  * reutilicen el informe de solo lectura y la migracion que asigne un unico
  * proposito a cada wallet. Las dos deben aplicar exactamente las mismas reglas.
  *
- * REUTILIZACION DESDE UNA MIGRACION: la migracion sera un NNN_nombre.js que
- * exporte up(client) y corra dentro de la transaccion del migrador (tarea 10;
- * hoy el migrador solo ejecuta .sql). Este modulo recibe ese mismo cliente:
- *
- *   const { loadWalletUsage, summarizeWalletUsage } = require('.../usage');
- *   const wallets = await loadWalletUsage(client);   // no abre ni cierra transaccion
- *   const summary = summarizeWalletUsage(wallets);
- *   if (!summary.complete) throw new Error('hay referencias sin resolver');
+ * Lo usan con su propio cliente (no abre ni cierra transaccion) el informe, la
+ * migracion 053_wallet_purposes.js y wallet-purpose.service.js. La migracion
+ * corre sobre el esquema 052: una columna posterior no puede usarse aqui sin
+ * pasar por to_jsonb, como archived_at.
  *
  * IMPORTANTE: el grupo con address null NO es una wallet. Hay tres, todos con
  * address null y un campo `group` que los distingue ('unresolved',
- * 'invalid_address', 'other_user'); la migracion debe tratarlos aparte y
- * negarse a continuar mientras summary.complete sea false.
+ * 'invalid_address', 'other_user'). Mientras summary.complete sea false no se
+ * puede afirmar que una wallet sea solo de bots: ver la migracion 053.
  *
  * Reglas (decididas en el diseno):
  *  - Uso de COBERTURA: hedges con estado distinto de closed y cancelled;
  *    protecciones (protected_uniswap_pools) active; orquestadores
  *    (lp_orchestrators) distintos de archived; y creaciones de LP orquestado en
  *    curso (position_action_operations, kind orchestrated_lp_create, estado no
- *    terminal) cuyo orquestador aun no existe.
+ *    terminal), exista ya su orquestador o no.
  *  - Uso de BOTS: todos los bot_instances sin archivar. Los "activos" (los que
  *    operan) son status = 'active'.
  *  - Se agrupa por lower(btrim(address)) entre todos los usuarios.
@@ -40,8 +36,7 @@
  *  - lp_orchestrators.hyperliquid_account_id: NULLABLE, ON DELETE SET NULL; la
  *    cuenta de la proteccion tambien va en protection_config_json.accountId.
  *  - bot_instances.hyperliquid_account_id: NOT NULL, ON DELETE CASCADE.
- *  - creacion en curso: plan_json.protection.accountId hasta que existe la fila
- *    del orquestador.
+ *  - creacion en curso: plan_json.protection.accountId.
  * Los dos JSON (protection_config_json y plan_json) se leen como TEXTO y se
  * interpretan en JS con try/catch: un cast a jsonb en SQL falla con textos
  * validos para IS JSON (\u0000, sustitutos sueltos) y tumbaria la consulta
@@ -111,16 +106,19 @@ SELECT NULL::int, NULL::int, NULL, NULL, o.hyperliquid_account_id::int,
   FROM lp_orchestrators o
  WHERE o.status <> 'archived'
 UNION ALL
--- Creaciones de LP orquestado sin orquestador todavia: solo las de estado no
--- terminal (cuentan) o de aviso (compensated / needs_reconcile). Las demas ni
+-- Creaciones de LP orquestado. Las de estado no terminal cuentan siempre,
+-- tambien si ya existe su orquestador: puede apuntar a otra cuenta o estar
+-- archivado, y la creacion aun puede abrir la cobertura en la de su plan. Las
+-- de aviso (compensated / needs_reconcile), solo sin orquestador. Las demas ni
 -- se leen. El plan se devuelve como texto y JS solo conserva lo necesario.
 SELECT NULL::int, NULL::int, NULL, NULL, NULL::int,
        'creation_raw', c.id::int, c.user_id::int, NULL, NULL, c.status,
        'raw', c.plan_json
   FROM position_action_operations c
  WHERE c.kind = 'orchestrated_lp_create'
-   AND (c.status NOT IN (${sqlList(TERMINAL_CREATE_STATUSES)}) OR c.status IN (${sqlList(NOTICE_CREATE_STATUSES)}))
-   AND NOT EXISTS (SELECT 1 FROM lp_orchestrators lo WHERE lo.creation_operation_id = c.id)
+   AND (c.status NOT IN (${sqlList(TERMINAL_CREATE_STATUSES)})
+        OR (c.status IN (${sqlList(NOTICE_CREATE_STATUSES)})
+            AND NOT EXISTS (SELECT 1 FROM lp_orchestrators lo WHERE lo.creation_operation_id = c.id)))
  ORDER BY 4 NULLS LAST, 6, 7
 `;
 
