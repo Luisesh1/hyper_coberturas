@@ -9,6 +9,8 @@ const strategyIndicatorsRepository = require('../src/repositories/strategy-indic
 const marketDataService = require('../src/services/market-data.service');
 const strategyEngine = require('../src/services/strategy-engine.service');
 const { RunnerUnavailableError } = require('../src/errors/app-error');
+const tradingFactory = require('../src/services/trading.factory');
+const config = require('../src/config');
 const balanceCacheService = require('../src/services/balance-cache.service');
 const hyperliquidAccountsService = require('../src/services/hyperliquid-accounts.service');
 const {
@@ -70,6 +72,7 @@ function createHarness(initialRow = createBotRow()) {
   const releaseRepo = withPatched(botsRepository, {
     getById: async () => currentRow,
     updateRuntime: async (_userId, _botId, payload) => {
+      if (payload.onlyIfActive && currentRow.status !== 'active') return null;
       currentRow = createBotRow({
         ...currentRow,
         status: payload.status,
@@ -617,3 +620,145 @@ test('caidas del ejecutor entre fallos killed no suman ni reinician la cuenta', 
     scenario.release();
   }
 });
+
+const events = (scenario, name) => scenario.events.filter((event) => event === name).length;
+const runsOf = (scenario, action) => scenario.harness.runs.filter((row) => row.action === action).length;
+
+test('una segunda caida tras recuperarse vuelve a avisar y el backoff empieza de nuevo', async () => {
+  let down = true;
+  const scenario = setupRunnerScenario(createBotRow(), async () => {
+    if (down) throw runnerError('unreachable');
+    return { signal: { type: 'hold' } };
+  });
+  try {
+    for (let i = 0; i < 3; i += 1) await scenario.runtime.evaluateLatest({ force: true });
+    down = false;
+    await scenario.runtime.evaluateLatest({ force: true });
+    down = true;
+    const before = Date.now();
+    await scenario.runtime.evaluateLatest({ force: true });
+    assert.equal(events(scenario, 'runtime_warning'), 2);
+    assert.equal(runsOf(scenario, 'runner_unavailable'), 2);
+    assert.ok(scenario.runtime.bot.runtime.nextRetryAt <= before + 17_000, 'primer paso del backoff');
+
+    // Tambien tras una activacion manual
+    await scenario.runtime.activate();
+    await scenario.runtime.evaluateLatest({ force: true });
+    assert.equal(events(scenario, 'runtime_warning'), 3);
+    assert.equal(runsOf(scenario, 'runner_unavailable'), 3);
+  } finally {
+    scenario.release();
+  }
+});
+
+test('caida del ejecutor con respaldo de cuenta: un solo aviso y sin filas por reintento', async () => {
+  const scenario = setupRunnerScenario(createBotRow(), async () => { throw runnerError('unreachable'); });
+  const release = [
+    withPatched(balanceCacheService, {
+      getSnapshot: async () => { throw new Error('Balance down'); },
+      getCachedSnapshot: () => ({ positions: [], accountValue: 1000 }),
+    }),
+  ];
+  try {
+    for (let i = 0; i < 4; i += 1) await scenario.runtime.evaluateLatest({ force: true });
+    assert.equal(events(scenario, 'runtime_warning'), 1);
+    assert.equal(events(scenario, 'runtime_fallback_applied'), 1);
+    assert.equal(scenario.harness.runs.length, 2, 'un respaldo y un aviso, nada por reintento');
+    assert.equal(scenario.runtime.bot.runtime.context.runnerOutage.attempts, 4);
+  } finally {
+    release.forEach((fn) => fn());
+    scenario.release();
+  }
+});
+
+/** Ejecucion que falla de verdad al abrir la posicion. */
+function patchFailingTrading(calls = []) {
+  return withPatched(tradingFactory, {
+    getTradingService: async () => ({
+      openPosition: async () => { calls.push('open'); throw new Error('Exchange rechaza'); },
+      closePosition: async () => { calls.push('close'); throw new Error('Exchange rechaza'); },
+      setSLTP: async () => ({}),
+    }),
+  });
+}
+
+test('el tiempo de caida del ejecutor no cuenta como degradado ante un fallo de ejecucion', async () => {
+  let offset = 0;
+  const realNow = Date.now.bind(Date);
+  const releaseClock = withPatched(Date, { now: () => realNow() + offset });
+  let down = true;
+  const scenario = setupRunnerScenario(createBotRow(), async () => {
+    if (down) throw runnerError('unreachable');
+    return { signal: { type: 'long' } };
+  });
+  const releaseBalance = withPatched(balanceCacheService, {
+    getSnapshot: async () => { throw new Error('Balance down'); },
+    getCachedSnapshot: () => ({ positions: [], accountValue: 1000 }),
+  });
+  const releaseTrading = patchFailingTrading();
+  try {
+    await scenario.runtime.evaluateLatest({ force: true });
+    offset += 2 * 60 * 60 * 1000;
+    await scenario.runtime.evaluateLatest({ force: true });
+    down = false;
+    await scenario.runtime.evaluateLatest({ force: true });
+    assert.equal(scenario.runtime.bot.status, 'active');
+    assert.equal(scenario.runtime.bot.runtime.consecutiveFailures, 1);
+    // Con un respaldo de por medio tampoco
+    await scenario.runtime.evaluateLatest({ force: true });
+    assert.equal(scenario.runtime.bot.status, 'active');
+    assert.equal(scenario.runtime.bot.runtime.consecutiveFailures, 2);
+  } finally {
+    releaseTrading();
+    releaseBalance();
+    scenario.release();
+    releaseClock();
+  }
+});
+
+test('una degradacion continua de ejecucion sigue pausando tras maxDegradedMs', async () => {
+  const scenario = setupRunnerScenario(createBotRow({
+    runtime_state: 'degraded',
+    consecutive_failures: 1,
+    runtime_context_json: JSON.stringify({ degradedStartedAt: Date.now() - config.bots.maxDegradedMs - 1_000 }),
+  }), async () => ({ signal: { type: 'long' } }));
+  const releaseTrading = patchFailingTrading();
+  try {
+    await scenario.runtime.evaluateLatest({ force: true });
+    assert.equal(scenario.runtime.bot.status, 'paused');
+  } finally {
+    releaseTrading();
+    scenario.release();
+  }
+});
+
+for (const action of ['pause', 'stop']) {
+  for (const outcome of ['rejects', 'resolves']) {
+    test(`${action}() durante la llamada al ejecutor (${outcome}) no se revierte ni opera`, async () => {
+      const calls = [];
+      let release;
+      const gate = new Promise((resolve) => { release = resolve; });
+      const scenario = setupRunnerScenario(createBotRow(), async () => {
+        await gate;
+        if (outcome === 'rejects') throw runnerError('unreachable');
+        return { signal: { type: 'long' } };
+      });
+      const releaseTrading = patchFailingTrading(calls);
+      try {
+        const pending = scenario.runtime.evaluateLatest({ force: true });
+        while (!scenario.runtime.isEvaluating) await new Promise((resolve) => setImmediate(resolve));
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        await scenario.runtime[action]();
+        release();
+        await pending;
+        const expected = action === 'pause' ? 'paused' : 'stopped';
+        assert.equal(scenario.harness.currentRow.status, expected);
+        assert.equal(scenario.runtime.bot.status, expected);
+        assert.deepEqual(calls, []);
+      } finally {
+        releaseTrading();
+        scenario.release();
+      }
+    });
+  }
+}

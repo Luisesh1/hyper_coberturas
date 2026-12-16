@@ -6,7 +6,7 @@ const strategyIndicatorsRepository = require('../repositories/strategy-indicator
 const marketDataService = require('./market-data.service');
 const strategyEngine = require('./strategy-engine.service');
 const balanceCacheService = require('./balance-cache.service');
-const { getTradingService } = require('./trading.factory');
+const tradingFactory = require('./trading.factory');
 const config = require('../config');
 const logger = require('./logger.service');
 
@@ -229,16 +229,25 @@ class BotRuntime extends EventEmitter {
     return this.bot;
   }
 
-  async persistRuntime(overrides = {}) {
+  /**
+   * Escritura desde una evaluación: no pisa un estado que el usuario cambió
+   * mientras tanto (pausa, parada). Si la fila ya no está activa, no escribe y
+   * recarga lo que hay.
+   */
+  _persistEvaluation(overrides) {
+    return this.persistRuntime(overrides, { onlyIfActive: true });
+  }
+
+  /**
+   * `overrides.runtime.context` sustituye al contexto anterior: quien quiera
+   * conservarlo lo copia, y quien lo reinicia (defaultRuntime) lo limpia.
+   */
+  async persistRuntime(overrides = {}, { onlyIfActive = false } = {}) {
     const now = Date.now();
     const has = (key) => Object.prototype.hasOwnProperty.call(overrides, key);
     const runtime = {
       ...this._runtime(),
       ...(overrides.runtime || {}),
-      context: {
-        ...this._runtime().context,
-        ...((overrides.runtime && overrides.runtime.context) || {}),
-      },
     };
     const updatedRow = await botsRepository.updateRuntime(this.userId, this.bot.id, {
       status: overrides.status ?? this.bot.status,
@@ -255,7 +264,12 @@ class BotRuntime extends EventEmitter {
       systemPauseReason: runtime.systemPauseReason,
       runtimeContextJson: JSON.stringify(runtime.context || {}),
       updatedAt: now,
+      onlyIfActive,
     });
+    if (!updatedRow) {
+      await this.refresh();
+      return this.bot;
+    }
     this.bot = {
       ...this.bot,
       ...mapBotRow(updatedRow),
@@ -341,6 +355,9 @@ class BotRuntime extends EventEmitter {
 
   async _markFallback(stage, message, candle, details = {}) {
     const runtime = this._runtime();
+    // En plena caída del ejecutor ya se avisó; los respaldos no repiten el aviso
+    // ni cuentan como degradación.
+    if (runtime.context?.runnerOutage) return;
     const now = Date.now();
     const nextContext = {
       ...runtime.context,
@@ -349,7 +366,7 @@ class BotRuntime extends EventEmitter {
       stage,
       message,
     };
-    await this.persistRuntime({
+    await this._persistEvaluation({
       lastError: message,
       runtime: {
         ...runtime,
@@ -483,7 +500,7 @@ class BotRuntime extends EventEmitter {
     if (!snapshot) return null;
 
     const position = this._findPosition(snapshot);
-    const trading = await getTradingService(this.userId, this.bot.accountId);
+    const trading = await tradingFactory.getTradingService(this.userId, this.bot.accountId);
     const details = {
       stage: error.stage,
       message: error.message,
@@ -545,12 +562,12 @@ class BotRuntime extends EventEmitter {
   async _handleRunnerOutage(error, { candle, signal }) {
     const runtime = this._runtime();
     const now = Date.now();
-    const firstFailure = runtime.context?.stage !== 'runner';
-    const attempts = firstFailure ? 1 : (Number(runtime.context.runnerAttempts) || 0) + 1;
+    const previous = runtime.context?.runnerOutage;
+    const attempts = (previous?.attempts || 0) + 1;
     const nextRetryAt = now + getRetryDelay(attempts);
     const message = 'El ejecutor de estrategias no responde; el bot reintentará solo cuando vuelva';
 
-    await this.persistRuntime({
+    await this._persistEvaluation({
       status: 'active',
       lastError: message,
       lastEvaluatedAt: now,
@@ -566,11 +583,11 @@ class BotRuntime extends EventEmitter {
           lastFailureAt: now,
           stage: 'runner',
           message,
-          runnerAttempts: attempts,
+          runnerOutage: { startedAt: previous?.startedAt || now, attempts },
         },
       },
     }).catch((err) => logger.warn('bot persistRuntime failed', { botId: this.bot?.id, error: err.message }));
-    if (!firstFailure) return;
+    if (previous) return;
 
     await this.appendRun('warning', 'runner_unavailable', signal, candle, {
       stage: 'runner',
@@ -586,16 +603,29 @@ class BotRuntime extends EventEmitter {
     });
   }
 
+  /**
+   * El ejecutor volvió a responder. El tiempo caído no cuenta como degradado:
+   * si ya había una degradación previa, su inicio se desplaza esa duración.
+   */
+  async _endRunnerOutage() {
+    const runtime = this._runtime();
+    const outage = runtime.context?.runnerOutage;
+    if (!outage) return;
+    const { runnerOutage: _gone, ...context } = runtime.context;
+    if (context.degradedStartedAt) context.degradedStartedAt += Math.max(0, Date.now() - outage.startedAt);
+    await this._persistEvaluation({
+      runtime: { ...runtime, context },
+    }).catch((err) => logger.warn('bot persistRuntime failed', { botId: this.bot?.id, error: err.message }));
+  }
+
   async _handleRuntimeFailure(error, { candle = null, signal = null } = {}) {
     if (error.stage === 'runner') return this._handleRunnerOutage(error, { candle, signal });
     const runtime = this._runtime();
     const now = Date.now();
-    // Lo que dejó una caída del ejecutor no cuenta como degradación previa.
-    const afterOutage = runtime.context?.stage === 'runner';
     const nextFailureCount = runtime.consecutiveFailures + 1;
     const action = this._buildFailureAction(error);
     const desiredState = error.nextState || (['execution', 'protection'].includes(error.stage) ? 'degraded' : 'retrying');
-    const degradedStartedAt = (!afterOutage && runtime.context?.degradedStartedAt) || now;
+    const degradedStartedAt = runtime.context?.degradedStartedAt || now;
     const nextRetryAt = desiredState === 'paused_by_system' ? null : (now + getRetryDelay(nextFailureCount));
     const shouldPause = nextFailureCount >= config.bots.maxConsecutiveFailures
       || (desiredState === 'degraded' && ((now - degradedStartedAt) >= config.bots.maxDegradedMs));
@@ -610,7 +640,7 @@ class BotRuntime extends EventEmitter {
 
     if (shouldPause) {
       this.stopLoop();
-      await this.persistRuntime({
+      await this._persistEvaluation({
         status: 'paused',
         lastError: error.message,
         runtime: {
@@ -645,7 +675,7 @@ class BotRuntime extends EventEmitter {
       return;
     }
 
-    await this.persistRuntime({
+    await this._persistEvaluation({
       status: 'active',
       lastError: error.message,
       lastEvaluatedAt: now,
@@ -659,10 +689,7 @@ class BotRuntime extends EventEmitter {
         systemPauseReason: null,
         context: {
           ...runtime.context,
-          degradedStartedAt: desiredState === 'degraded'
-            ? degradedStartedAt
-            : (!afterOutage && runtime.context?.degradedStartedAt) || null,
-          runnerAttempts: undefined,
+          degradedStartedAt: desiredState === 'degraded' ? degradedStartedAt : runtime.context?.degradedStartedAt || null,
           lastFailureAt: now,
           stage: error.stage || 'runtime',
           message: error.message,
@@ -697,7 +724,7 @@ class BotRuntime extends EventEmitter {
       || !!this.bot.lastError;
     const recoveryAction = runtime.lastRecoveryAction;
 
-    await this.persistRuntime({
+    await this._persistEvaluation({
       status: 'active',
       lastCandleAt: latestCandle?.closeTime ?? this.bot.lastCandleAt,
       lastSignalHash: signalHash ?? this.bot.lastSignalHash,
@@ -763,6 +790,13 @@ class BotRuntime extends EventEmitter {
       const snapshot = await this._getSnapshot(true);
       const position = this._findPosition(snapshot);
       const signalResult = await this._evaluateStrategy(strategyRow, indicatorRows, closedCandles, position);
+      await this._endRunnerOutage();
+      // El usuario pudo pausar o parar el bot mientras corría el script.
+      const current = await botsRepository.getById(this.userId, this.bot.id);
+      if (!current || current.status !== 'active') {
+        if (current) this.bot = { ...this.bot, ...mapBotRow(current) };
+        return null;
+      }
       signal = normalizeSignal(signalResult.signal);
       signalHash = createHash('sha1')
         .update(JSON.stringify({ signal, candle: latestCandle.closeTime }))
@@ -802,6 +836,12 @@ class BotRuntime extends EventEmitter {
         return { signal, execution: recoveredExecution };
       }
 
+      // Si el usuario pausó o paró el bot mientras tanto, su decisión manda.
+      const current = await botsRepository.getById(this.userId, this.bot.id).catch(() => null);
+      if (current && current.status !== 'active') {
+        this.bot = { ...this.bot, ...mapBotRow(current) };
+        return null;
+      }
       await this._handleRuntimeFailure(error, { candle: latestCandle, signal });
       return null;
     } finally {
@@ -816,7 +856,7 @@ class BotRuntime extends EventEmitter {
       return { action: 'hold', details: { reason: 'signal_hold' } };
     }
 
-    const trading = await getTradingService(this.userId, this.bot.accountId);
+    const trading = await tradingFactory.getTradingService(this.userId, this.bot.accountId);
 
     if (signal.type === 'close') {
       if (!position) {

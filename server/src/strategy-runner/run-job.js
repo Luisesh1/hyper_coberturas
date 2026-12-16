@@ -220,6 +220,9 @@ function runChild({ execPath, type, body, timeoutMs, nice, uid, signal }) {
     let size = 0;
     let timer = null;
 
+    // Un SIGKILL antes de la primera salida del hijo ocurre antes de que corra
+    // código del usuario (arranque), así que no se achaca al script: 'unreachable'.
+    // Solo se marca 'killed' al hijo que ya empezó (ver `close` más abajo).
     const notStarted = (cause) => new RunnerUnavailableError(
       'No se pudo ejecutar el script', { cause }, cause === 'SIGKILL' ? 'killed' : 'unreachable',
     );

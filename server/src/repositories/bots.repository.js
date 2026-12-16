@@ -149,7 +149,7 @@ async function updateRuntime(userId, botId, payload) {
             system_pause_reason = $14,
             runtime_context_json = $15,
             updated_at = $16
-      WHERE user_id = $1 AND id = $2
+      WHERE user_id = $1 AND id = $2 AND (NOT $17::boolean OR status = 'active')
       RETURNING *`,
     [
       userId,
@@ -168,6 +168,7 @@ async function updateRuntime(userId, botId, payload) {
       payload.systemPauseReason,
       payload.runtimeContextJson,
       payload.updatedAt,
+      payload.onlyIfActive === true,
     ]
   );
   return rows[0] || null;
