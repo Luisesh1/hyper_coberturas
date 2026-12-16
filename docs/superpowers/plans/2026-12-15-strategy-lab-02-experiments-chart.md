@@ -67,7 +67,7 @@
 - Los barridos guardan métricas; operaciones y curva se recalculan al abrir una combinación.
 
 - [ ] Tests que fallan (lecturas simuladas): cada transición y sus 15 s; congelado no vence el plazo; `live` no se ve afectado; sin `/proc/pressure`; memoria que sigue bajando → a la cola sin gastar intento; resultado idéntico con y sin congelaciones; repetición reutilizada.
-- [ ] Ensayo aislado en Docker con 2 GB y 1 CPU y con 4 GB y 2 CPU: 10 backtests de 20.000 velas con el ejecutor `live` evaluando cada segundo. El percentil 95 de `live` no debe subir más de un 20 % y no debe morir ningún proceso por memoria. Anotar tiempos.
+- [ ] Ensayo aislado en Docker con 2 GB y 1 CPU y con 4 GB y 4 CPU (el servidor del usuario): 10 backtests de 20.000 velas con el ejecutor `live` evaluando cada segundo. El percentil 95 de `live` no debe subir más de un 20 % y no debe morir ningún proceso por memoria. Anotar tiempos.
 - [ ] Commit `feat(lab): adapt backtests to available resources`.
 
 ### Task 4: API y decisiones
