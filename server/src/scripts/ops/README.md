@@ -19,6 +19,7 @@ docker exec -w /app testbot-server-prod node src/scripts/ops/<script>.js <args>
 | `recreate-step1.js` | **sí** | solicitar la desactivación de una protección (cierra el hedge) |
 | `recreate-step1b.js` | **sí** | desvincular la protección inactiva y recrearla leyendo la config del orquestador |
 | `reanclar.js` | **sí** | forzar un rebalanceo para re-anclar `range_exit_v1` al delta actual |
+| `wallet-purpose-report.js` | **no** | informe de cuentas mixtas: wallets usadas a la vez por coberturas y por bots |
 
 Todos validan sus argumentos y **fallan sin tocar nada** si se invocan mal.
 
@@ -41,3 +42,23 @@ Recrear es la única vía de cambiar el apalancamiento: `updateConfig` se niega 
 propagarlo en caliente a propósito —*"no se puede cambiar bajo una cobertura
 viva y se informa como pendiente en vez de aplicarse a medias"*— así que editar
 el orquestador sólo afecta a la **próxima** protección que se cree.
+
+## Informe de cuentas mixtas (`wallet-purpose-report.js`)
+
+Sólo lectura, seguro con la app en marcha: una transacción
+`BEGIN TRANSACTION READ ONLY` con `statement_timeout` de 15 s y `lock_timeout`
+de 2 s, una única consulta y `ROLLBACK`. No ejecuta migraciones, no importa
+servicios ni clientes del exchange, no selecciona claves cifradas ni emails
+(los usuarios salen por id). Código de salida 0 si genera el informe, 1 si falla.
+
+```bash
+docker exec -w /app testbot-server-prod node src/scripts/ops/wallet-purpose-report.js
+```
+
+Agrupa por dirección (sin distinguir mayúsculas) entre todos los usuarios. Uso de
+cobertura: hedges que no estén `closed`/`cancelled`, protecciones `active`,
+orquestadores no `archived`. Uso de bots: todos los `bot_instances`; los que se
+pausarían son los de estado `active` (los únicos que operan). Las referencias
+cuya cuenta no existe o es NULL salen aparte, como "sin cuenta resoluble". Las
+reglas viven en `src/services/wallet-purpose/usage.js` (`WALLET_USAGE_SQL` y
+`classifyWalletUsage`) y las reutilizará la migración posterior.
