@@ -52,6 +52,11 @@ jobs:
       DATABASE_URL: postgres://testbot:testbot@localhost:5432/testbot
       DB_SSL: 'false'
       NODE_ENV: test
+      # Los tests con Postgres real crean y borran su propio esquema temporal
+      # en esta base, sin tocar las tablas migradas.
+      TEST_DATABASE_URL: postgres://testbot:testbot@localhost:5432/testbot
+      BOTS_TEST_DATABASE_URL: postgres://testbot:testbot@localhost:5432/testbot
+      WALLET_USAGE_TEST_DATABASE_URL: postgres://testbot:testbot@localhost:5432/testbot
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -91,6 +96,13 @@ jobs:
             }
           })().catch((err) => { console.error(err.message); process.exitCode = 1; });
           NODE
+      - name: Tests con Postgres real (versiones, bots, uso de wallets)
+        working-directory: server
+        run: >-
+          node --test
+          test/strategy-versions.repository.test.js
+          test/bots.repository.test.js
+          test/wallet-usage.sql.test.js
 
   # Cotizaciones reales de Li.Fi y Across (fondeo cross-chain). Detecta cambios
   # de formato o de contratos de los proveedores; no bloquea el CI porque

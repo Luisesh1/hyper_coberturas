@@ -190,3 +190,30 @@ test('deleteAccount promociona otra cuenta cuando se elimina la default', async 
     releaseRepo();
   }
 });
+
+test('deleteAccount explica en español que la cuenta tiene bots o protecciones, no un error de base de datos', async () => {
+  const releaseRepo = withPatched(accountsRepository, {
+    countByUser: async () => 1,
+    getById: async () => ({ id: 1, user_id: 1, alias: 'Principal', address: '0xAA', is_default: false, private_key_encrypted: null }),
+    countHedgesByAccount: async () => 0,
+    deleteById: async () => {
+      const err = new Error('update or delete on table "hyperliquid_accounts" violates foreign key constraint');
+      err.code = '23503';
+      throw err;
+    },
+  });
+  const releaseDb = withPatched(db.pool, {
+    connect: async () => ({ query: async () => {}, release: () => {} }),
+  });
+
+  try {
+    await assert.rejects(service.deleteAccount(1, 1), (err) => {
+      assert.equal(err.status, 400);
+      assert.equal(err.message, 'No se puede eliminar una cuenta con bots o protecciones de LP asociados, ni siquiera archivados.');
+      return true;
+    });
+  } finally {
+    releaseDb();
+    releaseRepo();
+  }
+});

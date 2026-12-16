@@ -237,17 +237,26 @@ async function deleteAccount(userId, accountId) {
     throw new ValidationError('No se puede eliminar una cuenta con coberturas asociadas');
   }
 
-  const deleted = await db.transaction(async (client) => {
-    const row = await accountsRepository.deleteById(userId, accountId, client);
-    if (row?.is_default) {
-      const remaining = await accountsRepository.listByUser(userId, client);
-      if (remaining[0]) {
-        await accountsRepository.clearDefault(userId, client);
-        await accountsRepository.setDefault(userId, remaining[0].id, client);
+  let deleted;
+  try {
+    deleted = await db.transaction(async (client) => {
+      const row = await accountsRepository.deleteById(userId, accountId, client);
+      if (row?.is_default) {
+        const remaining = await accountsRepository.listByUser(userId, client);
+        if (remaining[0]) {
+          await accountsRepository.clearDefault(userId, client);
+          await accountsRepository.setDefault(userId, remaining[0].id, client);
+        }
       }
+      return row;
+    });
+  } catch (err) {
+    // Bots y protecciones de LP ya no se borran en cascada con la cuenta (RESTRICT).
+    if (err?.code === '23503') {
+      throw new ValidationError('No se puede eliminar una cuenta con bots o protecciones de LP asociados, ni siquiera archivados.');
     }
-    return row;
-  });
+    throw err;
+  }
   return mapAccountRow(deleted);
 }
 
