@@ -132,8 +132,11 @@ export const settingsApi = {
     request('GET', `/settings/hyperliquid-accounts${buildQueryString({ refreshAccountId })}`),
   getHyperliquidAccountSummary: (accountId, { refresh = false } = {}) =>
     request('GET', `/settings/hyperliquid-accounts/${accountId}/summary${buildQueryString({ refresh: refresh ? '1' : null })}`),
-  createHyperliquidAccount: ({ alias, address, privateKey, isDefault }) =>
-    request('POST', '/settings/hyperliquid-accounts', { alias, address, privateKey, isDefault }),
+  createHyperliquidAccount: ({ alias, address, privateKey, isDefault, purpose }) =>
+    request('POST', '/settings/hyperliquid-accounts', { alias, address, privateKey, isDefault, purpose }),
+  // 'hedge', 'bots' o null (sin asignar).
+  setHyperliquidAccountPurpose: (id, purpose) =>
+    request('PUT', `/settings/hyperliquid-accounts/${id}/purpose`, { purpose }),
   updateHyperliquidAccount: (id, { alias, address, privateKey, isDefault }) =>
     request('PUT', `/settings/hyperliquid-accounts/${id}`, { alias, address, privateKey, isDefault }),
   setDefaultHyperliquidAccount: (id) =>

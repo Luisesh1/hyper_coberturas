@@ -1,14 +1,6 @@
 import { useCallback, useEffect, useRef } from 'react';
+import { useDialogFocus } from '../useDialogFocus';
 import styles from './ModalShell.module.css';
-
-const FOCUSABLE = [
-  'a[href]',
-  'button:not([disabled])',
-  'input:not([disabled]):not([type="hidden"])',
-  'select:not([disabled])',
-  'textarea:not([disabled])',
-  '[tabindex]:not([tabindex="-1"])',
-].join(',');
 
 /**
  * Cáscara compartida de todos los diálogos del orquestador.
@@ -37,7 +29,6 @@ export default function ModalShell({
   bodyClassName = '',
 }) {
   const dialogRef = useRef(null);
-  const triggerRef = useRef(null);
 
   const requestClose = useCallback(() => {
     if (closeDisabled) return;
@@ -64,41 +55,7 @@ export default function ModalShell({
     return () => { document.body.style.overflow = previous; };
   }, []);
 
-  // Foco inicial dentro del diálogo y devolución al disparador al cerrar.
-  useEffect(() => {
-    triggerRef.current = document.activeElement;
-    const first = dialogRef.current?.querySelector(FOCUSABLE);
-    (first || dialogRef.current)?.focus();
-
-    return () => {
-      const trigger = triggerRef.current;
-      if (trigger && typeof trigger.focus === 'function' && document.contains(trigger)) {
-        trigger.focus();
-      }
-    };
-  }, []);
-
-  // Focus trap: Tab cicla dentro del diálogo en ambos sentidos.
-  function handleDialogKeyDown(event) {
-    if (event.key !== 'Tab') return;
-
-    // Sin filtro de visibilidad a propósito: el selector ya descarta disabled y
-    // type="hidden", y offsetParent es siempre null bajo jsdom, lo que dejaría
-    // la lista en un único elemento y el trap girando sobre sí mismo.
-    const focusables = Array.from(dialogRef.current?.querySelectorAll(FOCUSABLE) || []);
-    if (!focusables.length) return;
-
-    const first = focusables[0];
-    const last = focusables[focusables.length - 1];
-
-    if (event.shiftKey && document.activeElement === first) {
-      event.preventDefault();
-      last.focus();
-    } else if (!event.shiftKey && document.activeElement === last) {
-      event.preventDefault();
-      first.focus();
-    }
-  }
+  const handleDialogKeyDown = useDialogFocus(dialogRef);
 
   const isDrawer = variant === 'drawer';
   const overlayClass = [

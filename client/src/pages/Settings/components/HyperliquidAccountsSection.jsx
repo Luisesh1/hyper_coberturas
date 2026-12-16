@@ -1,13 +1,17 @@
-import { useEffect } from 'react';
+import { useEffect, useState } from 'react';
 import { useTradingContext } from '../../../context/TradingContext';
 import { settingsApi } from '../../../services/api';
-import { formatAccountIdentity, formatUsd } from '../../../utils/hyperliquidAccounts';
-import { Spinner } from '../../../components/shared/Spinner';
+import { formatUsd } from '../../../utils/hyperliquidAccounts';
+import { purposeLabel } from '../../../utils/accountPurpose';
+import { AccountPurposeTag } from '../../../components/shared/AccountPurposeTag';
+import { SkeletonCardList } from '../../../components/shared/Skeleton';
 import { EmptyState } from '../../../components/shared/EmptyState';
+import { AccountPurposeModal } from './AccountPurposeModal';
 import styles from './HyperliquidAccountsSection.module.css';
 
 export function HyperliquidAccountsSection({ onOpenForm, onDeleteAccount }) {
   const { accounts, refreshAccounts, isLoadingAccounts, addNotification } = useTradingContext();
+  const [purposeAccount, setPurposeAccount] = useState(null);
 
   useEffect(() => {
     if (accounts.length === 0) {
@@ -25,59 +29,69 @@ export function HyperliquidAccountsSection({ onOpenForm, onDeleteAccount }) {
     }
   }
 
+  async function handlePurposeSaved(purpose) {
+    const { alias } = purposeAccount;
+    await refreshAccounts();
+    setPurposeAccount(null);
+    addNotification('success', `«${alias}»: ${purposeLabel(purpose).toLowerCase()}`);
+  }
+
   return (
     <div className={styles.section}>
       <div className={styles.header}>
         <div className={styles.headerLeft}>
           <h2 className={styles.title}>Cuentas Hyperliquid</h2>
-          <p className={styles.subtitle}>
-            Registra wallets con alias y private key. La cuenta predeterminada se selecciona automaticamente.
-          </p>
+          <p className={styles.subtitle}>Cada cuenta sirve para una sola cosa: bots o coberturas.</p>
         </div>
-        <button className={styles.addBtn} onClick={() => onOpenForm(null)}>+ Nueva cuenta</button>
+        <button type="button" className={styles.addBtn} onClick={() => onOpenForm(null)}>+ Nueva cuenta</button>
       </div>
 
-      {isLoadingAccounts && <Spinner />}
+      {isLoadingAccounts && accounts.length === 0 && <SkeletonCardList count={2} height={150} />}
 
       {!isLoadingAccounts && accounts.length === 0 && (
         <EmptyState
           icon="🔑"
-          title="No hay cuentas registradas"
-          description="Agrega tu primera cuenta Hyperliquid para comenzar"
-          action="+ Nueva cuenta"
-          onAction={() => onOpenForm(null)}
+          title="No hay cuentas"
+          description="Añade tu primera cuenta de Hyperliquid para empezar. Si ya tenías alguna, puede que no se haya podido cargar."
+          action="Volver a cargar"
+          onAction={() => refreshAccounts()}
         />
       )}
 
       {accounts.length > 0 && (
         <div className={styles.grid}>
           {accounts.map((account) => (
-            <div
-              key={account.id}
-              className={`${styles.card} ${account.isDefault ? styles.cardDefault : ''}`}
-            >
+            <article key={account.id} className={styles.card}>
               <div className={styles.cardTop}>
                 <span className={styles.cardAlias}>{account.alias}</span>
-                <span className={`${styles.badge} ${account.isDefault ? styles.badgeDefault : styles.badgeActive}`}>
-                  {account.isDefault ? 'Default' : 'Activa'}
-                </span>
+                <AccountPurposeTag purpose={account.purpose} />
               </div>
-              <div className={styles.cardMeta}>{formatAccountIdentity(account)}</div>
-              <div className={styles.cardBalance}>Balance: {formatUsd(account.balanceUsd)}</div>
+              <div className={styles.cardMeta}>{account.shortAddress}</div>
+              <div className={styles.cardBalance}>
+                Saldo {formatUsd(account.balanceUsd)}{account.isDefault && ' · Predeterminada'}
+              </div>
+              {!account.purpose && <div className={styles.cardHint}>Elige su uso antes de operar con ella.</div>}
               <div className={styles.cardActions}>
+                <button
+                  type="button"
+                  className={account.purpose ? styles.actionBtn : styles.chooseBtn}
+                  onClick={() => setPurposeAccount(account)}
+                >
+                  {account.purpose ? 'Cambiar uso' : 'Elegir uso'}
+                </button>
+                <button type="button" className={styles.actionBtn} onClick={() => onOpenForm(account)}>Editar</button>
                 {!account.isDefault && (
-                  <label className={styles.defaultRadio} onClick={() => handleSetDefault(account.id)}>
-                    <input type="radio" checked={false} readOnly />
-                    Marcar default
-                  </label>
+                  <button type="button" className={styles.actionBtn} onClick={() => handleSetDefault(account.id)}>Predeterminar</button>
                 )}
-                {account.isDefault && <span className={styles.defaultRadio} />}
-                <button className={styles.actionBtn} onClick={() => onOpenForm(account)}>Editar</button>
-                <button className={styles.deleteBtn} onClick={() => onDeleteAccount(account)}>Eliminar</button>
+                <button type="button" className={styles.deleteBtn} onClick={() => onDeleteAccount(account)}>Eliminar</button>
               </div>
-            </div>
+            </article>
           ))}
         </div>
+      )}
+
+      {purposeAccount && (
+        <AccountPurposeModal account={purposeAccount} onClose={() => setPurposeAccount(null)} onSaved={handlePurposeSaved} />
       )}
     </div>
   );
