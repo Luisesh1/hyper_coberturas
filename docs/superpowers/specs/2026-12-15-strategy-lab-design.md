@@ -260,9 +260,11 @@ del diseño.
 
 - Ruta `/mcp` (Streamable HTTP) en el servidor, sobre los mismos servicios que
   la API web.
-- Cada persona crea tokens en Ajustes: nombre, permisos, caducidad (90 días por
-  defecto) y revocación. Se muestran una vez y se guarda solo su hash. Un token
-  solo sirve para `/mcp` y solo ve los datos de su dueño.
+- Acceso por OAuth 2.1 con PKCE, compatible con ChatGPT y Claude (decisión del
+  usuario, 2026-12-16). La persona inicia sesión en la web, ve qué aplicación
+  pide acceso y qué permisos, y acepta. En Ajustes ve las aplicaciones
+  conectadas y puede revocarlas. De los tokens se guarda solo su hash; solo
+  sirven para `/mcp` y solo ven los datos de su dueño.
 - Permisos: `read`, `research` (crear versiones y experimentos, registrar
   decisiones, iniciar y detener sombras) y `propose` (pedir el paso a real).
 - Herramientas: `get_strategy_guide`, `list_strategies`, `get_strategy`,
@@ -274,9 +276,8 @@ del diseño.
   sesión de una persona. Ninguna herramienta cambia cuentas, límites, claves ni
   bots reales.
 - Cada llamada que escribe queda registrada con token, herramienta y resultado.
-- Producción está tras Authelia: `/mcp` necesita una excepción solo para esa
-  ruta, con HTTPS, límite de peticiones y validación de `Origin`. Es un cambio
-  de infraestructura y se pide aprobación aparte antes de aplicarlo.
+- El servidor ya es accesible desde internet. `/mcp` y las rutas OAuth llevan
+  HTTPS, límite de peticiones y validación de `Origin`.
 
 ### 8. Privacidad
 
