@@ -104,7 +104,7 @@ jobs:
               exit 1
             fi
           done
-      - name: Tests con Postgres real (versiones, bots, uso de wallets)
+      - name: Tests con Postgres real (versiones, bots, ejecuciones, uso de wallets)
         working-directory: server
         run: >-
           node --test
@@ -113,6 +113,7 @@ jobs:
           test/bots.repository.test.js
           test/bot-versions.test.js
           test/bot-ownership.test.js
+          test/bot-fills.service.test.js
           test/pin-legacy-bots.test.js
           test/wallet-usage.sql.test.js
           test/wallet-purpose.service.test.js

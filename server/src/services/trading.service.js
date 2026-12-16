@@ -404,7 +404,8 @@ class TradingService {
     return price;
   }
 
-  async setSLTP({ asset, side, size, slPrice, tpPrice }) {
+  /** `result.slOid` y `result.tpOid`: el `oid` de cada orden. `slCloid`/`tpCloid`: el identificador que ponerles. */
+  async setSLTP({ asset, side, size, slPrice, tpPrice, slCloid = null, tpCloid = null }) {
     const result = await placePositionProtection({
       hl: this.hl,
       asset,
@@ -412,6 +413,8 @@ class TradingService {
       size,
       slPrice,
       tpPrice,
+      slCloid,
+      tpCloid,
     });
     await balanceCacheService.refreshSnapshot(this.userId, this.account.id).catch((err) => logger.warn('balance cache refresh failed', { userId: this.userId, accountId: this.account.id, error: err.message }));
     return {

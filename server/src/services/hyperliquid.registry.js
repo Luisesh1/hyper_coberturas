@@ -34,6 +34,15 @@ async function getOrCreate(userId, accountId, { origin = null } = {}) {
   return origin && service ? service.withOrigin(origin) : service;
 }
 
+/** Solo las consultas de ejecuciones de la cuenta: con esto no se puede firmar nada. */
+async function getFillsReader(userId, accountId) {
+  const client = await getOrCreate(userId, accountId);
+  return {
+    getUserFillsByTime: (request) => client.getUserFillsByTime(request),
+    getOrderStatus: (oid) => client.getOrderStatus(oid),
+  };
+}
+
 async function reload(userId, accountId) {
   if (accountId != null) {
     const account = await hyperliquidAccountsService.resolveAccount(userId, accountId);
@@ -67,4 +76,4 @@ function getAllEntries() {
   return result;
 }
 
-module.exports = { destroy, get, getAllEntries, getOrCreate, reload };
+module.exports = { destroy, get, getAllEntries, getFillsReader, getOrCreate, reload };

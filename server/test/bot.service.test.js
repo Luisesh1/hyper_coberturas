@@ -1044,7 +1044,8 @@ unprotectedTest('sin SL/TP: un hold no recupera el bot y avisa una sola vez', {}
   // El tamano sale del exchange y los precios de la referencia guardada.
   s.ex.position.size = 0.4;
   await s.evaluate();
-  assert.deepEqual(s.ex.sent.slice(-2), [
+  const sent = s.ex.sent.slice(-2).map(({ slCloid: _sl, tpCloid: _tp, ...order }) => order); // su identificador es aleatorio
+  assert.deepEqual(sent, [
     { asset: 'BTC', side: 'long', size: 0.4, slPrice: reference * 0.98 },
     { asset: 'BTC', side: 'long', size: 0.4, tpPrice: reference * 1.04 },
   ]);

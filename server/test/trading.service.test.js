@@ -343,3 +343,21 @@ test('un fallo tras enviar la entrada lleva el mid con el que se calculo la orde
   const { service } = createTrading({ hl: { placeOrder: async () => { throw new Error('timeout'); } } });
   await assert.rejects(service.openPosition(args), (err) => err.orderMidPrice === 50000);
 });
+
+test('setSLTP pone el identificador pedido a cada orden y devuelve sus oid', async () => {
+  const sent = [];
+  const { service } = createTrading({
+    hl: {
+      getPosition: async () => ({ szi: '1' }),
+      placeSL: async (args) => { sent.push(args.cloid); return 11; },
+      placeTP: async (args) => { sent.push(args.cloid); return 12; },
+    },
+  });
+  const restore = withPatched(balanceCacheService, { refreshSnapshot: async () => {} });
+  try {
+    const { result } = await service.setSLTP({ asset: 'BTC', side: 'long', size: 1, slPrice: 90, tpPrice: 110, slCloid: '0xa', tpCloid: '0xb' });
+    assert.deepEqual([result.slOid, result.tpOid, sent], [11, 12, ['0xa', '0xb']]);
+  } finally {
+    restore();
+  }
+});

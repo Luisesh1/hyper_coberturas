@@ -33,7 +33,11 @@ async function setup(t, extra = {}) {
     ...lab, id: bot.id, state, events, load,
     step: (signal) => { lab.ex.signal = signal; return state.runtime.evaluateLatest({ force: true }); },
     row: () => lab.botRow(bot.id),
-    record: async () => (await lab.botRow(bot.id)).managed_position_json,
+    // Sin la identidad de la entrada, que es aleatoria: la prueba bot-fills.service.test.js.
+    record: async () => {
+      const { entryId: _id, openedSize: _opened, ...record } = (await lab.botRow(bot.id)).managed_position_json ?? {};
+      return record.side ? record : null;
+    },
     setRecord: (record) => lab.pool.query('UPDATE bot_instances SET managed_position_json = $1', [record && JSON.stringify(record)]),
     age: () => lab.pool.query(`UPDATE bot_instances SET managed_position_json = managed_position_json || '{"openedAt":5}'
       || CASE WHEN managed_position_json ? 'settleFrom' THEN '{"settleFrom":5}'::jsonb ELSE '{}'::jsonb END`),

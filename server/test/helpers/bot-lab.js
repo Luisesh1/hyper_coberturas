@@ -6,6 +6,9 @@ const { createSchema } = require('./pg-schema');
 const marketDataService = require('../../src/services/market-data.service');
 const strategyEngine = require('../../src/services/strategy-engine.service');
 const balanceCacheService = require('../../src/services/balance-cache.service');
+const hlRegistry = require('../../src/services/hyperliquid.registry');
+const HyperliquidService = require('../../src/services/hyperliquid.service');
+const botFills = require('../../src/services/lab/bot-fills.service');
 const tradingFactory = require('../../src/services/trading.factory');
 const { encryptJson } = require('../../src/services/settings.crypto');
 
@@ -36,6 +39,7 @@ async function setupLab(t, databaseUrl) {
   const ex = {
     positions: [], down: false, signal: 'hold', evaluated: [], validated: 0, analyzed: 0, orders: [], closes: [], cached: null,
     open: null, close: null, beforeRead: null, onValidate: null,
+    reader: { getUserFillsByTime: async () => [], getOrderStatus: async () => ({ status: 'unknownOid' }) },
   };
   const analyze = strategyEngine.analyzeIndicatorUsage;
   const patches = [
@@ -56,15 +60,21 @@ async function setupLab(t, databaseUrl) {
       },
       getCachedSnapshot: () => ex.cached && { accountValue: 1000, openOrders: [], positions: ex.cached },
     }],
+    [hlRegistry, { getFillsReader: async () => ex.reader }],
+    // Lo que se lee al asignar una wallet a los bots: vacía. Sin esto, la prueba saldría a la API real.
+    [HyperliquidService.prototype, {
+      getClearinghouseState: async () => ({ assetPositions: [], marginSummary: { totalNtlPos: '0' } }),
+      getOpenOrders: async () => [],
+    }],
     [tradingFactory, {
       getTradingService: async () => ({
         getMidPrice: async () => PRICE,
         getMarkPrice: async () => ex.mark ?? PRICE,
         getProtectionOrders: async () => [],
         setSLTP: async (args) => { ex.orders.push('sltp'); return ex.sltp ? ex.sltp(args) : { result: { slOid: 1 } }; },
-        openPosition: async ({ side, size }) => {
+        openPosition: async ({ side, size, cloid }) => {
           ex.orders.push(`open_${side}`);
-          if (ex.open) return ex.open({ side, size });
+          if (ex.open) return ex.open({ side, size, cloid });
           ex.positions = [position(side, size)];
           return { filledQty: size, result: { avgPx: PRICE, filledSz: size } };
         },
@@ -85,7 +95,8 @@ async function setupLab(t, databaseUrl) {
     Object.assign(target, replacement);
     return () => Object.assign(target, original);
   });
-  t.after(() => patches.reverse().forEach((restore) => restore()));
+  botFills.forgetAll();
+  t.after(() => { botFills.forgetAll(); patches.reverse().forEach((restore) => restore()); });
   const botRow = async (id) => (await pool.query('SELECT * FROM bot_instances WHERE id = $1', [id])).rows[0];
   return { pool, ex, botRow };
 }

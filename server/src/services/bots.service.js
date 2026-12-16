@@ -8,6 +8,7 @@ const { parseId } = require('./strategies.service');
 const strategyEngine = require('./strategy-engine.service');
 const marketDataService = require('./market-data.service');
 const versionsService = require('./lab/strategy-versions.service');
+const botFills = require('./lab/bot-fills.service');
 const botRegistry = require('./bot.registry');
 const { readPendingChanges } = require('./lab/pending-changes');
 const { matchManagedPosition, publicManagedPosition, readPosition } = require('./bot-managed-position');
@@ -225,6 +226,8 @@ function rebaseParams(version, strategy, before, after) {
 
 /** Exige que no haya posición en el activo del bot, ni una orden recién enviada que aún no se vea. */
 async function assertNoPosition(userId, row, action) {
+  // Al perder el registro ya no se sabría que fue suya una salida hecha a mano.
+  if (row.managed_position_json) await botFills.syncWithin({ userId, accountId: row.hyperliquid_account_id });
   const position = await readPosition(userId, row.hyperliquid_account_id, row.asset);
   if (position) {
     throw new ValidationError(`No se puede ${action} con una posición abierta en ${row.asset}. Ciérrala antes.`);

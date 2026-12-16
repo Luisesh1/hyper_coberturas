@@ -471,6 +471,26 @@ class HyperliquidService {
     return this._post(INFO_URL, { type: 'userFills', user: userAddress }, { endpoint: 'userFills' });
   }
 
+  /**
+   * Trades desde `startTime` (inclusive, ms): hasta 2000 por respuesta. Sin
+   * reintentos: quien lo usa vuelve más tarde. Su peso crece con lo que devuelve.
+   */
+  async getUserFillsByTime({ startTime }) {
+    if (!this.address) throw new Error('Direccion de wallet no configurada');
+    const fills = await this._post(INFO_URL, { type: 'userFillsByTime', user: this.address, startTime }, {
+      endpoint: 'userFillsByTime', maxRetries: 0,
+    });
+    const extraWeight = Array.isArray(fills) ? Math.floor(fills.length / 20) : 0;
+    if (extraWeight) hlWeightBudget.record('userFillsByTime', { weightOverride: extraWeight });
+    return fills;
+  }
+
+  /** Estado de una orden por su `oid` o su `cloid`. */
+  async getOrderStatus(oid) {
+    if (!this.address) throw new Error('Direccion de wallet no configurada');
+    return this._post(INFO_URL, { type: 'orderStatus', user: this.address, oid }, { endpoint: 'orderStatus', maxRetries: 0 });
+  }
+
   // ------------------------------------------------------------------
   // Exchange (acciones de trading)
   // ------------------------------------------------------------------
@@ -702,7 +722,7 @@ class HyperliquidService {
    * @param {boolean} isMarket    - true = ejecutar como market al disparar
    * @returns {number} oid del SL
    */
-  async placeSL({ assetIndex, isBuy, size, triggerPx, isMarket = true }) {
+  async placeSL({ assetIndex, isBuy, size, triggerPx, isMarket = true, cloid = null }) {
     const action = {
       type: 'order',
       orders: [
@@ -715,7 +735,7 @@ class HyperliquidService {
           isMarket,
           triggerPx,
           tpsl: 'sl',
-          cloid: this._newCloid(),
+          cloid: cloid || this._newCloid(),
         }),
       ],
       grouping: 'na',
@@ -737,7 +757,7 @@ class HyperliquidService {
     return oid;
   }
 
-  async placeTP({ assetIndex, isBuy, size, triggerPx }) {
+  async placeTP({ assetIndex, isBuy, size, triggerPx, cloid = null }) {
     const action = {
       type: 'order',
       orders: [
@@ -750,7 +770,7 @@ class HyperliquidService {
           isMarket: true,
           triggerPx,
           tpsl: 'tp',
-          cloid: this._newCloid(),
+          cloid: cloid || this._newCloid(),
         }),
       ],
       grouping: 'na',

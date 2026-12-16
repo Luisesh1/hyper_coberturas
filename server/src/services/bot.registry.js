@@ -7,6 +7,7 @@
 
 const botsRepository = require('../repositories/bots.repository');
 const { BotRuntime } = require('./bot.service');
+const botFills = require('./lab/bot-fills.service');
 const tgRegistry = require('./telegram.registry');
 const { NotFoundError, ValidationError } = require('../errors/app-error');
 const { createRegistry } = require('./registry.factory');
@@ -20,7 +21,7 @@ const registry = createRegistry({
       tgRegistry.getOrCreate(userId),
     ]);
     if (!row) throw new NotFoundError('Bot no encontrado');
-    const runtime = new BotRuntime(userId, row, { tg });
+    const runtime = new BotRuntime(userId, row, { tg, fills: botFills });
     if (runtime.bot.status === 'active') runtime.startLoop();
     return runtime;
   },
@@ -28,6 +29,9 @@ const registry = createRegistry({
     runtime.destroy();
   },
 });
+
+/** Solo el runtime cargado cambia la posición registrada; uno sin cargar la revisa al activarse. */
+botFills.onStored(({ userId, botId }) => registry.get(userId, botId)?.applyFills());
 
 async function getOrCreateActiveForUser(userId) {
   const rows = await botsRepository.listActiveByUser(userId);

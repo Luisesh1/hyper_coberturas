@@ -374,15 +374,17 @@ async function updatePendingProtection(userId, botId, marker, now, operatedCandl
  * Guarda o borra (null) la posición que abrió el bot (ver bot-managed-position.js).
  * Solo toca esa columna: ni una pausa la pisa ni cambia ella el estado.
  * `onlyIfActive`: antes de enviar una orden; sin fila, no debe enviarse.
+ * `expected`: solo si en la base sigue ese registro.
  */
-async function updateManagedPosition(userId, botId, record, now, { onlyIfActive = false } = {}) {
+async function updateManagedPosition(userId, botId, record, now, { onlyIfActive = false, expected = null } = {}) {
   const { rows } = await db.query(
     `UPDATE bot_instances
         SET managed_position_json = $3::jsonb,
             updated_at = GREATEST($4::bigint, updated_at + 1)
       WHERE user_id = $1 AND id = $2 AND (NOT $5::boolean OR status = 'active')
+        AND ($6::jsonb IS NULL OR managed_position_json = $6::jsonb)
       RETURNING *`,
-    [userId, botId, record ? JSON.stringify(record) : null, now, onlyIfActive]
+    [userId, botId, record ? JSON.stringify(record) : null, now, onlyIfActive, expected && JSON.stringify(expected)]
   );
   return rows[0] || null;
 }

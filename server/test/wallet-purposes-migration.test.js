@@ -71,7 +71,8 @@ test('la mixta queda para coberturas con sus bots activos en pausa; nada más ca
   assert.deepEqual(await snapshot(pool), before, 'coberturas, protecciones, orquestadores y cuentas, idénticos');
   assert.deepEqual(await purposes(pool), { [MIXED.toLowerCase()]: 'hedge', [W(3)]: 'bots', [W(5)]: 'hedge' });
   const after = await bots(pool);
-  assert.deepEqual([after[12], after[13]], [botsBefore[12], botsBefore[13]], 'ni el que ya estaba en pausa ni el de una wallet solo de bots');
+  const untouched = (id) => ({ ...botsBefore[id], fills_synced_until: null }); // columna de la 054, que `migrate` también aplica
+  assert.deepEqual([after[12], after[13]], [untouched(12), untouched(13)], 'ni el que ya estaba en pausa ni el de una wallet solo de bots');
   assert.deepEqual([after[11].status, after[11].runtime_state, after[11].system_pause_reason], ['paused', 'paused_by_system', 'mixed_account']);
   assert.match(after[11].last_error, /^Cuenta compartida con coberturas/);
   assert.deepEqual(after[11].managed_position_json, botsBefore[11].managed_position_json, 'lo que sabía de su posición se conserva');

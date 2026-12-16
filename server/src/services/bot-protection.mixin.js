@@ -44,6 +44,7 @@ const FAVORABLE_FILL_RANGE = 0.03;
 const MID_PRICE_TIMEOUT_MS = 2_000;
 
 const KINDS = ['sl', 'tp'];
+const ORDER_ROLE = { sl: 'stop', tp: 'take_profit' };
 const KIND_LABEL = { sl: 'stop (SL)', tp: 'take-profit (TP)' };
 
 /**
@@ -255,6 +256,7 @@ const protectionMethods = {
         outcome.errors.push(`el precio ya superó el ${KIND_LABEL[kind]} (${formatPrice(trigger)}) y no se envía porque se ejecutaría al momento`);
         continue;
       }
+      const cloid = this._newOrderId();
       try {
         if (recheckStatus) {
           const current = await botsRepository.getById(this.userId, this.bot.id);
@@ -264,14 +266,17 @@ const protectionMethods = {
             continue;
           }
         }
+        this._trackOrder(ORDER_ROLE[kind], cloid, { candleTime: marker.candleTime });
         const response = await trading.setSLTP({
-          asset: marker.asset, side: marker.side, size: sizes[kind], [`${kind}Price`]: trigger,
+          asset: marker.asset, side: marker.side, size: sizes[kind], [`${kind}Price`]: trigger, [`${kind}Cloid`]: cloid,
         });
         const oid = Number(response?.result?.[`${kind}Oid`]);
+        this._trackOrder(ORDER_ROLE[kind], cloid, { oid, candleTime: marker.candleTime });
         if (oid) Object.assign(outcome.placed, { [`${kind}Oid`]: oid, [`${kind}PlacedAt`]: Date.now() });
       } catch (error) {
         outcome.missing.push(kind);
         outcome.errors.push(error.message);
+        this._trackFailure(cloid, error);
         if (!error.exchangeRejected && !error.orderNotSent) outcome.ambiguous = true;
       }
     }
@@ -473,7 +478,11 @@ const protectionMethods = {
         this.userId, this.bot.accountId, { force: true },
       ));
       position = this._findPosition(snapshot);
-      await this._reconcileManaged(position);
+      if (await this._reconcileManaged(position)) {
+        // Lo suyo ya se cerró; lo que quede en el activo es de otro.
+        await this._dropMarker(marker, 'La posición sin SL/TP ya no está abierta');
+        return false;
+      }
       if (position?.side === marker.side) recognized = this._recognizePosition(marker, position);
     } catch (error) {
       // No poder leer la cuenta no significa que no haya posición.

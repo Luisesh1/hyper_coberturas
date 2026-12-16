@@ -175,6 +175,9 @@ class BotRuntime extends EventEmitter {
     this._evaluationStops = 0; // stopRequests al empezar la evaluación en curso
     this.isEvaluating = false;
     this.tg = deps.tg || null;
+    this.fills = deps.fills || null; // registro de órdenes y ejecuciones (lab/bot-fills.service.js)
+    this._hasNewFills = false;
+    this._applyingFills = null;
     this._unsavedMarker = null;
   }
 
@@ -375,6 +378,7 @@ class BotRuntime extends EventEmitter {
 
   async activate() {
     const stops = this.stopRequests;
+    if (this.managed) await this._waitForFillSync();
     await this._inTurn(async (turn) => {
       // Si después se pide parar o pierde el turno, la base deshace la activación.
       const isCurrent = () => this.stopRequests === stops && !turn.overtaken;
@@ -411,7 +415,7 @@ class BotRuntime extends EventEmitter {
     if (strategyVersionId == null) throw new ValidationError(botsRepository.NO_VERSION);
     const emptyWallet = await walletPurpose.prepareClaim({ userId: this.userId, accountId, purpose: 'bots' });
     const position = await readPosition(this.userId, accountId, asset);
-    await this._reconcileManaged(position);
+    await this._reconcileManaged(position, { canSync: false }); // ya se repasaron, sin ocupar el turno
     assertOwnPosition(this.managed, position, asset);
     return { accountId, asset, strategyVersionId, emptyWallet };
   }
@@ -1153,6 +1157,7 @@ class BotRuntime extends EventEmitter {
     let signalHash = null;
 
     try {
+      await this._applyingFills;
       const botRow = await botsRepository.getById(this.userId, this.bot.id);
       if (!botRow) return null;
       this._loadRow(botRow);
@@ -1282,6 +1287,10 @@ class BotRuntime extends EventEmitter {
       return null;
     } finally {
       this.isEvaluating = false;
+      if (this._hasNewFills) {
+        this._hasNewFills = false;
+        this.applyFills();
+      }
     }
   }
 
@@ -1308,7 +1317,7 @@ class BotRuntime extends EventEmitter {
       }
       let closeResult;
       try {
-        closeResult = await this._closeOwnPosition(trading, position, ownership);
+        closeResult = await this._closeOwnPosition(trading, position, ownership, candle?.closeTime);
       } catch (error) {
         throw new RuntimeStageError('execution', error.message, {
           signal,
@@ -1337,7 +1346,7 @@ class BotRuntime extends EventEmitter {
     if (position && position.side !== signal.type) {
       let closeResult;
       try {
-        closeResult = await this._closeOwnPosition(trading, position, ownership);
+        closeResult = await this._closeOwnPosition(trading, position, ownership, candle?.closeTime);
       } catch (error) {
         throw new RuntimeStageError('execution', error.message, {
           signal,
@@ -1409,9 +1418,10 @@ class BotRuntime extends EventEmitter {
     // Solo sirve para reconocer luego la posición; sin él se usa el de la vela.
     const midPrice = await this._readEntryMidPrice(trading);
     // Copias propias: una pausa simultánea puede dejar las de memoria sin ellas.
+    const entryId = this._newOrderId();
     let entry;
     try {
-      entry = await this._beginManagedEntry({ side: signal.type, size, referencePrice, midPrice, since: entryStartedAt });
+      entry = await this._beginManagedEntry({ side: signal.type, size, referencePrice, midPrice, since: entryStartedAt, entryId });
     } catch (error) {
       throw failure('execution', `No se envía la entrada porque no se pudo guardar su registro: ${error.message}`, {
         entryRejected: true, cause: error,
@@ -1440,6 +1450,7 @@ class BotRuntime extends EventEmitter {
       };
     }
 
+    this._trackOrder('entry', entryId, { candleTime: candle.closeTime });
     let openResult;
     try {
       openResult = await trading.openPosition({
@@ -1449,8 +1460,10 @@ class BotRuntime extends EventEmitter {
         size,
         leverage: this.bot.leverage,
         marginMode: this.bot.marginMode,
+        cloid: entryId,
       });
     } catch (error) {
+      this._trackFailure(entryId, error);
       const entryRejected = Boolean(error.orderNotSent || error.exchangeRejected);
       await this._setManagedPosition(entryRejected ? entry.previous : {
         ...entry, settleFrom: Date.now(), ...(error.orderMidPrice && { orderMidPrice: error.orderMidPrice }),
@@ -1466,6 +1479,7 @@ class BotRuntime extends EventEmitter {
     }
 
     // Se espera más abajo: guardarlo no debe retrasar el stop.
+    this._trackOrder('entry', entryId, { oid: openResult?.result?.oid, candleTime: candle.closeTime });
     const recorded = this._recordOpen(entry, openResult, unclosed);
     if (isProtected) {
       const fillPrice = Number(openResult?.result?.avgPx) || null;
