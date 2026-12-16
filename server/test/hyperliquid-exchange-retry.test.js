@@ -111,3 +111,33 @@ test('acciones no idempotentes no se reintentan ni ante fallo de red', async () 
     restore();
   }
 });
+
+test('exchangeRejected solo se marca cuando es seguro que la orden no entro', async () => {
+  const order = { assetIndex: 0, isBuy: true, size: '1', price: '10', tif: 'Ioc' };
+  const trigger = { assetIndex: 0, isBuy: false, size: '1', triggerPx: '9' };
+  const statuses = (status) => ({ status: 'ok', response: { data: { statuses: [status] } } });
+  const network = () => { throw new Error('socket hang up'); };
+  const cases = [
+    ['placeOrder', order, [statuses({ error: 'Insufficient margin' })], true],
+    ['placeOrder', order, [statuses({ canceled: {} })], true],
+    ['placeOrder', order, [{ status: 'err', response: 'Order has invalid size' }], true],
+    ['placeOrder', order, [{ status: 'err', response: 'Invalid nonce: duplicate nonce 1' }], undefined],
+    ['placeOrder', order, [network, { status: 'err', response: 'Invalid nonce: duplicate nonce 1' }], undefined],
+    ['placeOrder', order, [network, statuses({ error: 'Insufficient margin' })], undefined],
+    ['placeOrder', order, [network], undefined],
+    ['placeSL', trigger, [statuses({ error: 'Invalid TP/SL price' })], true],
+    ['placeSL', trigger, [network, statuses({ error: 'Invalid TP/SL price' })], undefined],
+    ['placeTP', trigger, [statuses({ error: 'Invalid TP/SL price' })], true],
+  ];
+  for (const [method, args, responses, expected] of cases) {
+    const { restore } = stubPost(responses);
+    try {
+      await assert.rejects(buildService()[method](args), (err) => {
+        assert.equal(err.exchangeRejected, expected, `${method}: ${err.message}`);
+        return true;
+      });
+    } finally {
+      restore();
+    }
+  }
+});

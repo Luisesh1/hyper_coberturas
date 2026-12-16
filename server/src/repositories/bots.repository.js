@@ -177,30 +177,33 @@ async function updateRuntime(userId, botId, payload) {
 /**
  * Guarda o borra (marker null) la marca de posición sin SL/TP. Solo toca esa
  * clave del contexto: no puede cambiar el estado ni pisar otra escritura.
+ * `operatedCandle` adelanta la última vela evaluada; nunca la retrasa.
  */
-async function updatePendingProtection(userId, botId, marker, now) {
+async function updatePendingProtection(userId, botId, marker, now, operatedCandle = null) {
   const { rows } = await db.query(
     `UPDATE bot_instances
         SET runtime_context_json = (
               (COALESCE(NULLIF(runtime_context_json, ''), '{}')::jsonb - 'pendingProtection') || $3::jsonb
             )::text,
+            last_candle_at = CASE WHEN $5::bigint IS NULL THEN last_candle_at
+                                  ELSE GREATEST(last_candle_at, $5::bigint) END,
             updated_at = $4
       WHERE user_id = $1 AND id = $2
       RETURNING *`,
-    [userId, botId, JSON.stringify(marker ? { pendingProtection: marker } : {}), now]
+    [userId, botId, JSON.stringify(marker ? { pendingProtection: marker } : {}), now, operatedCandle]
   );
   return rows[0] || null;
 }
 
 /** Deja constancia de un error sin tocar el estado del bot. */
-async function updateLastError(userId, botId, lastError, now) {
+async function updateLastError(userId, botId, lastError, now, { onlyIfInactive = false } = {}) {
   const { rows } = await db.query(
     `UPDATE bot_instances
         SET last_error = $3,
             updated_at = $4
-      WHERE user_id = $1 AND id = $2
+      WHERE user_id = $1 AND id = $2 AND (NOT $5::boolean OR status <> 'active')
       RETURNING *`,
-    [userId, botId, lastError, now]
+    [userId, botId, lastError, now, onlyIfInactive]
   );
   return rows[0] || null;
 }
