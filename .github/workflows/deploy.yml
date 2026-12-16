@@ -5,7 +5,14 @@ on:
     workflows: [CI]
     branches: [main]
     types: [completed]
-  workflow_dispatch: {}
+  workflow_dispatch:
+    inputs:
+      skip_db_gate:
+        description: >-
+          Saltar la comprobacion previa de pg_dump y transacciones largas.
+          Solo si esa comprobacion impide el propio despliegue que arregla el problema.
+        type: boolean
+        default: false
 
 env:
   # Dominio publico de produccion (no es secreto: ya figura en DEPLOYMENT.md).
@@ -70,7 +77,11 @@ jobs:
         env:
           DEPLOY_PATH: ${{ secrets.DEPLOY_PATH }}
           TARGET_SHA: ${{ steps.target.outputs.sha }}
+          # Solo un lanzamiento manual puede saltar la puerta; los automaticos, nunca.
+          SKIP_DB_GATE: ${{ github.event_name == 'workflow_dispatch' && inputs.skip_db_gate == true }}
         run: |
+          # Solo el literal 'true' salta la puerta; cualquier otro valor la deja activa.
+          if [ "${SKIP_DB_GATE:-}" = true ]; then skip_gate=true; else skip_gate=false; fi
           # El servidor en marcha lleva las coberturas: no se toca hasta saber que
           # la version nueva se construye, que su configuracion carga y que los
           # dos ejecutores arrancan. Con un solo 'up', un ejecutor que no arranca
@@ -91,9 +102,25 @@ jobs:
             # Puerta de base de datos: con un pg_dump o una transaccion larga, la
             # migracion (lock_timeout 10 s) fallaria con el servidor viejo ya parado.
             # Espera un rato y, si sigue ocupada o no se puede comprobar, aborta aqui.
-            # El archivo entra por stdin: la imagen en marcha aun no lo lleva.
-            docker compose -f docker-compose.prod.yml exec -T server node - < server/src/scripts/predeploy-db-check.js \
-              || stop 'La base esta ocupada (pg_dump o transaccion larga) o no se pudo comprobar. Despliegue abortado: el servidor anterior no se ha tocado y sigue en marcha. Reintenta cuando termine el volcado.'
+            # El archivo entra por stdin: la imagen en marcha aun no lo lleva. Se exige
+            # salida 0 Y el marcador, porque con stdin vacio node sale con 0 sin comprobar.
+            if [ '$skip_gate' = true ]; then
+              echo '::warning::PUERTA DE BASE DE DATOS OMITIDA por skip_db_gate: no se ha comprobado pg_dump ni transacciones largas.'
+            else
+              gate_out=\$(mktemp)
+              gate_rc=0
+              docker compose -f docker-compose.prod.yml exec -T server node - < server/src/scripts/predeploy-db-check.js > \"\$gate_out\" 2>&1 || gate_rc=\$?
+              cat \"\$gate_out\"
+              if [ \"\$gate_rc\" = 1 ]; then
+                stop 'La base esta ocupada (pg_dump o transaccion larga). Despliegue abortado: el servidor anterior no se ha tocado y sigue en marcha. Reintenta cuando termine el volcado.'
+              elif [ \"\$gate_rc\" = 2 ]; then
+                stop 'La base de datos no responde (o la consulta fallo). Despliegue abortado: el servidor anterior no se ha tocado y sigue en marcha. Revisa y arranca Postgres a mano como indica DEPLOYMENT.md (seccion 6.2.1) y relanza el despliegue.'
+              elif [ \"\$gate_rc\" != 0 ]; then
+                stop \"No se pudo ejecutar la comprobacion previa (codigo \$gate_rc: contenedor del servidor parado o sin acceso). Despliegue abortado: el servidor anterior no se ha tocado y sigue en marcha.\"
+              fi
+              grep -qx 'predeploy_db_check=pass' \"\$gate_out\" \
+                || stop 'La comprobacion previa no confirmo que la base este libre (sin la confirmacion predeploy_db_check=pass). Despliegue abortado: el servidor anterior no se ha tocado y sigue en marcha.'
+            fi
             docker compose -f docker-compose.prod.yml up -d --wait --wait-timeout 150 strategy-runner strategy-runner-live \
               || stop 'Los ejecutores de estrategias no arrancan. El servidor anterior sigue en marcha; bots y backtests pueden estar sin ejecutor.'
             docker compose -f docker-compose.prod.yml up -d \

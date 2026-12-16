@@ -11,7 +11,6 @@ const { spawn } = require('node:child_process');
 const DATABASE_URL = process.env.TEST_DATABASE_URL;
 const skip = !DATABASE_URL && 'TEST_DATABASE_URL no definido';
 const SCRIPT = path.resolve(__dirname, '../src/scripts/predeploy-db-check.js');
-const DEPLOY = fs.readFileSync(path.resolve(__dirname, '../../.github/workflows/deploy.yml'), 'utf8');
 
 /** Igual que en produccion: el archivo entra por stdin de `node -`. */
 function runCheck(env) {
@@ -45,6 +44,7 @@ async function withDatabase(t) {
     const u = new URL(url);
     if (applicationName) u.searchParams.set('application_name', applicationName);
     const client = new Client({ connectionString: u.toString() });
+    client.on('error', () => {}); // DROP DATABASE ... FORCE las corta al final
     await client.connect();
     clients.push(client);
     return client;
@@ -64,13 +64,34 @@ test('base libre: pasa y no imprime la direccion de conexion', { skip }, async (
   assert.doesNotMatch(result.out, /postgres:\/\/|testbot:/);
 });
 
-test('una transaccion larga abierta aborta con el servidor sin tocar', { skip }, async (t) => {
+/** Vista que hace pasar por otra direccion a las sesiones cuyo application_name acaba en @remote. */
+async function shadowActivity(db) {
+  const { Client } = require('pg');
+  const setup = new Client({ connectionString: db.url });
+  await setup.connect();
+  await setup.query(`CREATE SCHEMA fake;
+    CREATE VIEW fake.pg_stat_activity AS
+      SELECT datname, pid, application_name, state, xact_start, backend_type,
+             CASE
+               WHEN application_name LIKE '%@remote' THEN '10.9.9.9'::inet
+               WHEN application_name LIKE '%@socket' THEN NULL::inet
+               ELSE client_addr
+             END AS client_addr
+        FROM pg_catalog.pg_stat_activity`);
+  await setup.end();
+}
+
+test('una transaccion larga abierta desde otra direccion aborta con el servidor sin tocar', { skip }, async (t) => {
   const db = await withDatabase(t);
-  const holder = await db.connect('app');
+  await shadowActivity(db);
+  const holder = await db.connect('app@remote');
   await holder.query('BEGIN');
   await holder.query('SELECT 1');
   await sleep(1300);
-  const result = await runCheck({ DATABASE_URL: db.url, PREDEPLOY_MAX_TX_SECONDS: '1', PREDEPLOY_WAIT_SECONDS: '0.3' });
+  const result = await runCheck({
+    DATABASE_URL: db.url, PGOPTIONS: '-c search_path=fake,pg_catalog',
+    PREDEPLOY_MAX_TX_SECONDS: '1', PREDEPLOY_WAIT_SECONDS: '0.3',
+  });
   assert.equal(result.code, 1, result.out);
   assert.match(result.out, /Despliegue abortado/);
   assert.match(result.out, /sigue en marcha/);
@@ -115,11 +136,59 @@ test('un fallo de la propia comprobacion aborta con codigo 2', { skip }, async (
   assert.notEqual(none.code, 0, 'sin DATABASE_URL no puede dar luz verde');
 });
 
-test('el despliegue ejecuta la puerta antes de tocar el servidor y aborta si falla', () => {
-  const gate = DEPLOY.indexOf('predeploy-db-check.js');
-  assert.ok(gate > 0, 'deploy.yml usa la puerta');
-  const firstUp = DEPLOY.indexOf('docker compose -f docker-compose.prod.yml up -d');
-  assert.ok(gate < firstUp, 'antes del primer up -d');
-  assert.ok(gate > DEPLOY.indexOf("git checkout '$TARGET_SHA'"), 'con el archivo ya descargado');
-  assert.match(DEPLOY, /exec -T server node - < server\/src\/scripts\/predeploy-db-check\.js\s*\\\n\s*\|\| stop '[^']*servidor anterior no se ha tocado/);
+test('las sesiones de la propia máquina no cuentan, las de otra dirección sí, y pg_dump siempre', { skip }, async (t) => {
+  const db = await withDatabase(t);
+  const { Client } = require('pg');
+  await shadowActivity(db);
+  const checker = new Client({ connectionString: db.url, options: '-c search_path=fake,pg_catalog' });
+  checker.on('error', () => {});
+  await checker.connect();
+  t.after(() => checker.end().catch(() => {}));
+  const { findBlockers } = require('../src/scripts/predeploy-db-check');
+  const names = async () => (await findBlockers(checker, 1)).map((b) => b.application).sort();
+
+  const hold = async (application) => {
+    const client = await db.connect(application);
+    await client.query('BEGIN');
+    await client.query('SELECT 1');
+    return client;
+  };
+  await hold('app-local');                 // la misma direccion que la comprobacion
+  await sleep(1300);
+  assert.deepEqual(await names(), [], 'transaccion abierta de la propia maquina: no bloquea');
+
+  await hold('app@remote');
+  await hold('app@socket');
+  await sleep(1300);
+  assert.deepEqual(await names(), ['app@remote', 'app@socket'], 'la misma transaccion desde otra direccion (o socket) si bloquea');
+
+  const dumps = [await db.connect('pg_dump'), await db.connect('pg_dump@remote'), await db.connect('pg_dump@socket')];
+  for (const d of dumps) await d.query('SELECT 1');
+  const blocked = await names();
+  for (const n of ['pg_dump', 'pg_dump@remote', 'pg_dump@socket']) assert.ok(blocked.includes(n), `${n} bloquea desde cualquier direccion`);
+});
+
+test('una consulta que no responde termina dentro del limite con el codigo de fallo', { skip }, async (t) => {
+  const db = await withDatabase(t);
+  const { Client } = require('pg');
+  const setup = new Client({ connectionString: db.url });
+  await setup.connect();
+  await setup.query(`CREATE SCHEMA fake;
+    CREATE VIEW fake.pg_stat_activity AS
+      SELECT a.datname, a.pid, a.application_name, a.state, a.xact_start, a.backend_type, a.client_addr
+        FROM pg_catalog.pg_stat_activity a CROSS JOIN LATERAL (SELECT pg_sleep(60)) slow`);
+  await setup.end();
+  await db.connect('pg_dump'); // una fila que pase los filtros y llegue al pg_sleep
+  const started = Date.now();
+  const result = await runCheck({
+    DATABASE_URL: db.url, PGOPTIONS: '-c search_path=fake,pg_catalog',
+    PREDEPLOY_QUERY_TIMEOUT_MS: '800', PREDEPLOY_WAIT_SECONDS: '120',
+  });
+  assert.equal(result.code, 2, result.out);
+  assert.match(result.out, /no se pudo comprobar la base/);
+  assert.ok(Date.now() - started < 10_000, `tardo ${Date.now() - started} ms`);
+});
+
+test('el limite por consulta de la comprobacion es de 10 s por defecto', () => {
+  assert.match(fs.readFileSync(SCRIPT, 'utf8'), /query_timeout: num\('PREDEPLOY_QUERY_TIMEOUT_MS', 10_000\)/);
 });

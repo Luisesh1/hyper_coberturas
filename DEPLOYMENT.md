@@ -497,10 +497,13 @@ configuracion, **antes de reemplazar ejecutores o servidor**. Cuenta como ocupad
 milisegundos; 30 s triplica el `lock_timeout`). Se ignoran la propia sesion y autovacuum.
 
 - Espera hasta 180 s (comprueba cada 5 s). Si sigue ocupada, aborta con "el servidor anterior no se ha tocado y sigue en marcha"; relanza el deploy al terminar el volcado.
-- Si la comprobacion falla (base inaccesible, consulta con error), tambien aborta: nunca da luz verde por defecto.
+- Una transaccion larga que venga de la **misma direccion** que la comprobacion (el contenedor del servidor en marcha) no cuenta: acaba al reemplazarlo y bloquear por ella impediria el despliegue que la arregla. Si viene de otra direccion o de un socket distinto, si cuenta. Un `pg_dump` cuenta siempre, venga de donde venga.
+- Cada consulta tiene un limite de 10 s (`PREDEPLOY_QUERY_TIMEOUT_MS`): una base que no responde termina con codigo 2, no se queda colgada.
+- El workflow exige salida 0 **y** la linea `predeploy_db_check=pass` en la salida (con stdin vacio `node -` sale con 0 sin comprobar nada) y muestra la salida en el log. Con codigo 1 dice que la base esta ocupada; con 2, que la base de datos no responde (ver 6.2.1); con cualquier otro (p. ej. 137 o el contenedor parado), que no se pudo ejecutar la comprobacion. En todos los casos aborta sin tocar el servidor.
+- Si la base esta ocupada y esa comprobacion impide justo el despliegue que arregla el problema, un lanzamiento **manual** (Run workflow) admite `skip_db_gate` (por defecto apagado). Nunca esta activo en los despliegues automaticos, solo el literal `true` lo activa y deja un `::warning::PUERTA DE BASE DE DATOS OMITIDA` en el log.
 - No imprime credenciales ni consultas; solo pid, `application_name`, estado y edad.
-- Ajustable con `PREDEPLOY_MAX_TX_SECONDS`, `PREDEPLOY_WAIT_SECONDS` y `PREDEPLOY_POLL_SECONDS`.
-- Probado contra Postgres real en `server/test/predeploy-db-check.test.js` (transaccion retenida, `application_name` pg_dump, espera y fallo de consulta).
+- Los umbrales (`PREDEPLOY_MAX_TX_SECONDS` 30, `PREDEPLOY_WAIT_SECONDS` 180, `PREDEPLOY_POLL_SECONDS` 5, `PREDEPLOY_QUERY_TIMEOUT_MS` 10000) solo se pueden cambiar en el despliegue manual de la seccion 6.2 (`docker compose ... exec -T -e PREDEPLOY_WAIT_SECONDS=60 server node - < server/src/scripts/predeploy-db-check.js`); el workflow usa los valores por defecto.
+- Probado contra Postgres real en `server/test/predeploy-db-check.test.js` y el bloque del workflow, con ssh/docker/git simulados, en `server/test/predeploy-gate-workflow.test.js`.
 - Limite: la comprobacion es previa; un volcado que empiece despues puede aun hacer fallar la migracion. Mantener los despliegues fuera de la ventana de backup (3:00 AM, seccion 5.3).
 
 ### 5.4 Copiar backup al host
@@ -544,28 +547,50 @@ docker compose -f docker-compose.prod.yml build
 docker compose -f docker-compose.prod.yml run --rm --no-deps -T server \
   node -e 'try { require("./src/config"); } catch (error) { console.error(error.message); process.exit(1); }'
 
-# 4. Arrancar solo los ejecutores de estrategias y esperar a que esten sanos
+# 4. Comprobar que ningun pg_dump ni transaccion larga tiene la base (la migracion
+#    fallaria por lock_timeout con el servidor viejo ya parado). Debe terminar
+#    con codigo 0 Y mostrar predeploy_db_check=pass; si no, NO seguir (ver 5.3.1).
+docker compose -f docker-compose.prod.yml exec -T server node - < server/src/scripts/predeploy-db-check.js
+
+# 5. Arrancar solo los ejecutores de estrategias y esperar a que esten sanos
 docker compose -f docker-compose.prod.yml up -d --wait --wait-timeout 150 strategy-runner strategy-runner-live
 
-# 5. Arrancar el resto y esperar al servidor
+# 6. Arrancar el resto y esperar al servidor
 docker compose -f docker-compose.prod.yml up -d
 docker compose -f docker-compose.prod.yml up -d --wait --wait-timeout 180 server
 
-# 6. Recargar nginx: guarda la direccion del servidor anterior y responderia 502
+# 7. Recargar nginx: guarda la direccion del servidor anterior y responderia 502
 docker compose -f docker-compose.prod.yml exec -T nginx nginx -t
 docker compose -f docker-compose.prod.yml exec -T nginx nginx -s reload
 
-# 7. Migraciones
+# 8. Migraciones
 docker compose -f docker-compose.prod.yml exec -T server npm run migrate
 
-# 8. Verificar que todo esta saludable
+# 9. Verificar que todo esta saludable
 docker compose -f docker-compose.prod.yml ps
 curl http://localhost/api/health/ready
 ```
 
-Seguir el orden y **parar en el primer paso que falle**. Hasta el 4 incluido, el
+Seguir el orden y **parar en el primer paso que falle**. Hasta el 5 incluido, el
 servidor anterior sigue en marcha con sus coberturas. Un solo `up --build -d` no
 sirve: si un ejecutor no arranca, compose cancela tambien el arranque del servidor.
+
+#### 6.2.1 La comprobacion previa dice que la base no responde
+
+El despliegue se aborto sin tocar el servidor (sigue en marcha, si la base lo permite). Primero
+mirar que pasa, con comandos que no borran nada:
+
+```bash
+docker compose -f docker-compose.prod.yml ps postgres
+docker compose -f docker-compose.prod.yml logs --tail=50 postgres
+# Si esta parado, arrancarlo (conserva los volumenes) y esperar a que este sano
+docker compose -f docker-compose.prod.yml up -d postgres
+docker compose -f docker-compose.prod.yml exec -T postgres pg_isready -U testbot -d testbot
+```
+
+Nunca usar `down -v`, `rm -v`, `volume rm` ni `system prune`: el volumen `postgres_data` es la
+base. Con `pg_isready` respondiendo, relanzar el despliegue (Run workflow). Si el servidor
+tambien estaba parado, arrancarlo con `up -d server` y comprobar `curl http://localhost/api/health/ready`.
 
 ### 6.3 Reiniciar servicios individuales
 

@@ -1,0 +1,114 @@
+/**
+ * El bloque real de deploy.yml ("Deploy por SSH") con ssh, docker y git
+ * sustituidos: comprueba que la puerta de base de datos aborta antes de
+ * cualquier `up` y que el salto manual solo funciona con `true`.
+ */
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { spawnSync } = require('node:child_process');
+
+const ROOT = path.resolve(__dirname, '../..');
+const WORKFLOW = fs.readFileSync(path.join(ROOT, '.github/workflows/deploy.yml'), 'utf8');
+
+function deployBlock() {
+  const lines = WORKFLOW.split('\n');
+  const start = lines.findIndex((l) => l.includes('- name: Deploy por SSH'));
+  const run = lines.findIndex((l, i) => i > start && /^\s+run: \|\s*$/.test(l));
+  const indent = lines[run + 1].match(/^\s*/)[0].length;
+  const body = [];
+  for (let i = run + 1; i < lines.length; i += 1) {
+    if (lines[i].trim() !== '' && lines[i].match(/^\s*/)[0].length < indent) break;
+    body.push(lines[i].slice(indent));
+  }
+  return body.join('\n').replace(/\$\{\{[^}]*\}\}/g, 'x');
+}
+
+function runDeploy({ gateRc = 0, gateOut = '', skip }) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gate-'));
+  const bin = path.join(dir, 'bin');
+  const deploy = path.join(dir, 'deploy');
+  fs.mkdirSync(bin);
+  fs.mkdirSync(path.join(deploy, 'server/src/scripts'), { recursive: true });
+  fs.copyFileSync(path.join(ROOT, 'server/src/scripts/predeploy-db-check.js'), path.join(deploy, 'server/src/scripts/predeploy-db-check.js'));
+  const log = path.join(dir, 'docker.log');
+  const write = (name, body) => fs.writeFileSync(path.join(bin, name), `#!/usr/bin/env bash\n${body}\n`, { mode: 0o755 });
+  write('ssh', 'for last; do :; done; exec bash -c "$last"');
+  write('git', 'exit 0');
+  write('docker', `echo "$*" >> "${log}"
+case "$*" in
+  *"exec -T server node -"*) cat > /dev/null; printf '%s' "$GATE_OUT"; exit "$GATE_RC";;
+esac
+exit 0`);
+  const env = {
+    PATH: `${bin}:${process.env.PATH}`, DEPLOY_PATH: deploy, TARGET_SHA: 'abc123', GATE_RC: String(gateRc), GATE_OUT: gateOut,
+  };
+  if (skip !== undefined) env.SKIP_DB_GATE = skip;
+  const result = spawnSync('bash', ['-e', '-c', deployBlock()], { env, encoding: 'utf8' });
+  const calls = fs.existsSync(log) ? fs.readFileSync(log, 'utf8').split('\n').filter(Boolean) : [];
+  fs.rmSync(dir, { recursive: true, force: true });
+  return { code: result.status, out: `${result.stdout}${result.stderr}`, calls };
+}
+
+const PASS = 'predeploy_db_check=pass\n';
+const ups = (calls) => calls.filter((c) => / up /.test(` ${c} `));
+
+test('con la puerta libre el despliegue sigue y la salida de la comprobacion queda en el log', () => {
+  const r = runDeploy({ gateRc: 0, gateOut: PASS });
+  assert.equal(r.code, 0, r.out);
+  assert.match(r.out, /predeploy_db_check=pass/);
+  assert.ok(ups(r.calls).length > 0);
+});
+
+test('stdin vacio (salida 0 sin marcador) no da luz verde', () => {
+  const r = runDeploy({ gateRc: 0, gateOut: '' });
+  assert.notEqual(r.code, 0, r.out);
+  assert.deepEqual(ups(r.calls), []);
+  assert.match(r.out, /sin la confirmacion/i);
+});
+
+for (const rc of [1, 2, 137, 255]) {
+  test(`la comprobacion con salida ${rc} aborta sin ningun up, aunque imprima el marcador`, () => {
+    const r = runDeploy({ gateRc: rc, gateOut: `salida del script\n${PASS}` });
+    assert.notEqual(r.code, 0, r.out);
+    assert.deepEqual(ups(r.calls), []);
+    assert.match(r.out, /salida del script/, 'se ve lo que dijo la comprobacion');
+    assert.match(r.out, /sigue en marcha/);
+  });
+}
+
+test('la base caida no se atribuye al volcado', () => {
+  const r = runDeploy({ gateRc: 2, gateOut: '::error::no se pudo comprobar la base (ECONNREFUSED)\n' });
+  const message = r.out.split('\n').filter((l) => l.startsWith('::error::') && !l.includes('no se pudo comprobar la base (')).join('\n');
+  assert.match(message, /base de datos no responde/i);
+  assert.match(message, /DEPLOYMENT\.md/);
+  assert.doesNotMatch(message, /pg_dump|volcado/i);
+});
+
+test('con la base ocupada (salida 1) el mensaje habla del volcado o la transaccion larga', () => {
+  const r = runDeploy({ gateRc: 1, gateOut: 'ocupada\n' });
+  assert.match(r.out, /pg_dump|volcado/i);
+});
+
+test('saltar la puerta solo funciona con el valor exacto true y se avisa en el log', () => {
+  const skipped = runDeploy({ gateRc: 1, gateOut: '', skip: 'true' });
+  assert.equal(skipped.code, 0, skipped.out);
+  assert.match(skipped.out, /::warning::.*OMITIDA/);
+  assert.ok(!skipped.calls.some((c) => c.includes('exec -T server node -')), 'no ejecuta la comprobacion');
+  assert.ok(ups(skipped.calls).length > 0);
+  for (const value of ['false', '', 'TRUE', '1', "true'; exit 0; '", undefined]) {
+    const r = runDeploy({ gateRc: 1, gateOut: '', skip: value });
+    assert.notEqual(r.code, 0, `skip=${JSON.stringify(value)}: ${r.out}`);
+    assert.deepEqual(ups(r.calls), []);
+  }
+});
+
+test('el input del workflow es booleano, apagado por defecto, y llega por env', () => {
+  assert.match(WORKFLOW, /workflow_dispatch:\s*\n\s+inputs:\s*\n\s+skip_db_gate:\s*\n(?:\s+.*\n)*?\s+type: boolean\s*\n\s+default: false/);
+  assert.match(WORKFLOW, /SKIP_DB_GATE: \$\{\{ github\.event_name == 'workflow_dispatch' && inputs\.skip_db_gate == true \}\}/);
+  assert.doesNotMatch(deployBlock(), /inputs\./);
+  const block = WORKFLOW.slice(WORKFLOW.indexOf('- name: Deploy por SSH'));
+  assert.ok(block.indexOf('skip_db_gate') === -1 || !/run: \|[\s\S]*\$\{\{\s*inputs/.test(block.split('- name: Verificar release')[0]));
+});

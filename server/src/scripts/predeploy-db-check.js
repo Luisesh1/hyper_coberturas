@@ -20,6 +20,14 @@
  *   PREDEPLOY_MAX_TX_SECONDS (30)  edad desde la que una transaccion cuenta como larga
  *   PREDEPLOY_WAIT_SECONDS   (180) espera maxima a que se libere
  *   PREDEPLOY_POLL_SECONDS   (5)   pausa entre comprobaciones
+ *   PREDEPLOY_QUERY_TIMEOUT_MS (10000) limite de cada consulta (una que no responde falla con 2)
+ *
+ * Sesiones de la propia maquina: una transaccion larga que viene de la misma
+ * direccion que esta comprobacion (el contenedor del servidor viejo) acabara al
+ * reemplazarlo, y bloquear por ella impediria el despliegue que la arregla;
+ * no cuenta. Un pg_dump cuenta venga de donde venga. Si esta conexion usa socket
+ * unix (client_addr NULL), las demas sesiones por socket se consideran propias
+ * (IS DISTINCT FROM trata NULL = NULL como igual); aqui la conexion es TCP.
  *
  * Umbral de 30 s: las transacciones de la aplicacion duran milisegundos; una
  * de mas de 30 s ya triplica el lock_timeout de la migracion (10 s) y no
@@ -40,7 +48,9 @@ const BLOCKERS_SQL = `
      AND pid <> pg_backend_pid()
      AND backend_type = 'client backend'
      AND (application_name ILIKE 'pg\\_dump%'
-          OR (xact_start IS NOT NULL AND now() - xact_start > make_interval(secs => $1)))
+          OR (xact_start IS NOT NULL
+              AND now() - xact_start > make_interval(secs => $1)
+              AND client_addr IS DISTINCT FROM inet_client_addr()))
    ORDER BY xact_start NULLS LAST`;
 
 async function findBlockers(client, maxTxSeconds) {
@@ -77,7 +87,8 @@ const num = (name, fallback) => {
 };
 
 async function main() {
-  const pool = new Pool({ connectionString: process.env.DATABASE_URL, max: 1, connectionTimeoutMillis: 10_000 });
+  const pool = new Pool({ connectionString: process.env.DATABASE_URL, max: 1, connectionTimeoutMillis: 10_000,
+    query_timeout: num('PREDEPLOY_QUERY_TIMEOUT_MS', 10_000) });
   pool.on('error', () => {});
   try {
     const result = await waitUntilFree(pool, {
@@ -94,10 +105,11 @@ async function main() {
     console.log('predeploy_db_check=pass');
     return 0;
   } catch (err) {
-    console.error(`::error::Despliegue abortado: no se pudo comprobar la base (${err.code || err.message}). El servidor anterior no se ha tocado y sigue en marcha.`);
+    console.error(`::error::Despliegue abortado: no se pudo comprobar la base (${err.code || err.message}): no responde o la consulta fallo. El servidor anterior no se ha tocado y sigue en marcha.`);
     return 2;
   } finally {
-    await pool.end().catch(() => {});
+    // Con una consulta colgada pool.end() podria no volver: no esperar mas de 2 s.
+    await Promise.race([pool.end().catch(() => {}), sleep(2000)]);
   }
 }
 
@@ -105,5 +117,5 @@ module.exports = { findBlockers, waitUntilFree, BLOCKERS_SQL };
 
 // Con `node -` (stdin) no hay require.main.
 if (require.main === module || !require.main) {
-  main().then((code) => { process.exitCode = code; });
+  main().then((code) => process.exit(code));
 }
