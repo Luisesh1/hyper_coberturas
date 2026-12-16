@@ -109,6 +109,8 @@ function classifyPosition(record, position, { isFresh, lastClose, now }) {
   }
   if (record.pending) return isFresh && position && !isRecent(record, now) ? 'uncertain' : 'wait';
   if (position?.side !== record.side) return 'wait';
+  // Se envió el cierre de su parte y no se sabe si llegó: un respaldo puede ser anterior a él.
+  if (record.closingFrom && !isFresh) return 'wait';
   return sizeOf(position) > record.size * MAX_SIZE_RATIO ? 'larger' : 'own';
 }
 

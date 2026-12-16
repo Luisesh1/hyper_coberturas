@@ -1068,10 +1068,23 @@ class BotRuntime extends EventEmitter {
     });
   }
 
-  /** `notice`: aviso de una posición que no es suya; sin indicarlo sigue el que hubiera, y null lo retira. */
-  async _markHealthy({ signal, signalHash, latestCandle, notice = this._runtime().context.unownedPosition }) {
+  /**
+   * `notice`: aviso de una posición que no es suya; sin indicarlo sigue el que hubiera, y null lo retira.
+   * `keepsDegraded`: la evaluación salió bien, pero la cuenta sigue sin poder leerse.
+   */
+  async _markHealthy({ signal, signalHash, latestCandle, keepsDegraded = false, notice = this._runtime().context.unownedPosition }) {
     if (this._pendingProtection()) {
       await this._markUnprotected({ signal, signalHash, latestCandle, notice });
+      return;
+    }
+    if (keepsDegraded) {
+      await this._persistEvaluation({
+        lastCandleAt: latestCandle?.closeTime ?? this.bot.lastCandleAt,
+        lastSignalHash: signalHash ?? this.bot.lastSignalHash,
+        lastEvaluatedAt: Date.now(),
+        lastSignal: signal ?? this.bot.lastSignal,
+      });
+      if (this.bot.status !== 'active') await this._syncInactiveError();
       return;
     }
     const runtime = this._runtime();
@@ -1204,8 +1217,17 @@ class BotRuntime extends EventEmitter {
 
       const execution = await this.applySignal(signal, latestCandle, position, ownership, snapshot);
       // Cerrada su parte de una ampliada, el resto ya no es suyo.
-      const notice = this._ownershipNotice(ownership === 'larger' && !this.managed ? 'foreign' : ownership, position);
-      await this._markHealthy({ signal, signalHash, latestCandle: execution.repeatsCandle ? null : latestCandle, notice });
+      // De un respaldo no sale ningún aviso: la posición puede ser ya otra.
+      const notice = snapshot.isFallback
+        ? undefined
+        : this._ownershipNotice(ownership === 'larger' && !this.managed ? 'foreign' : ownership, position);
+      await this._markHealthy({
+        signal,
+        signalHash,
+        latestCandle: execution.repeatsCandle ? null : latestCandle,
+        notice,
+        keepsDegraded: Boolean(snapshot.isFallback && execution.action === 'close'),
+      });
       await this.appendRun('success', execution.action, signal, latestCandle, execution.details);
       this.emit('evaluated', this.bot, {
         candle: latestCandle,

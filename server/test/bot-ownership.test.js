@@ -203,6 +203,24 @@ test('lo mismo si el proceso cae entre ese cierre y su registro; y si no cerró 
   assert.deepEqual(sizes(s.ex), [['long', 1], ['long', 0.4]]);
 });
 
+test('con su cierre sin confirmar sobre una ampliada, un respaldo no permite cerrar nada más', { skip }, async (t) => {
+  const s = await setup(t);
+  await s.step('long');
+  await s.age();
+  s.ex.positions = [position('long', 3)];
+  // La orden llegó a cerrar su parte, pero la respuesta se perdió.
+  s.ex.close = () => { s.ex.down = true; s.ex.positions = [position('long', 2)]; throw new Error('timeout'); };
+  s.ex.cached = [position('long', 3)];
+  await s.step('close');
+  assert.equal((await s.record()).closingFrom, 3);
+  s.ex.close = null;
+  for (const signal of ['close', 'short']) await s.step(signal);
+  assert.deepEqual([s.ex.closes.length, Number(s.ex.positions[0].size)], [1, 2], 'lo que queda es del usuario');
+  s.ex.down = false;
+  await s.step('close');
+  assert.deepEqual([s.ex.closes.length, await s.record()], [1, null]);
+});
+
 // ── Nunca ignora la suya ─────────────────────────────────────────────────────
 
 test('una entrada dudosa que aún no se ve no se repite ni gasta la vela; al verse, se opera', { skip }, async (t) => {
@@ -519,6 +537,36 @@ test('invertir con un respaldo cierra lo suyo y deja la apertura para la siguien
   s.ex.down = false;
   await s.step('short');
   assert.deepEqual(s.ex.orders, ['open_long', 'close', 'open_short']);
+});
+
+for (const signal of ['short', 'close']) {
+  test(`cerrar con un respaldo (${signal}) no anuncia que el bot se ha recuperado; la siguiente lectura fresca, sí`, { skip }, async (t) => {
+    const s = await setup(t);
+    await s.step('long');
+    const recovered = () => s.events.filter(({ event }) => event === 'runtime_recovered').length;
+    s.ex.down = true;
+    s.ex.cached = s.ex.positions;
+    await s.step(signal);
+    assert.deepEqual(s.ex.orders, ['open_long', 'close']);
+    assert.equal(recovered(), 0);
+    const row = await s.row();
+    assert.deepEqual([row.status, row.runtime_state], ['active', 'degraded']);
+    assert.match(row.last_error, /HL caído/);
+    s.ex.down = false;
+    await s.step('hold');
+    assert.deepEqual([recovered(), (await s.row()).runtime_state, (await s.row()).last_error], [1, 'healthy', null]);
+  });
+}
+
+test('un respaldo con la posición ampliada no avisa de nada: puede no ser verdad ya', { skip }, async (t) => {
+  const s = await setup(t);
+  await s.step('long');
+  await s.age();
+  s.ex.down = true;
+  s.ex.cached = [position('long', 3)];
+  for (const signal of ['hold', 'short']) await s.step(signal);
+  assert.deepEqual(s.warnings(), []);
+  assert.equal((await s.runs('position_not_owned')).length, 0);
 });
 
 // ── Pausa pendiente y edición ────────────────────────────────────────────────
