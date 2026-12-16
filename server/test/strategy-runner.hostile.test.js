@@ -356,7 +356,7 @@ test('el ejecutor no arranca si se le piden usuarios propios y no puede darlos',
 
 // Solo con root: en el contenedor del ejecutor, o en las pruebas sobre Node 22.
 test('cada hueco usa un usuario sin privilegios que no alcanza el socket, el token ni a los demás', { skip: process.getuid() !== 0 }, async (t) => {
-  const runner = await startRunnerProcess(t, { env: { STRATEGY_RUNNER_CHILD_UID: '20000' } });
+  const runner = await startRunnerProcess(t, { env: { STRATEGY_RUNNER_CHILD_UID: '20000', STRATEGY_RUNNER_BATCH_SLOTS: '2' } });
   const probe = `${PROCESS}
     const net = req('node:net');
     const { setTimeout: later } = req('node:timers');

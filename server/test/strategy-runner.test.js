@@ -136,6 +136,22 @@ test('una cola de batch llena no bloquea live', async () => {
   assert.ok(order.indexOf('live') < 4, order.join());
 });
 
+/** Cuántos trabajos batch llegan a correr a la vez al pedir tres. */
+async function batchOverlap({ runJob }) {
+  const source = `const start = Date.now(); while (Date.now() < start + 400) {} return signal.hold({ start, end: Date.now() });`;
+  const results = await Promise.all([1, 2, 3].map(() => runJob(job(source, { lane: 'batch' }))));
+  const runs = results.map(({ signal }) => signal);
+  return Math.max(...runs.map(({ start }) => runs.filter((other) => other.start <= start && start < other.end).length));
+}
+
+test('los backtests corren de uno en uno por defecto y de dos en dos si se pide', async (t) => {
+  assert.equal(await batchOverlap(embedded), 1);
+  assert.equal(await batchOverlap(createRunnerClient({ mode: 'embedded', batchSlots: '2' })), 2);
+  const container = (env) => startRunnerProcess(t, { lanes: 'interactive,batch', env });
+  assert.equal(await batchOverlap(await container({})), 1);
+  assert.equal(await batchOverlap(await container({ STRATEGY_RUNNER_BATCH_SLOTS: '2' })), 2);
+});
+
 test('la espera en cola tiene límite y no consume el plazo del trabajo', async () => {
   const slow = `const end = Date.now() + 700; while (Date.now() < end) {} ${HOLD}`;
   const run = (runner, source, timeoutMs) => runner.run(rawJob(job(source, { timeoutMs })));
@@ -228,6 +244,38 @@ test('el ejecutor no arranca con un carril desconocido', () => {
   });
   assert.equal(status, 1);
   assert.match(stderr, /STRATEGY_RUNNER_LANES/);
+});
+
+test('si falta memoria, el kernel mata antes a un backtest que al ejecutor; los bots no cambian', async (t) => {
+  const child = path.join(tempDir(t), 'child.sh');
+  fs.writeFileSync(child, '#!/bin/sh\necho ready\nread -r _\ncat /proc/self/oom_score_adj\n', { mode: 0o700 });
+  const { run } = createRunner({ execPath: child });
+  const scoreOf = async (lane) => Number(await run(rawJob(job(HOLD, { lane }))));
+  assert.equal(await scoreOf('batch'), 1000);
+  assert.equal(await scoreOf('interactive'), 1000);
+  assert.equal(await scoreOf('live'), Number(fs.readFileSync('/proc/self/oom_score_adj', 'utf8')));
+});
+
+test('el ejecutor no arranca con límites de backtests no válidos', () => {
+  const start = (env) => spawnSync(process.execPath, [RUNNER_ENTRY], {
+    encoding: 'utf8', env: { STRATEGY_RUNNER_LANES: 'interactive,batch', STRATEGY_RUNNER_SOCKET: '/no/existe/r.sock', ...env },
+  });
+  for (const [name, values] of Object.entries({
+    STRATEGY_RUNNER_BATCH_SLOTS: ['0', '3', '1.5', 'dos', '-1'],
+    // 0 quitaría el límite al contenedor.
+    STRATEGY_RUNNER_MEMORY: ['0', '0m', '256m', '768', 'mucha'],
+    STRATEGY_RUNNER_CPUS: ['0', '-1', 'una'],
+  })) {
+    for (const value of values) {
+      const { status, stderr } = start({ [name]: value });
+      assert.equal(status, 1);
+      assert.match(stderr, new RegExp(`no pudo arrancar: ${name} `), `${name}=${value}`);
+    }
+  }
+  // Con valores válidos, lo que falla es ya el directorio del socket.
+  const valid = { STRATEGY_RUNNER_BATCH_SLOTS: '2', STRATEGY_RUNNER_MEMORY: '1g', STRATEGY_RUNNER_CPUS: '0.5' };
+  assert.match(start(valid).stderr, /ENOENT/);
+  assert.throws(() => createRunnerClient({ mode: 'embedded', batchSlots: '3' }), /STRATEGY_RUNNER_BATCH_SLOTS/);
 });
 
 test('los cuerpos pendientes comparten un límite global y otro por carril', async () => {

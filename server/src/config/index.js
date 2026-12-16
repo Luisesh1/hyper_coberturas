@@ -182,6 +182,8 @@ const config = {
     socketPath: process.env.STRATEGY_RUNNER_SOCKET || '/run/strategy/runner.sock',
     // Los bots usan un ejecutor aparte, con CPU y memoria propias.
     liveSocketPath: process.env.STRATEGY_RUNNER_LIVE_SOCKET || '/run/strategy-live/runner.sock',
+    // Solo `embedded`. Con `socket` manda el entorno del contenedor.
+    batchSlots: process.env.STRATEGY_RUNNER_BATCH_SLOTS,
   },
   intervals: {
     hedgeMonitorMs: parseInt(process.env.HEDGE_MONITOR_INTERVAL_MS, 10) || 10_000,

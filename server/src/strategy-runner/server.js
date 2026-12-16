@@ -11,9 +11,10 @@ const fs = require('node:fs');
 const http = require('node:http');
 const path = require('node:path');
 const { randomBytes, timingSafeEqual } = require('node:crypto');
-const { LANES, MAX_REQUEST_BYTES, createRunner } = require('./run-job');
+const { LANES, MAX_REQUEST_BYTES, createRunner, lanesWithBatchSlots } = require('./run-job');
 
 const DELIVERY_TIMEOUT_MS = 60_000;
+const MIN_MEMORY_MB = 512;
 // Cada hijo abre como mucho 32 descriptores: entre todos no llegan a este tope.
 const MAX_CONNECTIONS = 512;
 const SERVER_OPTIONS = {
@@ -83,11 +84,27 @@ async function handle(req, res, { token, runner }) {
   }
 }
 
-function parseLanes(value) {
+function parseLanes(value, batchSlots) {
   const names = value ? value.split(',').map((name) => name.trim()) : Object.keys(LANES);
   const unknown = names.find((name) => !Object.hasOwn(LANES, name));
   if (unknown !== undefined) throw new Error(`STRATEGY_RUNNER_LANES no admite el carril "${unknown}"`);
-  return Object.fromEntries(names.map((name) => [name, LANES[name]]));
+  const lanes = lanesWithBatchSlots(batchSlots);
+  return Object.fromEntries(names.map((name) => [name, lanes[name]]));
+}
+
+/**
+ * Los límites los aplica Docker; aquí llega su texto para rechazar los que no
+ * limitan (0) o con los que no cabe ni un backtest.
+ */
+function assertContainerLimits({ STRATEGY_RUNNER_MEMORY: memory, STRATEGY_RUNNER_CPUS: cpus }) {
+  if (memory) {
+    const [, amount, unit] = memory.match(/^(\d+)([mg])$/i) || [];
+    const megabytes = Number(amount) * (unit?.toLowerCase() === 'g' ? 1024 : 1);
+    if (!(megabytes >= MIN_MEMORY_MB)) {
+      throw new Error(`STRATEGY_RUNNER_MEMORY debe ser un entero con m o g, desde ${MIN_MEMORY_MB}m, y vale "${memory}"`);
+    }
+  }
+  if (cpus && !(Number(cpus) > 0)) throw new Error(`STRATEGY_RUNNER_CPUS debe ser un número mayor que 0 y vale "${cpus}"`);
 }
 
 function parseChildUid(value) {
@@ -141,7 +158,8 @@ async function startServer({ socketPath, lanes, childUid }) {
 
 async function main() {
   for (const name of ['SIGTERM', 'SIGINT']) process.on(name, () => process.exit(0));
-  const lanes = parseLanes(process.env.STRATEGY_RUNNER_LANES);
+  const lanes = parseLanes(process.env.STRATEGY_RUNNER_LANES, process.env.STRATEGY_RUNNER_BATCH_SLOTS);
+  assertContainerLimits(process.env);
   const childUid = parseChildUid(process.env.STRATEGY_RUNNER_CHILD_UID);
   await startServer({ socketPath: process.env.STRATEGY_RUNNER_SOCKET || '/run/strategy/runner.sock', lanes, childUid });
   console.log(`[strategy-runner] escuchando: ${Object.keys(lanes).join(', ')}`);

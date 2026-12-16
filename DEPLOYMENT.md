@@ -23,10 +23,10 @@
 | CPU servidor | 2 nucleos (produccion) |
 | Disco      | 20 GB minimo   |
 
-Los limites de memoria de los contenedores de produccion suman unos 3,8 GB: 1 GB
-el servidor, 1 GB cada uno de los dos ejecutores de estrategias, 512 MB
-PostgreSQL y 128 MB nginx y el backup. En reposo usan mucho menos. Si la maquina
-se queda sin memoria, el kernel mata primero a los ejecutores
+Los limites de memoria de los contenedores de produccion suman unos 3,5 GB: 1 GB
+el servidor, 1 GB el ejecutor de los bots en real, 768 MB el de los backtests
+(ajustable, seccion 3.3), 512 MB PostgreSQL y 128 MB nginx y el backup. En reposo
+usan mucho menos. Si la maquina se queda sin memoria, el kernel mata primero a los ejecutores
 (`oom_score_adj: 900`), no al servidor, que lleva las coberturas.
 
 Verificar instalacion:
@@ -203,6 +203,36 @@ node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"
 | `LIFI_API_URL`, `ACROSS_API_URL` | URLs | Solo para apuntar a otra instancia de las APIs. |
 
 La migración `030_cross_chain_funding.sql` crea `cross_chain_plans`, `cross_chain_steps` y `gas_observations`. Los RPC de cada red (`UNI_RPC_*` y `UNI_FALLBACK_RPC_*`) se usan también para leer el gas: si la app de Alchemy no tiene una red habilitada, se usa el respaldo.
+
+**Consumo de los backtests** (opcional, solo en el `.env` de la **raiz**):
+
+Limitan el contenedor `strategy-runner`, donde corren los backtests y las
+validaciones del editor. El de los bots en real (`strategy-runner-live`) no cambia.
+
+| Variable | Por defecto | Valores |
+|---|---|---|
+| `STRATEGY_RUNNER_BATCH_SLOTS` | `1` | Backtests a la vez: `1` o `2`. Los demas esperan su turno. |
+| `STRATEGY_RUNNER_MEMORY` | `768m` | Memoria maxima: entero con `m` o `g`, desde `512m`. |
+| `STRATEGY_RUNNER_CPUS` | `1` | Nucleos maximos, p. ej. `0.5`. Sin pasar de los que tiene la maquina. |
+
+- Compose las lee del `.env` de la raiz. **En `server/.env` no tienen efecto**, salvo
+  `STRATEGY_RUNNER_BATCH_SLOTS` en desarrollo sin Docker (modo `embedded`), donde no
+  hay limite de memoria ni de CPU.
+- Con un solo hueco, el backtest del editor espera a que terminen los pasos de otro que
+  este en marcha: puede tardar minutos si el otro es de 20.000 velas.
+- Para aplicarlas: `docker compose -f docker-compose.prod.yml up -d --wait strategy-runner`.
+  Corta el backtest que este en marcha; no toca el servidor ni los bots.
+- Con un valor no valido (`0` incluido, que quitaria el limite) el ejecutor no arranca y
+  lo explica en `docker compose -f docker-compose.prod.yml logs strategy-runner`. Si el
+  texto no es un numero o un tamano, es `docker compose` quien falla, y en todas sus
+  ordenes, hasta corregir el `.env`.
+
+En una maquina mas pequena, bajar primero la CPU (`STRATEGY_RUNNER_CPUS=0.5`) y
+despues la memoria (`STRATEGY_RUNNER_MEMORY=512m`), siempre con un solo backtest a la
+vez. Con 512 MB cabe uno de 20.000 velas; dos scripts que apuren su memoria a la vez, no:
+el kernel corta uno y hay que repetirlo. Con media CPU todo tarda el doble, y los
+plazos no cambian: 8 s por simulacion en el editor y 300 s en la pantalla de
+backtesting. Un backtest que hoy se acerque a ellos dejara de terminar.
 
 ### 3.4 Construir y desplegar
 

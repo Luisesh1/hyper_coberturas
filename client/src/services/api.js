@@ -474,7 +474,9 @@ export const botsApi = {
 
 export const backtestingApi = {
   run: (payload) => request('POST', '/backtesting/run', payload),
-  simulate: (payload) => request('POST', '/backtesting/simulate', payload),
+  // Los backtests van de uno en uno: este puede esperar a otro largo. Algo menos
+  // que el corte de nginx (300 s).
+  simulate: (payload) => request('POST', '/backtesting/simulate', payload, { timeoutMs: 290_000 }),
   enqueue: (payload) => request('POST', '/backtesting/queue', payload),
   getJob: (jobId) => request('GET', `/backtesting/jobs/${jobId}`),
   getJobs: () => request('GET', '/backtesting/jobs'),

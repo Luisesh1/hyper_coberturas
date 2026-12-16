@@ -348,3 +348,27 @@ test('simulateBacktest propaga timeoutMs a ambas simulaciones de benchmark', asy
     strategyEngine.simulateBacktest = originalSimulateBacktest;
   }
 });
+
+test('las comparativas se calculan una tras otra, después del backtest principal', async (t) => {
+  t.mock.method(strategiesService, 'resolveRuntimeStrategy', async () => ({
+    strategy: { name: 'Draft', assetUniverse: ['BTC'], timeframe: '15m', scriptSource: 'propia' }, mode: 'draft',
+  }));
+  t.mock.method(strategiesService, 'buildValidationContext', async () => ({
+    customIndicators: [], context: { market: { candles: [{ time: 1, closeTime: 2, close: 1 }] }, account: {}, params: {} },
+  }));
+  const events = [];
+  t.mock.method(strategyEngine, 'simulateBacktest', async ({ source, feeBps }) => {
+    const name = source === 'propia' ? `propia con comisión ${feeBps}` : 'comprar y mantener';
+    events.push(`empieza ${name}`);
+    await new Promise((resolve) => { setTimeout(resolve, 20); });
+    events.push(`acaba ${name}`);
+    return { metrics: { name } };
+  });
+
+  const result = await backtestingService.simulateBacktest(1, { draftStrategy: {}, feeBps: 5 });
+  assert.deepEqual(events, ['propia con comisión 5', 'comprar y mantener', 'propia con comisión 0']
+    .flatMap((name) => [`empieza ${name}`, `acaba ${name}`]));
+  assert.deepEqual(Object.entries(result.benchmarks).map(([key, { metrics }]) => [key, metrics.name]), [
+    ['buyHold', 'comprar y mantener'], ['noCosts', 'propia con comisión 0'],
+  ]);
+});

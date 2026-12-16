@@ -36,11 +36,20 @@ const MAX_DISTINCT_STRINGS = 100_000;
 const MAX_PENDING_BYTES = 128 * MB;
 const MAX_LANE_PENDING_BYTES = 96 * MB;
 
+// `killFirst`: si falta memoria, el kernel elige a estos hijos antes que al
+// ejecutor, que puede ocupar más que ellos con los datos y resultados de todos.
 const LANES = {
   live: { slots: 2, queueWaitMs: 30_000, nice: 0 },
-  interactive: { slots: 1, queueWaitMs: 30_000, nice: 0 },
-  batch: { slots: 2, queueWaitMs: null, nice: 10 },
+  interactive: { slots: 1, queueWaitMs: 30_000, nice: 0, killFirst: true },
+  batch: { slots: 1, queueWaitMs: null, nice: 10, killFirst: true },
 };
+
+/** LANES con los huecos de `batch` que pida STRATEGY_RUNNER_BATCH_SLOTS. */
+function lanesWithBatchSlots(value) {
+  if (!value) return LANES;
+  if (!['1', '2'].includes(value)) throw new Error(`STRATEGY_RUNNER_BATCH_SLOTS debe ser 1 o 2 y vale "${value}"`);
+  return { ...LANES, batch: { ...LANES.batch, slots: Number(value) } };
+}
 
 const CHILD_PATH = path.join(__dirname, 'child.js');
 // Conexiones y ficheros de cada hijo. Node arranca con unos 17.
@@ -48,7 +57,8 @@ const MAX_CHILD_DESCRIPTORS = 32;
 // `ulimit` baja también el límite duro, que sin privilegios no se puede subir.
 // La prioridad se fija aquí: el padre no puede cambiar la de otro usuario.
 // `env -i`: algunos sh añaden variables. Los `exec` conservan el pid.
-const launcher = (nice) => ['-c', `ulimit -n ${MAX_CHILD_DESCRIPTORS} && exec nice -n ${nice} env -i "$@"`, 'sh'];
+// Subir el propio oom_score_adj no exige privilegios.
+const launcher = (nice, killFirst) => ['-c', `${killFirst ? 'echo 1000 > /proc/self/oom_score_adj; ' : ''}ulimit -n ${MAX_CHILD_DESCRIPTORS} && exec nice -n ${nice} env -i "$@"`, 'sh'];
 const CHILD_ARGV = [
   '--permission',
   `--allow-fs-read=${__dirname}`,
@@ -211,7 +221,7 @@ function parseResult(buffer) {
  * el proceso ya no existe. Usa tuberías y no el canal IPC de `fork`: Node
  * acumula los mensajes IPC sin límite antes de entregarlos.
  */
-function runChild({ execPath, type, body, timeoutMs, nice, uid, signal }) {
+function runChild({ execPath, type, body, timeoutMs, nice, killFirst, uid, signal }) {
   return new Promise((resolve, reject) => {
     let child;
     let outcome = null;
@@ -245,7 +255,7 @@ function runChild({ execPath, type, body, timeoutMs, nice, uid, signal }) {
     const onAbort = () => settle({ error: notStarted('cancelado') });
 
     try {
-      child = spawn('/bin/sh', [...launcher(nice), execPath, ...CHILD_ARGV, type, String(timeoutMs)], {
+      child = spawn('/bin/sh', [...launcher(nice, killFirst), execPath, ...CHILD_ARGV, type, String(timeoutMs)], {
         cwd: '/', env: {}, stdio: ['pipe', 'pipe', 'ignore'],
         // Al cambiar de usuario, Node vacía también los grupos suplementarios.
         ...(uid === undefined ? {} : { uid, gid: uid }),
@@ -370,7 +380,8 @@ function createRunner({ lanes = LANES, execPath = process.execPath, childUid } =
       const slot = await acquire(lane, signal);
       try {
         const uid = childUid === undefined ? undefined : childUid + slot;
-        const line = await runChild({ execPath, type, body, timeoutMs, nice: lanes[lane].nice, uid, signal });
+        const { nice, killFirst } = lanes[lane];
+        const line = await runChild({ execPath, type, body, timeoutMs, nice, killFirst, uid, signal });
         assertSafeResult(line, type);
         await deliver?.(line);
         return line;
@@ -389,5 +400,5 @@ function createRunner({ lanes = LANES, execPath = process.execPath, childUid } =
 
 module.exports = {
   LANES, MAX_CANDLES, MAX_LIST_LENGTH, MAX_REQUEST_BYTES, RESULT_LIMITS,
-  assertJob, assertSafeResult, createRunner, parseResult,
+  assertJob, assertSafeResult, createRunner, lanesWithBatchSlots, parseResult,
 };

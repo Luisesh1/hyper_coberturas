@@ -84,6 +84,11 @@ services:
     container_name: testbot-strategy-runner
     environment:
       STRATEGY_RUNNER_LANES: interactive,batch
+      # Consumo de los backtests: se ajusta en el .env de la raiz (DEPLOYMENT.md, 3.3).
+      STRATEGY_RUNNER_BATCH_SLOTS: ${STRATEGY_RUNNER_BATCH_SLOTS:-1}
+      # El limite lo pone Docker mas abajo; aqui, para que el ejecutor lo valide.
+      STRATEGY_RUNNER_MEMORY: ${STRATEGY_RUNNER_MEMORY:-768m}
+      STRATEGY_RUNNER_CPUS: ${STRATEGY_RUNNER_CPUS:-1}
     network_mode: none
     read_only: true
     # Root sin poderes: solo cambiar de usuario para cada script y poder matarlo.
@@ -98,10 +103,10 @@ services:
     security_opt:
       - "no-new-privileges:true"
     pids_limit: 64
-    mem_limit: 1g
+    mem_limit: ${STRATEGY_RUNNER_MEMORY:-768m}
     # Igual que mem_limit: sin swap.
-    memswap_limit: 1g
-    cpus: 1
+    memswap_limit: ${STRATEGY_RUNNER_MEMORY:-768m}
+    cpus: ${STRATEGY_RUNNER_CPUS:-1}
     # Si falta memoria en la maquina, el kernel mata esto antes que el servidor.
     oom_score_adj: 900
     # Si falta CPU en la maquina, ceden primero los backtests.
@@ -133,6 +138,10 @@ services:
     container_name: testbot-strategy-runner-live
     environment:
       STRATEGY_RUNNER_LANES: live
+    # Fijos: los ajustes de los backtests no tocan a los bots.
+    mem_limit: 1g
+    memswap_limit: 1g
+    cpus: 1
     cpu_shares: 1024
     volumes:
       - strategy_live_socket:/run/strategy

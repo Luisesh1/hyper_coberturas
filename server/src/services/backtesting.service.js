@@ -141,14 +141,41 @@ async function buildBenchmarks({
     },
   ];
 
-  const results = await Promise.all(
-    benchmarkInputs.map(async (benchmark) => {
-      const result = await strategyEngine.simulateBacktest({
-        source: benchmark.source,
-        baseContext: validationContext.context,
-        customIndicators: validationContext.customIndicators,
-        sizingMode,
+  // De una en una: juntas, la segunda ocuparía un hueco y memoria sin acabar antes.
+  const benchmarks = {};
+  for (const benchmark of benchmarkInputs) {
+    const result = await strategyEngine.simulateBacktest({
+      source: benchmark.source,
+      baseContext: validationContext.context,
+      customIndicators: validationContext.customIndicators,
+      sizingMode,
+      sizeUsd,
+      pctEquity,
+      leverage,
+      marginMode,
+      stopLossPct,
+      takeProfitPct,
+      feeBps: benchmark.feeBps,
+      slippageBps: benchmark.slippageBps,
+      // Las comparativas no muestran indicadores: pedirlos solo gasta memoria.
+      overlayRequests: [],
+      lease,
+      ...(timeoutMs ? { timeoutMs } : {}),
+    });
+
+    benchmarks[benchmark.key] = {
+      key: benchmark.key,
+      label: benchmark.label,
+      config: buildConfig({
+        strategy,
+        strategyId: null,
+        strategyMode: 'benchmark',
+        asset,
+        datasource,
+        timeframe,
+        params: validationContext.context.params,
         sizeUsd,
+        sizingMode,
         pctEquity,
         leverage,
         marginMode,
@@ -156,52 +183,22 @@ async function buildBenchmarks({
         takeProfitPct,
         feeBps: benchmark.feeBps,
         slippageBps: benchmark.slippageBps,
-        // Las comparativas no muestran indicadores: pedirlos solo gasta memoria.
-        overlayRequests: [],
-        lease,
-        ...(timeoutMs ? { timeoutMs } : {}),
-      });
+        limit,
+        from,
+        to,
+        overlayRequests,
+        benchmark: benchmark.key,
+      }),
+      metrics: result.metrics,
+      equitySeries: result.equitySeries,
+      drawdownSeries: result.drawdownSeries,
+      assumptions: result.assumptions,
+      trades: result.trades,
+      signals: result.signals,
+    };
+  }
 
-      return [
-        benchmark.key,
-        {
-          key: benchmark.key,
-          label: benchmark.label,
-          config: buildConfig({
-            strategy,
-            strategyId: null,
-            strategyMode: 'benchmark',
-            asset,
-            datasource,
-            timeframe,
-            params: validationContext.context.params,
-            sizeUsd,
-            sizingMode,
-            pctEquity,
-            leverage,
-            marginMode,
-            stopLossPct,
-            takeProfitPct,
-            feeBps: benchmark.feeBps,
-            slippageBps: benchmark.slippageBps,
-            limit,
-            from,
-            to,
-            overlayRequests,
-            benchmark: benchmark.key,
-          }),
-          metrics: result.metrics,
-          equitySeries: result.equitySeries,
-          drawdownSeries: result.drawdownSeries,
-          assumptions: result.assumptions,
-          trades: result.trades,
-          signals: result.signals,
-        },
-      ];
-    }),
-  );
-
-  return Object.fromEntries(results);
+  return benchmarks;
 }
 
 /**

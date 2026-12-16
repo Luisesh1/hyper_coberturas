@@ -5,7 +5,7 @@ const { setImmediate: yieldLoop, setTimeout: sleep } = require('node:timers/prom
 const config = require('../config');
 const { ValidationError, RunnerUnavailableError } = require('../errors/app-error');
 const {
-  LANES, MAX_REQUEST_BYTES, RESULT_LIMITS, assertJob, assertSafeResult, createRunner, parseResult,
+  LANES, MAX_REQUEST_BYTES, RESULT_LIMITS, assertJob, assertSafeResult, createRunner, lanesWithBatchSlots, parseResult,
 } = require('./run-job');
 const { resultSchemas } = require('./schemas');
 
@@ -114,8 +114,8 @@ async function readResult(line, type, lease) {
  * Los bots (`live`) tienen su propio ejecutor. Si el de un carril no responde,
  * el trabajo falla: nunca pasa al otro.
  */
-function createRunnerClient({ mode, socketPath, liveSocketPath }) {
-  const local = mode === 'embedded' ? createRunner() : null;
+function createRunnerClient({ mode, socketPath, liveSocketPath, batchSlots }) {
+  const local = mode === 'embedded' ? createRunner({ lanes: lanesWithBatchSlots(batchSlots) }) : null;
   const execute = (request) => (local
     ? local.run({ ...request, bytes: request.body.length, readBody: async () => request.body })
     : runOverSocket(request.lane === 'live' ? liveSocketPath : socketPath, request));
