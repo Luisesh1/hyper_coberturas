@@ -91,6 +91,84 @@ test('la firma en mainnet usa source "a" y recupera la wallet', async () => {
   assert.notEqual(ethers.verifyTypedData(SIGN_DOMAIN, SIGN_TYPES, { source: 'b', connectionId }, signature), address);
 });
 
-test('la configuración por defecto es mainnet', () => {
-  assert.equal(config.hyperliquid.isTestnet, false);
+// Carga la config REAL en un proceso hijo con un entorno explicito (sin heredar
+// el del desarrollador ni server/.env), firma una accion con una clave
+// desechable, intercepta el POST y devuelve lo que se habria enviado.
+function signInChild(env) {
+  const { spawnSync } = require('node:child_process');
+  const script = `
+    const httpClient = require('./src/shared/platform/http/http-client');
+    const posted = [];
+    httpClient.post = async (url, body) => { posted.push({ url, body }); return { data: { status: 'ok' } }; };
+    const config = require('./src/config');
+    const HyperliquidService = require('./src/services/hyperliquid.service');
+    (async () => {
+      const service = new HyperliquidService({ privateKey: ${JSON.stringify(THROWAWAY_KEY)} });
+      const action = { type: 'cancel', cancels: [{ a: 0, o: 1 }] };
+      await service._sendAction(action);
+      console.log(JSON.stringify({ isTestnet: config.hyperliquid.isTestnet, address: service.signerAddress, posted }));
+    })().catch((e) => { console.error(e.stack); process.exit(1); });
+  `;
+  return spawnSync(process.execPath, ['-e', script], {
+    cwd: require('node:path').join(__dirname, '..'),
+    encoding: 'utf8',
+    env: { DOTENV_CONFIG_PATH: '/dev/null', NODE_ENV: 'development', ...env },
+  });
+}
+
+function recoverSource(out) {
+  const { address, posted } = out;
+  const { action, nonce, signature } = posted[0].body;
+  const connectionId = expectedConnectionId(action, nonce);
+  const serialized = ethers.Signature.from(signature).serialized;
+  const sources = ['a', 'b'].filter(
+    (source) => ethers.verifyTypedData(SIGN_DOMAIN, SIGN_TYPES, { source, connectionId }, serialized) === address
+  );
+  return sources;
+}
+
+test('config real: hosts testnet firman con source "b" en el POST', () => {
+  const r = signInChild({
+    HL_API_URL: 'https://api.hyperliquid-testnet.xyz',
+    HL_WS_URL: 'wss://api.hyperliquid-testnet.xyz/ws',
+  });
+  assert.equal(r.status, 0, r.stderr);
+  const out = JSON.parse(r.stdout.trim().split('\n').pop());
+  assert.equal(out.isTestnet, true);
+  assert.equal(out.posted[0].url, 'https://api.hyperliquid-testnet.xyz/exchange');
+  assert.deepEqual(recoverSource(out), ['b']);
+});
+
+test('config real: HL_NETWORK=testnet con host propio firma con "b"', () => {
+  const r = signInChild({
+    HL_API_URL: 'https://hl-proxy.example.com',
+    HL_WS_URL: 'wss://hl-proxy.example.com/ws',
+    HL_NETWORK: 'testnet',
+  });
+  assert.equal(r.status, 0, r.stderr);
+  assert.deepEqual(recoverSource(JSON.parse(r.stdout.trim().split('\n').pop())), ['b']);
+});
+
+test('config real: sin HL_* (valores por defecto) firma con source "a"', () => {
+  const r = signInChild({});
+  assert.equal(r.status, 0, r.stderr);
+  const out = JSON.parse(r.stdout.trim().split('\n').pop());
+  assert.equal(out.isTestnet, false);
+  assert.equal(out.posted[0].url, 'https://api.hyperliquid.xyz/exchange');
+  assert.deepEqual(recoverSource(out), ['a']);
+});
+
+test('config real: hosts mainnet explicitos firman con "a"', () => {
+  const r = signInChild({
+    HL_API_URL: 'https://api.hyperliquid.xyz',
+    HL_WS_URL: 'wss://api.hyperliquid.xyz/ws',
+  });
+  assert.equal(r.status, 0, r.stderr);
+  assert.deepEqual(recoverSource(JSON.parse(r.stdout.trim().split('\n').pop())), ['a']);
+});
+
+test('config real: host desconocido sin HL_NETWORK impide arrancar', () => {
+  const r = signInChild({ HL_API_URL: 'https://hl-testnet-proxy.example.com' });
+  assert.notEqual(r.status, 0);
+  assert.match(r.stderr, /HL_NETWORK/);
 });

@@ -38,9 +38,28 @@ test('host desconocido exige HL_NETWORK=mainnet|testnet', () => {
   assert.equal(resolveHyperliquidNetwork({ ...custom, network: 'mainnet' }).isTestnet, false);
 });
 
-test('un host oficial con un WS desconocido usa la red del host oficial', () => {
-  const r = resolveHyperliquidNetwork({ apiUrl: TEST.apiUrl, wsUrl: 'wss://ws-proxy.example.com/ws' });
-  assert.equal(r.isTestnet, true);
+test('si algun host es desconocido, HL_NETWORK es obligatorio (en ambos sentidos)', () => {
+  const unknownWs = { apiUrl: MAIN.apiUrl, wsUrl: 'wss://hl-testnet-proxy.example.com/ws' };
+  const unknownApi = { apiUrl: 'https://hl-testnet-proxy.example.com', wsUrl: MAIN.wsUrl };
+  const unknownApiTest = { apiUrl: 'https://hl-proxy.example.com', wsUrl: TEST.wsUrl };
+  for (const cfg of [unknownWs, unknownApi, unknownApiTest, { apiUrl: TEST.apiUrl, wsUrl: 'wss://x.example.com' }]) {
+    assert.throws(() => resolveHyperliquidNetwork(cfg), ConfigError);
+  }
+  // Con HL_NETWORK coincidente con el host oficial se acepta; si lo contradice, ConfigError.
+  assert.equal(resolveHyperliquidNetwork({ ...unknownWs, network: 'mainnet' }).isTestnet, false);
+  assert.throws(() => resolveHyperliquidNetwork({ ...unknownWs, network: 'testnet' }), ConfigError);
+  assert.equal(resolveHyperliquidNetwork({ ...unknownApiTest, network: 'testnet' }).isTestnet, true);
+  assert.throws(() => resolveHyperliquidNetwork({ ...unknownApiTest, network: 'mainnet' }), ConfigError);
+});
+
+test('un punto final en el hostname no esquiva el host oficial', () => {
+  const dotted = { apiUrl: 'https://api.hyperliquid.xyz.', wsUrl: 'wss://api.hyperliquid.xyz./ws' };
+  assert.equal(resolveHyperliquidNetwork(dotted).isTestnet, false);
+  assert.throws(() => resolveHyperliquidNetwork({ ...dotted, network: 'testnet' }), ConfigError);
+  assert.equal(
+    resolveHyperliquidNetwork({ apiUrl: 'https://API.Hyperliquid-Testnet.xyz.', wsUrl: TEST.wsUrl }).isTestnet,
+    true
+  );
 });
 
 test('se comparan hostnames parseados, no subcadenas', () => {

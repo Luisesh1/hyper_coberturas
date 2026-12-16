@@ -166,6 +166,10 @@ PORT=3001
 # APIs externas (pueden quedarse con los defaults)
 HL_API_URL=https://api.hyperliquid.xyz
 HL_WS_URL=wss://api.hyperliquid.xyz/ws
+# Red de firma (mainnet | testnet). Con los hosts oficiales es opcional (si se
+# define, debe coincidir). Es OBLIGATORIA si HL_API_URL o HL_WS_URL no es un host
+# oficial de Hyperliquid: sin ella el servidor no arranca.
+# HL_NETWORK=mainnet
 
 # OBLIGATORIO: generar valores unicos y seguros
 JWT_SECRET=<valor-generado>

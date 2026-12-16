@@ -8,7 +8,7 @@ const KNOWN_HOSTS = new Map([
 
 function hostnameOf(rawUrl, label) {
   try {
-    return new URL(String(rawUrl)).hostname.toLowerCase();
+    return new URL(String(rawUrl)).hostname.toLowerCase().replace(/\.+$/, '');
   } catch {
     throw new ConfigError(`${label} no es una URL válida: no se puede determinar la red de Hyperliquid.`);
   }
@@ -19,7 +19,7 @@ function hostnameOf(rawUrl, label) {
  * Nunca se firma para una red distinta a la del host:
  *  - REST y WS oficiales de redes distintas -> ConfigError.
  *  - HL_NETWORK que contradice un host oficial -> ConfigError.
- *  - Sin host oficial, HL_NETWORK decide; si falta -> ConfigError.
+ *  - Si algún host no es oficial, HL_NETWORK es obligatorio y decide; si falta -> ConfigError.
  * Se comparan hostnames parseados, no subcadenas.
  *
  * @param {{ apiUrl: string, wsUrl: string, network?: string }} input
@@ -41,18 +41,19 @@ function resolveHyperliquidNetwork({ apiUrl, wsUrl, network } = {}) {
   }
 
   const hostNet = apiNet || wsNet;
-  if (hostNet) {
-    if (raw && raw !== hostNet) {
-      throw new ConfigError(
-        `HL_NETWORK=${raw} contradice el host oficial de Hyperliquid configurado (${hostNet}).`
-      );
-    }
-    return { isTestnet: hostNet === 'testnet' };
+  if (hostNet && raw && raw !== hostNet) {
+    throw new ConfigError(
+      `HL_NETWORK=${raw} contradice el host oficial de Hyperliquid configurado (${hostNet}).`
+    );
   }
 
+  // Con ambos hosts oficiales (y de la misma red) la red es la del host. Si
+  // alguno es desconocido, el host oficial no puede decidir por el otro:
+  // HL_NETWORK es obligatorio.
+  if (apiNet && wsNet) return { isTestnet: apiNet === 'testnet' };
   if (!raw) {
     throw new ConfigError(
-      'Host de Hyperliquid desconocido: define HL_NETWORK=mainnet o HL_NETWORK=testnet para indicar con qué red firmar.'
+      'Algún host de Hyperliquid (HL_API_URL o HL_WS_URL) no es oficial: define HL_NETWORK=mainnet o HL_NETWORK=testnet para indicar con qué red firmar.'
     );
   }
   return { isTestnet: raw === 'testnet' };
