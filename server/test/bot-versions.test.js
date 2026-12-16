@@ -52,7 +52,8 @@ test('la posición registrada sigue a la del exchange y nunca crece ni cambia de
     ['ampliada a mano', OWN, at('long', 3), OWN],
     ['cerrada fuera', OWN, null, null],
     ['invertida fuera', OWN, at('short', 1), null],
-    ['cerrada y reabierta a otro precio', OWN, at('long', 1, 105), null],
+    ['otro precio de entrada no la borra', OWN, at('long', 1, 105), { ...OWN, size: 1 }],
+    ['toma el precio del exchange al verla', { ...OWN, entryPrice: null }, at('long', 2, 99.7), { ...OWN, entryPrice: 99.7 }],
     ['recién abierta y aún sin verse', { ...OWN, openedAt: NOW - 1_000 }, null, { ...OWN, openedAt: NOW - 1_000 }],
   ];
   for (const [name, record, seen, expected] of cases) assert.deepEqual(matchManagedPosition(record, seen, NOW), expected, name);
@@ -65,9 +66,10 @@ test('una entrada sin confirmar solo se convierte en registro si pudo abrir lo q
   assert.deepEqual(matchManagedPosition(pending, at('long', 1.5), NOW), own(1.5, pending.openedAt), 'llenado parcial');
   assert.deepEqual(matchManagedPosition(old, at('long', 2), NOW), own(2, 1));
   assert.deepEqual(matchManagedPosition(pending, null, NOW), pending, 'puede ser una lectura atrasada');
-  for (const seen of [null, at('long', 3), at('long', 1, 150), at('short', 1)]) {
-    assert.equal(matchManagedPosition(old, seen, NOW), null, JSON.stringify(seen));
-  }
+  assert.deepEqual(matchManagedPosition(old, at('long', 2.01), NOW), own(2, 1), 'con un añadido de hasta el 1 %');
+  for (const seen of [null, at('short', 1)]) assert.equal(matchManagedPosition(old, seen, NOW), null, JSON.stringify(seen));
+  // Puede ser suya o no: ni se adopta ni se olvida.
+  for (const seen of [at('long', 3), at('long', 1, 150)]) assert.deepEqual(matchManagedPosition(old, seen, NOW), old);
   const previous = { side: 'short', size: 1, openedAt: 1, entryPrice: 90 };
   assert.deepEqual(matchManagedPosition({ ...old, previous }, at('short', 1, 90), NOW), previous, 'queda la contraria cerrada a medias');
 });
@@ -492,7 +494,7 @@ test('activar con una posición ajena en el activo, o sin poder mirar, se rechaz
   const record = (value) => pool.query('UPDATE bot_instances SET managed_position_json = $1', [value && JSON.stringify(value)]);
   const own = { side: 'long', size: 1, openedAt: 5, entryPrice: 100 };
   for (const [saved, seen] of [
-    [null, position('long', 1)], [own, position('short', 1)], [own, position('long', 1.03)], [own, position('long', 0.5, { entryPrice: 120 })],
+    [null, position('long', 1)], [own, position('short', 1)], [own, position('long', 1.03)],
   ]) {
     await record(saved);
     ex.positions = [seen];

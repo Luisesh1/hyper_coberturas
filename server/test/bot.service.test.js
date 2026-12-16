@@ -700,8 +700,8 @@ test('caida del ejecutor con respaldo de cuenta: un solo aviso y sin filas por r
 function patchFailingTrading(calls = []) {
   return withPatched(tradingFactory, {
     getTradingService: async () => ({
-      openPosition: async () => { calls.push('open'); throw new Error('Exchange rechaza'); },
-      closePosition: async () => { calls.push('close'); throw new Error('Exchange rechaza'); },
+      openPosition: async () => { calls.push('open'); throw Object.assign(new Error('Exchange rechaza'), { exchangeRejected: true }); },
+      closePosition: async () => { calls.push('close'); throw Object.assign(new Error('Exchange rechaza'), { exchangeRejected: true }); },
       setSLTP: async () => ({}),
     }),
   });
@@ -789,6 +789,7 @@ for (const action of ['pause', 'stop']) {
 }
 
 const SHORT_POSITION = { asset: 'BTC', side: 'short', size: 1 };
+const OWN_SHORT = { side: 'short', size: 1, openedAt: 1, entryPrice: 100 };
 
 function patchTrading(handlers) {
   return withPatched(tradingFactory, {
@@ -825,7 +826,7 @@ for (const action of ['pause', 'stop']) {
   });
 
   test(`${action}() durante la orden: un fallo al abrir tras invertir queda registrado`, async () => {
-    const scenario = setupRunnerScenario(createBotRow(), async () => ({ signal: { type: 'long' } }));
+    const scenario = setupRunnerScenario(createBotRow({ managed_position_json: OWN_SHORT }), async () => ({ signal: { type: 'long' } }));
     const releaseBalance = withPatched(balanceCacheService, {
       getSnapshot: async () => ({ positions: [SHORT_POSITION], accountValue: 1000 }),
     });
@@ -846,7 +847,7 @@ for (const action of ['pause', 'stop']) {
 
   test(`${action}() durante el cierre de una inversion: no abre la posicion contraria`, async () => {
     const calls = [];
-    const scenario = setupRunnerScenario(createBotRow(), async () => ({ signal: { type: 'long' } }));
+    const scenario = setupRunnerScenario(createBotRow({ managed_position_json: OWN_SHORT }), async () => ({ signal: { type: 'long' } }));
     const releaseBalance = withPatched(balanceCacheService, {
       getSnapshot: async () => ({ positions: [SHORT_POSITION], accountValue: 1000 }),
     });
@@ -1151,11 +1152,11 @@ unprotectedTest('con SL y TP ya puestos se confirma sin enviar nada', {}, async 
 
 unprotectedTest('un stop de otra posicion o que no cubre todo el tamano no basta', {}, async (s) => {
   s.ex.failSetSLTP = false;
-  s.ex.position.size = 1;
+  s.ex.position.size = 0.5;
   s.ex.orders = [
-    { kind: 'sl', triggerPx: 50, size: 1, coversPosition: false, timestamp: Date.now() - 3_600_000 },
-    { kind: 'sl', triggerPx: 51, size: 0.75, coversPosition: false, timestamp: Date.now() },
-    { kind: 'tp', triggerPx: 500, size: 1, coversPosition: false, timestamp: Date.now() },
+    { kind: 'sl', triggerPx: 50, size: 0.5, coversPosition: false, timestamp: Date.now() - 3_600_000 },
+    { kind: 'sl', triggerPx: 51, size: 0.25, coversPosition: false, timestamp: Date.now() },
+    { kind: 'tp', triggerPx: 500, size: 0.5, coversPosition: false, timestamp: Date.now() },
   ];
   await s.evaluate();
   assert.equal(s.ex.sent.length, 3);
@@ -1181,10 +1182,12 @@ for (const [label, position] of [['cerrada', null], ['del otro lado', { asset: '
     const placed = s.count('sltp');
     s.ex.position = position;
     s.ex.signal = 'hold';
+    s.advance(121_000); // recién abierta, la lectura podría ir atrasada
     await s.evaluate();
     assert.equal(s.count('sltp'), placed);
     assert.equal(s.marker(), undefined);
-    assert.equal(s.runtime.bot.runtime.state, 'healthy');
+    if (position) assert.match(s.runtime.bot.lastError, /SHORT.*no abrió este bot/);
+    else assert.equal(s.runtime.bot.runtime.state, 'healthy');
   });
 }
 
@@ -1277,13 +1280,14 @@ unprotectedTest('con el ejecutor caido se sigue reintentando la proteccion', {},
 
 unprotectedTest('si el bot cambia de activo, la marca no se aplica al activo nuevo', {}, async (s) => {
   s.harness.currentRow.asset = 'ETH';
+  s.harness.currentRow.managed_position_json = null;
   s.ex.position = { asset: 'ETH', side: 'long', size: 3, entryPrice: s.ex.close };
   s.ex.signal = 'hold';
   const placed = s.count('sltp');
   await s.evaluate();
   assert.equal(s.count('sltp'), placed);
   assert.equal(s.marker(), undefined);
-  assert.match(s.payloads.filter((item) => item.event === 'runtime_warning').at(-1).message, /BTC.*sin SL\/TP/);
+  assert.ok(s.warnings().some(({ message }) => /BTC.*sin SL\/TP/.test(message)));
 });
 
 test('entrada dada por fallida pero llena: se marca y se sigue reintentando', async () => {
@@ -1357,7 +1361,7 @@ test('activate() o stop() durante el registro de un fallo con el bot pausado no 
 
 for (const paused of [false, true]) {
   test(`reverse que cierra y no logra abrir: el error guarda la operacion cerrada (${paused ? 'pausado' : 'activo'})`, async () => {
-    const s = setupProtectionScenario();
+    const s = setupProtectionScenario({ managed_position_json: OWN_SHORT });
     s.ex.position = { asset: 'BTC', side: 'short', size: -1, entryPrice: 100 };
     s.ex.openError = 'Open rechazado';
     s.ex.openErrorProps = { exchangeRejected: true };
@@ -1762,7 +1766,7 @@ unprotectedTest('I6: con la marca puesta los respaldos de cache no avisan ni tap
 });
 
 test('I6: si la base falla a mitad de un reverse, el error conserva la operacion cerrada', async () => {
-  const s = setupProtectionScenario();
+  const s = setupProtectionScenario({ managed_position_json: OWN_SHORT });
   s.ex.position = { asset: 'BTC', side: 'short', size: -1, entryPrice: 100 };
   const original = botsRepository.getById;
   let failed = false;
@@ -2059,6 +2063,7 @@ test('N2: sin poder leer la cuenta, una entrada dudosa tampoco opera sobre un re
 test('D4: con una posicion real visible del otro lado se usa la real', () => withDoubtfulEntry(false, async (s) => {
   const real = { asset: 'BTC', side: 'short', size: -0.5, entryPrice: 123 };
   Object.assign(s.ex, { hideSnapshot: false, position: real, signal: 'close' });
+  s.harness.currentRow.managed_position_json = { ...OWN_SHORT, size: 0.5 }; // la que no se llegó a cerrar
   let seen;
   const releaseEngine = withPatched(strategyEngine, {
     validateStrategy: async ({ context }) => { seen = context.account.position; return { signal: { type: 'close' } }; },
@@ -2216,6 +2221,7 @@ unprotectedTest('D4: con la marca confirmada, una posicion visible del otro lado
 for (const signal of ['close', 'long']) {
   test(`N2: si la posicion visible desaparece al cerrarla (${signal}), la entrada dudosa espera en silencio`, () => withDoubtfulEntry(false, async (s) => {
     const before = s.events.length;
+    s.harness.currentRow.managed_position_json = OWN_SHORT;
     Object.assign(s.ex, { hideSnapshot: false, position: { asset: 'BTC', side: 'short', size: -1, entryPrice: 100 }, signal });
     const releaseEngine = withPatched(strategyEngine, {
       validateStrategy: async () => { s.ex.position = null; return { signal: { type: signal } }; },

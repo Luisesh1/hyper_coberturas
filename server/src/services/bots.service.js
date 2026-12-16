@@ -7,6 +7,7 @@ const { parseId } = require('./strategies.service');
 const strategyEngine = require('./strategy-engine.service');
 const marketDataService = require('./market-data.service');
 const versionsService = require('./lab/strategy-versions.service');
+const botRegistry = require('./bot.registry');
 const { readPendingChanges } = require('./lab/pending-changes');
 const { matchManagedPosition, publicManagedPosition, readPosition } = require('./bot-managed-position');
 const { ValidationError, NotFoundError } = require('../errors/app-error');
@@ -23,7 +24,11 @@ function parseJson(value, fallback) {
   }
 }
 
-/** `hasPendingChanges`: si «Actualizar bot» cambiaría algo; null si no se ha podido saber. */
+/**
+ * `hasPendingChanges`: si «Actualizar bot» cambiaría algo; null si no se ha podido saber.
+ * `pendingStop`: 'paused' o 'stopped' si se pidió y aún no se ha podido guardar. `status`
+ * sigue diciendo 'active', pero el bot ya no evalúa ni abre nada.
+ */
 function mapBot(row, hasPendingChanges = null) {
   if (!row) return null;
   const sizeUsd = Number(row.size);
@@ -51,6 +56,7 @@ function mapBot(row, hasPendingChanges = null) {
     stopLossPct: row.stop_loss_pct != null ? Number(row.stop_loss_pct) : null,
     takeProfitPct: row.take_profit_pct != null ? Number(row.take_profit_pct) : null,
     status: row.status,
+    pendingStop: botRegistry.getPendingStop(row.user_id, row.id),
     lastCandleAt: row.last_candle_at ? Number(row.last_candle_at) : null,
     lastSignalHash: row.last_signal_hash || null,
     lastError: row.last_error || null,
@@ -231,6 +237,11 @@ const toRow = (bot, extra) => ({
   ...bot, paramsJson: JSON.stringify(bot.params || {}), now: Date.now(), ...extra,
 });
 
+/** El runtime cargado, si lo hay, debe conocer lo que se acaba de guardar. */
+async function reloadRuntime(userId, botId, { withoutPosition }) {
+  await botRegistry.get(userId, botId)?.reloadAfterEdit({ withoutPosition });
+}
+
 async function listBots(userId) {
   const [rows, pending] = await Promise.all([botsRepository.listByUser(userId), readPendingChanges(userId)]);
   return rows.map((row) => mapBot(row, pending.get(row.id) ?? null));
@@ -285,6 +296,7 @@ async function updateBot(userId, botId, input) {
     strategyVersionId, withoutPosition, expectedUpdatedAt: row.updated_at,
   }));
   if (!saved) throw new NotFoundError('Bot no encontrado');
+  await reloadRuntime(userId, row.id, { withoutPosition });
   return getBot(userId, row.id);
 }
 
@@ -302,6 +314,7 @@ async function updateBotVersion(userId, botId) {
     strategyVersionId: version.id, withoutPosition: true, expectedUpdatedAt: row.updated_at,
   }));
   if (!saved) throw new NotFoundError('Bot no encontrado');
+  await reloadRuntime(userId, row.id, { withoutPosition: true });
   return getBot(userId, row.id);
 }
 

@@ -34,7 +34,7 @@ async function setupLab(t, databaseUrl) {
     VALUES (1,'U','usado',$1,1,1),(1,'N','no-usado',$1,1,1)`, [COMPUTE]);
 
   const ex = {
-    positions: [], down: false, signal: 'hold', evaluated: [], validated: 0, analyzed: 0, orders: [],
+    positions: [], down: false, signal: 'hold', evaluated: [], validated: 0, analyzed: 0, orders: [], closes: [], cached: null,
     open: null, close: null, beforeRead: null, onValidate: null,
   };
   const analyze = strategyEngine.analyzeIndicatorUsage;
@@ -54,7 +54,7 @@ async function setupLab(t, databaseUrl) {
         if (ex.down) throw new Error('HL caído');
         return { accountValue: 1000, openOrders: [], positions: ex.positions.filter((p) => (p.accountId ?? 1) === accountId) };
       },
-      getCachedSnapshot: () => null,
+      getCachedSnapshot: () => ex.cached && { accountValue: 1000, openOrders: [], positions: ex.cached },
     }],
     [tradingFactory, {
       getTradingService: async () => ({
@@ -68,13 +68,15 @@ async function setupLab(t, databaseUrl) {
           ex.positions = [position(side, size)];
           return { filledQty: size, result: { avgPx: PRICE, filledSz: size } };
         },
-        closePosition: async () => {
+        closePosition: async (args) => {
           ex.orders.push('close');
+          ex.closes.push(args);
           const [open] = ex.positions;
-          if (ex.close) return ex.close(open);
-          ex.positions = [];
-          const size = Math.abs(Number(open.size));
-          return { action: 'close', closedSide: open.side, closedSize: size, requestedSize: size, partial: false };
+          if (ex.close) return ex.close(open, args);
+          const held = Math.abs(Number(open.size));
+          const size = Math.min(args.size ?? held, held);
+          ex.positions = held - size > 1e-9 ? [position(open.side, held - size, { entryPrice: open.entryPrice })] : [];
+          return { action: 'close', closedSide: open.side, closedSize: size, requestedSize: size, positionSize: held, partial: false };
         },
       }),
     }],

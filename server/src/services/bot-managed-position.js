@@ -3,13 +3,17 @@
  *
  * La posición que abrió el propio bot, para no tomar como suya una ajena.
  * Vive en `bot_instances.managed_position_json`:
- *   { side, size, openedAt, entryPrice }   confirmada
+ *   { side, size, openedAt, entryPrice }   confirmada. `entryPrice` es el que da el
+ *     exchange la primera vez que se ve: solo informa, no decide de quién es
+ *   closingFrom, closingAt   además, si se envió el cierre de solo su parte: cuánto
+ *     medía entonces la posición entera, para saber luego si llegó a cerrarse
  *   { side, size, openedAt, pending: true, requestedSize, referencePrice, midPrice,
  *     orderMidPrice, settleFrom, previous }   entrada que se envía o es dudosa
  *
  * La segunda se guarda ANTES de enviar la orden. Si el proceso cae entre la orden
  * y su registro, la siguiente lectura de la cuenta (al evaluar o al activar) la
- * convierte en confirmada si la posición pudo salir de esa orden, o la borra.
+ * convierte en confirmada si la posición pudo salir de esa orden. Solo se borra un
+ * registro al ver que no hay posición o que es del lado contrario.
  * Se mezcla en BotRuntime.prototype via Object.assign.
  */
 
@@ -17,13 +21,16 @@ const { isDeepStrictEqual } = require('node:util');
 const botsRepository = require('../repositories/bots.repository');
 const balanceCacheService = require('./balance-cache.service');
 const logger = require('./logger.service');
-const { couldBeEntry, ENTRY_PRICE_TOLERANCE, ENTRY_SETTLE_MS } = require('./bot-protection.mixin');
+const { couldBeEntry, ENTRY_SETTLE_MS } = require('./bot-protection.mixin');
 const { AppError, ValidationError } = require('../errors/app-error');
 
 const MAX_SIZE_RATIO = 1.01;
 const DUST = 1e-9;
 
 const sizeOf = (position) => Math.abs(Number(position.size));
+/** Quita el ruido de restar decimales: el exchange usa como mucho 8. */
+const cleanSize = (size) => Number(size.toFixed(8));
+const isRecent = (record, now) => now - (record.settleFrom || record.openedAt) < ENTRY_SETTLE_MS;
 
 /** Lo que se enseña fuera: solo una posición confirmada. */
 function publicManagedPosition(record) {
@@ -47,15 +54,19 @@ async function readPosition(userId, accountId, asset) {
   }
 }
 
-/** Una posición confirmada frente a la que se ve. La reduce o la borra; nunca la amplía. */
-function matchConfirmed(record, position) {
-  if (!position || position.side !== record.side) return null;
-  const entryPrice = Number(position.entryPrice) || null;
-  if (record.entryPrice && entryPrice
-    && Math.abs(entryPrice - record.entryPrice) > record.entryPrice * ENTRY_PRICE_TOLERANCE) return null;
-  const size = sizeOf(position);
-  const known = record.entryPrice || (size <= record.size * MAX_SIZE_RATIO ? entryPrice : null);
-  return { ...record, size: size < record.size ? size : record.size, entryPrice: known };
+/** La registrada frente a una del mismo lado: la reduce, o null si ya cerró su parte; nunca la amplía. */
+function matchSameSide(record, position, now) {
+  const { closingFrom, closingAt, ...own } = record;
+  const seen = sizeOf(position);
+  const left = own.size - (closingFrom ? Math.max(0, closingFrom - seen) : 0);
+  if (left <= DUST) return null;
+  return {
+    ...own,
+    size: cleanSize(Math.min(left, seen)),
+    entryPrice: own.entryPrice || Number(position.entryPrice) || null,
+    // El cierre puede tardar en verse: se sigue descontando desde lo que hay ahora.
+    ...(closingFrom && now - closingAt < ENTRY_SETTLE_MS && { closingFrom: seen, closingAt }),
+  };
 }
 
 /**
@@ -64,13 +75,40 @@ function matchConfirmed(record, position) {
  */
 function matchManagedPosition(record, position, now) {
   if (!record) return null;
-  const isRecent = now - (record.settleFrom || record.openedAt) < ENTRY_SETTLE_MS;
-  if (!record.pending) return matchConfirmed(record, position) || (isRecent ? record : null);
-  if (position?.side === record.side && couldBeEntry(record, Number(position.entryPrice), sizeOf(position))) {
-    return { side: record.side, size: sizeOf(position), openedAt: record.openedAt, entryPrice: Number(position.entryPrice) };
+  const isSameSide = position?.side === record.side;
+  if (!record.pending) {
+    if (isSameSide) return matchSameSide(record, position, now);
+    return isRecent(record, now) ? record : null;
   }
-  if (isRecent) return record;
-  return record.previous ? matchConfirmed(record.previous, position) : null;
+  if (isSameSide) {
+    const size = Math.min(sizeOf(position), record.requestedSize);
+    const entryPrice = Number(position.entryPrice);
+    const fits = sizeOf(position) <= record.requestedSize * MAX_SIZE_RATIO && couldBeEntry(record, entryPrice, size);
+    // Si no encaja puede ser suya o no: sigue en duda mientras esa posición exista.
+    return fits ? { side: record.side, size, openedAt: record.openedAt, entryPrice } : record;
+  }
+  if (isRecent(record, now)) return record;
+  return position && record.previous?.side === position.side ? matchSameSide(record.previous, position, now) : null;
+}
+
+/**
+ * De quién es la posición, con el registro ya reconciliado:
+ *   none       no hay
+ *   own        la del bot
+ *   larger     la del bot, ampliada por fuera: solo le pertenece lo registrado
+ *   foreign    no la abrió el bot
+ *   uncertain  puede ser la de una entrada que nunca se confirmó
+ *   wait       aún no se sabe: orden reciente que no se ve, o lectura de respaldo
+ */
+function classifyPosition(record, position, { isFresh, lastClose, now }) {
+  if (!record) {
+    if (!position) return 'none';
+    const isLate = lastClose?.side === position.side && now - lastClose.at < ENTRY_SETTLE_MS;
+    return isFresh && !isLate && position.size != null ? 'foreign' : 'wait';
+  }
+  if (record.pending) return isFresh && position && !isRecent(record, now) ? 'uncertain' : 'wait';
+  if (position?.side !== record.side) return 'wait';
+  return sizeOf(position) > record.size * MAX_SIZE_RATIO ? 'larger' : 'own';
 }
 
 /** Al activar: si hay posición en el activo, ha de ser la que el bot dejó registrada. */
@@ -136,10 +174,51 @@ const managedPositionMethods = {
     return entry;
   },
 
+  _classifyPosition(position, isFresh) {
+    return classifyPosition(this.managed, position, { isFresh, lastClose: this._lastClose, now: Date.now() });
+  },
+
+  /** Aviso de una posición que el bot no puede tratar como suya, o null. */
+  _ownershipNotice(kind, position) {
+    if (!['foreign', 'uncertain', 'larger'].includes(kind)) return null;
+    const label = `${position.side === 'long' ? 'LONG' : 'SHORT'} en ${this.bot.asset}`;
+    return {
+      kind,
+      side: position.side,
+      message: {
+        foreign: `Hay una posición ${label} que no abrió este bot: no la tocará ni abrirá otra mientras siga abierta`,
+        uncertain: `Hay una posición ${label} que no se puede confirmar como la de la última entrada del bot: no la tocará ni abrirá otra mientras siga así. Revísala en Hyperliquid`,
+        larger: `La posición ${label} es mayor que la que abrió este bot: solo cerrará su parte (${this.managed?.size}) y no abrirá la contraria. Sus SL/TP siguen puestos: revísalos en Hyperliquid cuando la cierre`,
+      }[kind],
+    };
+  },
+
+  /**
+   * Cierra lo que es del bot y nada más: toda la posición vista, o solo lo
+   * registrado si alguien la amplió. Lanza lo que lance el exchange.
+   */
+  async _closeOwnPosition(trading, position, kind) {
+    const seen = position.size == null ? undefined : sizeOf(position);
+    const size = kind === 'larger' || !seen ? this.managed?.size : seen;
+    if (kind === 'larger') await this._setManagedPosition({ ...this.managed, closingFrom: seen, closingAt: Date.now() });
+    let closeResult = await trading.closePosition({
+      accountId: this.bot.accountId, asset: this.bot.asset, side: position.side, size,
+    });
+    // Había más de lo que se vio (respaldo viejo, o ampliada entretanto): el resto no es suyo.
+    const leavesForeign = kind === 'larger' || closeResult?.positionSize > size * MAX_SIZE_RATIO;
+    closeResult = { ...closeResult, leavesForeign };
+    await this._recordClose(closeResult);
+    if (!closeResult.partial) {
+      if (!leavesForeign) this._lastClose = { side: position.side, at: Date.now() };
+      await this._setPendingProtection(null);
+    }
+    return closeResult;
+  },
+
   async _recordClose(closeResult) {
-    const record = this.managed;
+    const { closingFrom: _from, closingAt: _at, ...record } = this.managed || {};
     const remainder = unclosedSize(closeResult);
-    if (!record || Number.isNaN(remainder)) return;
+    if (!record.side || Number.isNaN(remainder)) return;
     const isOwn = !closeResult?.closedSide || closeResult.closedSide === record.side;
     if (!remainder || !isOwn) {
       await this._setManagedPosition(null);
@@ -157,9 +236,10 @@ const managedPositionMethods = {
     const net = opened - (unclosed || 0);
     let record = null;
     if (net > DUST) {
-      record = { side: entry.side, size: net, openedAt: Date.now(), entryPrice: Number(openResult?.result?.avgPx) || null };
+      // El precio medio de la orden no tiene por qué ser el de entrada de la posición.
+      record = { side: entry.side, size: cleanSize(net), openedAt: Date.now(), entryPrice: null };
     } else if (net < -DUST && entry.previous) {
-      record = { ...entry.previous, size: -net };
+      record = { ...entry.previous, size: cleanSize(-net) };
     }
     return this._setManagedPosition(record);
   },

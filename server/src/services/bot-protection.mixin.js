@@ -306,7 +306,9 @@ const protectionMethods = {
     try {
       const trading = await tradingFactory.getTradingService(this.userId, this.bot.accountId);
       const orders = await trading.getProtectionOrders({ asset: marker.asset, side: marker.side });
-      const size = Math.abs(Number(position.size));
+      // Lo que alguien añadiera a mano no es cosa del bot.
+      const own = this.managed?.side === marker.side ? this.managed.size : Infinity;
+      const size = Math.min(Math.abs(Number(position.size)), own);
       const prices = this._buildProtectionPrices(marker.side, marker.referencePrice);
       const sizes = Object.fromEntries(KINDS.map((kind) => [
         kind, this._uncoveredSize(kind, prices[`${kind}Price`], marker, orders, size),
@@ -389,6 +391,7 @@ const protectionMethods = {
   },
 
   _abandonForeignPosition(marker) {
+    this._abandonedSide = marker.side; // esta evaluación ya avisa de ella
     const reason = marker.entryPrice
       ? 'ya no es la que abrió el bot (otro precio de entrada)'
       : 'no coincide con la entrada que envió el bot (tamaño o precio distintos)';
@@ -398,7 +401,11 @@ const protectionMethods = {
   /** Con el ejecutor caído el bot sigue degradado: esa incidencia es otra. */
   async _persistHealthyAfterProtection(action) {
     if (this._runtime().context.runnerOutage) return;
-    await this._persistEvaluation({ lastError: null, runtime: this._cleanRuntime(action) })
+    const unownedPosition = this._runtime().context.unownedPosition; // es otro aviso: sigue
+    await this._persistEvaluation({
+      lastError: unownedPosition?.message || null,
+      runtime: { ...this._cleanRuntime(action), ...(unownedPosition && { state: 'degraded', context: { unownedPosition } }) },
+    })
       .catch((err) => logger.warn('bot persistRuntime failed', { botId: this.bot?.id, error: err.message }));
   },
 

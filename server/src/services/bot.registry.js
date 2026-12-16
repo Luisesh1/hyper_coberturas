@@ -57,13 +57,25 @@ async function stop(userId, botId) {
   return runtime.stop();
 }
 
+/** Parada pedida que aún no consta en la base ('paused' o 'stopped'), o null. */
+function getPendingStop(userId, botId) {
+  return registry.get(userId, botId)?.pendingStop ?? null;
+}
+
+/** Apagado ordenado: un último intento de guardar las paradas pendientes, todas a la vez. Nunca lanza. */
+async function flushPendingStops(limitMs) {
+  await Promise.allSettled(registry.getAll().map((runtime) => runtime.flushStop(limitMs)));
+}
+
 module.exports = {
   activate,
   destroy: registry.destroy,
   destroyAll: registry.destroyAll,
+  flushPendingStops,
   get: registry.get,
   getOrCreate: registry.getOrCreate,
   getOrCreateActiveForUser,
+  getPendingStop,
   onCreate: registry.onCreate,
   pause,
   stop,

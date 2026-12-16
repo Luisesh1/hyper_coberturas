@@ -112,6 +112,7 @@ jobs:
           test/strategy-versions.service.test.js
           test/bots.repository.test.js
           test/bot-versions.test.js
+          test/bot-ownership.test.js
           test/pin-legacy-bots.test.js
           test/wallet-usage.sql.test.js
           test/predeploy-db-check.test.js

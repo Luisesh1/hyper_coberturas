@@ -209,6 +209,16 @@ test('closePosition calcula pnl para posiciones short', async () => {
   }
 });
 
+test('closePosition con lado esperado no envia nada si la posicion es del otro', async () => {
+  let orders = 0;
+  const service = new TradingService(1, { id: 1 }, {
+    getClearinghouseState: async () => ({ assetPositions: [{ position: { coin: 'BTC', szi: '-0.5', entryPx: '100' } }] }),
+    placeOrder: async () => { orders += 1; },
+  }, {});
+  await assert.rejects(service.closePosition({ asset: 'BTC', side: 'long', size: 0.5 }), /SHORT/);
+  assert.equal(orders, 0);
+});
+
 test('closePosition falla si no existe posicion abierta y no refresca cache', async () => {
   const { service, tgCalls } = createTrading({
     hl: {

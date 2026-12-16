@@ -103,6 +103,8 @@ async function bootstrapInfra(httpServer) {
   return {
     wss,
     async shutdown() {
+      // Acotado y a la vez que el resto: una pausa sin guardar dejaría el bot activo al volver.
+      const stopsSaved = botRegistry.flushPendingStops();
       protectedPoolRefreshService.stop();
       protectedPoolDynamicService.stop();
       deltaNeutralIntegrityService.stop();
@@ -125,6 +127,7 @@ async function bootstrapInfra(httpServer) {
       await hedgeRegistry.destroyAll().catch((err) =>
         logger.warn('hedge_registry_shutdown_error', { error: err.message })
       );
+      await stopsSaved;
       await botRegistry.destroyAll().catch((err) =>
         logger.warn('bot_registry_shutdown_error', { error: err.message })
       );
