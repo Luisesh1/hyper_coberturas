@@ -32,6 +32,20 @@ function deriveCloid(seed, suffix = '') {
   return `0x${crypto.createHash('sha256').update(`${seed}:${suffix}`).digest('hex').slice(0, 32)}`;
 }
 
+/** 'sl' o 'tp' según el `orderType` de frontendOpenOrders ("Stop Market", "Take Profit Limit"...). */
+function triggerKind(orderType) {
+  if (/^stop/i.test(orderType || '')) return 'sl';
+  if (/^take profit/i.test(orderType || '')) return 'tp';
+  return null;
+}
+
+/** Número finito, o null: no deja que null o '' pasen por cero. */
+function strictNumber(value) {
+  if (value == null || value === '') return null;
+  const number = Number(value);
+  return Number.isFinite(number) ? number : null;
+}
+
 class TradingService {
   /**
    * @param {number} userId
@@ -57,7 +71,23 @@ class TradingService {
     return isLong ? diff : -diff;
   }
 
-  async openPosition({ asset, side, size, leverage, marginMode, limitPrice, maxSlippageBps, cloid = null }) {
+  /**
+   * Si falla antes de enviar la orden, el error lleva `orderNotSent`; si el
+   * exchange la rechazó, `exchangeRejected`. Sin ninguna, pudo llenarse, y
+   * `orderMidPrice` es el mid con el que se calculó su precio límite.
+   */
+  async openPosition(params) {
+    const progress = { orderSent: false };
+    try {
+      return await this._openPosition(params, progress);
+    } catch (err) {
+      if (!progress.orderSent) err.orderNotSent = true;
+      else err.orderMidPrice = progress.midPrice;
+      throw err;
+    }
+  }
+
+  async _openPosition({ asset, side, size, leverage, marginMode, limitPrice, maxSlippageBps, cloid = null }, progress) {
     const assetName = asset.toUpperCase();
     const isBuy = side === 'long';
     const lev = leverage || config.trading.defaultLeverage;
@@ -154,6 +184,8 @@ class TradingService {
           : formatPrice(midPrice * (1 - slippage));
       }
 
+      progress.orderSent = true;
+      progress.midPrice = midPrice;
       const result = await this.hl.placeOrder({
         assetIndex,
         isBuy,
@@ -311,6 +343,60 @@ class TradingService {
       orders: state.openOrders,
       lastUpdatedAt: state.lastUpdatedAt,
     };
+  }
+
+  /**
+   * SL/TP ya puestos en el exchange para una posición. Lee directo (el snapshot
+   * cacheado convierte un fallo de lectura en "sin órdenes") y lanza si no puede
+   * leerlos o interpretarlos: sin esa certeza no se debe colocar otro.
+   * @returns {Promise<Array<{kind:'sl'|'tp', oid:number, triggerPx:number, size:number, coversPosition:boolean, timestamp:number}>>}
+   */
+  async getProtectionOrders({ asset, side }) {
+    const orders = await this.hl.getFrontendOpenOrders();
+    if (!Array.isArray(orders)) throw new Error('Respuesta inválida al leer las órdenes abiertas');
+    const closingSide = side === 'long' ? 'A' : 'B';
+    const protection = [];
+    for (const order of orders) {
+      if (typeof order?.coin !== 'string') throw new Error('Orden abierta sin activo: no se puede interpretar');
+      if (order.coin.toUpperCase() !== asset.toUpperCase()) continue;
+      const unknown = (field) => new Error(`Orden abierta de ${order.coin} no reconocida (${field})`);
+      if (!['A', 'B'].includes(order.side)) throw unknown('side');
+      if (typeof order.isTrigger !== 'boolean') throw unknown('isTrigger');
+      if (typeof order.reduceOnly !== 'boolean') throw unknown('reduceOnly');
+      const size = strictNumber(order.sz);
+      const timestamp = strictNumber(order.timestamp);
+      if (size == null) throw unknown('sz');
+      if (timestamp == null) throw unknown('timestamp');
+      // Una orden límite corriente del usuario no protege ni estorba.
+      if (!order.isTrigger) continue;
+      const triggerPx = strictNumber(order.triggerPx);
+      if (!(triggerPx > 0)) throw unknown('triggerPx');
+      // Los TP/SL "de posición" llegan con sz 0 y cubren todo lo que haya.
+      const coversPosition = size === 0 && order.isPositionTpsl === true;
+      if (size < 0 || (size === 0 && !coversPosition)) throw unknown('sz');
+      if (!order.reduceOnly || order.side !== closingSide) continue;
+      const kind = triggerKind(order.orderType);
+      if (!kind) throw unknown('orderType');
+      protection.push({ kind, oid: Number(order.oid), triggerPx, size, coversPosition, timestamp });
+    }
+    return protection;
+  }
+
+  async getMidPrice({ asset }) {
+    const mids = await this.hl.getAllMids();
+    const price = strictNumber(mids?.[asset.toUpperCase()]);
+    if (!(price > 0)) throw new Error(`Precio no disponible para ${asset}`);
+    return price;
+  }
+
+  /** Precio mark del activo, el que usa Hyperliquid para disparar los SL/TP. */
+  async getMarkPrice({ asset }) {
+    const data = await this.hl.getMetaAndAssetCtxs();
+    const [meta, ctxs] = Array.isArray(data) ? data : [];
+    const index = (meta?.universe || []).findIndex((item) => item.name?.toUpperCase() === asset.toUpperCase());
+    const price = strictNumber(ctxs?.[index]?.markPx);
+    if (!(price > 0)) throw new Error(`Precio mark no disponible para ${asset}`);
+    return price;
   }
 
   async setSLTP({ asset, side, size, slPrice, tpPrice }) {

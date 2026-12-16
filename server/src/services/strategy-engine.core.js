@@ -93,9 +93,11 @@ function buildRuntimeContext(baseContext = {}, customIndicators = new Map()) {
     },
   };
 
+  // market se sustituye justo abajo: clonar el historico completo en cada vela es coste puro.
+  const { market: _market, ...restContext } = baseContext;
   return {
     ctx: {
-      ...clone(baseContext),
+      ...clone(restContext),
       indicators,
       market: {
         candles({ limit } = {}) {
@@ -233,6 +235,12 @@ function buildBacktestMetrics(trades = [], equitySeries = [], drawdownSeries = [
   };
 }
 
+/** Lo que devuelve evaluate(), tal como lo recibe un bot: sin objeto, es hold. */
+function readSignal(value) {
+  const signal = clone(value);
+  return signal && typeof signal === 'object' && !Array.isArray(signal) ? signal : { type: 'hold' };
+}
+
 function signalToSide(type) {
   return type === 'long' || type === 'short' ? type : null;
 }
@@ -313,7 +321,7 @@ function buildOverlayResults(candles, overlayRequests, customIndicators) {
         pane: request?.pane || 'price',
         params: clone(request?.params || {}),
         series: [],
-        error: error.message,
+        error: String(error.message).slice(0, 500),
       };
     }
   });
@@ -469,6 +477,30 @@ async function runBacktest(payload) {
   let position = null;
   let realizedPnl = 0;
   let peakEquity = 0;
+  // Identidad y niveles de riesgo de la posicion abierta. Van fuera de `position`
+  // porque esta se copia en el contexto que ve la estrategia en cada vela.
+  let positionCount = 0;
+  let positionId = null;
+  let riskLog = [];
+
+  // Un tramo nuevo solo cuando el stop o el take profit cambian de precio: el
+  // historial crece con los cambios de nivel, no con las velas.
+  function trackRisk(time) {
+    const stopPrice = position.risk?.stopPrice ?? null;
+    const takeProfitPrice = position.risk?.takeProfitPrice ?? null;
+    const last = riskLog[riskLog.length - 1];
+    if (last && last.stopPrice === stopPrice && last.takeProfitPrice === takeProfitPrice) return;
+    if (last) last.to = time;
+    if (stopPrice == null && takeProfitPrice == null) return;
+    riskLog.push({ from: time, to: null, stopPrice, takeProfitPrice });
+  }
+
+  function snapshotRisk(exitTime) {
+    return riskLog.map((segment, index) => ({
+      ...segment,
+      to: index === riskLog.length - 1 && segment.to == null ? exitTime : segment.to,
+    }));
+  }
 
   function openPosition(positionSide, candle, signalMeta = {}) {
     const referencePrice = Number(candle.close);
@@ -504,6 +536,10 @@ async function runBacktest(payload) {
       partialPlan: null,
     };
     position.risk = buildPositionRisk(position, stopLossPct, takeProfitPct);
+    positionCount += 1;
+    positionId = `pos-${positionCount}`;
+    riskLog = [];
+    trackRisk(position.entryTime);
 
     const innerMeta = signalMeta && typeof signalMeta.meta === 'object' && signalMeta.meta ? signalMeta.meta : {};
     const partialTargetRaw = signalMeta.partialTarget ?? innerMeta.partialTarget;
@@ -563,6 +599,8 @@ async function runBacktest(payload) {
       equity: round(realizedPnl, 4) || 0,
       equityAfter: round(realizedPnl, 4) || 0,
       meta: { kind: 'partial', partialPercent: fill.qtyPercent },
+      positionId,
+      riskHistory: snapshotRisk(candle.closeTime),
     };
     trades.push(trade);
     positionSegments.push({
@@ -585,6 +623,7 @@ async function runBacktest(payload) {
     if (plan.breakEvenAfterPartial) {
       position.risk = position.risk || {};
       position.risk.stopPrice = round(Number(position.entryPrice));
+      trackRisk(candle.closeTime);
     }
     return trade;
   }
@@ -623,6 +662,8 @@ async function runBacktest(payload) {
       equity: round(realizedPnl, 4) || 0,
       equityAfter: round(realizedPnl, 4) || 0,
       meta: clone(extra.meta || {}),
+      positionId,
+      riskHistory: snapshotRisk(candle.closeTime),
     };
     trades.push(trade);
     positionSegments.push({
@@ -635,6 +676,8 @@ async function runBacktest(payload) {
       reason,
     });
     position = null;
+    positionId = null;
+    riskLog = [];
     return trade;
   }
 
@@ -664,9 +707,9 @@ async function runBacktest(payload) {
       account: { position: positionForCtx },
       params,
     }, customIndicators);
-    const currentSignal = await exports.evaluate(runtime.ctx) || signal.hold();
+    const currentSignal = readSignal(await exports.evaluate(runtime.ctx));
     const signalType = signalToSide(currentSignal.type) || (currentSignal.type === 'close' ? 'close' : 'hold');
-    const signalMeta = { ...clone(currentSignal), candleIndex: index };
+    const signalMeta = { ...currentSignal, candleIndex: index };
     const signalRow = {
       time: candle.time,
       closeTime: candle.closeTime,

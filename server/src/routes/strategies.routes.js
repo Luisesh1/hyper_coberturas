@@ -2,6 +2,7 @@ const { Router } = require('express');
 const asyncHandler = require('../middleware/async-handler');
 const { authenticate } = require('../middleware/auth.middleware');
 const backtestingService = require('../services/backtesting.service');
+const { respondWithBacktest } = require('../services/backtest-delivery');
 const strategiesService = require('../services/strategies.service');
 
 const router = Router();
@@ -47,8 +48,8 @@ router.post('/:id/backtest', asyncHandler(async (req, res) => {
     ...req.body,
     strategyId: Number(req.params.id),
   };
-  const data = await backtestingService.simulateBacktest(req.user.userId, payload);
-  res.json({ success: true, data });
+  const { userId } = req.user;
+  await respondWithBacktest(res, userId, (onLease) => backtestingService.simulateBacktest(userId, payload, { onLease, onScreen: true }));
 }));
 
 module.exports = router;

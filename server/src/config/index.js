@@ -1,4 +1,5 @@
 require('dotenv').config();
+const { resolveHyperliquidNetwork } = require('./hyperliquid-network');
 
 // ------------------------------------------------------------------
 // Valores inseguros que NUNCA deben usarse en producción
@@ -14,6 +15,9 @@ const INSECURE_VALUES = new Set([
 function getDefaultDevEncryptionKey() {
   return 'dev-settings-encryption-key-change-me';
 }
+
+const HL_API_URL = process.env.HL_API_URL || 'https://api.hyperliquid.xyz';
+const HL_WS_URL = process.env.HL_WS_URL || 'wss://api.hyperliquid.xyz/ws';
 
 const IS_PROD = process.env.NODE_ENV === 'production';
 
@@ -106,8 +110,14 @@ const config = {
     })(),
   },
   hyperliquid: {
-    apiUrl: process.env.HL_API_URL || 'https://api.hyperliquid.xyz',
-    wsUrl: process.env.HL_WS_URL || 'wss://api.hyperliquid.xyz/ws',
+    apiUrl: HL_API_URL,
+    wsUrl: HL_WS_URL,
+    // Red con la que se firman las órdenes ('a' mainnet / 'b' testnet).
+    isTestnet: resolveHyperliquidNetwork({
+      apiUrl: HL_API_URL,
+      wsUrl: HL_WS_URL,
+      network: process.env.HL_NETWORK,
+    }).isTestnet,
     infoRetryMaxAttempts: parseInt(process.env.HL_INFO_RETRY_MAX_ATTEMPTS, 10) || 3,
     infoRetryBaseMs: parseInt(process.env.HL_INFO_RETRY_BASE_MS, 10) || 350,
   },
@@ -164,6 +174,16 @@ const config = {
       ? process.env.CROSS_CHAIN_FUNDING
       : 'off',
     monitorIntervalMs: parseInt(process.env.CROSS_CHAIN_MONITOR_INTERVAL_MS, 10) || 20_000,
+  },
+  // Ejecutor de scripts de usuario. `embedded` lanza el proceso hijo desde este
+  // servidor (desarrollo sin Docker y tests); en producción solo vale `socket`.
+  strategyRunner: {
+    mode: process.env.STRATEGY_RUNNER_MODE || (IS_PROD ? 'socket' : 'embedded'),
+    socketPath: process.env.STRATEGY_RUNNER_SOCKET || '/run/strategy/runner.sock',
+    // Los bots usan un ejecutor aparte, con CPU y memoria propias.
+    liveSocketPath: process.env.STRATEGY_RUNNER_LIVE_SOCKET || '/run/strategy-live/runner.sock',
+    // Solo `embedded`. Con `socket` manda el entorno del contenedor.
+    batchSlots: process.env.STRATEGY_RUNNER_BATCH_SLOTS,
   },
   intervals: {
     hedgeMonitorMs: parseInt(process.env.HEDGE_MONITOR_INTERVAL_MS, 10) || 10_000,
@@ -276,7 +296,14 @@ const config = {
 function validateConfig() {
   const errors = [];
 
+  if (!['socket', 'embedded'].includes(config.strategyRunner.mode)) {
+    errors.push('STRATEGY_RUNNER_MODE debe ser socket o embedded');
+  }
+
   if (IS_PROD) {
+    if (config.strategyRunner.mode !== 'socket') {
+      errors.push('STRATEGY_RUNNER_MODE debe ser socket en producción: los scripts no pueden ejecutarse junto a las claves');
+    }
     if (!process.env.JWT_SECRET || INSECURE_VALUES.has(process.env.JWT_SECRET)) {
       errors.push('JWT_SECRET debe ser un valor seguro y único en producción');
     }
@@ -300,7 +327,7 @@ function validateConfig() {
   }
 
   if (errors.length > 0) {
-    const msg = `[Config] Errores de configuración en producción:\n  - ${errors.join('\n  - ')}`;
+    const msg = `[Config] Errores de configuración:\n  - ${errors.join('\n  - ')}`;
     throw new Error(msg);
   }
 }

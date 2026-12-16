@@ -128,4 +128,19 @@ describe('StrategyStudioPage', () => {
     expect(await screen.findByText('8 trades')).toBeTruthy();
     expect(screen.getAllByText('Backtest con draft').length).toBeGreaterThan(0);
   });
+
+  it('avisa en pantalla mientras espera el backtest', async () => {
+    let finish;
+    backtestingApi.simulate.mockReturnValue(new Promise((resolve) => { finish = resolve; }));
+    render(<MemoryRouter><StrategyStudioPage /></MemoryRouter>);
+    await userEvent.click(await screen.findByRole('button', { name: /Trend Rider/i }));
+    expect(screen.queryByRole('status')).toBeNull();
+
+    await userEvent.click(screen.getByRole('button', { name: 'Backtest' }));
+    expect(screen.getByRole('status').textContent).toMatch(/calculando el backtest/i);
+
+    finish({ metrics: { trades: 3 } });
+    expect(await screen.findByText('3 trades')).toBeTruthy();
+    expect(screen.queryByRole('status')).toBeNull();
+  });
 });

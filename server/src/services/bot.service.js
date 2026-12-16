@@ -6,13 +6,16 @@ const strategyIndicatorsRepository = require('../repositories/strategy-indicator
 const marketDataService = require('./market-data.service');
 const strategyEngine = require('./strategy-engine.service');
 const balanceCacheService = require('./balance-cache.service');
-const { getTradingService } = require('./trading.factory');
+const tradingFactory = require('./trading.factory');
 const config = require('../config');
 const logger = require('./logger.service');
+const { protectionMethods } = require('./bot-protection.mixin');
 
 const INLINE_READ_RETRIES = 2;
 const STRATEGY_RETRIES = 1;
 const INLINE_RETRY_DELAY_MS = 250;
+// Una entrada dudosa bloquea nuevas entradas: se comprueba al menos cada minuto.
+const UNCONFIRMED_RETRY_MAX_MS = 60_000;
 
 function parseJson(value, fallback) {
   if (value == null || value === '') return fallback;
@@ -37,14 +40,19 @@ function defaultRuntime() {
 }
 
 function normalizeRuntime(row = {}) {
+  const state = row.runtime_state || 'healthy';
+  const context = { ...parseJson(row.runtime_context_json, {}) };
+  // La versión anterior no la borraba al recuperarse: en un bot sano es de un
+  // incidente ya cerrado y haría que el siguiente fallo lo pausara de golpe.
+  if (state === 'healthy') delete context.degradedStartedAt;
   return {
-    state: row.runtime_state || 'healthy',
+    state,
     consecutiveFailures: Number(row.consecutive_failures || 0),
     nextRetryAt: row.next_retry_at ? Number(row.next_retry_at) : null,
     lastRecoveryAt: row.last_recovery_at ? Number(row.last_recovery_at) : null,
     lastRecoveryAction: row.last_recovery_action || null,
     systemPauseReason: row.system_pause_reason || null,
-    context: parseJson(row.runtime_context_json, {}),
+    context,
   };
 }
 
@@ -113,6 +121,11 @@ function getRetryDelay(failureCount) {
   return schedule[Math.min(Math.max(0, failureCount - 1), schedule.length - 1)];
 }
 
+/** El ejecutor no responde: no es un fallo de la estrategia. 'killed' sí lo es. */
+function isRunnerDown(error) {
+  return error?.code === 'RUNNER_UNAVAILABLE' && error.reason !== 'killed';
+}
+
 function normalizeErrorMessage(error) {
   if (!error) return 'Error desconocido';
   return error.message || String(error);
@@ -133,6 +146,10 @@ class RuntimeStageError extends Error {
     this.desiredSide = options.desiredSide || null;
     this.executionSize = options.executionSize ?? null;
     this.nextState = options.nextState || null;
+    this.entryStartedAt = options.entryStartedAt ?? null;
+    this.closedTrade = options.closedTrade || null;
+    this.entryRejected = options.entryRejected === true;
+    this.placementAmbiguous = options.placementAmbiguous === true;
   }
 }
 
@@ -144,6 +161,7 @@ class BotRuntime extends EventEmitter {
     this.timer = null;
     this.isEvaluating = false;
     this.tg = deps.tg || null;
+    this._unsavedMarker = null;
   }
 
   _runtime() {
@@ -155,13 +173,41 @@ class BotRuntime extends EventEmitter {
     };
   }
 
+  /** Carga una fila de la base sin perder una marca de protección que no se pudo guardar. */
+  _loadRow(row) {
+    this.bot = { ...this.bot, ...mapBotRow(row) };
+    if (this._unsavedMarker) this._applyMarker(this._unsavedMarker.marker, this._unsavedMarker.candle);
+  }
+
+  _saveUnsavedMarker() {
+    const { marker, candle } = this._unsavedMarker;
+    return this._setPendingProtection(marker, { operatedCandle: candle });
+  }
+
+  _cleanRuntime(action) {
+    return { ...defaultRuntime(), lastRecoveryAt: Date.now(), lastRecoveryAction: action };
+  }
+
+  /** Runtime tras una acción manual: empieza de cero salvo la marca de posición sin SL/TP. */
+  _manualReset(action) {
+    const now = Date.now();
+    const marker = this._pendingProtection();
+    return {
+      lastError: marker ? this._unprotectedText() : null,
+      runtime: {
+        ...this._cleanRuntime(action),
+        ...(marker && {
+          state: 'degraded',
+          context: { pendingProtection: marker, degradedStartedAt: now, stage: 'protection' },
+        }),
+      },
+    };
+  }
+
   async refresh() {
     const row = await botsRepository.getById(this.userId, this.bot.id);
     if (!row) throw new Error(`Bot ${this.bot.id} no encontrado`);
-    this.bot = {
-      ...this.bot,
-      ...mapBotRow(row),
-    };
+    this._loadRow(row);
     return this.bot;
   }
 
@@ -182,12 +228,7 @@ class BotRuntime extends EventEmitter {
     this.startLoop();
     await this.persistRuntime({
       status: 'active',
-      lastError: null,
-      runtime: {
-        ...defaultRuntime(),
-        lastRecoveryAt: Date.now(),
-        lastRecoveryAction: 'manual_activate',
-      },
+      ...this._manualReset('manual_activate'),
     });
     this.emit('status', this.bot);
     return this.bot;
@@ -197,12 +238,7 @@ class BotRuntime extends EventEmitter {
     this.stopLoop();
     await this.persistRuntime({
       status: 'paused',
-      lastError: null,
-      runtime: {
-        ...defaultRuntime(),
-        lastRecoveryAt: Date.now(),
-        lastRecoveryAction: 'manual_pause',
-      },
+      ...this._manualReset('manual_pause'),
     });
     this.emit('status', this.bot);
     return this.bot;
@@ -212,28 +248,32 @@ class BotRuntime extends EventEmitter {
     this.stopLoop();
     await this.persistRuntime({
       status: 'stopped',
-      lastError: null,
       lastSignalHash: null,
-      runtime: {
-        ...defaultRuntime(),
-        lastRecoveryAt: Date.now(),
-        lastRecoveryAction: 'manual_stop',
-      },
+      ...this._manualReset('manual_stop'),
     });
     this.emit('status', this.bot);
     return this.bot;
   }
 
-  async persistRuntime(overrides = {}) {
+  /**
+   * Escritura desde una evaluación: no pisa un estado que el usuario cambió
+   * mientras tanto (pausa, parada). Si la fila ya no está activa, no escribe y
+   * recarga lo que hay.
+   */
+  _persistEvaluation(overrides) {
+    return this.persistRuntime(overrides, { onlyIfActive: true });
+  }
+
+  /**
+   * `overrides.runtime.context` sustituye al contexto anterior: quien quiera
+   * conservarlo lo copia, y quien lo reinicia (defaultRuntime) lo limpia.
+   */
+  async persistRuntime(overrides = {}, { onlyIfActive = false } = {}) {
     const now = Date.now();
     const has = (key) => Object.prototype.hasOwnProperty.call(overrides, key);
     const runtime = {
       ...this._runtime(),
       ...(overrides.runtime || {}),
-      context: {
-        ...this._runtime().context,
-        ...((overrides.runtime && overrides.runtime.context) || {}),
-      },
     };
     const updatedRow = await botsRepository.updateRuntime(this.userId, this.bot.id, {
       status: overrides.status ?? this.bot.status,
@@ -250,12 +290,15 @@ class BotRuntime extends EventEmitter {
       systemPauseReason: runtime.systemPauseReason,
       runtimeContextJson: JSON.stringify(runtime.context || {}),
       updatedAt: now,
+      onlyIfActive,
     });
-    this.bot = {
-      ...this.bot,
-      ...mapBotRow(updatedRow),
-      lastSignal: parseJson(updatedRow.last_signal_json, null),
-    };
+    if (!updatedRow) {
+      await this.refresh();
+      return this.bot;
+    }
+    this._loadRow(updatedRow);
+    // Esta escritura no toca la marca: si había una sin guardar, se reintenta.
+    if (this._unsavedMarker) await this._saveUnsavedMarker();
     return this.bot;
   }
 
@@ -336,6 +379,10 @@ class BotRuntime extends EventEmitter {
 
   async _markFallback(stage, message, candle, details = {}) {
     const runtime = this._runtime();
+    // En plena caída del ejecutor ya se avisó; los respaldos no repiten el aviso
+    // ni cuentan como degradación.
+    // Con una posición sin SL/TP tampoco: no deben tapar ese error.
+    if (runtime.context?.runnerOutage || runtime.context?.pendingProtection) return;
     const now = Date.now();
     const nextContext = {
       ...runtime.context,
@@ -344,7 +391,7 @@ class BotRuntime extends EventEmitter {
       stage,
       message,
     };
-    await this.persistRuntime({
+    await this._persistEvaluation({
       lastError: message,
       runtime: {
         ...runtime,
@@ -421,6 +468,7 @@ class BotRuntime extends EventEmitter {
     for (let attempt = 0; attempt <= STRATEGY_RETRIES; attempt += 1) {
       try {
         return await strategyEngine.validateStrategy({
+          lane: 'live',
           source: strategyRow.script_source,
           context: {
             market: { candles: closedCandles },
@@ -434,10 +482,20 @@ class BotRuntime extends EventEmitter {
         });
       } catch (error) {
         lastError = error;
+        // Reintentar contra un ejecutor caído solo multiplica la espera: lo
+        // reintenta el bucle del bot con su propio backoff.
+        if (isRunnerDown(error)) {
+          throw new RuntimeStageError('runner', normalizeErrorMessage(error), {
+            action: 'runner_unavailable',
+            cause: error,
+          });
+        }
         if (attempt >= STRATEGY_RETRIES) break;
         await sleep(INLINE_RETRY_DELAY_MS * (attempt + 1));
       }
     }
+    // Un fallo del script también prueba que el ejecutor ha vuelto.
+    await this._endRunnerOutage();
     throw new RuntimeStageError('strategy', normalizeErrorMessage(lastError), {
       action: /timeout|excedi[oó]/i.test(normalizeErrorMessage(lastError)) ? 'strategy_timeout' : 'strategy_failed',
       cause: lastError,
@@ -448,28 +506,65 @@ class BotRuntime extends EventEmitter {
     return snapshot.positions.find((item) => String(item.asset).toUpperCase() === this.bot.asset) || null;
   }
 
-  _buildProtectionPrices(signalType, referencePrice) {
-    const slPrice = this.bot.stopLossPct
-      ? signalType === 'long'
-        ? referencePrice * (1 - (this.bot.stopLossPct / 100))
-        : referencePrice * (1 + (this.bot.stopLossPct / 100))
-      : undefined;
-    const tpPrice = this.bot.takeProfitPct
-      ? signalType === 'long'
-        ? referencePrice * (1 + (this.bot.takeProfitPct / 100))
-        : referencePrice * (1 - (this.bot.takeProfitPct / 100))
-      : undefined;
-    return { slPrice, tpPrice };
+  /**
+   * Cierre de una evaluación correcta con la posición aún sin SL/TP: avanza la
+   * vela, pero el bot sigue degradado. En silencio, porque ya se avisó.
+   */
+  async _markUnprotected({ signal, signalHash, latestCandle }) {
+    const runtime = this._runtime();
+    const now = Date.now();
+    const previous = this._pendingProtection();
+    const marker = { ...previous, attempts: (previous.attempts || 1) + 1 };
+    const degradedStartedAt = runtime.context.degradedStartedAt || now;
+    const message = this._unprotectedText('sigue');
+
+    if ((now - degradedStartedAt) >= config.bots.maxDegradedMs) {
+      await this._pauseBySystem({
+        stage: 'protection', message, signal, candle: latestCandle, degradedStartedAt, failures: runtime.consecutiveFailures,
+      });
+      return;
+    }
+    await this._setPendingProtection(marker);
+    await this._persistEvaluation({
+      status: 'active',
+      lastCandleAt: latestCandle?.closeTime ?? this.bot.lastCandleAt,
+      lastSignalHash: signalHash ?? this.bot.lastSignalHash,
+      lastError: message,
+      lastEvaluatedAt: now,
+      lastSignal: signal ?? this.bot.lastSignal,
+      runtime: {
+        ...runtime,
+        state: 'degraded',
+        consecutiveFailures: 0,
+        nextRetryAt: now + (marker.confirmed
+          ? getRetryDelay(marker.attempts)
+          : Math.min(getRetryDelay(marker.attempts), UNCONFIRMED_RETRY_MAX_MS)),
+        lastRecoveryAt: now,
+        lastRecoveryAction: 'protection_pending',
+        systemPauseReason: null,
+        context: {
+          ...this._runtime().context,
+          degradedStartedAt,
+          lastFailureAt: now,
+          stage: 'protection',
+          message,
+        },
+      },
+    });
   }
 
   async _attemptExecutionRecovery(error) {
     if (!['execution', 'protection'].includes(error.stage) || !error.signal) return null;
+    // Sin entrada enviada o con rechazo claro no hay nada que reconciliar.
+    if (error.entryRejected) return null;
 
     const snapshot = await balanceCacheService.getSnapshot(this.userId, this.bot.accountId, { force: true }).catch((err) => { logger.warn('bot getSnapshot failed', { botId: this.bot?.id, error: err.message }); return null; });
+    // Sin lectura, la marca guardada antes de la entrada espera a la siguiente.
     if (!snapshot) return null;
 
     const position = this._findPosition(snapshot);
-    const trading = await getTradingService(this.userId, this.bot.accountId);
+    // Falló un cierre y no queda nada a la vista, con una entrada aún en duda.
+    if (!error.entryStartedAt && this._isEntryUnresolved(position)) return { unresolved: true };
     const details = {
       stage: error.stage,
       message: error.message,
@@ -480,6 +575,7 @@ class BotRuntime extends EventEmitter {
     if (error.signal.type === 'close') {
       if (!position) {
         details.recoveryResult = 'position_already_closed';
+        await this._setPendingProtection(null);
         await this.appendRun('warning', 'execution_reconciled', error.signal, error.candle, details).catch((err) => logger.warn('bot appendRun failed', { botId: this.bot?.id, error: err.message }));
         this._emitRuntimeEvent('runtime_fallback_applied', details);
         return {
@@ -490,22 +586,24 @@ class BotRuntime extends EventEmitter {
       return null;
     }
 
-    if (!position || position.side !== error.signal.type) {
-      return null;
-    }
+    // No verla puede ser una lectura atrasada: la marca sin confirmar se queda.
+    if (!position || position.side !== error.signal.type) return null;
 
-    if (this.bot.stopLossPct || this.bot.takeProfitPct) {
-      const referencePrice = Number(error.referencePrice);
-      if (!Number.isFinite(referencePrice) || referencePrice <= 0) return null;
-      const { slPrice, tpPrice } = this._buildProtectionPrices(error.signal.type, referencePrice);
-      const protectionResult = await trading.setSLTP({
-        asset: this.bot.asset,
-        side: error.signal.type,
-        size: Math.abs(Number(position.size)),
-        slPrice,
-        tpPrice,
-      }).catch((err) => { logger.warn('bot setSLTP recovery failed', { botId: this.bot?.id, error: err.message }); return null; });
-      if (!protectionResult) return null;
+    if (this._hasProtectionConfig()) {
+      const marker = this._pendingProtection();
+      if (marker?.since !== error.entryStartedAt) return null;
+      const recognized = this._recognizePosition(marker, position);
+      if (!recognized) {
+        await this._abandonForeignPosition(marker);
+        return null;
+      }
+      await this._setPendingProtection(recognized);
+      // Si no se sabe si la orden llegó, la lista puede ir atrasada: colocarla ya
+      // podría duplicarla. Lo hace el siguiente reintento.
+      if (error.placementAmbiguous) return null;
+      const { done } = await this._protectPosition(recognized, position);
+      if (!done) return null;
+      await this._setPendingProtection(null);
     }
 
     details.recoveryResult = error.stage === 'protection'
@@ -523,11 +621,124 @@ class BotRuntime extends EventEmitter {
     };
   }
 
+  /**
+   * Ejecutor caído: el bot sigue activo y reintenta con backoff, sin contar
+   * fallos ni pausar (no es culpa de la estrategia). Avisa una vez al empezar
+   * la caída; los reintentos siguientes no dejan rastro hasta que vuelva.
+   */
+  async _handleRunnerOutage(error, { candle, signal }) {
+    const runtime = this._runtime();
+    const now = Date.now();
+    const previous = runtime.context?.runnerOutage;
+    const attempts = (previous?.attempts || 0) + 1;
+    const nextRetryAt = now + getRetryDelay(attempts);
+    const message = this._withUnprotected('El ejecutor de estrategias no responde; el bot reintentará solo cuando vuelva');
+
+    await this._persistEvaluation({
+      status: 'active',
+      lastError: message,
+      lastEvaluatedAt: now,
+      runtime: {
+        ...runtime,
+        state: 'degraded',
+        nextRetryAt,
+        lastRecoveryAt: now,
+        lastRecoveryAction: 'runner_unavailable',
+        systemPauseReason: null,
+        context: {
+          ...runtime.context,
+          lastFailureAt: now,
+          stage: 'runner',
+          message,
+          runnerOutage: { startedAt: previous?.startedAt || now, attempts },
+        },
+      },
+    }).catch((err) => logger.warn('bot persistRuntime failed', { botId: this.bot?.id, error: err.message }));
+    if (previous) return;
+
+    await this.appendRun('warning', 'runner_unavailable', signal, candle, {
+      stage: 'runner',
+      message,
+      actionTaken: 'Reintentando hasta que el ejecutor vuelva',
+      nextRetryAt,
+    }).catch((err) => logger.warn('bot appendRun failed', { botId: this.bot?.id, error: err.message }));
+    this._emitRuntimeEvent('runtime_warning', {
+      stage: 'runner',
+      message,
+      actionTaken: 'Entrando en modo degradado',
+      nextRetryAt,
+    });
+  }
+
+  /**
+   * El ejecutor volvió a responder. El tiempo caído no cuenta como degradado:
+   * si ya había una degradación previa, su inicio se desplaza esa duración.
+   */
+  async _endRunnerOutage() {
+    const runtime = this._runtime();
+    const outage = runtime.context?.runnerOutage;
+    if (!outage) return;
+    const { runnerOutage: _gone, ...context } = runtime.context;
+    if (context.degradedStartedAt) context.degradedStartedAt += Math.max(0, Date.now() - outage.startedAt);
+    await this._persistEvaluation({
+      runtime: { ...runtime, context },
+    }).catch((err) => logger.warn('bot persistRuntime failed', { botId: this.bot?.id, error: err.message }));
+  }
+
+  /** Fallo de orden con el bot ya pausado o parado por el usuario: solo se deja constancia. */
+  async _recordInactiveFailure(error, { candle, signal }) {
+    const action = this._buildFailureAction(error);
+    const pending = this._pendingProtection();
+    const message = pending?.confirmed ? this._withUnprotected(error.message) : error.message;
+    const row = await botsRepository.updateLastError(this.userId, this.bot.id, message, Date.now())
+      .catch((err) => { logger.warn('bot updateLastError failed', { botId: this.bot?.id, error: err.message }); return null; });
+    if (row) this._loadRow(row);
+    await this.appendRun('error', action, signal, candle, {
+      stage: error.stage,
+      message,
+      actionTaken: 'Bot pausado por el usuario: sin reintento, revisa la posición en el exchange',
+      ...(error.closedTrade && { closedTrade: error.closedTrade }),
+    }).catch((err) => logger.warn('bot appendRun failed', { botId: this.bot?.id, error: err.message }));
+    this._emitRuntimeEvent('runtime_warning', {
+      stage: error.stage,
+      message: pending ? this._withUnprotected(error.message) : message,
+      actionTaken: 'Fallo al enviar la orden con el bot pausado: revisa la posición en el exchange',
+    });
+  }
+
+  async _pauseBySystem({ stage, message, signal, candle, degradedStartedAt, failures }) {
+    const runtime = this._runtime();
+    const now = Date.now();
+    this.stopLoop();
+    await this._persistEvaluation({
+      status: 'paused',
+      lastError: message,
+      runtime: {
+        ...runtime,
+        state: 'paused_by_system',
+        consecutiveFailures: failures,
+        nextRetryAt: null,
+        lastRecoveryAt: now,
+        lastRecoveryAction: 'system_paused',
+        systemPauseReason: message,
+        context: { ...runtime.context, degradedStartedAt, lastFailureAt: now, stage, message },
+      },
+    }).catch((err) => logger.warn('bot persistRuntime failed', { botId: this.bot?.id, error: err.message }));
+    const actionTaken = 'Bot pausado automaticamente por seguridad';
+    await this.appendRun('paused', 'system_paused', signal, candle, {
+      stage, message, actionTaken, consecutiveFailures: failures,
+    }).catch((err) => logger.warn('bot appendRun failed', { botId: this.bot?.id, error: err.message }));
+    this.emit('status', this.bot);
+    this._emitRuntimeEvent('runtime_paused', { stage, message, actionTaken });
+  }
+
   async _handleRuntimeFailure(error, { candle = null, signal = null } = {}) {
+    if (error.stage === 'runner') return this._handleRunnerOutage(error, { candle, signal });
     const runtime = this._runtime();
     const now = Date.now();
     const nextFailureCount = runtime.consecutiveFailures + 1;
     const action = this._buildFailureAction(error);
+    const message = this._withUnprotected(error.message);
     const desiredState = error.nextState || (['execution', 'protection'].includes(error.stage) ? 'degraded' : 'retrying');
     const degradedStartedAt = runtime.context?.degradedStartedAt || now;
     const nextRetryAt = desiredState === 'paused_by_system' ? null : (now + getRetryDelay(nextFailureCount));
@@ -536,52 +747,28 @@ class BotRuntime extends EventEmitter {
 
     await this.appendRun('error', action, signal, candle, {
       stage: error.stage || 'runtime',
-      message: error.message,
+      message,
       actionTaken: shouldPause ? 'system_paused' : 'retry_pending',
       consecutiveFailures: nextFailureCount,
+      ...(error.closedTrade && { closedTrade: error.closedTrade }),
     }).catch((err) => logger.warn('bot appendRun failed', { botId: this.bot?.id, error: err.message }));
     this.emit('runtime_error', this.bot, error);
 
     if (shouldPause) {
-      this.stopLoop();
-      await this.persistRuntime({
-        status: 'paused',
-        lastError: error.message,
-        runtime: {
-          ...runtime,
-          state: 'paused_by_system',
-          consecutiveFailures: nextFailureCount,
-          nextRetryAt: null,
-          lastRecoveryAt: now,
-          lastRecoveryAction: 'system_paused',
-          systemPauseReason: error.message,
-          context: {
-            ...runtime.context,
-            degradedStartedAt,
-            lastFailureAt: now,
-            stage: error.stage || 'runtime',
-            message: error.message,
-          },
-        },
-      }).catch((err) => logger.warn('bot persistRuntime failed', { botId: this.bot?.id, error: err.message }));
-      await this.appendRun('paused', 'system_paused', signal, candle, {
+      await this._pauseBySystem({
         stage: error.stage || 'runtime',
-        message: error.message,
-        actionTaken: 'Bot pausado automaticamente por seguridad',
-        consecutiveFailures: nextFailureCount,
-      }).catch((err) => logger.warn('bot appendRun failed', { botId: this.bot?.id, error: err.message }));
-      this.emit('status', this.bot);
-      this._emitRuntimeEvent('runtime_paused', {
-        stage: error.stage || 'runtime',
-        message: error.message,
-        actionTaken: 'Bot pausado automaticamente por seguridad',
+        message: this._withUnprotected(error.message, 'sigue'),
+        signal,
+        candle,
+        degradedStartedAt,
+        failures: nextFailureCount,
       });
       return;
     }
 
-    await this.persistRuntime({
+    await this._persistEvaluation({
       status: 'active',
-      lastError: error.message,
+      lastError: message,
       lastEvaluatedAt: now,
       runtime: {
         ...runtime,
@@ -596,39 +783,43 @@ class BotRuntime extends EventEmitter {
           degradedStartedAt: desiredState === 'degraded' ? degradedStartedAt : runtime.context?.degradedStartedAt || null,
           lastFailureAt: now,
           stage: error.stage || 'runtime',
-          message: error.message,
+          message,
         },
       },
     }).catch((err) => logger.warn('bot persistRuntime failed', { botId: this.bot?.id, error: err.message }));
     this._emitRuntimeEvent('runtime_warning', {
       stage: error.stage || 'runtime',
-      message: error.message,
+      message,
       actionTaken: desiredState === 'degraded' ? 'Entrando en modo degradado' : 'Programando reintento',
       nextRetryAt,
     });
     await this.appendRun('warning', 'retry_scheduled', signal, candle, {
       stage: error.stage || 'runtime',
-      message: error.message,
+      message,
       actionTaken: 'Reintento programado',
       nextRetryAt,
       consecutiveFailures: nextFailureCount,
     }).catch((err) => logger.warn('bot appendRun failed', { botId: this.bot?.id, error: err.message }));
     this._emitRuntimeEvent('runtime_retry_scheduled', {
       stage: error.stage || 'runtime',
-      message: error.message,
+      message,
       actionTaken: 'Reintento programado',
       nextRetryAt,
     });
   }
 
   async _markHealthy({ signal, signalHash, latestCandle }) {
+    if (this._pendingProtection()) {
+      await this._markUnprotected({ signal, signalHash, latestCandle });
+      return;
+    }
     const runtime = this._runtime();
     const hadIncident = runtime.state !== 'healthy'
       || runtime.consecutiveFailures > 0
       || !!this.bot.lastError;
     const recoveryAction = runtime.lastRecoveryAction;
 
-    await this.persistRuntime({
+    await this._persistEvaluation({
       status: 'active',
       lastCandleAt: latestCandle?.closeTime ?? this.bot.lastCandleAt,
       lastSignalHash: signalHash ?? this.bot.lastSignalHash,
@@ -641,6 +832,12 @@ class BotRuntime extends EventEmitter {
         lastRecoveryAction: hadIncident ? 'runtime_recovered' : recoveryAction,
       },
     });
+
+    if (this.bot.status !== 'active') {
+      // Pausado durante la evaluación: no hay recuperación que anunciar.
+      await this._syncInactiveError();
+      return;
+    }
 
     if (hadIncident) {
       await this.appendRun('recovered', 'runtime_recovered', signal, latestCandle, {
@@ -678,8 +875,19 @@ class BotRuntime extends EventEmitter {
       ]);
 
       if (!botRow || !strategyRow) return null;
-      this.bot = { ...this.bot, ...mapBotRow(botRow) };
+      this._loadRow(botRow);
+      if (this._unsavedMarker) await this._saveUnsavedMarker();
+      await this._discardInvalidMarker();
       if (this.bot.status !== 'active') return null;
+
+      const hadPendingProtection = Boolean(this._pendingProtection());
+      const unresolved = await this._retryPendingProtection();
+      if (this.bot.status !== 'active') return null;
+      if (unresolved) {
+        // Ni se evalúa ni se gasta la vela: la señal se verá al resolverse.
+        await this._markUnprotected({});
+        return null;
+      }
 
       const candles = await this._getCandles(force);
       const closedCandles = candles.filter((item) => item.closeTime < Date.now());
@@ -689,11 +897,26 @@ class BotRuntime extends EventEmitter {
           action: 'market_data_failed',
         });
       }
-      if (!force && this.bot.lastCandleAt && latestCandle.closeTime <= this.bot.lastCandleAt) return null;
+      if (!force && this.bot.lastCandleAt && latestCandle.closeTime <= this.bot.lastCandleAt) {
+        // Vela ya evaluada: solo queda cerrar el reintento de la protección.
+        if (hadPendingProtection) await this._markHealthy({ latestCandle });
+        return null;
+      }
 
       const snapshot = await this._getSnapshot(true);
-      const position = this._findPosition(snapshot);
+      const position = this._positionForSignal(snapshot);
+      if (this._isEntryUnresolved(position)) {
+        await this._markUnprotected({});
+        return null;
+      }
       const signalResult = await this._evaluateStrategy(strategyRow, indicatorRows, closedCandles, position);
+      await this._endRunnerOutage();
+      // El usuario pudo pausar o parar el bot mientras corría el script.
+      const current = await botsRepository.getById(this.userId, this.bot.id);
+      if (!current || current.status !== 'active') {
+        if (current) this._loadRow(current);
+        return null;
+      }
       signal = normalizeSignal(signalResult.signal);
       signalHash = createHash('sha1')
         .update(JSON.stringify({ signal, candle: latestCandle.closeTime }))
@@ -715,14 +938,20 @@ class BotRuntime extends EventEmitter {
 
       const recoveredExecution = await this._attemptExecutionRecovery({
         ...error,
+        message: error.message,
         signal: error.signal || signal,
         candle: error.candle || latestCandle,
       }).catch((err) => { logger.warn('bot execution recovery failed', { botId: this.bot?.id, error: err.message }); return null; });
 
+      if (recoveredExecution?.unresolved) {
+        await this._markUnprotected({});
+        return null;
+      }
       if (recoveredExecution) {
         await this._markHealthy({ signal, signalHash, latestCandle });
         await this.appendRun('success', recoveredExecution.action, signal, latestCandle, {
           ...recoveredExecution.details,
+          ...(error.closedTrade && { closedTrade: error.closedTrade }),
           recoveredFromError: error.message,
         }).catch((err) => logger.warn('bot appendRun failed', { botId: this.bot?.id, error: err.message }));
         this.emit('evaluated', this.bot, {
@@ -733,6 +962,16 @@ class BotRuntime extends EventEmitter {
         return { signal, execution: recoveredExecution };
       }
 
+      // Si el usuario pausó o paró el bot mientras tanto, su decisión manda.
+      const current = await botsRepository.getById(this.userId, this.bot.id).catch(() => null);
+      if (current && current.status !== 'active') {
+        this._loadRow(current);
+        // Sin reintento ni cambio de estado, pero un fallo de orden queda registrado.
+        if (['execution', 'protection'].includes(error.stage)) {
+          await this._recordInactiveFailure(error, { candle: latestCandle, signal });
+        }
+        return null;
+      }
       await this._handleRuntimeFailure(error, { candle: latestCandle, signal });
       return null;
     } finally {
@@ -747,7 +986,7 @@ class BotRuntime extends EventEmitter {
       return { action: 'hold', details: { reason: 'signal_hold' } };
     }
 
-    const trading = await getTradingService(this.userId, this.bot.accountId);
+    const trading = await tradingFactory.getTradingService(this.userId, this.bot.accountId);
 
     if (signal.type === 'close') {
       if (!position) {
@@ -766,6 +1005,7 @@ class BotRuntime extends EventEmitter {
           cause: error,
         });
       }
+      if (!closeResult?.partial) await this._setPendingProtection(null);
       return {
         action: 'close',
         details: {
@@ -795,6 +1035,18 @@ class BotRuntime extends EventEmitter {
         });
       }
       closedTrade = this._buildClosedTradeDetails(closeResult, { reason: 'signal_reverse' });
+      if (!closeResult?.partial) await this._setPendingProtection(null);
+      // El usuario pudo pausar o parar durante el cierre: no se abre la contraria.
+      const current = await botsRepository.getById(this.userId, this.bot.id).catch((error) => {
+        throw new RuntimeStageError('runtime', error.message, { closedTrade, cause: error });
+      });
+      if (!current || current.status !== 'active') {
+        if (current) this._loadRow(current);
+        return {
+          action: 'close',
+          details: { side: position.side, closedTrade, reason: 'paused_before_reverse_open' },
+        };
+      }
     }
 
     const referencePrice = Number(candle.close);
@@ -804,6 +1056,7 @@ class BotRuntime extends EventEmitter {
         candle,
         action: 'execution_failed',
         desiredSide: signal.type,
+        closedTrade,
       });
     }
 
@@ -813,9 +1066,44 @@ class BotRuntime extends EventEmitter {
         : 1
     );
     const size = sizeUsd / referencePrice;
+    const entryStartedAt = Date.now();
+    const failure = (stage, message, options) => new RuntimeStageError(stage, message, {
+      signal,
+      candle,
+      referencePrice,
+      action: 'execution_failed',
+      desiredSide: signal.type,
+      executionSize: size,
+      closedTrade,
+      ...options,
+    });
 
+    const isProtected = this._hasProtectionConfig();
+    // Copia propia: una pausa simultánea puede dejar la de memoria sin ella.
+    let marker = null;
+    if (isProtected) {
+      // Solo sirve para reconocer luego la posición; sin él se usa el de la vela.
+      const midPrice = await this._readEntryMidPrice(trading);
+      try {
+        marker = await this._beginProtectedEntry({
+          side: signal.type, referencePrice, requestedSize: size, midPrice, since: entryStartedAt, candleTime: candle.closeTime,
+        });
+      } catch (error) {
+        throw failure('execution', `No se envía la entrada porque no se pudo guardar su control de SL/TP: ${error.message}`, {
+          entryRejected: true, cause: error,
+        });
+      }
+      if (!marker) {
+        return {
+          action: closedTrade ? 'close' : 'open_skip',
+          details: { side: closedTrade?.side || signal.type, closedTrade, reason: 'paused_before_open' },
+        };
+      }
+    }
+
+    let openResult;
     try {
-      await trading.openPosition({
+      openResult = await trading.openPosition({
         accountId: this.bot.accountId,
         asset: normalizedAsset,
         side: signal.type,
@@ -824,39 +1112,36 @@ class BotRuntime extends EventEmitter {
         marginMode: this.bot.marginMode,
       });
     } catch (error) {
-      throw new RuntimeStageError('execution', error.message, {
-        signal,
-        candle,
-        referencePrice,
-        action: 'execution_failed',
-        desiredSide: signal.type,
-        executionSize: size,
-        cause: error,
-      });
+      const entryRejected = Boolean(error.orderNotSent || error.exchangeRejected);
+      if (isProtected && entryRejected) {
+        await this._cancelProtectedEntry(marker);
+      } else if (isProtected) {
+        await this._setPendingProtection({
+          ...marker, settleFrom: Date.now(), ...(error.orderMidPrice && { orderMidPrice: error.orderMidPrice }),
+        });
+      }
+      throw failure('execution', error.message, { entryStartedAt, entryRejected, cause: error });
     }
 
-    if (this.bot.stopLossPct || this.bot.takeProfitPct) {
-      const { slPrice, tpPrice } = this._buildProtectionPrices(signal.type, referencePrice);
-      try {
-        await trading.setSLTP({
-          asset: normalizedAsset,
-          side: signal.type,
-          size,
-          slPrice,
-          tpPrice,
-        });
-      } catch (error) {
-        throw new RuntimeStageError('protection', error.message, {
-          signal,
-          candle,
-          referencePrice,
-          action: 'execution_failed',
-          desiredSide: signal.type,
-          executionSize: size,
-          cause: error,
+    if (isProtected) {
+      const fillPrice = Number(openResult?.result?.avgPx) || null;
+      marker = { ...marker, filled: true, settleFrom: Date.now(), ...(fillPrice && { entryPrice: fillPrice }) };
+      // Se vuelve a guardar por si una pausa la pisó, sin retrasar el stop.
+      const saved = this._setPendingProtection(marker);
+      // Es parte de la entrada: se envía aunque el usuario acabe de pausar.
+      const outcome = await this._sendProtection(trading, marker, {
+        sl: this.bot.stopLossPct ? size : 0,
+        tp: this.bot.takeProfitPct ? size : 0,
+      }, { price: fillPrice, recheckStatus: false });
+      await saved;
+      if (outcome.missing.length) {
+        await this._setPendingProtection(this._markerAfter(marker, outcome));
+        throw failure('protection', outcome.errors.join('; '), {
+          entryStartedAt, placementAmbiguous: outcome.ambiguous,
         });
       }
     }
+    await this._setPendingProtection(null, { operatedCandle: candle.closeTime });
 
     return {
       action: signal.type === 'long' ? 'open_long' : 'open_short',
@@ -872,6 +1157,8 @@ class BotRuntime extends EventEmitter {
     };
   }
 }
+
+Object.assign(BotRuntime.prototype, protectionMethods);
 
 module.exports = {
   BotRuntime,

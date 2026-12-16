@@ -1,5 +1,21 @@
 const db = require('../db');
 
+/** Postgres no admite \0 en un texto, ni tampoco medio emoji (surrogate suelto) en un jsonb. */
+function cleanText(value) {
+  return typeof value === 'string' ? value.toWellFormed().replaceAll('\0', '') : value;
+}
+
+function toCleanJson(value) {
+  return JSON.stringify(value, (_key, item) => cleanText(item));
+}
+
+// Contexto guardado, como jsonb. La versión anterior no limpiaba los textos: se
+// quitan aquí sus \u0000 y \ud8xx sueltos (`\\` salta las barras escapadas).
+const STORED_CONTEXT = String.raw`regexp_replace(
+                COALESCE(NULLIF(runtime_context_json, ''), '{}'),
+                '(\\\\)|\\u(?:0000|d[89a-f][0-9a-f][0-9a-f])', '\1', 'g'
+              )::jsonb`;
+
 const SELECT_BASE = `
   SELECT b.*,
          s.name AS strategy_name,
@@ -132,6 +148,11 @@ async function remove(userId, botId) {
   return rowCount > 0;
 }
 
+/**
+ * Escribe el estado completo salvo la marca `pendingProtection`, que conserva la
+ * de la fila: solo la cambia updatePendingProtection. Así una pausa calculada
+ * antes de existir la marca no puede borrarla.
+ */
 async function updateRuntime(userId, botId, payload) {
   const { rows } = await db.query(
     `UPDATE bot_instances
@@ -147,9 +168,15 @@ async function updateRuntime(userId, botId, payload) {
             last_recovery_at = $12,
             last_recovery_action = $13,
             system_pause_reason = $14,
-            runtime_context_json = $15,
+            runtime_context_json = (
+              ($15::jsonb - 'pendingProtection') || CASE
+                WHEN ${STORED_CONTEXT} ? 'pendingProtection'
+                THEN jsonb_build_object('pendingProtection', ${STORED_CONTEXT} -> 'pendingProtection')
+                ELSE '{}'::jsonb
+              END
+            )::text,
             updated_at = $16
-      WHERE user_id = $1 AND id = $2
+      WHERE user_id = $1 AND id = $2 AND (NOT $17::boolean OR status = 'active')
       RETURNING *`,
     [
       userId,
@@ -157,7 +184,7 @@ async function updateRuntime(userId, botId, payload) {
       payload.status,
       payload.lastCandleAt,
       payload.lastSignalHash,
-      payload.lastError,
+      cleanText(payload.lastError),
       payload.lastEvaluatedAt,
       payload.lastSignalJson,
       payload.runtimeState,
@@ -165,10 +192,45 @@ async function updateRuntime(userId, botId, payload) {
       payload.nextRetryAt,
       payload.lastRecoveryAt,
       payload.lastRecoveryAction,
-      payload.systemPauseReason,
-      payload.runtimeContextJson,
+      cleanText(payload.systemPauseReason),
+      toCleanJson(JSON.parse(payload.runtimeContextJson)),
       payload.updatedAt,
+      payload.onlyIfActive === true,
     ]
+  );
+  return rows[0] || null;
+}
+
+/**
+ * Guarda o borra (marker null) la marca de posición sin SL/TP. Solo toca esa
+ * clave del contexto: no puede cambiar el estado ni pisar otra escritura.
+ * `operatedCandle` adelanta la última vela evaluada; nunca la retrasa.
+ */
+async function updatePendingProtection(userId, botId, marker, now, operatedCandle = null) {
+  const { rows } = await db.query(
+    `UPDATE bot_instances
+        SET runtime_context_json = (
+              (${STORED_CONTEXT} - 'pendingProtection') || $3::jsonb
+            )::text,
+            last_candle_at = CASE WHEN $5::bigint IS NULL THEN last_candle_at
+                                  ELSE GREATEST(last_candle_at, $5::bigint) END,
+            updated_at = $4
+      WHERE user_id = $1 AND id = $2
+      RETURNING *`,
+    [userId, botId, toCleanJson(marker ? { pendingProtection: marker } : {}), now, operatedCandle]
+  );
+  return rows[0] || null;
+}
+
+/** Deja constancia de un error sin tocar el estado del bot. */
+async function updateLastError(userId, botId, lastError, now, { onlyIfInactive = false } = {}) {
+  const { rows } = await db.query(
+    `UPDATE bot_instances
+        SET last_error = $3,
+            updated_at = $4
+      WHERE user_id = $1 AND id = $2 AND (NOT $5::boolean OR status <> 'active')
+      RETURNING *`,
+    [userId, botId, cleanText(lastError), now, onlyIfInactive]
   );
   return rows[0] || null;
 }
@@ -218,5 +280,7 @@ module.exports = {
   listRuns,
   remove,
   update,
+  updateLastError,
+  updatePendingProtection,
   updateRuntime,
 };

@@ -257,3 +257,79 @@ test('cancelOrder refresca cache y devuelve la cuenta', async () => {
     release();
   }
 });
+
+const TRIGGER = {
+  coin: 'BTC', side: 'A', isTrigger: true, reduceOnly: true, isPositionTpsl: false,
+  orderType: 'Stop Market', sz: '0.5', triggerPx: '49000.0', timestamp: 5, oid: 9,
+};
+
+test('getProtectionOrders devuelve solo los trigger reduce-only del lado de cierre', async () => {
+  const rows = [
+    TRIGGER,
+    { ...TRIGGER, orderType: 'Take Profit Limit', triggerPx: '60000.0', sz: '0.0', isPositionTpsl: true },
+    { ...TRIGGER, side: 'B' },
+    { ...TRIGGER, coin: 'ETH' },
+    { coin: 'ETH' },
+    { ...TRIGGER, reduceOnly: false },
+    // Ordenes limite corrientes del usuario: ni protegen ni bloquean.
+    { ...TRIGGER, orderType: 'Limit', isTrigger: false, reduceOnly: false, triggerPx: '0.0' },
+    { ...TRIGGER, orderType: 'Limit', isTrigger: false, side: 'B', triggerPx: undefined },
+  ];
+  const { service } = createTrading({ hl: { getFrontendOpenOrders: async () => rows } });
+  assert.deepEqual(await service.getProtectionOrders({ asset: 'btc', side: 'long' }), [
+    { kind: 'sl', oid: 9, triggerPx: 49000, size: 0.5, coversPosition: false, timestamp: 5 },
+    { kind: 'tp', oid: 9, triggerPx: 60000, size: 0, coversPosition: true, timestamp: 5 },
+  ]);
+});
+
+test('getProtectionOrders falla si no puede leer o interpretar las ordenes', async () => {
+  const bad = [
+    { orderType: 'Raro' }, { side: 'Sell' }, { side: undefined }, { isTrigger: undefined }, { isTrigger: 'true' },
+    { reduceOnly: undefined }, { sz: undefined }, { sz: 'x' }, { sz: '' }, { triggerPx: undefined }, { triggerPx: null },
+    { timestamp: undefined }, { sz: '0.0' }, { sz: '0.0', isPositionTpsl: undefined }, { coin: undefined },
+  ].map((change) => async () => [{ ...TRIGGER, ...change }]);
+  for (const getFrontendOpenOrders of [async () => { throw new Error('HL down'); }, async () => null, ...bad]) {
+    const { service } = createTrading({ hl: { getFrontendOpenOrders } });
+    await assert.rejects(service.getProtectionOrders({ asset: 'BTC', side: 'long' }), getFrontendOpenOrders.toString());
+  }
+});
+
+test('getMarkPrice lee el mark del activo y falla si no esta', async () => {
+  const hl = { getMetaAndAssetCtxs: async () => [{ universe: [{ name: 'ETH' }, { name: 'BTC' }] }, [{ markPx: '3000' }, { markPx: '50000.5' }]] };
+  const { service } = createTrading({ hl });
+  assert.equal(await service.getMarkPrice({ asset: 'btc' }), 50000.5);
+  await assert.rejects(service.getMarkPrice({ asset: 'SOL' }), /mark no disponible/);
+});
+
+test('openPosition distingue un fallo previo al envio de uno posterior', async () => {
+  const args = { asset: 'BTC', side: 'long', size: 0.001, leverage: 5, marginMode: 'cross' };
+  const release = withPatched(balanceCacheService, { refreshSnapshot: async () => {} });
+  const fail = (message) => async () => { throw new Error(message); };
+  try {
+    for (const hl of [{ getAllMids: fail('x') }, { updateLeverage: fail('x') }, { getAllMids: async () => ({}) }]) {
+      await assert.rejects(createTrading({ hl }).service.openPosition(args), (err) => err.orderNotSent === true);
+    }
+    await assert.rejects(createTrading().service.openPosition({ ...args, size: 100 }), (err) => /Margen/.test(err.message) && err.orderNotSent);
+    const afterSend = [
+      createTrading({ hl: { placeOrder: fail('timeout') } }),
+      createTrading({ tg: { notifyTradeOpen: () => { throw new Error('tg'); } } }),
+    ];
+    for (const { service } of afterSend) {
+      await assert.rejects(service.openPosition(args), (err) => err.orderNotSent === undefined);
+    }
+  } finally {
+    release();
+  }
+});
+
+test('getMidPrice lee el mid del activo y falla si no esta', async () => {
+  const { service } = createTrading();
+  assert.equal(await service.getMidPrice({ asset: 'btc' }), 50000);
+  await assert.rejects(service.getMidPrice({ asset: 'SOL' }), /no disponible/);
+});
+
+test('un fallo tras enviar la entrada lleva el mid con el que se calculo la orden', async () => {
+  const args = { asset: 'BTC', side: 'long', size: 0.001, leverage: 5, marginMode: 'cross' };
+  const { service } = createTrading({ hl: { placeOrder: async () => { throw new Error('timeout'); } } });
+  await assert.rejects(service.openPosition(args), (err) => err.orderMidPrice === 50000);
+});

@@ -83,6 +83,7 @@ export function useStrategyForm({ strategies, onReload, addNotification }) {
   const [lastValidationAt, setLastValidationAt] = useState(null);
   const [lastBacktestAt, setLastBacktestAt] = useState(null);
   const savedSnapshot = useRef(null);
+  const currentBacktest = useRef(null); // el único cuya respuesta cuenta
 
   const selected = useMemo(
     () => strategies.find((s) => Number(s.id) === Number(selectedId)) || null,
@@ -109,7 +110,11 @@ export function useStrategyForm({ strategies, onReload, addNotification }) {
   const resetRuntimeResults = useCallback(() => {
     setValidationResult(null);
     setBacktestResult(null);
-  }, []);
+    if (!currentBacktest.current) return;
+    currentBacktest.current = null;
+    setIsBacktesting(false);
+    addNotification('info', 'Backtest descartado: la estrategia cambió mientras se calculaba.');
+  }, [addNotification]);
 
   const select = useCallback((strategy) => {
     const nextForm = strategy ? fromApi(strategy) : blank();
@@ -214,6 +219,9 @@ export function useStrategyForm({ strategies, onReload, addNotification }) {
     const nextErrors = validateForm(form, { requireName: false });
     if (!applyErrors(nextErrors)) return;
 
+    const run = {};
+    const isCurrent = () => currentBacktest.current === run;
+    currentBacktest.current = run;
     setIsBacktesting(true);
     try {
       const draftStrategy = buildDraftStrategy(form);
@@ -226,14 +234,18 @@ export function useStrategyForm({ strategies, onReload, addNotification }) {
         params,
         limit: 300,
       });
+      if (!isCurrent()) return;
       setBacktestResult(result);
       setLastBacktestAt(Date.now());
       if (form.id) await onReload();
-      addNotification('success', `Backtest: ${result.metrics?.trades || 0} trades`);
+      if (isCurrent()) addNotification('success', `Backtest: ${result.metrics?.trades || 0} trades`);
     } catch (err) {
-      addNotification('error', `Error en backtest: ${err.message}`);
+      if (isCurrent()) addNotification('error', `Error en backtest: ${err.message}`);
     } finally {
-      setIsBacktesting(false);
+      if (isCurrent()) {
+        currentBacktest.current = null;
+        setIsBacktesting(false);
+      }
     }
   }, [form, applyErrors, addNotification, onReload]);
 

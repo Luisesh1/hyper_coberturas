@@ -2,11 +2,12 @@ const backtestsRepository = require('../repositories/strategy-backtests.reposito
 const strategyEngine = require('./strategy-engine.service');
 const strategiesService = require('./strategies.service');
 const marketDataService = require('./market-data.service');
+const { withBacktestBudget } = require('./backtest-budget');
 const { ValidationError } = require('../errors/app-error');
 
 const BUY_AND_HOLD_SOURCE = `module.exports.evaluate = async function evaluate(ctx) {
   const position = ctx.account.position();
-  const candles = ctx.market.candles({ limit: 100000 });
+  const candles = ctx.market.candles({ limit: 2 });
   if (!position && candles.length === 1) return signal.long({ tag: 'buy_hold_entry' });
   return signal.hold();
 };`;
@@ -120,6 +121,9 @@ async function buildBenchmarks({
   limit,
   from,
   to,
+  timeoutMs,
+  lane,
+  lease,
 }) {
   const benchmarkInputs = [
     {
@@ -138,14 +142,42 @@ async function buildBenchmarks({
     },
   ];
 
-  const results = await Promise.all(
-    benchmarkInputs.map(async (benchmark) => {
-      const result = await strategyEngine.simulateBacktest({
-        source: benchmark.source,
-        baseContext: validationContext.context,
-        customIndicators: validationContext.customIndicators,
-        sizingMode,
+  // De una en una: juntas, la segunda ocuparía un hueco y memoria sin acabar antes.
+  const benchmarks = {};
+  for (const benchmark of benchmarkInputs) {
+    const result = await strategyEngine.simulateBacktest({
+      source: benchmark.source,
+      baseContext: validationContext.context,
+      customIndicators: validationContext.customIndicators,
+      sizingMode,
+      sizeUsd,
+      pctEquity,
+      leverage,
+      marginMode,
+      stopLossPct,
+      takeProfitPct,
+      feeBps: benchmark.feeBps,
+      slippageBps: benchmark.slippageBps,
+      // Las comparativas no muestran indicadores: pedirlos solo gasta memoria.
+      overlayRequests: [],
+      lane,
+      lease,
+      ...(timeoutMs ? { timeoutMs } : {}),
+    });
+
+    benchmarks[benchmark.key] = {
+      key: benchmark.key,
+      label: benchmark.label,
+      config: buildConfig({
+        strategy,
+        strategyId: null,
+        strategyMode: 'benchmark',
+        asset,
+        datasource,
+        timeframe,
+        params: validationContext.context.params,
         sizeUsd,
+        sizingMode,
         pctEquity,
         leverage,
         marginMode,
@@ -153,52 +185,31 @@ async function buildBenchmarks({
         takeProfitPct,
         feeBps: benchmark.feeBps,
         slippageBps: benchmark.slippageBps,
+        limit,
+        from,
+        to,
         overlayRequests,
-      });
+        benchmark: benchmark.key,
+      }),
+      metrics: result.metrics,
+      equitySeries: result.equitySeries,
+      drawdownSeries: result.drawdownSeries,
+      assumptions: result.assumptions,
+      trades: result.trades,
+      signals: result.signals,
+    };
+  }
 
-      return [
-        benchmark.key,
-        {
-          key: benchmark.key,
-          label: benchmark.label,
-          config: buildConfig({
-            strategy,
-            strategyId: null,
-            strategyMode: 'benchmark',
-            asset,
-            datasource,
-            timeframe,
-            params: validationContext.context.params,
-            sizeUsd,
-            sizingMode,
-            pctEquity,
-            leverage,
-            marginMode,
-            stopLossPct,
-            takeProfitPct,
-            feeBps: benchmark.feeBps,
-            slippageBps: benchmark.slippageBps,
-            limit,
-            from,
-            to,
-            overlayRequests,
-            benchmark: benchmark.key,
-          }),
-          metrics: result.metrics,
-          equitySeries: result.equitySeries,
-          drawdownSeries: result.drawdownSeries,
-          assumptions: result.assumptions,
-          trades: result.trades,
-          signals: result.signals,
-        },
-      ];
-    }),
-  );
-
-  return Object.fromEntries(results);
+  return benchmarks;
 }
 
-async function simulateBacktest(userId, input = {}, { timeoutMs } = {}) {
+/**
+ * `waitMs`: espera máxima si no hay memoria para otro backtest. `onLease`: ver
+ * withBacktestBudget. `onScreen`: alguien espera la respuesta. Va por el carril
+ * del editor, con más CPU, y no espera a los backtests de la cola.
+ */
+async function simulateBacktest(userId, input = {}, { timeoutMs, waitMs, onLease, onScreen = false } = {}) {
+  const lane = onScreen ? 'interactive' : 'batch';
   const { strategy, strategyId, mode: strategyMode, shouldPersist } = await resolveStrategyForSimulation(userId, input);
   if (!strategy) {
     throw new ValidationError('strategyId o draftStrategy es requerido');
@@ -248,65 +259,14 @@ async function simulateBacktest(userId, input = {}, { timeoutMs } = {}) {
     : (['usd', 'qty', 'pct_equity'].includes(input.sizingMode) ? input.sizingMode : 'usd');
   const pctEquity = strategyUsesFullEquity ? 100 : normalizeNumber(input.pctEquity, 10);
 
-  const result = await strategyEngine.simulateBacktest({
-    source: strategy.scriptSource,
-    baseContext: validationContext.context,
-    customIndicators: validationContext.customIndicators,
-    sizingMode,
-    sizeUsd,
-    pctEquity,
-    leverage,
-    marginMode,
-    stopLossPct,
-    takeProfitPct,
-    feeBps,
-    slippageBps,
-    overlayRequests,
-    ...(timeoutMs ? { timeoutMs } : {}),
-  });
-
-  const candles = validationContext.context.market.candles;
-  if (shouldPersist && strategyId) {
-    await backtestsRepository.upsert(userId, strategyId, {
-      summaryJson: JSON.stringify(result.metrics),
-      rangeStart: candles[0]?.time || null,
-      rangeEnd: candles[candles.length - 1]?.closeTime || null,
-      now: Date.now(),
-    });
-  }
-
-  const benchmarks = await buildBenchmarks({
-    strategy,
-    validationContext,
-    sizingMode,
-    sizeUsd,
-    pctEquity,
-    leverage,
-    marginMode,
-    stopLossPct,
-    takeProfitPct,
-    feeBps,
-    slippageBps,
-    overlayRequests,
-    asset,
-    datasource,
-    timeframe,
-    limit,
-    from,
-    to,
-  });
-
-  return {
-    config: buildConfig({
-      strategy,
-      strategyId,
-      strategyMode,
-      asset,
-      datasource,
-      timeframe,
-      params: validationContext.context.params,
-      sizeUsd,
+  const { candles } = validationContext.context.market;
+  return withBacktestBudget(candles, { waitMs, onLease, onScreen }, async (lease) => {
+    const result = await strategyEngine.simulateBacktest({
+      source: strategy.scriptSource,
+      baseContext: validationContext.context,
+      customIndicators: validationContext.customIndicators,
       sizingMode,
+      sizeUsd,
       pctEquity,
       leverage,
       marginMode,
@@ -314,14 +274,72 @@ async function simulateBacktest(userId, input = {}, { timeoutMs } = {}) {
       takeProfitPct,
       feeBps,
       slippageBps,
+      overlayRequests,
+      lane,
+      lease,
+      ...(timeoutMs ? { timeoutMs } : {}),
+    });
+
+    if (shouldPersist && strategyId) {
+      await backtestsRepository.upsert(userId, strategyId, {
+        summaryJson: JSON.stringify(result.metrics),
+        rangeStart: candles[0]?.time || null,
+        rangeEnd: candles[candles.length - 1]?.closeTime || null,
+        now: Date.now(),
+      });
+    }
+
+    const benchmarks = await buildBenchmarks({
+      strategy,
+      validationContext,
+      sizingMode,
+      sizeUsd,
+      pctEquity,
+      leverage,
+      marginMode,
+      stopLossPct,
+      takeProfitPct,
+      feeBps,
+      slippageBps,
+      overlayRequests,
+      asset,
+      datasource,
+      timeframe,
       limit,
       from,
       to,
-      overlayRequests,
-    }),
-    ...result,
-    benchmarks,
-  };
+      timeoutMs,
+      lane,
+      lease,
+    });
+
+    return {
+      config: buildConfig({
+        strategy,
+        strategyId,
+        strategyMode,
+        asset,
+        datasource,
+        timeframe,
+        params: validationContext.context.params,
+        sizeUsd,
+        sizingMode,
+        pctEquity,
+        leverage,
+        marginMode,
+        stopLossPct,
+        takeProfitPct,
+        feeBps,
+        slippageBps,
+        limit,
+        from,
+        to,
+        overlayRequests,
+      }),
+      ...result,
+      benchmarks,
+    };
+  });
 }
 
 module.exports = {

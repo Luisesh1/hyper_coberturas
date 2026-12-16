@@ -19,8 +19,15 @@
 |------------|----------------|
 | Docker     | 24.0+          |
 | Docker Compose | v2 (integrado en Docker Desktop) |
-| RAM servidor | 2 GB (produccion) |
+| RAM servidor | 4 GB (produccion) |
+| CPU servidor | 2 nucleos (produccion) |
 | Disco      | 20 GB minimo   |
+
+Los limites de memoria de los contenedores de produccion suman unos 3,5 GB: 1 GB
+el servidor, 1 GB el ejecutor de los bots en real, 768 MB el de los backtests
+(ajustable, seccion 3.3), 512 MB PostgreSQL y 128 MB nginx y el backup. En reposo
+usan mucho menos. Si la maquina se queda sin memoria, el kernel mata primero a los ejecutores
+(`oom_score_adj: 900`), no al servidor, que lleva las coberturas.
 
 Verificar instalacion:
 
@@ -166,6 +173,10 @@ PORT=3001
 # APIs externas (pueden quedarse con los defaults)
 HL_API_URL=https://api.hyperliquid.xyz
 HL_WS_URL=wss://api.hyperliquid.xyz/ws
+# Red de firma (mainnet | testnet). Con los hosts oficiales es opcional (si se
+# define, debe coincidir). Es OBLIGATORIA si HL_API_URL o HL_WS_URL no es un host
+# oficial de Hyperliquid: sin ella el servidor no arranca.
+# HL_NETWORK=mainnet
 
 # OBLIGATORIO: generar valores unicos y seguros
 JWT_SECRET=<valor-generado>
@@ -192,6 +203,36 @@ node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"
 | `LIFI_API_URL`, `ACROSS_API_URL` | URLs | Solo para apuntar a otra instancia de las APIs. |
 
 La migración `030_cross_chain_funding.sql` crea `cross_chain_plans`, `cross_chain_steps` y `gas_observations`. Los RPC de cada red (`UNI_RPC_*` y `UNI_FALLBACK_RPC_*`) se usan también para leer el gas: si la app de Alchemy no tiene una red habilitada, se usa el respaldo.
+
+**Consumo de los backtests** (opcional, solo en el `.env` de la **raiz**):
+
+Limitan el contenedor `strategy-runner`, donde corren los backtests y las
+validaciones del editor. El de los bots en real (`strategy-runner-live`) no cambia.
+
+| Variable | Por defecto | Valores |
+|---|---|---|
+| `STRATEGY_RUNNER_BATCH_SLOTS` | `1` | Backtests de la cola a la vez: `1` o `2`. Los demas esperan su turno. |
+| `STRATEGY_RUNNER_MEMORY` | `768m` | Memoria maxima: entero con `m` o `g`, desde `512m`. |
+| `STRATEGY_RUNNER_CPUS` | `1` | Nucleos maximos, p. ej. `0.5`. Sin pasar de los que tiene la maquina. |
+
+- Compose las lee del `.env` de la raiz. **En `server/.env` no tienen efecto**, salvo
+  `STRATEGY_RUNNER_BATCH_SLOTS` en desarrollo sin Docker (modo `embedded`), donde no
+  hay limite de memoria ni de CPU.
+- El backtest del editor no espera a la cola: tiene su propio hueco, que comparte con las
+  validaciones, y mas prioridad de CPU. Mientras corre, el de la cola avanza mas lento.
+- Para aplicarlas: `docker compose -f docker-compose.prod.yml up -d --wait strategy-runner`.
+  Corta el backtest que este en marcha; no toca el servidor ni los bots.
+- Con un valor no valido (`0` incluido, que quitaria el limite) el ejecutor no arranca y
+  lo explica en `docker compose -f docker-compose.prod.yml logs strategy-runner`. Si el
+  texto no es un numero o un tamano, es `docker compose` quien falla, y en todas sus
+  ordenes, hasta corregir el `.env`.
+
+En una maquina mas pequena, bajar primero la CPU (`STRATEGY_RUNNER_CPUS=0.5`) y
+despues la memoria (`STRATEGY_RUNNER_MEMORY=512m`), siempre con un solo backtest a la
+vez. Con 512 MB cabe uno de 20.000 velas; dos scripts que apuren su memoria a la vez, no:
+el kernel corta uno y hay que repetirlo. Con media CPU todo tarda el doble, y los
+plazos no cambian: 8 s por simulacion en el editor y 300 s en la pantalla de
+backtesting. Un backtest que hoy se acerque a ellos dejara de terminar.
 
 ### 3.4 Construir y desplegar
 
@@ -240,7 +281,7 @@ siguientes a produccion se automatizan con GitHub Actions.
 ### 3.8.1 Flujo
 
 ```
-push a main → ci.yml (lint + test + build) → si pasa → deploy.yml → SSH al servidor → docker compose up -d --build → migrate → health check
+push a main → ci.yml (lint + test + build) → si pasa → deploy.yml → SSH al servidor → build → comprobar configuracion → ejecutores → resto → recargar nginx → migrate → health check
 ```
 
 `deploy.yml` se dispara con `workflow_run` cuando `ci.yml` termina en verde sobre
@@ -290,14 +331,22 @@ deploy corre solo, apenas CI esta en verde.
 cd $DEPLOY_PATH
 git fetch origin main
 git checkout <sha-exacto-que-paso-ci>
-docker compose -f docker-compose.prod.yml up -d --build
-docker compose -f docker-compose.prod.yml exec -T server npm run migrate
+# y despues, los pasos 2 a 7 de la seccion 6.2, parando en el primero que falle
 ```
+
+El servidor en marcha lleva las coberturas, asi que no se sustituye hasta que la
+version nueva esta construida, su configuracion carga y los dos ejecutores de
+estrategias estan sanos. Si falla algo de eso, el deploy para con el servidor
+anterior **en marcha**, pero el repo y las imagenes ya son los nuevos: no lanzar
+`up` a mano hasta corregirlo. Si lo que falla son los ejecutores, los bots y los
+backtests pueden quedarse sin ejecutor hasta entonces.
 
 Luego verifica `https://hypercover.luisesh1.duckdns.org/api/health` (pineado a
 la IP de `SERVER_HOST`) con reintentos (hasta 50 s).
-Si el health check falla, el job de GitHub Actions queda en rojo — no hay
-rollback automatico, hay que entrar por SSH y diagnosticar (ver seccion 7).
+Tambien comprueba que los dos ejecutores siguen sanos.
+Si algo de esto falla, el job de GitHub Actions queda en rojo — no hay
+rollback automatico, hay que entrar por SSH y diagnosticar (ver seccion 7) o
+volver a la version anterior (seccion 6.7).
 
 ### 3.8.5 Migraciones
 
@@ -471,13 +520,35 @@ docker compose -f docker-compose.prod.yml logs --tail=100 server
 # 1. Descargar cambios
 git pull origin main
 
-# 2. Reconstruir y reiniciar
-docker compose -f docker-compose.prod.yml up --build -d
+# 2. Construir, sin tocar lo que esta en marcha
+docker compose -f docker-compose.prod.yml build
 
-# 3. Verificar que todo esta saludable
+# 3. Comprobar que la configuracion del servidor carga (no conecta con nada)
+docker compose -f docker-compose.prod.yml run --rm --no-deps -T server \
+  node -e 'try { require("./src/config"); } catch (error) { console.error(error.message); process.exit(1); }'
+
+# 4. Arrancar solo los ejecutores de estrategias y esperar a que esten sanos
+docker compose -f docker-compose.prod.yml up -d --wait --wait-timeout 150 strategy-runner strategy-runner-live
+
+# 5. Arrancar el resto y esperar al servidor
+docker compose -f docker-compose.prod.yml up -d
+docker compose -f docker-compose.prod.yml up -d --wait --wait-timeout 180 server
+
+# 6. Recargar nginx: guarda la direccion del servidor anterior y responderia 502
+docker compose -f docker-compose.prod.yml exec -T nginx nginx -t
+docker compose -f docker-compose.prod.yml exec -T nginx nginx -s reload
+
+# 7. Migraciones
+docker compose -f docker-compose.prod.yml exec -T server npm run migrate
+
+# 8. Verificar que todo esta saludable
 docker compose -f docker-compose.prod.yml ps
 curl http://localhost/api/health/ready
 ```
+
+Seguir el orden y **parar en el primer paso que falle**. Hasta el 4 incluido, el
+servidor anterior sigue en marcha con sus coberturas. Un solo `up --build -d` no
+sirve: si un ejecutor no arranca, compose cancela tambien el arranque del servidor.
 
 ### 6.3 Reiniciar servicios individuales
 
@@ -528,6 +599,73 @@ docker system df -v | grep testbot
 docker compose -f docker-compose.prod.yml exec postgres \
   psql -U testbot -d testbot -c "SELECT pg_size_pretty(pg_database_size('testbot'));"
 ```
+
+### 6.7 Volver a la version anterior
+
+Las versiones sin ejecutores de estrategias (`e4e77db` y anteriores) no conocen la
+marca de "posicion sin SL/TP confirmado" (`pendingProtection`): al volver a una de
+ellas, esos bots aparecen sanos y **la posicion desprotegida deja de verse**. Por
+eso se empieza por ahi.
+
+**1. Parar los despliegues automaticos** (seccion 3.8.6), o el siguiente push a
+`main` volvera a instalar la version nueva.
+
+**2. Listar los bots con la marca.** Solo lee:
+
+```bash
+docker compose -f docker-compose.prod.yml exec -T postgres sh -c \
+  'PGOPTIONS="-c default_transaction_read_only=on" psql -x -U "$POSTGRES_USER" -d "$POSTGRES_DB"' <<'SQL'
+SELECT b.id AS bot, b.user_id AS usuario, b.status AS estado,
+       a.alias AS cuenta, a.address AS direccion,
+       m ->> 'asset' AS activo, m ->> 'side' AS lado,
+       m ->> 'confirmed' AS posicion_vista,
+       m ->> 'missing' AS falta,
+       COALESCE(m ->> 'entryPrice', m ->> 'referencePrice') AS precio_entrada,
+       COALESCE(m ->> 'entrySize', m ->> 'requestedSize') AS cantidad,
+       b.stop_loss_pct, b.take_profit_pct
+  FROM bot_instances b
+  LEFT JOIN hyperliquid_accounts a ON a.id = b.hyperliquid_account_id
+ CROSS JOIN LATERAL (
+       SELECT CASE WHEN b.runtime_context_json LIKE '%"pendingProtection"%'
+                   THEN b.runtime_context_json::jsonb -> 'pendingProtection' END AS m
+     ) marca
+ WHERE m IS NOT NULL
+ ORDER BY b.id;
+SQL
+```
+
+**3. Proteger a mano cada posicion de la lista.** En Hyperliquid, con esa cuenta,
+comprobar si la posicion existe (`posicion_vista` distinto de `true` significa que
+el bot no llego a verla) y ponerle el SL y el TP que falten, o cerrarla. Incluye los
+bots pausados y parados. Repetir la consulta justo antes del paso 4, por si hay
+alguno nuevo.
+
+**4. Volver a la version anterior:**
+
+```bash
+git fetch origin main
+git checkout <sha-anterior>
+docker compose -f docker-compose.prod.yml build
+docker compose -f docker-compose.prod.yml up -d
+docker compose -f docker-compose.prod.yml up -d --wait --wait-timeout 180 server
+docker compose -f docker-compose.prod.yml exec -T nginx nginx -t
+docker compose -f docker-compose.prod.yml exec -T nginx nginx -s reload
+curl http://localhost/api/health/ready
+```
+
+Las coberturas se paran unos 10 segundos. No hay que deshacer migraciones de
+`e4e77db` en adelante: las que hubiera son aditivas.
+
+**5. Quitar los dos ejecutores**, solo si la version a la que se vuelve no los
+tiene en su `docker-compose.prod.yml`. Compose ya no los conoce y seguirian
+ocupando memoria:
+
+```bash
+docker rm -f testbot-strategy-runner-prod testbot-strategy-runner-live-prod
+```
+
+Si la version anterior si tiene ejecutores, usar los pasos 2 a 8 de la seccion 6.2
+tras el `git checkout`, y saltarse este.
 
 ---
 

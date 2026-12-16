@@ -71,13 +71,35 @@ jobs:
           DEPLOY_PATH: ${{ secrets.DEPLOY_PATH }}
           TARGET_SHA: ${{ steps.target.outputs.sha }}
         run: |
+          # El servidor en marcha lleva las coberturas: no se toca hasta saber que
+          # la version nueva se construye, que su configuracion carga y que los
+          # dos ejecutores arrancan. Con un solo 'up', un ejecutor que no arranca
+          # deja el servidor parado. nginx se recarga porque guarda la direccion
+          # del servidor anterior y responderia 502.
+          # El script va entre comillas dobles: escapar \$ y \", sin acentos graves.
           ssh -o BatchMode=yes -o StrictHostKeyChecking=yes "${{ secrets.SERVER_USER }}@${{ secrets.SERVER_HOST }}" "
             set -e
+            stop() { echo \"::error::\$1\"; exit 1; }
             cd '$DEPLOY_PATH'
             git fetch origin main
             git checkout '$TARGET_SHA'
-            docker compose -f docker-compose.prod.yml up -d --build
-            docker compose -f docker-compose.prod.yml exec -T server npm run migrate
+            docker compose -f docker-compose.prod.yml build \
+              || stop 'No se pudo construir la version nueva. El servidor anterior sigue en marcha.'
+            docker compose -f docker-compose.prod.yml run --rm --no-deps -T server \
+              node -e 'try { require(\"./src/config\"); } catch (error) { console.error(error.message); process.exit(1); }' \
+              || stop 'La configuracion del servidor no es valida (motivo arriba). El servidor anterior sigue en marcha.'
+            docker compose -f docker-compose.prod.yml up -d --wait --wait-timeout 150 strategy-runner strategy-runner-live \
+              || stop 'Los ejecutores de estrategias no arrancan. El servidor anterior sigue en marcha; bots y backtests pueden estar sin ejecutor.'
+            docker compose -f docker-compose.prod.yml up -d \
+              || stop 'No se pudo arrancar la version nueva. REVISAR YA: el servidor y las coberturas pueden estar parados.'
+            docker compose -f docker-compose.prod.yml up -d --wait --wait-timeout 180 server \
+              || stop 'El servidor nuevo no esta sano. REVISAR YA: las coberturas pueden estar paradas.'
+            docker compose -f docker-compose.prod.yml exec -T nginx nginx -t \
+              || stop 'La configuracion de nginx no es valida: no se ha recargado y la web puede responder 502.'
+            docker compose -f docker-compose.prod.yml exec -T nginx nginx -s reload \
+              || stop 'nginx no se pudo recargar: la web puede responder 502.'
+            docker compose -f docker-compose.prod.yml exec -T server npm run migrate \
+              || stop 'Fallaron las migraciones. El servidor nuevo esta en marcha.'
           "
 
       - name: Verificar release desplegado y ambos flags apagados
@@ -106,6 +128,27 @@ jobs:
           done
           echo "Health check fallo tras el deploy"
           exit 1
+
+      - name: Verificar que los dos ejecutores de estrategias estan sanos
+        env:
+          SERVER_USER: ${{ secrets.SERVER_USER }}
+          SERVER_HOST: ${{ secrets.SERVER_HOST }}
+        run: |
+          set -euo pipefail
+          for name in testbot-strategy-runner-prod testbot-strategy-runner-live-prod; do
+            state=desconocido
+            for _ in $(seq 1 10); do
+              state="$(ssh -o BatchMode=yes -o StrictHostKeyChecking=yes "$SERVER_USER@$SERVER_HOST" \
+                "docker inspect -f '{{.State.Health.Status}}' $name")" || state='no existe o servidor inaccesible'
+              if [ "$state" = healthy ]; then break; fi
+              sleep 5
+            done
+            if [ "$state" != healthy ]; then
+              echo "::error::El ejecutor $name no esta sano ($state): bots o backtests no funcionan. Las coberturas no dependen de el."
+              exit 1
+            fi
+            echo "$name=healthy"
+          done
 
       - name: Preparar UNA vez el piloto ETH pausado y límites de 1 USDT (sin trading)
         env:

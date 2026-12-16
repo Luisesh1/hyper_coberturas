@@ -38,12 +38,23 @@ const EXCHANGE_BREAKER = {
   openUntil: 0,
 };
 
+/**
+ * Marca `exchangeRejected` cuando HL dijo que no y la orden seguro que no entró.
+ * Tras un reintento no hay certeza: el primer envío pudo ejecutarse y la
+ * respuesta ser solo el choque de nonce o cloid del segundo.
+ */
+function markRejection(err, retried) {
+  if (!retried && !/nonce|cloid/i.test(err.message)) err.exchangeRejected = true;
+  return err;
+}
+
 function _exchangeBreakerCheck() {
   const now = Date.now();
   if (EXCHANGE_BREAKER.openUntil > now) {
     const waitMs = EXCHANGE_BREAKER.openUntil - now;
     const err = new Error(`[HL API] circuit breaker abierto; espere ${Math.ceil(waitMs / 1000)}s antes de reintentar órdenes`);
     err.circuitBreakerOpen = true;
+    err.orderNotSent = true;
     err.retryInMs = waitMs;
     throw err;
   }
@@ -176,7 +187,7 @@ class HyperliquidService {
    *  - Manejo de 429 + Retry-After con exponential backoff (max 3 intentos)
    * Los errores de aplicacion (status "err") NO se reintentan.
    */
-  async _post(url, body, { endpoint = null, maxRetries } = {}) {
+  async _post(url, body, { endpoint = null, maxRetries, trace = null } = {}) {
     // Registra weight antes del envio; si 429, cuenta igual (es el costo real).
     if (endpoint) hlWeightBudget.record(endpoint);
 
@@ -227,6 +238,7 @@ class HyperliquidService {
         if (data?.status === 'err') {
           const appErr = new Error(data.response || 'Error en Hyperliquid API');
           appErr.hlApplicationError = true;
+          if (isExchangeRequest) markRejection(appErr, attempt > 0);
           throw appErr;
         }
         if (isExchangeRequest) _exchangeBreakerOnSuccess();
@@ -281,6 +293,7 @@ class HyperliquidService {
           });
           await sleep(retryAfterMs);
           attempt += 1;
+          if (trace) trace.retried = true;
           continue;
         }
 
@@ -352,7 +365,7 @@ class HyperliquidService {
     const actionHash = ethers.keccak256(data);
 
     const phantomAgent = {
-      source: 'a', // 'a' = arbitrum mainnet
+      source: config.hyperliquid.isTestnet ? 'b' : 'a', // 'a' = mainnet, 'b' = testnet
       connectionId: actionHash,
     };
 
@@ -399,6 +412,16 @@ class HyperliquidService {
     return this._post(INFO_URL, { type: 'openOrders', user: userAddress }, { endpoint: 'openOrders' });
   }
 
+  /**
+   * Ordenes abiertas con los datos de trigger (`isTrigger`, `orderType`,
+   * `triggerPx`, `isPositionTpsl`), que `openOrders` no trae.
+   */
+  async getFrontendOpenOrders(address) {
+    const userAddress = address || this.address;
+    if (!userAddress) throw new Error('Direccion de wallet no configurada');
+    return this._post(INFO_URL, { type: 'frontendOpenOrders', user: userAddress }, { endpoint: 'frontendOpenOrders' });
+  }
+
   /** Obtiene el precio mark y el funding rate de un activo */
   async getMetaAndAssetCtxs() {
     return this._post(INFO_URL, { type: 'metaAndAssetCtxs' }, { endpoint: 'metaAndAssetCtxs' });
@@ -433,9 +456,11 @@ class HyperliquidService {
    * @param {object} action - La accion a ejecutar
    * @param {string|null} vaultAddress - Opcional, para operar con vault
    */
-  async _sendAction(action, vaultAddress = null) {
+  async _sendAction(action, vaultAddress = null, trace = null) {
     if (!this.wallet) {
-      throw new Error('Wallet no configurada. Configura la clave privada en Settings.');
+      const err = new Error('Wallet no configurada. Configura la clave privada en Settings.');
+      err.orderNotSent = true;
+      throw err;
     }
     const now = Date.now();
     // El nonce se fija UNA vez por accion y `_post` reintenta el mismo payload
@@ -457,7 +482,7 @@ class HyperliquidService {
       ...(vaultAddress && { vaultAddress }),
     };
 
-    return this._post(EXCHANGE_URL, payload);
+    return this._post(EXCHANGE_URL, payload, { trace });
   }
 
   _buildLimitOrder({ assetIndex, isBuy, price, size, reduceOnly = false, tif = 'Gtc', cloid = null }) {
@@ -549,16 +574,17 @@ class HyperliquidService {
       grouping: 'na',
     };
 
-    const result = await this._sendAction(action);
+    const trace = {};
+    const result = await this._sendAction(action, null, trace);
 
     // Verificar que la orden realmente se ejecuto (no solo fue aceptada)
     const statuses = result?.response?.data?.statuses || [];
     for (const s of statuses) {
       if (s.error) {
-        throw new Error(`Orden rechazada: ${s.error}`);
+        throw markRejection(new Error(`Orden rechazada: ${s.error}`), trace.retried);
       }
       if (s.canceled !== undefined) {
-        throw new Error('La orden no pudo ejecutarse (cancelada por IOC sin contrapartida)');
+        throw markRejection(new Error('La orden no pudo ejecutarse (cancelada por IOC sin contrapartida)'), trace.retried);
       }
     }
 
@@ -654,11 +680,12 @@ class HyperliquidService {
       grouping: 'na',
     };
 
-    const result = await this._sendAction(action);
+    const trace = {};
+    const result = await this._sendAction(action, null, trace);
 
     const statuses = result?.response?.data?.statuses || [];
     const status = statuses[0] || {};
-    if (status.error) throw new Error(`SL rechazado: ${status.error}`);
+    if (status.error) throw markRejection(new Error(`SL rechazado: ${status.error}`), trace.retried);
 
     const oid =
       status.resting?.oid ??
@@ -688,10 +715,11 @@ class HyperliquidService {
       grouping: 'na',
     };
 
-    const result = await this._sendAction(action);
+    const trace = {};
+    const result = await this._sendAction(action, null, trace);
     const statuses = result?.response?.data?.statuses || [];
     const status = statuses[0] || {};
-    if (status.error) throw new Error(`TP rechazado: ${status.error}`);
+    if (status.error) throw markRejection(new Error(`TP rechazado: ${status.error}`), trace.retried);
     const oid =
       status.resting?.oid ??
       status.filled?.oid ??

@@ -148,6 +148,84 @@ services:
           cpus: "0.2"
           memory: 128M
 
+  # ── Ejecutores aislados de scripts de usuario ──────────────────────
+  # Dos contenedores iguales: los bots en real (strategy-runner-live) no
+  # comparten CPU, memoria ni pids con el editor y los backtests.
+  # Sin red, sin secretos (no añadir env_file) y sin `init`: como PID 1, el
+  # ejecutor es inmune a las señales que le mande un script.
+  # En marcha, el servidor y las coberturas funcionan aunque falten. Durante un
+  # `docker compose up` NO: si uno no arranca, compose cancela tambien el arranque
+  # del servidor. Por eso se levantan antes y aparte (DEPLOYMENT.md, 6.2).
+  strategy-runner: &strategy-runner
+    build:
+      context: ./server
+      dockerfile: Dockerfile
+      target: runner
+    container_name: testbot-strategy-runner-prod
+    environment:
+      STRATEGY_RUNNER_LANES: interactive,batch
+      # Consumo de los backtests: se ajusta en el .env de la raiz (DEPLOYMENT.md, 3.3).
+      STRATEGY_RUNNER_BATCH_SLOTS: ${STRATEGY_RUNNER_BATCH_SLOTS:-1}
+      # El limite lo pone Docker mas abajo; aqui, para que el ejecutor lo valide.
+      STRATEGY_RUNNER_MEMORY: ${STRATEGY_RUNNER_MEMORY:-768m}
+      STRATEGY_RUNNER_CPUS: ${STRATEGY_RUNNER_CPUS:-1}
+    network_mode: none
+    read_only: true
+    # Root sin poderes: solo cambiar de usuario para cada script y poder matarlo.
+    # Los scripts corren sin ninguna capacidad ni acceso al socket o al token.
+    user: "0:1000"
+    cap_drop:
+      - ALL
+    cap_add:
+      - SETUID
+      - SETGID
+      - KILL
+    security_opt:
+      - "no-new-privileges:true"
+    pids_limit: 64
+    mem_limit: ${STRATEGY_RUNNER_MEMORY:-768m}
+    # Igual que mem_limit: sin swap.
+    memswap_limit: ${STRATEGY_RUNNER_MEMORY:-768m}
+    cpus: ${STRATEGY_RUNNER_CPUS:-1}
+    # Si falta memoria en la maquina, el kernel mata esto antes que el servidor.
+    oom_score_adj: 900
+    # Si falta CPU en la maquina, ceden primero los backtests.
+    cpu_shares: 256
+    # Nada donde un script pueda dejar algo a otro: /tmp es de root, sin /dev/shm y
+    # sin poder crear colas en /dev/mqueue.
+    tmpfs:
+      - /tmp:mode=0700
+    ipc: none
+    sysctls:
+      fs.mqueue.queues_max: 0
+    volumes:
+      - strategy_socket:/run/strategy
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
+    healthcheck:
+      test: ["CMD", "node", "-e", "require('http').get({socketPath:'/run/strategy/runner.sock',path:'/health'},r=>process.exit(r.statusCode===200?0:1)).on('error',()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+  strategy-runner-live:
+    <<: *strategy-runner
+    container_name: testbot-strategy-runner-live-prod
+    environment:
+      STRATEGY_RUNNER_LANES: live
+    # Fijos: los ajustes de los backtests no tocan a los bots.
+    mem_limit: 1g
+    memswap_limit: 1g
+    cpus: 1
+    cpu_shares: 1024
+    volumes:
+      - strategy_live_socket:/run/strategy
+
   # ── Backend Node.js (produccion, sin nodemon) ──────────────────────
   server:
     build:
@@ -161,6 +239,9 @@ services:
       # Fondeo cross-chain del asistente LP: off | read | execute.
       CROSS_CHAIN_FUNDING: ${CROSS_CHAIN_FUNDING:-execute}
       NODE_ENV: production
+      STRATEGY_RUNNER_MODE: socket
+      STRATEGY_RUNNER_SOCKET: /run/strategy/runner.sock
+      STRATEGY_RUNNER_LIVE_SOCKET: /run/strategy-live/runner.sock
       # Seguro por defecto en piloto: anula cualquier flag en server/.env.
       # Requiere cambio de código y aprobación aparte para permitir órdenes reales.
       OPTIONS_LIVE_TRADING_ENABLED: "false"
@@ -170,6 +251,8 @@ services:
       DB_SSL: "false"
     volumes:
       - server_data:/app/data
+      - strategy_socket:/run/strategy:ro
+      - strategy_live_socket:/run/strategy-live:ro
     depends_on:
       postgres:
         condition: service_healthy
@@ -195,6 +278,10 @@ services:
     # Sin 'ports': solo nginx accede al backend internamente
 
 volumes:
+  strategy_socket:
+    name: testbot-strategy-socket
+  strategy_live_socket:
+    name: testbot-strategy-live-socket
   postgres_data:
     name: testbot-postgres-data
   postgres_backups:

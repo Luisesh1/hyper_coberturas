@@ -1,55 +1,33 @@
-const path = require('node:path');
-const { Worker } = require('node:worker_threads');
-const { ValidationError } = require('../errors/app-error');
+const { runJob } = require('../strategy-runner/client');
+const { withBacktestBudget } = require('./backtest-budget');
 
-const WORKER_PATH = path.join(__dirname, 'strategy-engine.worker.js');
 const DEFAULT_TIMEOUT_MS = 1_500;
 
-function runWorker(payload, { timeout = DEFAULT_TIMEOUT_MS } = {}) {
-  return new Promise((resolve, reject) => {
-    const worker = new Worker(WORKER_PATH);
-    const timer = setTimeout(async () => {
-      await worker.terminate().catch(() => {});
-      reject(new ValidationError('La ejecución del script excedió el timeout permitido'));
-    }, timeout + 250);
-
-    worker.once('message', async (message) => {
-      clearTimeout(timer);
-      await worker.terminate().catch(() => {});
-      if (!message.ok) {
-        reject(new ValidationError(message.error?.message || 'Error al ejecutar script'));
-        return;
-      }
-      resolve(message.result);
-    });
-
-    worker.once('error', async (error) => {
-      clearTimeout(timer);
-      await worker.terminate().catch(() => {});
-      reject(error);
-    });
-
-    worker.postMessage({ ...payload, timeout });
-  });
+/**
+ * Sin `lease`, la reserva de memoria solo dura hasta devolver el resultado:
+ * quien lo conserve o lance varios a la vez debe pedir la suya con
+ * withBacktestBudget.
+ */
+function runBacktestJob(job, lease) {
+  if (lease) return runJob({ ...job, type: 'backtest', lease });
+  return withBacktestBudget(job.payload.baseContext?.market?.candles, {}, (own) => runBacktestJob(job, own));
 }
 
-async function validateStrategy({ source, context, customIndicators = [] }) {
-  return runWorker({
+async function validateStrategy({ source, context, customIndicators = [], lane = 'interactive' }) {
+  return runJob({
     type: 'validate',
-    source,
-    context,
-    customIndicators,
+    lane,
+    timeoutMs: DEFAULT_TIMEOUT_MS,
+    payload: { source, context, customIndicators },
   });
 }
 
-async function backtestStrategy({ source, baseContext, customIndicators = [], tradeSize }) {
-  return runWorker({
-    type: 'backtest',
-    source,
-    baseContext,
-    customIndicators,
-    tradeSize,
-  }, { timeout: 5_000 });
+async function backtestStrategy({ source, baseContext, customIndicators = [], tradeSize, lane = 'batch', lease }) {
+  return runBacktestJob({
+    lane,
+    timeoutMs: 5_000,
+    payload: { source, baseContext, customIndicators, tradeSize },
+  }, lease);
 }
 
 async function simulateBacktest({
@@ -68,33 +46,37 @@ async function simulateBacktest({
   slippageBps,
   overlayRequests = [],
   timeoutMs = 8_000,
+  lane = 'batch',
+  lease,
 }) {
-  return runWorker({
-    type: 'backtest',
-    source,
-    baseContext,
-    customIndicators,
-    sizingMode,
-    sizeUsd,
-    pctEquity,
-    tradeSize,
-    leverage,
-    marginMode,
-    stopLossPct,
-    takeProfitPct,
-    feeBps,
-    slippageBps,
-    overlayRequests,
-  }, { timeout: timeoutMs });
+  return runBacktestJob({
+    lane,
+    timeoutMs,
+    payload: {
+      source,
+      baseContext,
+      customIndicators,
+      sizingMode,
+      sizeUsd,
+      pctEquity,
+      tradeSize,
+      leverage,
+      marginMode,
+      stopLossPct,
+      takeProfitPct,
+      feeBps,
+      slippageBps,
+      overlayRequests,
+    },
+  }, lease);
 }
 
-async function validateIndicator({ slug, source, input, params }) {
-  return runWorker({
+async function validateIndicator({ slug, source, input, params, lane = 'interactive' }) {
+  return runJob({
     type: 'indicator',
-    slug,
-    source,
-    input,
-    params,
+    lane,
+    timeoutMs: DEFAULT_TIMEOUT_MS,
+    payload: { slug, source, input, params },
   });
 }
 

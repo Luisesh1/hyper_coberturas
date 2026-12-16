@@ -45,6 +45,26 @@ class ConfigError extends AppError {
   }
 }
 
+/** Demasiados backtests a la vez. 429: en producción, el texto de un 5xx se oculta. */
+class BacktestBusyError extends AppError {
+  constructor(message = 'Hay demasiados backtests en marcha. Espera un momento y vuelve a intentarlo.') {
+    super(message, { status: 429, code: 'BACKTEST_BUSY' });
+  }
+}
+
+/**
+ * El ejecutor de scripts no ha podido hacer el trabajo. `reason`:
+ * 'unreachable' (no hay ejecutor, está ocupado o reiniciándose: no es culpa del
+ * script) o 'killed' (algo ajeno, p. ej. el OOM killer, mató al hijo: se
+ * achaca al script).
+ */
+class RunnerUnavailableError extends AppError {
+  constructor(message = 'El ejecutor de estrategias no está disponible', details = null, reason = 'unreachable') {
+    super(message, { status: 503, code: 'RUNNER_UNAVAILABLE', details });
+    this.reason = reason === 'killed' ? 'killed' : 'unreachable';
+  }
+}
+
 module.exports = {
   AppError,
   ValidationError,
@@ -53,4 +73,6 @@ module.exports = {
   NotFoundError,
   ExternalServiceError,
   ConfigError,
+  RunnerUnavailableError,
+  BacktestBusyError,
 };

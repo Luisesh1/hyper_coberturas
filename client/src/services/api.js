@@ -474,7 +474,12 @@ export const botsApi = {
 
 export const backtestingApi = {
   run: (payload) => request('POST', '/backtesting/run', payload),
-  simulate: (payload) => request('POST', '/backtesting/simulate', payload),
+  // Solo: 10 s de espera por memoria, las velas y 3 simulaciones de 8 s. El resto
+  // del plazo es para esperar a otros tres que también estén en pantalla.
+  simulate: (payload) => request('POST', '/backtesting/simulate', payload, {
+    timeoutMs: 120_000,
+    timeoutMessage: 'Sin respuesta en 2 minutos. El resultado no se guarda: vuelve a ejecutarlo en un momento.',
+  }),
   enqueue: (payload) => request('POST', '/backtesting/queue', payload),
   getJob: (jobId) => request('GET', `/backtesting/jobs/${jobId}`),
   getJobs: () => request('GET', '/backtesting/jobs'),
