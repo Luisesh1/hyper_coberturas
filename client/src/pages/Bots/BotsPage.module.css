@@ -239,7 +239,7 @@
   gap: var(--sp-2);
 }
 
-.saveRow { display: flex; }
+.saveRow { display: flex; flex-wrap: wrap; align-items: flex-start; gap: var(--sp-2); }
 
 .back { display: none; }
 
@@ -277,4 +277,5 @@
   .formGrid { grid-template-columns: minmax(0, 1fr); }
   .field input, .field select { min-height: 44px; }
   .page { gap: 12px; padding: 0; }
+  .saveRow > button { flex: 1 1 40%; min-height: 44px; }
 }

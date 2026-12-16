@@ -46,6 +46,13 @@ describe('describeMixedAccount', () => {
 
   it('no avisa si el bot ya usa una cuenta para bots, ni si la pausa es por otra cosa', () => {
     expect(describeMixedAccount(mixed(), { purpose: 'bots' })).toBeNull();
-    expect(describeMixedAccount(buildBot({ runtime: { systemPauseReason: 'Sin velas' } }), { purpose: 'hedge' })).toBeNull();
+    expect(describeMixedAccount(buildBot({ runtime: { systemPauseReason: 'Sin velas' } }), { purpose: 'bots' })).toBeNull();
+  });
+
+  it('una cuenta que ahora es de coberturas también avisa, aunque el bot no se haya pausado por eso', () => {
+    expect(describeMixedAccount(buildBot({ status: 'paused' }), { purpose: 'hedge' })).toBe(MIXED_ACCOUNT_TEXT);
+    const active = describeMixedAccount(buildBot({ status: 'active' }), { purpose: 'hedge' });
+    expect(active).toMatch(/se rechazan/);
+    expect(active).not.toMatch(/Nadie gestiona/);
   });
 });

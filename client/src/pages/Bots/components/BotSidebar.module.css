@@ -143,6 +143,22 @@
   font-weight: var(--fw-bold);
 }
 
+.flagNeutral { color: var(--text-secondary); background: var(--overlay-soft); }
+
+/* El motivo entero está en la ficha; aquí, dos líneas. */
+.problem {
+  display: -webkit-box;
+  overflow: hidden;
+  margin-top: 4px;
+  color: var(--status-error);
+  font-size: var(--fs-xs);
+  font-weight: var(--fw-bold);
+  line-height: var(--lh-normal);
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
 .flagWarn { color: var(--status-warn); background: var(--status-warn-bg); }
 
 .pill {

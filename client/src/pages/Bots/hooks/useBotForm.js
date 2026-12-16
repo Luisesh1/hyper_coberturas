@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { botsApi } from '../../../services/api';
+import { UNSAVED_REASON } from '../botView';
 import { safeJsonParse, stringifyJson } from '../../../utils/json';
 
 function blank(asset = 'BTC', accountId = null) {
@@ -41,7 +42,7 @@ const DONE = {
 };
 
 /** `canUseAccount(id)`: si un bot puede usar esa cuenta. */
-export function useBotForm({ bots, selectedAsset, defaultAccountId, canUseAccount, onReload, addNotification }) {
+export function useBotForm({ bots, selectedAsset, defaultAccountId, canUseAccount, onArchived, onReload, addNotification }) {
   const [form, setForm] = useState(() => blank(selectedAsset, defaultAccountId));
   const [saved, setSaved] = useState(form);
   const [selectedId, setSelectedId] = useState(null);
@@ -146,10 +147,16 @@ export function useBotForm({ bots, selectedAsset, defaultAccountId, canUseAccoun
     if (!selected) return false;
     const { id } = selected;
     const isOpen = () => Number(current.current.selectedId) === Number(id);
+    // Activar usa lo guardado: nunca con otra cosa escrita en pantalla.
+    if (act === 'activate' && current.current.isDirty) {
+      setActionError(UNSAVED_REASON);
+      return false;
+    }
     setIsActing(true);
     setActionError('');
     try {
       const result = await ACTIONS[act](id);
+      if (act === 'archive') onArchived(id);
       if (isOpen()) {
         if (act === 'archive') select(null);
         else if (act !== 'duplicate' && result?.id === id && !current.current.isDirty) select(result);
@@ -165,7 +172,28 @@ export function useBotForm({ bots, selectedAsset, defaultAccountId, canUseAccoun
     } finally {
       setIsActing(false);
     }
-  }, [selected, onReload, addNotification, select]);
+  }, [selected, onArchived, onReload, addNotification, select]);
+
+  /** El bot tal como está guardado ahora, o null (el motivo queda en la ficha). */
+  const readSaved = useCallback(async () => {
+    const { id } = selected;
+    setIsActing(true);
+    setActionError('');
+    try {
+      const bot = await botsApi.getById(id);
+      return Number(current.current.selectedId) === Number(id) ? bot : null;
+    } catch (err) {
+      if (Number(current.current.selectedId) === Number(id)) setActionError(`No se ha podido comprobar lo guardado: ${err.message}`);
+      return null;
+    } finally {
+      setIsActing(false);
+    }
+  }, [selected]);
+
+  const discard = useCallback(() => {
+    setForm(saved);
+    setErrors({});
+  }, [saved]);
 
   const refreshRuns = useCallback(async () => {
     if (!selectedId) return;
@@ -177,6 +205,6 @@ export function useBotForm({ bots, selectedAsset, defaultAccountId, canUseAccoun
 
   return {
     form, errors, selected, selectedId, runs, isDirty, isSaving, isActing, actionError,
-    select, update, save, action, refreshRuns,
+    select, update, discard, save, action, readSaved, refreshRuns,
   };
 }

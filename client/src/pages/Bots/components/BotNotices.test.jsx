@@ -57,4 +57,19 @@ describe('BotNotices', () => {
     setup({ status: 'active', pendingStop: 'paused' });
     expect(screen.getByText(/aún no se ha guardado/)).toBeTruthy();
   });
+
+  it('el error del bot se lee arriba, y no se repite si ya lo cuenta el aviso de cuenta', () => {
+    const lastError = 'La posición LONG de BTC está abierta sin SL/TP';
+    setup({ status: 'active', lastError, runtime: { state: 'degraded' } });
+    expect(screen.getByRole('alert').textContent).toContain(lastError);
+  });
+
+  it('con cuenta mixta, su texto sale una sola vez y otro error se suma', () => {
+    const { unmount } = render(<BotNotices bot={buildBot({ status: 'paused', lastError: MIXED_ACCOUNT_TEXT, runtime: { systemPauseReason: 'mixed_account' } })} account={{ purpose: 'hedge' }} />);
+    expect(screen.getAllByText(MIXED_ACCOUNT_TEXT)).toHaveLength(1);
+    unmount();
+    setup({ status: 'active', lastError: 'Sin SL/TP' }, { account: { purpose: 'hedge' } });
+    expect(screen.getByText(/se rechazan/)).toBeTruthy();
+    expect(screen.getByText(/Sin SL\/TP/)).toBeTruthy();
+  });
 });

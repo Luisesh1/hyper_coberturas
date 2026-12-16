@@ -1,10 +1,11 @@
 import { Notice } from '../../../components/shared/Notice';
 import { ReasonedAction } from '../../../components/shared/ReasonedAction';
-import { describeMixedAccount, describePendingStop, updateBlock, versionLabel } from '../botView';
+import { describeError, describeMixedAccount, describePendingStop, updateBlock, versionLabel } from '../botView';
 
 /** Lo que el usuario debe saber de su bot antes de tocarlo. `account`: la del bot, con su uso. */
 export function BotNotices({ bot, account, error = '', isActing = false, onUpdate, onRecheck, onOpenAccounts }) {
   const mixed = describeMixedAccount(bot, account);
+  const botError = describeError(bot, account);
   const pendingStop = describePendingStop(bot);
   return (
     <>
@@ -14,6 +15,7 @@ export function BotNotices({ bot, account, error = '', isActing = false, onUpdat
           {mixed}
         </Notice>
       )}
+      {botError && <Notice tone="error" role="alert"><strong>El bot tiene un problema</strong><div>{botError}</div></Notice>}
       {pendingStop && <Notice tone="warn">{pendingStop}</Notice>}
       {!mixed && bot.hasPendingChanges === true && (
         <Notice

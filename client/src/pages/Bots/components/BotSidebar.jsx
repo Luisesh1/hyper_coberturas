@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { formatAccountIdentity } from '../../../utils/hyperliquidAccounts';
 import { EmptyState } from '../../../components/shared/EmptyState';
 import { SkeletonCardList } from '../../../components/shared/Skeleton';
-import { describeMixedAccount, runtimeLabel, statusLabel, versionLabel } from '../botView';
+import { describeError, flagMixedAccount, runtimeLabel, statusLabel, versionLabel } from '../botView';
 import styles from './BotSidebar.module.css';
 
 const FILTERS = [
@@ -120,7 +120,11 @@ export function BotSidebar({ bots, accounts = [], isLoading = false, selectedBot
 
 /** Lo más importante que le pasa al bot. La cuenta mixta manda: hay posiciones sin gestionar. */
 function BotFlag({ bot, account }) {
-  if (describeMixedAccount(bot, account)) return <span className={`${styles.flag} ${styles.flagWarn}`}>⚠ Cuenta compartida con coberturas</span>;
+  const mixed = flagMixedAccount(bot, account);
+  if (mixed) return <span className={`${styles.flag} ${styles.flagWarn}`}>⚠ {mixed}</span>;
+  const error = describeError(bot, account);
+  if (error) return <span className={styles.problem}>⚠ {error}</span>;
   if (bot.hasPendingChanges === true) return <span className={styles.flag}>Hay cambios sin aplicar</span>;
+  if (bot.hasPendingChanges === null) return <span className={`${styles.flag} ${styles.flagNeutral}`}>Cambios sin comprobar</span>;
   return null;
 }

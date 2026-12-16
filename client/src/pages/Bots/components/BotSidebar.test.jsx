@@ -43,4 +43,21 @@ describe('BotSidebar', () => {
     await userEvent.click(screen.getByRole('button', { name: /#22 · ETH/i }));
     expect(onSelectBot).toHaveBeenCalled();
   });
+
+  const item = (bot, account) => {
+    render(<BotSidebar bots={[buildBot(bot)]} accounts={account ? [{ id: 1, ...account }] : []} onSelectBot={() => {}} onNewBot={() => {}} />);
+    return screen.getByRole('button', { name: /#21 · BTC/ }).textContent;
+  };
+
+  it('no saber si hay cambios también se dice', () => {
+    expect(item({ hasPendingChanges: null })).toContain('Cambios sin comprobar');
+  });
+
+  it('cuenta el problema del bot, no solo que lo tiene', () => {
+    expect(item({ hasPendingChanges: true, lastError: 'La posición LONG de BTC está abierta sin SL/TP', runtime: { state: 'degraded' } })).toContain('abierta sin SL/TP');
+  });
+
+  it('avisa de una cuenta que ahora es de coberturas', () => {
+    expect(item({ status: 'active' }, { purpose: 'hedge' })).toContain('Su cuenta es de coberturas');
+  });
 });

@@ -6,7 +6,7 @@ import BotsPage from './Bots/BotsPage';
 import { buildBot, buildRun } from './Bots/test/fixtures';
 
 const { botsApi, strategiesApi, addNotification, trading } = vi.hoisted(() => ({
-  trading: { accounts: [] },
+  trading: { accounts: [], accountsError: '', refreshAccounts: vi.fn() },
   botsApi: {
     list: vi.fn(),
     getById: vi.fn(),
@@ -33,7 +33,7 @@ vi.mock('../services/api', () => ({
 
 vi.mock('../context/TradingContext', () => ({
   useTradingContext: () => ({
-    accounts: trading.accounts,
+    ...trading,
     defaultAccountId: 1,
     isLoadingAccounts: false,
     lastBotEvent: null,
@@ -56,6 +56,8 @@ describe('BotsPage', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     trading.accounts = [account(1, 'Cuenta Alpha', 'bots', true)];
+    trading.accountsError = '';
+    botsApi.getById.mockImplementation(async (id) => (await botsApi.list()).find((bot) => bot.id === id));
     strategiesApi.list.mockResolvedValue([{
       id: 11,
       name: 'Trend Rider',
@@ -88,14 +90,29 @@ describe('BotsPage', () => {
     const active = buildBot({ status: 'active' });
     botsApi.activate.mockResolvedValue(active);
     botsApi.list.mockResolvedValueOnce([buildBot()]).mockResolvedValue([active]);
+    botsApi.getById.mockResolvedValue(buildBot());
 
     renderPage();
     await screen.findByText(/#21 · BTC/);
     await userEvent.click(screen.getByRole('button', { name: /#21 · BTC/i }));
 
     await userEvent.click(screen.getByRole('button', { name: 'Activar' }));
+    await userEvent.click(await screen.findByRole('button', { name: 'Operar con dinero real' }));
     await waitFor(() => expect(botsApi.activate).toHaveBeenCalledWith(21));
     expect(await screen.findByRole('button', { name: 'Pausar' })).toBeTruthy();
+  });
+
+  it('mientras se abre un bot enlazado no hay un formulario donde perder lo escrito', async () => {
+    let finish;
+    botsApi.list.mockReturnValue(new Promise((resolve) => { finish = resolve; }));
+    renderPage('/bots?bot=21');
+
+    expect(screen.queryByLabelText(/Monto en USD/)).toBeNull();
+    expect(screen.queryByText('Nuevo bot')).toBeNull();
+
+    finish([buildBot()]);
+    expect(await screen.findByLabelText(/Monto en USD/)).toBeTruthy();
+    expect(screen.getByRole('heading', { name: /#21 · Trend Rider v2/ })).toBeTruthy();
   });
 
   it('permite filtrar el historial para ver solo errores', async () => {
@@ -167,13 +184,13 @@ describe('BotsPage', () => {
 
   it('si el servidor rechaza una acción, el motivo se queda en la ficha y no se pierden los ajustes', async () => {
     botsApi.list.mockResolvedValue([buildBot({ status: 'paused' })]);
-    botsApi.activate.mockRejectedValue(new Error('Hay una posición LONG abierta en BTC que no abrió este bot'));
     renderPage();
+    botsApi.duplicate.mockRejectedValue(new Error('Hay una posición LONG abierta en BTC que no abrió este bot'));
     await openBot();
     const size = screen.getByLabelText(/Monto/);
     await userEvent.clear(size);
     await userEvent.type(size, '77');
-    await userEvent.click(screen.getByRole('button', { name: 'Reanudar' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Duplicar' }));
     expect((await screen.findByRole('alert')).textContent).toContain('que no abrió este bot');
     expect(screen.getByLabelText(/Monto/).value).toBe('77');
   });
@@ -208,5 +225,97 @@ describe('BotsPage', () => {
     const dialog = screen.getByRole('dialog');
     await userEvent.click(dialog.querySelectorAll('button')[0]);
     expect(screen.getByTestId('url').textContent).toBe('?bot=21');
+  });
+
+  const paused = (extra) => buildBot({ status: 'paused', sizeUsd: 1000, leverage: 5, ...extra });
+
+  it('con ajustes sin guardar no se puede reanudar: operaría con los guardados', async () => {
+    botsApi.list.mockResolvedValue([paused()]);
+    renderPage();
+    await openBot();
+    const size = screen.getByLabelText(/Monto/);
+    await userEvent.clear(size);
+    await userEvent.type(size, '50');
+    const resume = screen.getByRole('button', { name: 'Reanudar' });
+    expect(resume.disabled).toBe(true);
+    expect(screen.getByText('Guarda o descarta los cambios antes de activarlo.')).toBeTruthy();
+    await userEvent.click(screen.getByRole('button', { name: 'Descartar cambios' }));
+    expect(screen.getByLabelText(/Monto/).value).toBe('1000');
+    expect(resume.disabled).toBe(false);
+    expect(botsApi.activate).not.toHaveBeenCalled();
+  });
+
+  it('reanudar confirma con lo que hay guardado ahora en el servidor', async () => {
+    botsApi.list.mockResolvedValue([paused()]);
+    botsApi.getById.mockResolvedValue(paused({ sizeUsd: 1200, asset: 'ETH' }));
+    botsApi.activate.mockResolvedValue(paused({ status: 'active' }));
+    renderPage();
+    await openBot();
+    await userEvent.click(screen.getByRole('button', { name: 'Reanudar' }));
+    const dialog = await screen.findByRole('dialog', { name: /Reanudar bot #21/ });
+    for (const part of ['ETH', '$1,200', '5x', 'Cuenta Alpha', 'v2', 'dinero real']) expect(dialog.textContent).toContain(part);
+    expect(botsApi.activate).not.toHaveBeenCalled();
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Operar con dinero real' }));
+    await waitFor(() => expect(botsApi.activate).toHaveBeenCalledWith(21));
+  });
+
+  it('si no se puede leer lo guardado, no ofrece activarlo', async () => {
+    botsApi.list.mockResolvedValue([paused()]);
+    botsApi.getById.mockRejectedValue(new Error('sin red'));
+    renderPage();
+    await openBot();
+    await userEvent.click(screen.getByRole('button', { name: 'Reanudar' }));
+    expect((await screen.findByRole('alert')).textContent).toContain('sin red');
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
+  it('pausar con posición avisa de que sigue abierta; sin ella es inmediato', async () => {
+    const position = { asset: 'BTC', side: 'long', size: 0.5 };
+    botsApi.list.mockResolvedValue([buildBot({ status: 'active', managedPosition: position })]);
+    botsApi.pause.mockResolvedValue(paused());
+    renderPage();
+    await openBot();
+    await userEvent.click(screen.getByRole('button', { name: 'Pausar' }));
+    const dialog = screen.getByRole('dialog', { name: /Pausar bot/ });
+    expect(dialog.textContent).toMatch(/posición.*sigue abierta/i);
+    expect(botsApi.pause).not.toHaveBeenCalled();
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Pausar' }));
+    await waitFor(() => expect(botsApi.pause).toHaveBeenCalledWith(21));
+  });
+
+  it('pausar sin posición no pregunta', async () => {
+    botsApi.list.mockResolvedValue([buildBot({ status: 'active' })]);
+    botsApi.pause.mockResolvedValue(paused());
+    renderPage();
+    await openBot();
+    await userEvent.click(screen.getByRole('button', { name: 'Pausar' }));
+    await waitFor(() => expect(botsApi.pause).toHaveBeenCalledWith(21));
+  });
+
+  it('un archivado lento no cierra la ficha de otro bot', async () => {
+    let finish;
+    botsApi.list.mockResolvedValue([buildBot({ status: 'stopped' }), buildBot({ id: 22, asset: 'ETH' })]);
+    botsApi.remove.mockReturnValue(new Promise((resolve) => { finish = resolve; }));
+    renderPage();
+    await openBot();
+    await userEvent.click(screen.getByRole('button', { name: 'Archivar' }));
+    await userEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Archivar' }));
+    await userEvent.click(screen.getByRole('button', { name: /#22 · ETH/ }));
+    botsApi.list.mockResolvedValue([buildBot({ id: 22, asset: 'ETH' })]);
+    finish({ archived: true });
+    await waitFor(() => expect(addNotification).toHaveBeenCalledWith('success', 'Bot #21 archivado'));
+    await new Promise((resolve) => { setTimeout(resolve, 50); });
+    expect(screen.getByTestId('url').textContent).toBe('?bot=22');
+    expect(screen.getByRole('heading', { name: /#22/ })).toBeTruthy();
+  });
+
+  it('si las cuentas no se han podido cargar lo dice, y no «no tienes ninguna»', async () => {
+    trading.accounts = [];
+    trading.accountsError = 'sin red';
+    renderPage('/bots?bot=nuevo');
+    expect(await screen.findByText(/No se han podido cargar las cuentas/)).toBeTruthy();
+    expect(screen.queryByText(/No tienes ninguna cuenta/)).toBeNull();
+    await userEvent.click(screen.getByRole('button', { name: 'Reintentar' }));
+    expect(trading.refreshAccounts).toHaveBeenCalled();
   });
 });
