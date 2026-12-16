@@ -19,6 +19,7 @@ const backtestQueueService = require('../services/backtest-queue.service');
 const alertsSchedulerService = require('../services/alerts/alerts-scheduler.service');
 const hedgeRegistry = require('../services/hedge.registry');
 const botRegistry = require('../services/bot.registry');
+const walletPurposeNotices = require('../services/wallet-purpose/notices');
 const optionsStrategyRunner = require('../services/options/options-strategy-runner.service');
 const optionsIvRecorder = require('../services/options/options-iv-recorder.service');
 const optionsPremiumSampler = require('../services/options/options-premium-sampler.service');
@@ -85,6 +86,7 @@ async function bootstrapInfra(httpServer) {
   walletMetricsService.start();
   uniswapOperationService.start();
   telegramCommandService.start();
+  walletPurposeNotices.sendPendingNotices(); // sin esperar: no lanza
   backtestQueueService.start();
   alertsSchedulerService.start().catch((err) =>
     logger.warn('alerts_scheduler_start_failed', { error: err.message })

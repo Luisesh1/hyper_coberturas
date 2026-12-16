@@ -4,6 +4,7 @@
  * SL/TP en el exchange y la marca de «sin SL/TP» del bot no se tocan.
  */
 const logger = require('../logger.service');
+const { MIXED_ACCOUNT } = require('../wallet-purpose/messages');
 
 const NO_VERSION_REASON = 'Este bot no tiene una versión de estrategia asignada y no puede operar. Pulsa «Actualizar» para guardar la versión actual y asignársela, y después actívalo. Si tiene una posición abierta, antes tienes que cerrarla: el bot no la gestiona.';
 const LOCK_KEY = 5_209_001;
@@ -31,9 +32,9 @@ async function pinLegacyBots(client) {
   const { rows } = await client.query(
     `SELECT id, user_id, runtime_context_json FROM bot_instances
       WHERE strategy_version_id IS NULL AND archived_at IS NULL
-        AND (status <> 'paused' OR system_pause_reason IS DISTINCT FROM $1)
+        AND (status <> 'paused' OR system_pause_reason IS NULL OR system_pause_reason NOT IN ($1, $2))
       ORDER BY id`,
-    [NO_VERSION_REASON]
+    [NO_VERSION_REASON, MIXED_ACCOUNT] // el aviso de cuenta compartida no se tapa
   );
   let paused = 0;
   for (const bot of rows) {
@@ -75,4 +76,4 @@ async function pinLegacyBotsAtStartup(transaction) {
   }
 }
 
-module.exports = { NO_VERSION_REASON, pinLegacyBots, pinLegacyBotsAtStartup };
+module.exports = { NO_VERSION_REASON, pinLegacyBots, pinLegacyBotsAtStartup, unprotectedNote };
