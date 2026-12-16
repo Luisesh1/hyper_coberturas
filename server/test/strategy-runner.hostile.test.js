@@ -191,7 +191,7 @@ test('un hijo muerto por SIGKILL ajeno es un fallo del ejecutor; pasarse de su m
   const runner = await startRunnerProcess(t);
   const pending = assert.rejects(
     runner.runJob(job('const end = Date.now() + 8000; while (Date.now() < end) {}', { timeoutMs: 20_000 })),
-    { code: 'RUNNER_UNAVAILABLE' },
+    { code: 'RUNNER_UNAVAILABLE', reason: 'killed' },
   );
   let pid = '';
   while (!pid) {
@@ -342,7 +342,7 @@ test('un socket sin nadie detrás falla pronto', async (t) => {
   runner.child.kill('SIGKILL');
   await once(runner.child, 'exit');
   const started = Date.now();
-  await assert.rejects(runner.runJob(job(HOLD)), { code: 'RUNNER_UNAVAILABLE', details: { cause: 'ECONNREFUSED' } });
+  await assert.rejects(runner.runJob(job(HOLD)), { code: 'RUNNER_UNAVAILABLE', reason: 'unreachable', details: { cause: 'ECONNREFUSED' } });
   assert.ok(Date.now() - started < 5_000);
 });
 

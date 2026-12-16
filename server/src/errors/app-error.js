@@ -52,10 +52,16 @@ class BacktestBusyError extends AppError {
   }
 }
 
-/** El ejecutor de scripts no está disponible: no es un fallo del script. */
+/**
+ * El ejecutor de scripts no ha podido hacer el trabajo. `reason`:
+ * 'unreachable' (no hay ejecutor, está ocupado o reiniciándose: no es culpa del
+ * script) o 'killed' (algo ajeno, p. ej. el OOM killer, mató al hijo: se
+ * achaca al script).
+ */
 class RunnerUnavailableError extends AppError {
-  constructor(message = 'El ejecutor de estrategias no está disponible', details = null) {
+  constructor(message = 'El ejecutor de estrategias no está disponible', details = null, reason = 'unreachable') {
     super(message, { status: 503, code: 'RUNNER_UNAVAILABLE', details });
+    this.reason = reason === 'killed' ? 'killed' : 'unreachable';
   }
 }
 

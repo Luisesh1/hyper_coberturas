@@ -220,7 +220,9 @@ function runChild({ execPath, type, body, timeoutMs, nice, uid, signal }) {
     let size = 0;
     let timer = null;
 
-    const notStarted = (cause) => new RunnerUnavailableError('No se pudo ejecutar el script', { cause });
+    const notStarted = (cause) => new RunnerUnavailableError(
+      'No se pudo ejecutar el script', { cause }, cause === 'SIGKILL' ? 'killed' : 'unreachable',
+    );
     const finish = () => {
       clearTimeout(timer);
       signal?.removeEventListener('abort', onAbort);

@@ -75,7 +75,9 @@ async function runOverSocket(socketPath, { type, lane, timeoutMs, body }) {
     throw new RunnerUnavailableError(undefined, { cause: error.code || error.name });
   }
   if (![200, 413, 422].includes(response.status)) {
-    throw new RunnerUnavailableError(undefined, { status: response.status });
+    let reason;
+    try { reason = JSON.parse(response.data.toString('utf8'))?.error?.reason; } catch { /* sin cuerpo legible */ }
+    throw new RunnerUnavailableError(undefined, { status: response.status }, reason);
   }
   if (response.status === 200) return response.data;
   assertSafeResult(response.data, 'validate');

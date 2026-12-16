@@ -113,6 +113,11 @@ function getRetryDelay(failureCount) {
   return schedule[Math.min(Math.max(0, failureCount - 1), schedule.length - 1)];
 }
 
+/** El ejecutor no responde: no es un fallo de la estrategia. 'killed' sí lo es. */
+function isRunnerDown(error) {
+  return error?.code === 'RUNNER_UNAVAILABLE' && error.reason !== 'killed';
+}
+
 function normalizeErrorMessage(error) {
   if (!error) return 'Error desconocido';
   return error.message || String(error);
@@ -421,6 +426,7 @@ class BotRuntime extends EventEmitter {
     for (let attempt = 0; attempt <= STRATEGY_RETRIES; attempt += 1) {
       try {
         return await strategyEngine.validateStrategy({
+          lane: 'live',
           source: strategyRow.script_source,
           context: {
             market: { candles: closedCandles },
@@ -434,6 +440,14 @@ class BotRuntime extends EventEmitter {
         });
       } catch (error) {
         lastError = error;
+        // Reintentar contra un ejecutor caído solo multiplica la espera: lo
+        // reintenta el bucle del bot con su propio backoff.
+        if (isRunnerDown(error)) {
+          throw new RuntimeStageError('runner', normalizeErrorMessage(error), {
+            action: 'runner_unavailable',
+            cause: error,
+          });
+        }
         if (attempt >= STRATEGY_RETRIES) break;
         await sleep(INLINE_RETRY_DELAY_MS * (attempt + 1));
       }
@@ -523,13 +537,65 @@ class BotRuntime extends EventEmitter {
     };
   }
 
-  async _handleRuntimeFailure(error, { candle = null, signal = null } = {}) {
+  /**
+   * Ejecutor caído: el bot sigue activo y reintenta con backoff, sin contar
+   * fallos ni pausar (no es culpa de la estrategia). Avisa una vez al empezar
+   * la caída; los reintentos siguientes no dejan rastro hasta que vuelva.
+   */
+  async _handleRunnerOutage(error, { candle, signal }) {
     const runtime = this._runtime();
     const now = Date.now();
+    const firstFailure = runtime.context?.stage !== 'runner';
+    const attempts = firstFailure ? 1 : (Number(runtime.context.runnerAttempts) || 0) + 1;
+    const nextRetryAt = now + getRetryDelay(attempts);
+    const message = 'El ejecutor de estrategias no responde; el bot reintentará solo cuando vuelva';
+
+    await this.persistRuntime({
+      status: 'active',
+      lastError: message,
+      lastEvaluatedAt: now,
+      runtime: {
+        ...runtime,
+        state: 'degraded',
+        nextRetryAt,
+        lastRecoveryAt: now,
+        lastRecoveryAction: 'runner_unavailable',
+        systemPauseReason: null,
+        context: {
+          ...runtime.context,
+          lastFailureAt: now,
+          stage: 'runner',
+          message,
+          runnerAttempts: attempts,
+        },
+      },
+    }).catch((err) => logger.warn('bot persistRuntime failed', { botId: this.bot?.id, error: err.message }));
+    if (!firstFailure) return;
+
+    await this.appendRun('warning', 'runner_unavailable', signal, candle, {
+      stage: 'runner',
+      message,
+      actionTaken: 'Reintentando hasta que el ejecutor vuelva',
+      nextRetryAt,
+    }).catch((err) => logger.warn('bot appendRun failed', { botId: this.bot?.id, error: err.message }));
+    this._emitRuntimeEvent('runtime_warning', {
+      stage: 'runner',
+      message,
+      actionTaken: 'Entrando en modo degradado',
+      nextRetryAt,
+    });
+  }
+
+  async _handleRuntimeFailure(error, { candle = null, signal = null } = {}) {
+    if (error.stage === 'runner') return this._handleRunnerOutage(error, { candle, signal });
+    const runtime = this._runtime();
+    const now = Date.now();
+    // Lo que dejó una caída del ejecutor no cuenta como degradación previa.
+    const afterOutage = runtime.context?.stage === 'runner';
     const nextFailureCount = runtime.consecutiveFailures + 1;
     const action = this._buildFailureAction(error);
     const desiredState = error.nextState || (['execution', 'protection'].includes(error.stage) ? 'degraded' : 'retrying');
-    const degradedStartedAt = runtime.context?.degradedStartedAt || now;
+    const degradedStartedAt = (!afterOutage && runtime.context?.degradedStartedAt) || now;
     const nextRetryAt = desiredState === 'paused_by_system' ? null : (now + getRetryDelay(nextFailureCount));
     const shouldPause = nextFailureCount >= config.bots.maxConsecutiveFailures
       || (desiredState === 'degraded' && ((now - degradedStartedAt) >= config.bots.maxDegradedMs));
@@ -593,7 +659,10 @@ class BotRuntime extends EventEmitter {
         systemPauseReason: null,
         context: {
           ...runtime.context,
-          degradedStartedAt: desiredState === 'degraded' ? degradedStartedAt : runtime.context?.degradedStartedAt || null,
+          degradedStartedAt: desiredState === 'degraded'
+            ? degradedStartedAt
+            : (!afterOutage && runtime.context?.degradedStartedAt) || null,
+          runnerAttempts: undefined,
           lastFailureAt: now,
           stage: error.stage || 'runtime',
           message: error.message,

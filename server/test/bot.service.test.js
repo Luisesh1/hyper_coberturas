@@ -8,6 +8,7 @@ const strategiesRepository = require('../src/repositories/strategies.repository'
 const strategyIndicatorsRepository = require('../src/repositories/strategy-indicators.repository');
 const marketDataService = require('../src/services/market-data.service');
 const strategyEngine = require('../src/services/strategy-engine.service');
+const { RunnerUnavailableError } = require('../src/errors/app-error');
 const balanceCacheService = require('../src/services/balance-cache.service');
 const hyperliquidAccountsService = require('../src/services/hyperliquid-accounts.service');
 const {
@@ -468,5 +469,151 @@ test('createBot permite estrategia agnostica y valida con asset/timeframe config
     releaseMarket();
     releaseEngine();
     releaseRepo();
+  }
+});
+
+function runnerError(reason) {
+  return new RunnerUnavailableError(undefined, null, reason);
+}
+
+/** Bot con mercado y cuenta correctos; solo el motor de estrategias es configurable. */
+function setupRunnerScenario(row, validateStrategy) {
+  const harness = createHarness(row);
+  const releases = [
+    patchStaticDeps(),
+    withPatched(marketDataService, {
+      getCandles: async () => buildClosedCandles(),
+      getCachedCandles: () => null,
+    }),
+    withPatched(balanceCacheService, {
+      getSnapshot: async () => ({ positions: [], accountValue: 1000 }),
+      getCachedSnapshot: () => null,
+    }),
+    withPatched(strategyEngine, { validateStrategy }),
+  ];
+  const events = [];
+  const runtime = new BotRuntime(1, harness.currentRow, {
+    tg: { notifyBotRuntimeEvent: (event) => events.push(event) },
+  });
+  return {
+    harness, runtime, events,
+    release: () => { harness.release(); releases.forEach((fn) => fn()); },
+  };
+}
+
+test('un ejecutor caido no pausa el bot ni cuenta fallos: avisa una vez y se recupera', async () => {
+  let calls = 0;
+  let down = true;
+  const lanes = [];
+  const scenario = setupRunnerScenario(createBotRow({
+    runtime_state: 'degraded',
+    runtime_context_json: JSON.stringify({ degradedStartedAt: Date.now() - (2 * 60 * 60 * 1000) }),
+  }), async (args) => {
+    calls += 1;
+    lanes.push(args.lane);
+    if (down) throw runnerError('unreachable');
+    return { signal: { type: 'hold' } };
+  });
+  try {
+    for (let i = 0; i < 12; i += 1) {
+      await scenario.runtime.evaluateLatest({ force: true });
+    }
+    assert.equal(calls, 12, 'cada evaluacion debe llegar al ejecutor, sin saltarse ninguna');
+    assert.deepEqual([...new Set(lanes)], ['live']);
+    assert.equal(scenario.runtime.bot.status, 'active');
+    assert.equal(scenario.runtime.bot.runtime.state, 'degraded');
+    assert.equal(scenario.runtime.bot.runtime.consecutiveFailures, 0);
+    assert.ok(scenario.runtime.bot.runtime.nextRetryAt > Date.now());
+    assert.deepEqual(scenario.events, ['runtime_warning']);
+    assert.deepEqual(
+      scenario.harness.runs.map((row) => row.action),
+      ['runner_unavailable'],
+      'una caida larga no escribe una fila por reintento',
+    );
+    assert.equal(scenario.harness.runs.some((row) => ['system_paused', 'open_long', 'close'].includes(row.action)), false);
+
+    down = false;
+    const result = await scenario.runtime.evaluateLatest({ force: true });
+    assert.equal(result.signal.type, 'hold');
+    assert.equal(scenario.runtime.bot.runtime.state, 'healthy');
+    assert.equal(scenario.events.at(-1), 'runtime_recovered');
+  } finally {
+    scenario.release();
+  }
+});
+
+test('tras una caida del ejecutor, otro fallo distinto no pausa de golpe por el tiempo degradado', async () => {
+  let mode = 'down';
+  const scenario = setupRunnerScenario(createBotRow(), async () => {
+    if (mode === 'down') throw runnerError('unreachable');
+    throw new Error('Script roto');
+  });
+  try {
+    await scenario.runtime.evaluateLatest({ force: true });
+    // Aunque quedara una marca de tiempo antigua, la caida no cuenta como degradacion previa.
+    scenario.runtime.bot.runtime.context.degradedStartedAt = Date.now() - (3 * 60 * 60 * 1000);
+    mode = 'broken';
+    await scenario.runtime.evaluateLatest({ force: true });
+    assert.equal(scenario.runtime.bot.status, 'active');
+    assert.equal(scenario.runtime.bot.runtime.consecutiveFailures, 1);
+  } finally {
+    scenario.release();
+  }
+});
+
+test('cinco fallos de market_data siguen pausando el bot', async () => {
+  const harness = createHarness();
+  const releaseStatic = patchStaticDeps();
+  const releaseMarket = withPatched(marketDataService, {
+    getCandles: async () => { throw new Error('Market down'); },
+    getCachedCandles: () => null,
+  });
+  try {
+    const runtime = new BotRuntime(1, harness.currentRow, { tg: { notifyBotRuntimeEvent: () => {} } });
+    for (let i = 0; i < 5; i += 1) await runtime.evaluateLatest({ force: true });
+    assert.equal(runtime.bot.status, 'paused');
+    assert.equal(runtime.bot.runtime.consecutiveFailures, 5);
+  } finally {
+    harness.release();
+    releaseStatic();
+    releaseMarket();
+  }
+});
+
+test('un script matado por memoria (killed) cuenta y pausa a los 5 fallos', async () => {
+  const scenario = setupRunnerScenario(createBotRow(), async () => { throw runnerError('killed'); });
+  try {
+    for (let i = 0; i < 4; i += 1) {
+      await scenario.runtime.evaluateLatest({ force: true });
+      assert.equal(scenario.runtime.bot.status, 'active');
+    }
+    assert.equal(scenario.runtime.bot.runtime.consecutiveFailures, 4);
+    await scenario.runtime.evaluateLatest({ force: true });
+    assert.equal(scenario.runtime.bot.status, 'paused');
+    assert.equal(scenario.runtime.bot.runtime.consecutiveFailures, 5);
+  } finally {
+    scenario.release();
+  }
+});
+
+test('caidas del ejecutor entre fallos killed no suman ni reinician la cuenta', async () => {
+  // Un killed se reintenta una vez en línea, así que cada uno consume dos llamadas.
+  const script = [
+    'killed', 'killed', 'killed', 'killed', 'unreachable', 'unreachable',
+    'killed', 'killed', 'unreachable', 'killed', 'killed', 'killed', 'killed',
+  ];
+  let index = 0;
+  const scenario = setupRunnerScenario(createBotRow(), async () => { throw runnerError(script[index++]); });
+  try {
+    for (let i = 0; i < 7; i += 1) {
+      await scenario.runtime.evaluateLatest({ force: true });
+      assert.equal(scenario.runtime.bot.status, 'active', `evaluacion ${i + 1}`);
+    }
+    assert.equal(scenario.runtime.bot.runtime.consecutiveFailures, 4);
+    await scenario.runtime.evaluateLatest({ force: true });
+    assert.equal(scenario.runtime.bot.status, 'paused');
+    assert.equal(scenario.runtime.bot.runtime.consecutiveFailures, 5);
+  } finally {
+    scenario.release();
   }
 });

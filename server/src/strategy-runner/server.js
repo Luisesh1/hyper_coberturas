@@ -39,7 +39,7 @@ function send(res, status, data) {
 }
 
 const reply = (res, status, body) => send(res, status, Buffer.from(JSON.stringify(body)));
-const reject = (res, status, message) => reply(res, status, { error: { message } });
+const reject = (res, status, message, reason) => reply(res, status, { error: { message, reason } });
 
 async function readAll(req) {
   const chunks = [];
@@ -79,7 +79,7 @@ async function handle(req, res, { token, runner }) {
       signal: abort.signal,
     });
   } catch (error) {
-    return reject(res, error.code === 'VALIDATION_ERROR' ? 422 : 503, error.message);
+    return reject(res, error.code === 'VALIDATION_ERROR' ? 422 : 503, error.message, error.reason);
   }
 }
 
