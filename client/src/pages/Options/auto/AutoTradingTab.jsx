@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { MOBILE_QUERY, useMediaQuery } from '../../TradingView/useMediaQuery';
 import { optionsStrategiesApi } from '../optionsAutomationApi';
-import { sameId, useDetailParam } from '../useDetailParam';
+import { sameId, useDetailParam } from '../../../hooks/useDetailParam';
 import { autoBotsApi } from '../autoTradingApi';
 import { optionsApi } from '../../../services/api';
 import LiveConfirmDialog from '../strategies/LiveConfirmDialog';

@@ -33,9 +33,9 @@ describe('BotSidebar', () => {
       onNewBot={() => {}}
     />);
 
-    expect(screen.getByText('retrying')).toBeTruthy();
+    expect(screen.getByText('Reintentando')).toBeTruthy();
 
-    await userEvent.click(screen.getByRole('button', { name: /Errores/i }));
+    await userEvent.click(screen.getByRole('button', { name: /Con problemas/i }));
 
     expect(screen.queryByText(/#21 · BTC/i)).toBeFalsy();
     expect(screen.getByText(/#22 · ETH/i)).toBeTruthy();

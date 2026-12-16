@@ -19,25 +19,6 @@
   gap: 12px;
 }
 
-.heroLeft {
-  display: flex;
-  align-items: center;
-  gap: 14px;
-}
-
-.sidebarToggle {
-  display: none;
-  width: 36px;
-  height: 36px;
-  font-size: 1.1rem;
-  color: var(--text-secondary);
-  background: var(--bg-input);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
-  cursor: pointer;
-  flex-shrink: 0;
-}
-
 .eyebrow {
   display: block;
   font-size: 0.72rem;
@@ -66,7 +47,7 @@
   flex-direction: column;
   align-items: center;
   padding: 8px 18px;
-  background: rgba(255, 255, 255, 0.04);
+  background: var(--overlay-soft);
   border: 1px solid var(--border);
   border-radius: var(--radius-md);
   min-width: 72px;
@@ -80,7 +61,7 @@
 
 .stat span {
   font-size: 0.68rem;
-  color: var(--text-hint);
+  color: var(--text-secondary);
   text-transform: uppercase;
   letter-spacing: 0.3px;
 }
@@ -108,38 +89,8 @@
   min-width: 0;
 }
 
-/* ── Strategy Summary ────────────────────────────────────────────── */
-.strategySummary {
-  display: grid;
-  grid-template-columns: repeat(4, 1fr);
-  gap: 10px;
-  padding: 14px 16px;
-  background: rgba(45, 212, 191, 0.04);
-  border: 1px solid rgba(45, 212, 191, 0.12);
-  border-radius: var(--radius-lg);
-}
-
-.strategySummary > div {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.summaryLabel {
-  font-size: 0.68rem;
-  font-weight: 600;
-  color: var(--text-hint);
-  text-transform: uppercase;
-  letter-spacing: 0.3px;
-}
-
-.strategySummary strong {
-  font-size: 0.88rem;
-  color: var(--text-primary);
-}
-
 /* ── Editor ──────────────────────────────────────────────────────── */
-.editor {
+.card {
   background: var(--bg-card);
   border: 1px solid var(--border);
   border-radius: var(--radius-lg);
@@ -149,13 +100,17 @@
   gap: 16px;
 }
 
-.editorHeader {
+.cardHeader {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 10px;
 }
 
-.editorTitle {
+.cardTitle {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
   font-size: 0.95rem;
   font-weight: 700;
   color: var(--text-primary);
@@ -189,13 +144,16 @@
   gap: 5px;
 }
 
-.field span {
+.field > span:first-child {
   font-size: 0.76rem;
   font-weight: 700;
-  color: var(--text-tertiary);
+  color: var(--text-secondary);
 }
 
 .field input, .field select {
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
   padding: 9px 12px;
   font-size: 0.85rem;
   color: var(--text-primary);
@@ -222,14 +180,15 @@
   gap: 5px;
 }
 
-.codeField span {
+.codeField > span:first-child {
   font-size: 0.76rem;
   font-weight: 700;
-  color: var(--text-tertiary);
+  color: var(--text-secondary);
 }
 
 .codeField textarea {
   width: 100%;
+  box-sizing: border-box;
   padding: 12px;
   font-family: var(--font-mono);
   font-size: 0.82rem;
@@ -250,63 +209,72 @@
 .bottomGrid {
   display: grid;
   grid-template-columns: 300px minmax(0, 1fr);
+  align-items: start;
   gap: 16px;
 }
 
-/* ── Overlay ─────────────────────────────────────────────────────── */
-.overlay { display: none; }
+.lead, .sub, .hint {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: var(--fs-sm);
+  line-height: var(--lh-normal);
+  overflow-wrap: anywhere;
+}
+
+.lead { margin-top: 4px; }
+.hint { font-size: var(--fs-xs); }
+
+.dirty {
+  padding: 3px 9px;
+  border-radius: var(--radius-pill);
+  color: var(--status-warn);
+  background: var(--status-warn-bg);
+  font-size: var(--fs-xs);
+  font-weight: var(--fw-bold);
+}
+
+.accountField {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+}
+
+.saveRow { display: flex; }
+
+.back { display: none; }
 
 /* ── Responsive ──────────────────────────────────────────────────── */
+/* Sin sitio para las dos columnas: primero la lista y, al abrir un bot, su ficha. */
 @media (max-width: 1100px) {
-  .layout {
-    grid-template-columns: minmax(0, 1fr);
-  }
+  .layout { grid-template-columns: minmax(0, 1fr); }
+  .sidebarWrap { position: static; }
+  .main { display: none; }
+  .detailOpen .main { display: flex; }
+  .detailOpen .sidebarWrap,
+  .detailOpen .hero { display: none; }
 
-  .sidebarWrap {
-    display: none;
-    position: fixed;
-    top: 0;
-    left: 0;
-    bottom: 0;
-    width: 300px;
-    z-index: 200;
-    background: var(--bg-primary);
-    border-right: 1px solid var(--border);
-    padding: 16px;
-    overflow-y: auto;
-    transform: translateX(-100%);
-    transition: transform 0.25s cubic-bezier(0.4, 0, 0.2, 1);
-  }
-
-  .sidebarWrapOpen {
-    display: block;
-    transform: translateX(0);
-  }
-
-  .sidebarToggle {
-    display: flex;
+  .back {
+    display: inline-flex;
     align-items: center;
-    justify-content: center;
+    align-self: flex-start;
+    min-height: 44px;
+    padding: 0 12px 0 0;
+    border: none;
+    background: none;
+    color: var(--teal);
+    font-size: var(--fs-md);
+    font-weight: var(--fw-bold);
+    cursor: pointer;
   }
 
-  .overlay {
-    display: block;
-    position: fixed;
-    inset: 0;
-    background: rgba(0, 0, 0, 0.6);
-    z-index: 199;
-  }
-
-  .bottomGrid {
-    grid-template-columns: 1fr;
-  }
+  .bottomGrid { grid-template-columns: minmax(0, 1fr); }
 }
 
 @media (max-width: 768px) {
   .hero { padding: 14px 16px; }
-  .title { font-size: 1rem; }
-  .stats { overflow-x: auto; }
-  .formGrid { grid-template-columns: 1fr; }
-  .strategySummary { grid-template-columns: repeat(2, 1fr); }
+  .title { font-size: 1.1rem; }
+  .card { padding: 16px; }
+  .formGrid { grid-template-columns: minmax(0, 1fr); }
+  .field input, .field select { min-height: 44px; }
   .page { gap: 12px; padding: 0; }
 }

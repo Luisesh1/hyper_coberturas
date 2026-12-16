@@ -23,6 +23,11 @@ export function buildBot(overrides = {}) {
     lastError: null,
     lastEvaluatedAt: 1710000000000,
     lastCandleAt: 1710000000000,
+    version: { id: 5, number: 2 },
+    hasPendingChanges: false,
+    pendingStop: null,
+    managedPosition: null,
+    strategy: { id: 11, name: 'Trend Rider', archived: false },
     runtime: {
       state: 'healthy',
       consecutiveFailures: 0,

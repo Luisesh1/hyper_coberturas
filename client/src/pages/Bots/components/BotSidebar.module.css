@@ -111,6 +111,8 @@
   display: flex;
   align-items: center;
   gap: 6px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
 }
 
 .itemName {
@@ -121,13 +123,26 @@
 
 .itemMeta {
   font-size: 0.74rem;
-  color: var(--text-tertiary);
+  color: var(--text-secondary);
 }
 
 .itemSub {
   font-size: 0.68rem;
-  color: var(--text-hint);
+  color: var(--text-secondary);
 }
+
+.flag {
+  align-self: flex-start;
+  margin-top: 4px;
+  padding: 3px 9px;
+  border-radius: var(--radius-pill);
+  color: var(--status-info);
+  background: var(--status-info-bg);
+  font-size: var(--fs-xs);
+  font-weight: var(--fw-bold);
+}
+
+.flagWarn { color: var(--status-warn); background: var(--status-warn-bg); }
 
 .pill {
   font-size: 0.65rem;
@@ -157,3 +172,10 @@
 .runtimeRetrying { color: var(--status-info); background: var(--status-info-bg); }
 .runtimeDegraded { color: var(--status-warn); background: var(--status-warn-bg); }
 .runtimePaused { color: var(--status-error); background: var(--status-error-bg); }
+
+/* En el teléfono la lista es la pantalla: tarjetas, sin recorte ni segundo scroll. */
+@media (max-width: 1100px) {
+  .list { max-height: none; gap: 8px; }
+  .item { min-height: 44px; padding: 12px; border-color: var(--border); background: var(--bg-surface); }
+  .newBtn, .filterPill, .search { min-height: 44px; }
+}

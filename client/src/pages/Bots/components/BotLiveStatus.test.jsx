@@ -22,11 +22,10 @@ describe('BotLiveStatus', () => {
       },
     })} />);
 
-    expect(screen.getByText('paused_by_system')).toBeTruthy();
+    expect(screen.getByText('Pausado por el sistema')).toBeTruthy();
     expect(screen.getAllByText('Market down').length).toBeGreaterThan(0);
-    expect(screen.getByText('system_paused')).toBeTruthy();
     expect(screen.getByText('5')).toBeTruthy();
-    expect(screen.getByText('Motivo pausa')).toBeTruthy();
+    expect(screen.getByText('Motivo de la pausa')).toBeTruthy();
   });
 
   it('muestra metricas reales basadas en trades cerrados del bot', () => {
@@ -51,7 +50,7 @@ describe('BotLiveStatus', () => {
       />
     );
 
-    expect(screen.getByText('PnL real')).toBeTruthy();
+    expect(screen.getByText('Resultado real')).toBeTruthy();
     expect(screen.getByText('+$8.25')).toBeTruthy();
     expect(screen.getByText('50%')).toBeTruthy();
     expect(screen.getByText('2')).toBeTruthy();
