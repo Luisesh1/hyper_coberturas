@@ -26,6 +26,8 @@ const KeyedMutex = require('../utils/keyed-mutex');
 const leverageMutex = require('./leverage.mutex');
 
 const ENTRY_RESCUE_GRACE_MS = 15_000;
+// Esperas antes de cada intento de confirmar por HTTP una ejecución recibida por WebSocket.
+const FILL_CHECK_DELAYS_MS = [0, 500, 1_500];
 const MARKET_ORDER_SLIPPAGE = config.trading.marketOrderSlippage || 0.002;
 
 function getOrderCoin(order) {
@@ -64,6 +66,8 @@ class HedgeService extends EventEmitter {
     this.hedges = new Map();
     this._hedgeMutex = new KeyedMutex();
     this._monitorInterval = null;
+    this._stopped = false;
+    this._fillChecks = new Map(); // oid -> comprobación en curso
   }
 
   async init() {
@@ -439,14 +443,16 @@ class HedgeService extends EventEmitter {
     label,
   }) {
     const hedge = this.getById(id);
-    if (['open', 'open_protected', 'entry_filled_pending_sl', 'closing'].includes(hedge.status)) {
-      throw new Error(`La cobertura #${id} ya esta abierta y no se puede mover como pendiente`);
-    }
-    if (hedge.status === 'cancel_pending' || hedge.status === 'cancelled') {
-      throw new Error(`La cobertura #${id} no esta disponible para retarget`);
-    }
 
     return this._hedgeMutex.runExclusive(id, async () => {
+      // Dentro del mutex: la entrada pudo ejecutarse mientras se esperaba.
+      if (['open', 'open_protected', 'entry_filled_pending_sl', 'closing'].includes(hedge.status)) {
+        throw new Error(`La cobertura #${id} ya esta abierta y no se puede mover como pendiente`);
+      }
+      if (hedge.status === 'cancel_pending' || hedge.status === 'cancelled') {
+        throw new Error(`La cobertura #${id} no esta disponible para retarget`);
+      }
+
       const nextEntryPrice = parseFloat(entryPrice);
       const nextExitPrice = parseFloat(exitPrice);
       const nextLabel = label || hedge.label;
@@ -847,22 +853,67 @@ class HedgeService extends EventEmitter {
     }
   }
 
+  /** Qué orden viva de la cobertura es `oid`: 'entry', 'sl' o null si ya no espera nada de ella. */
+  _fillRole(hedge, oid) {
+    if (Number(hedge.entryOid) === oid && hedge.status === 'entry_pending') return 'entry';
+    if (Number(hedge.slOid) === oid && ['open_protected', 'closing', 'entry_filled_pending_sl'].includes(hedge.status)) return 'sl';
+    return null;
+  }
+
+  /**
+   * Ejecución recibida por WebSocket. Solo adelanta lo que haría el monitor, y
+   * solo si la posición leída en el exchange la confirma entera; lo demás
+   * (parciales, lecturas fallidas o atrasadas, órdenes desconocidas) es del monitor.
+   */
   onFill(fill) {
     const oid = Number(fill?.oid);
     if (!oid) return;
+    const hedge = [...this.hedges.values()].find((item) => this._fillRole(item, oid));
+    if (!hedge) return;
 
-    for (const hedge of this.hedges.values()) {
-      if (hedge.entryOid === oid && hedge.status === 'entry_pending') {
-        this._hedgeMutex.runExclusive(hedge.id, () => this._onEntryFill(hedge, fill))
-          .catch((err) => this._setError(hedge, err));
-        return;
-      }
-      if (hedge.slOid === oid && ['open_protected', 'closing', 'entry_filled_pending_sl'].includes(hedge.status)) {
-        this._hedgeMutex.runExclusive(hedge.id, () => this._onSlFill(hedge, fill))
-          .catch((err) => this._setError(hedge, err));
-        return;
-      }
+    const running = this._fillChecks.get(oid);
+    if (running) {
+      running.attempt = 0; // otro trade de la misma orden: se vuelve a mirar
+      return;
     }
+    const check = { attempt: 0 };
+    this._fillChecks.set(oid, check);
+    this._confirmFill(hedge, oid, fill, check)
+      // Como en el monitor: un fallo no pasa la cobertura a `error`, que la dejaría sin vigilar.
+      .catch((err) => logger.error('hedge_fill_failed', { hedgeId: hedge.id, oid, error: err.message }))
+      .finally(() => this._fillChecks.delete(oid));
+  }
+
+  async _confirmFill(hedge, oid, fill, check) {
+    while (check.attempt < FILL_CHECK_DELAYS_MS.length) {
+      const delayMs = FILL_CHECK_DELAYS_MS[check.attempt++];
+      if (delayMs) await new Promise((resolve) => setTimeout(resolve, delayMs));
+      if (await this._hedgeMutex.runExclusive(hedge.id, () => this._handleFill(hedge, oid, fill))) return;
+    }
+  }
+
+  /** Con el mutex tomado. Devuelve false si conviene volver a mirar. */
+  async _handleFill(hedge, oid, fill) {
+    const role = this._fillRole(hedge, oid);
+    if (this._stopped || !role) return true; // ya lo trató el monitor, o un trade repetido o tardío
+    if (this._isEntryTransitionInProgress(hedge)) return false;
+
+    const { ok, pos } = await this._readPosition(hedge);
+    if (!ok) return false;
+    const szi = parseFloat(pos?.szi || 0);
+    if (role === 'sl') {
+      if (szi !== 0) return false;
+    } else if (szi === 0 || (szi > 0) !== (hedge.direction === 'long') || this._isPartialPositionSize(hedge, szi)) {
+      return false;
+    }
+
+    try {
+      if (role === 'sl') await this._onSlFill(hedge, fill);
+      else await this._onEntryFill(hedge, fill, pos);
+    } finally {
+      hedge._fillHandledAt = Date.now();
+    }
+    return true;
   }
 
   async _placeEntryOrder(hedge, { openOrders = null, openOrdersAvailable = true } = {}) {
@@ -1026,7 +1077,8 @@ class HedgeService extends EventEmitter {
     }
   }
 
-  async _onEntryFill(hedge, fill) {
+  /** `confirmedPos`: posición recién leída, si quien llama ya la tiene. */
+  async _onEntryFill(hedge, fill, confirmedPos = null) {
     const fillPrice = parseFloat(fill.px);
     const fillSize = Math.abs(parseFloat(fill.sz ?? fill.origSz ?? 0));
     hedge.openedAt      = fill.time || Date.now();
@@ -1050,7 +1102,7 @@ class HedgeService extends EventEmitter {
     // allSettled: si una falla no dejamos la otra pendiente sin observar.
     const [midsResult, posResult] = await Promise.allSettled([
       this.hl.getAllMids(),
-      this.hl.getPosition(hedge.asset),
+      confirmedPos || this.hl.getPosition(hedge.asset),
     ]);
     const mids = midsResult.status === 'fulfilled' ? midsResult.value : null;
     if (midsResult.status === 'rejected') {

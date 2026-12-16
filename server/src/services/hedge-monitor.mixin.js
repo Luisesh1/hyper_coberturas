@@ -17,6 +17,10 @@ const CLOSING_TIMEOUT_MS = config.intervals.hedgeClosingTimeoutMs;
 // mismo tope que el SL: absorbe fallos transitorios (red, 429, margen que se
 // libera) sin reintentar para siempre un rechazo permanente.
 const MAX_ENTRY_RETRIES = 8;
+// Margen tras tratar una ejecución recibida por WebSocket: las órdenes abiertas
+// leídas antes, o justo después, pueden no mostrar aún el SL o la entrada nuevos,
+// y el monitor los repondría.
+const FILL_SETTLE_MS = 5_000;
 
 const monitorMethods = {
   _startMonitor() {
@@ -28,6 +32,7 @@ const monitorMethods = {
   },
 
   stopMonitor() {
+    this._stopped = true;
     if (this._monitorInterval) {
       clearInterval(this._monitorInterval);
       this._monitorInterval = null;
@@ -48,6 +53,7 @@ const monitorMethods = {
     );
     if (activeHedges.length === 0) return;
 
+    const readAt = Date.now();
     let openOrders = [];
     let openOidSet = new Set();
     let openOrdersAvailable = true;
@@ -61,6 +67,7 @@ const monitorMethods = {
 
     for (const hedge of activeHedges) {
       await this._hedgeMutex.runExclusive(hedge.id, async () => {
+        if (hedge._fillHandledAt && readAt - hedge._fillHandledAt < FILL_SETTLE_MS) return;
         try {
           hedge.lastReconciledAt = Date.now();
 
