@@ -153,7 +153,9 @@ services:
   # comparten CPU, memoria ni pids con el editor y los backtests.
   # Sin red, sin secretos (no añadir env_file) y sin `init`: como PID 1, el
   # ejecutor es inmune a las señales que le mande un script.
-  # El servidor NO depende de el: las coberturas funcionan aunque falte.
+  # En marcha, el servidor y las coberturas funcionan aunque falten. Durante un
+  # `docker compose up` NO: si uno no arranca, compose cancela tambien el arranque
+  # del servidor. Por eso se levantan antes y aparte (DEPLOYMENT.md, 6.2).
   strategy-runner: &strategy-runner
     build:
       context: ./server
@@ -180,6 +182,8 @@ services:
     # Igual que mem_limit: sin swap.
     memswap_limit: 1g
     cpus: 1
+    # Si falta memoria en la maquina, el kernel mata esto antes que el servidor.
+    oom_score_adj: 900
     # Si falta CPU en la maquina, ceden primero los backtests.
     cpu_shares: 256
     # Nada donde un script pueda dejar algo a otro: /tmp es de root, sin /dev/shm y
