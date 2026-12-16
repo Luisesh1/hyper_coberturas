@@ -56,6 +56,20 @@ function loadStoredRuns(strategyId) {
   }
 }
 
+function storeRuns(strategyId, runs) {
+  try {
+    localStorage.setItem(storageKey(strategyId), JSON.stringify(runs));
+    return true;
+  } catch {
+    return false; // sin sitio en el navegador
+  }
+}
+
+const prepend = (run, runs) => [
+  run,
+  ...runs.map((item, index) => (index >= COMPACT_THRESHOLD - 1 ? compactRun(item) : item)),
+].slice(0, MAX_RUNS);
+
 function buildRangeLabel(config = {}) {
   if (config.from && config.to) return 'custom';
   return `${config.limit || '--'} velas`;
@@ -76,6 +90,7 @@ export default function useBacktestRuns({ getPayload, selectedStrategy, addNotif
   const [pendingJob, setPendingJob] = useState(null);
   const [runError, setRunError] = useState('');
   const pollRef = useRef(null);
+  const shownStrategyId = useRef(null); // de quién es el historial en pantalla
 
   const activeResult = useMemo(
     () => runs.find((r) => r.id === activeRunId)?.result || null,
@@ -91,6 +106,7 @@ export default function useBacktestRuns({ getPayload, selectedStrategy, addNotif
   }, [runs, compareTarget, activeResult]);
 
   useEffect(() => {
+    shownStrategyId.current = strategyId;
     const storedRuns = loadStoredRuns(strategyId);
     const maxStoredId = storedRuns.reduce((acc, run) => Math.max(acc, Number(run.id) || 0), 0);
     nextRunId = Math.max(nextRunId, maxStoredId + 1);
@@ -100,11 +116,7 @@ export default function useBacktestRuns({ getPayload, selectedStrategy, addNotif
   }, [strategyId]);
 
   useEffect(() => {
-    try {
-      localStorage.setItem(storageKey(strategyId), JSON.stringify(runs));
-    } catch {
-      // ignore storage quota issues in lab mode
-    }
+    storeRuns(strategyId, runs);
   }, [runs, strategyId]);
 
   useEffect(() => {
@@ -113,35 +125,37 @@ export default function useBacktestRuns({ getPayload, selectedStrategy, addNotif
     }
   }, [compareTarget, activeRunId]);
 
-  const addRun = useCallback((payload, result) => {
-    const id = nextRunId++;
-    const label = buildRunLabel(payload, result);
-    const strategyName = result?.config?.strategyName || selectedStrategy?.name || '';
-    const sourceMode = result?.config?.strategyMode || 'saved';
-    const range = buildRangeLabel(result?.config || payload);
-
-    setRuns((prev) => {
-      const updated = [
-        {
-          id,
-          label,
-          strategyName,
-          asset: payload.asset,
-          timeframe: payload.timeframe,
-          range,
-          sourceMode,
-          config: result?.config || payload,
-          result,
-          timestamp: Date.now(),
-        },
-        ...prev.map((run, index) => (index >= COMPACT_THRESHOLD - 1 ? compactRun(run) : run)),
-      ];
-      return updated.slice(0, MAX_RUNS);
-    });
-    setActiveRunId(id);
-    setCompareTarget(null);
-    return id;
-  }, [selectedStrategy]);
+  /**
+   * Guarda el resultado en el historial de SU estrategia, aunque en pantalla haya
+   * ya otra. Devuelve si se ve ahora.
+   */
+  const addRun = useCallback((payload, result, name) => {
+    const run = {
+      id: nextRunId++,
+      label: buildRunLabel(payload, result),
+      strategyName: result?.config?.strategyName || name,
+      asset: payload.asset,
+      timeframe: payload.timeframe,
+      range: buildRangeLabel(result?.config || payload),
+      sourceMode: result?.config?.strategyMode || 'saved',
+      config: result?.config || payload,
+      result,
+      timestamp: Date.now(),
+    };
+    const trades = `${result?.metrics?.trades || 0} operaciones | ${payload.asset}`;
+    const isShown = String(payload.strategyId) === String(shownStrategyId.current);
+    if (isShown) {
+      setRuns((prev) => prepend(run, prev));
+      setActiveRunId(run.id);
+      setCompareTarget(null);
+      addNotification('success', `Backtest de «${run.strategyName}» terminado\n${trades}`, 8000);
+    } else if (storeRuns(payload.strategyId, prepend(run, loadStoredRuns(payload.strategyId)))) {
+      addNotification('success', `Backtest de «${run.strategyName}» terminado\n${trades}. Elige esa estrategia para verlo.`, 8000);
+    } else {
+      addNotification('error', `El backtest de «${run.strategyName}» ha terminado, pero no cabe en este navegador. Elige esa estrategia y vuelve a ejecutarlo.`, 8000);
+    }
+    return isShown;
+  }, [addNotification]);
 
   const stopPolling = useCallback(() => {
     if (pollRef.current) {
@@ -152,14 +166,14 @@ export default function useBacktestRuns({ getPayload, selectedStrategy, addNotif
 
   useEffect(() => stopPolling, [stopPolling]);
 
-  const pollJob = useCallback((jobId, payload, status) => {
+  const pollJob = useCallback((jobId, payload, status, strategyName) => {
     // Solo puede existir un trabajo en background por instancia del hook. Si
     // este helper vuelve a invocarse por una integración futura, el polling
     // anterior se cancela antes de registrar el nuevo.
     stopPolling();
     const startedAt = Date.now();
     setPendingJob({
-      jobId, asset: payload.asset, timeframe: payload.timeframe, status, waitedMs: 0, isOffline: false,
+      jobId, strategyName, asset: payload.asset, timeframe: payload.timeframe, status, waitedMs: 0, isOffline: false,
     });
 
     const intervalId = setInterval(async () => {
@@ -173,15 +187,10 @@ export default function useBacktestRuns({ getPayload, selectedStrategy, addNotif
         if (!isCurrent()) return;
         if (job.status === 'completed') {
           finish();
-          addRun(payload, job.result);
-          addNotification(
-            'success',
-            `Backtest terminado\n${job.result.metrics?.trades || 0} operaciones | ${payload.asset}`,
-            8000,
-          );
+          addRun(payload, job.result, strategyName);
         } else if (job.status === 'failed') {
           finish();
-          setRunError(describeBacktestError(job.error));
+          setRunError(`«${strategyName}»: ${describeBacktestError(job.error)}`);
         } else {
           note({ status: job.status, isOffline: false });
         }
@@ -191,7 +200,7 @@ export default function useBacktestRuns({ getPayload, selectedStrategy, addNotif
           finish();
           addNotification(
             'error',
-            'El backtest ya no existe en el servidor (posible reinicio). Vuelve a ejecutarlo.',
+            `El backtest de «${strategyName}» ya no existe en el servidor (posible reinicio). Vuelve a ejecutarlo.`,
             8000,
           );
         } else {
@@ -223,31 +232,28 @@ export default function useBacktestRuns({ getPayload, selectedStrategy, addNotif
     setIsRunning(true);
     setRunError('');
     const payload = getPayload();
+    const strategyName = selectedStrategy?.name || `#${payload.strategyId}`;
+    const fail = (message) => setRunError(`«${strategyName}»: ${describeBacktestError(message)}`);
 
     try {
       const job = await backtestingApi.run(payload);
       if (job.status === 'completed') {
-        addRun(payload, job.result);
-        addNotification(
-          'success',
-          `Simulación terminada\n${job.result.metrics?.trades || 0} operaciones | ${payload.asset}`,
-        );
-        return job.result;
+        return addRun(payload, job.result, strategyName) ? job.result : null;
       }
       if (job.status === 'failed') {
-        setRunError(describeBacktestError(job.error));
+        fail(job.error);
         return null;
       }
 
-      pollJob(job.id, payload, job.status);
+      pollJob(job.id, payload, job.status, strategyName);
       return null;
     } catch (err) {
-      setRunError(describeBacktestError(err.message));
+      fail(err.message);
       return null;
     } finally {
       setIsRunning(false);
     }
-  }, [getPayload, addNotification, addRun, pollJob, isRunning, pendingJob]);
+  }, [getPayload, selectedStrategy, addNotification, addRun, pollJob, isRunning, pendingJob]);
 
   const toggleCompare = useCallback((runId) => {
     setCompareTarget((prev) => (

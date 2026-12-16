@@ -13,7 +13,7 @@ export function BacktestStatus({ job = null, error = '', onStopWaiting, onDismis
     return (
       <div className={styles.wrapper}>
         <Notice tone="info" actions={<button type="button" className="btn btn-secondary" onClick={onStopWaiting}>Dejar de esperar</button>}>
-          <strong role="status">{isRunning ? 'Calculando' : 'En cola'}: {job.asset} {job.timeframe}</strong>
+          <strong role="status">{isRunning ? 'Calculando' : 'En cola'}: {job.strategyName && `${job.strategyName} · `}{job.asset} {job.timeframe}</strong>
           <p className={styles.text}>
             {isRunning ? 'El resultado aparecerá aquí al terminar.' : 'Empezará cuando el servidor tenga sitio y memoria libre.'}{' '}
             {describeWait(job.waitedMs)}

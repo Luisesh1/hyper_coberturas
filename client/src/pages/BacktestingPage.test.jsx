@@ -125,7 +125,7 @@ describe('BacktestingPage', () => {
     );
 
     expect(await screen.findByText('Backtesting Lab')).toBeTruthy();
-    expect(await screen.findByText('Configuracion')).toBeTruthy();
+    expect(await screen.findByText('Configuración')).toBeTruthy();
   });
 
   it('ejecuta una simulacion y muestra resultados', async () => {

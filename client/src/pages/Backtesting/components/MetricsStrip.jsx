@@ -3,7 +3,7 @@ import styles from './MetricsStrip.module.css';
 
 function MetricsStrip({ metrics }) {
   if (!metrics || metrics.trades == null) {
-    return <span className={styles.hint}>Configura y ejecuta tu primera simulacion</span>;
+    return <span className={styles.hint}>Configura y ejecuta tu primera simulación</span>;
   }
 
   const pnlPositive = Number(metrics.netPnl) >= 0;

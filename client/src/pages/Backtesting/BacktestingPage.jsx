@@ -130,7 +130,13 @@ function BacktestingPage() {
               />
             </>
           ) : (
-            <EmptyState
+            pendingJob || isRunning ? (
+              <EmptyState
+                icon="⏳"
+                title={pendingJob?.status === 'pending' ? 'Tu backtest está en cola' : 'Calculando tu backtest'}
+                description="El resultado aparecerá al terminar. No hace falta volver a pulsar Simular."
+              />
+            ) : <EmptyState
               icon={form.strategyId ? '▶' : '⚙'}
               title={form.strategyId
                 ? `Listo para simular ${selectedStrategy?.name || ''} en ${form.asset} ${form.timeframe}`
@@ -138,7 +144,7 @@ function BacktestingPage() {
               description={form.strategyId
                 ? 'Presiona Simular o Ctrl+Enter para comenzar.'
                 : 'Selecciona una estrategia en el panel de configuración para comenzar.'}
-              action={pendingJob || isRunning ? null : (form.strategyId ? 'Simular' : 'Abrir configuración')}
+              action={form.strategyId ? 'Simular' : 'Abrir configuración'}
               onAction={form.strategyId ? handleRun : toggleConfig}
             />
           )}

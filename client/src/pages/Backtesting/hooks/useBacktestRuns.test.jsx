@@ -112,4 +112,48 @@ describe('useBacktestRuns polling', () => {
     act(() => result.current.clearError());
     expect(result.current.runError).toBe('');
   });
+
+  describe('al cambiar de estrategia mientras se calcula', () => {
+    const A = { id: 11, name: 'Trend Rider' };
+    const B = { id: 12, name: 'Otra' };
+    const setup = () => {
+      const addNotification = vi.fn();
+      const hook = renderHook(({ strategy }) => useBacktestRuns({
+        getPayload: () => ({ strategyId: strategy.id, asset: 'BTC', timeframe: '15m' }), selectedStrategy: strategy, addNotification,
+      }), { initialProps: { strategy: A } });
+      return { ...hook, addNotification };
+    };
+    const expectOwned = ({ result, rerender, addNotification }) => {
+      expect(result.current.runs).toHaveLength(0);
+      expect(addNotification).toHaveBeenCalledWith('success', expect.stringContaining('«Trend Rider»'), expect.anything());
+      rerender({ strategy: A });
+      expect(result.current.runs).toHaveLength(1);
+      expect(result.current.runs[0].strategyName).toBe('Trend Rider');
+      expect(result.current.activeResult).toEqual(completed.result);
+    };
+
+    it('el resultado en cola va al historial de la suya', async () => {
+      const hook = setup();
+      backtestingApi.run.mockResolvedValue({ id: 'bt-1', status: 'pending' });
+      await act(async () => { await hook.result.current.execute({ strategyId: 11 }); });
+      expect(hook.result.current.pendingJob.strategyName).toBe('Trend Rider');
+      hook.rerender({ strategy: B });
+      backtestingApi.getJob.mockResolvedValue(completed);
+      await tick();
+      expectOwned(hook);
+    });
+
+    it('el resultado directo también', async () => {
+      const hook = setup();
+      let finish;
+      backtestingApi.run.mockReturnValue(new Promise((resolve) => { finish = resolve; }));
+      let done;
+      await act(async () => { done = hook.result.current.execute({ strategyId: 11 }); });
+      hook.rerender({ strategy: B });
+      let returned;
+      await act(async () => { finish(completed); returned = await done; });
+      expect(returned).toBeNull();
+      expectOwned(hook);
+    });
+  });
 });
