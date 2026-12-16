@@ -67,9 +67,10 @@ const strict = (shape) => z.strictObject(shape, {
 
 // Un stop y un take profit cambian pocas veces por posicion (hoy el motor emite
 // 2 tramos como mucho: apertura y break-even tras el parcial).
+// Los precios no tienen minimo: un stop o TP de mas del 100% da un precio negativo valido.
 const MAX_RISK_SEGMENTS = 8;
 const instant = z.number({ error: 'debe ser un número' }).finite();
-const level = z.number({ error: 'debe ser un número' }).finite().min(0, { error: 'no puede ser negativo' }).nullable();
+const level = z.number({ error: 'debe ser un número' }).finite().nullable();
 const riskHistory = list(strict({
   from: instant, to: instant, stopPrice: level, takeProfitPrice: level,
 }).refine((segment) => segment.to >= segment.from, { error: 'el tramo acaba antes de empezar' }), MAX_RISK_SEGMENTS);

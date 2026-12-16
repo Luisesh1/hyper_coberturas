@@ -34,6 +34,11 @@ const LONG_PLAIN = `module.exports.evaluate = async function evaluate(ctx) {
   return signal.long();
 };`;
 
+const SHORT_PLAIN = `module.exports.evaluate = async function evaluate(ctx) {
+  if (ctx.account.position() || ctx.market.candles().length !== 3) return signal.hold();
+  return signal.short();
+};`;
+
 const SHORT_WITH_PARTIAL = `module.exports.evaluate = async function evaluate(ctx) {
   const position = ctx.account.position();
   if (position || ctx.market.candles().length !== 3) return signal.hold();
@@ -271,7 +276,7 @@ test('dos posiciones en la misma vela (cierre por stop y nueva entrada) son oper
   assert.equal(operations[1].stop[0].from, candles[3].closeTime);
 });
 
-test('el esquema de riskHistory exige tiempos finitos ordenados, precios no negativos y un maximo de 8 tramos', async () => {
+test('el esquema de riskHistory exige tiempos finitos ordenados, precios finitos o nulos y un maximo de 8 tramos', async () => {
   const candles = [flat(0, 100), flat(1, 100), flat(2, 100), flat(3, 101, 103, 100.5), flat(4, 100, 100.5, 99)];
   const result = await run(LONG_WITH_PARTIAL, candles, { stopLossPct: 5, takeProfitPct: 10 });
   const forge = (change) => {
@@ -284,13 +289,34 @@ test('el esquema de riskHistory exige tiempos finitos ordenados, precios no nega
   assert.equal(forge((history) => { history[0].to = null; }), false);
   assert.equal(forge((history) => { delete history[0].from; }), false);
   assert.equal(forge((history) => { history[0].to = history[0].from - 1; }), false);
-  assert.equal(forge((history) => { history[0].stopPrice = -1; }), false);
-  assert.equal(forge((history) => { history[0].takeProfitPrice = -0.5; }), false);
+  assert.equal(forge((history) => { history[0].stopPrice = -1; }), true);
+  assert.equal(forge((history) => { history[0].takeProfitPrice = -0.5; }), true);
+  assert.equal(forge((history) => { history[0].stopPrice = 'x'; }), false);
+  assert.equal(forge((history) => { history[0].takeProfitPrice = '5'; }), false);
+  assert.equal(forge((history) => { history[0].stopPrice = Infinity; }), false);
+  assert.equal(forge((history) => { history[0].takeProfitPrice = NaN; }), false);
+  assert.equal(forge((history) => { history[0].from = Infinity; }), false);
   assert.equal(forge((history) => { history[0].stopPrice = null; }), true);
   assert.equal(forge((history, trade) => { trade.riskHistory = Array.from({ length: 8 }, () => history[0]); }), true);
   assert.equal(forge((history, trade) => { trade.riskHistory = Array.from({ length: 9 }, () => history[0]); }), false);
   // Un tramo de ancho cero es valido.
   assert.equal(forge((history) => { history[0].to = history[0].from; }), true);
+});
+
+test('un take profit corto del 150% y un stop largo del 150% dan precios negativos validos', async () => {
+  const candles = [flat(0, 100), flat(1, 100), flat(2, 100), flat(3, 100), flat(4, 100)];
+  const short = await run(SHORT_PLAIN, candles, { takeProfitPct: 150 });
+  const long = await run(LONG_PLAIN, candles, { stopLossPct: 150 });
+  assert.equal(short.trades[0].riskHistory[0].takeProfitPrice, -50);
+  assert.equal(long.trades[0].riskHistory[0].stopPrice, -50);
+  for (const result of [short, long]) {
+    const parsed = resultSchemas.backtest.safeParse(JSON.parse(JSON.stringify(result)));
+    assert.equal(parsed.success, true, parsed.success ? '' : JSON.stringify(parsed.error.issues[0]));
+  }
+  assert.equal(operationsFromBacktest(short)[0].takeProfit[0].price, -50);
+  assert.deepEqual(operationsFromBacktest(short)[0].stop, []);
+  assert.equal(operationsFromBacktest(long)[0].stop[0].price, -50);
+  assert.deepEqual(operationsFromBacktest(long)[0].takeProfit, []);
 });
 
 test('un backtest real con parcial y riesgo pasa la validacion estricta del runner', async () => {
