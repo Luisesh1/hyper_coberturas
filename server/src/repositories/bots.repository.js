@@ -1,4 +1,5 @@
 const db = require('../db');
+const { assertUsable } = require('./strategies.repository');
 
 /** Postgres no admite \0 en un texto, ni tampoco medio emoji (surrogate suelto) en un jsonb. */
 function cleanText(value) {
@@ -77,36 +78,55 @@ async function countOtherActiveByAsset(userId, accountId, asset, botId = null) {
   return rows[0]?.count || 0;
 }
 
+/**
+ * Como un UPDATE de un bot, pero solo si su estrategia sigue en uso (`strategyId`,
+ * o la que tenga el bot). Bloquea primero el bot y después la estrategia.
+ */
+async function updateWithUsableStrategy(userId, botId, strategyId, run) {
+  return db.transaction(async (client) => {
+    const { rows } = await client.query(
+      'SELECT strategy_id FROM bot_instances WHERE user_id = $1 AND id = $2 FOR NO KEY UPDATE',
+      [userId, botId]
+    );
+    if (!rows[0]) return { rows: [] };
+    await assertUsable(client, userId, strategyId ?? rows[0].strategy_id);
+    return run(client);
+  });
+}
+
 async function create(userId, payload) {
-  const { rows } = await db.query(
-    `INSERT INTO bot_instances (
-       user_id, strategy_id, hyperliquid_account_id, asset, timeframe, params_json, leverage,
-       margin_mode, size, stop_loss_pct, take_profit_pct, status, last_error,
-       created_at, updated_at
-     )
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, NULL, $13, $13)
-     RETURNING *`,
-    [
-      userId,
-      payload.strategyId,
-      payload.accountId,
-      payload.asset,
-      payload.timeframe,
-      payload.paramsJson,
-      payload.leverage,
-      payload.marginMode,
-      payload.size,
-      payload.stopLossPct,
-      payload.takeProfitPct,
-      payload.status,
-      payload.now,
-    ]
-  );
+  const { rows } = await db.transaction(async (client) => {
+    await assertUsable(client, userId, payload.strategyId);
+    return client.query(
+      `INSERT INTO bot_instances (
+         user_id, strategy_id, hyperliquid_account_id, asset, timeframe, params_json, leverage,
+         margin_mode, size, stop_loss_pct, take_profit_pct, status, last_error,
+         created_at, updated_at
+       )
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, NULL, $13, $13)
+       RETURNING *`,
+      [
+        userId,
+        payload.strategyId,
+        payload.accountId,
+        payload.asset,
+        payload.timeframe,
+        payload.paramsJson,
+        payload.leverage,
+        payload.marginMode,
+        payload.size,
+        payload.stopLossPct,
+        payload.takeProfitPct,
+        payload.status,
+        payload.now,
+      ]
+    );
+  });
   return rows[0];
 }
 
 async function update(userId, botId, payload) {
-  const { rows } = await db.query(
+  const { rows } = await updateWithUsableStrategy(userId, botId, payload.strategyId, (client) => client.query(
     `UPDATE bot_instances
         SET strategy_id = $3,
             hyperliquid_account_id = $4,
@@ -136,7 +156,7 @@ async function update(userId, botId, payload) {
       payload.takeProfitPct,
       payload.now,
     ]
-  );
+  ));
   return rows[0] || null;
 }
 
@@ -151,10 +171,11 @@ async function remove(userId, botId) {
 /**
  * Escribe el estado completo salvo la marca `pendingProtection`, que conserva la
  * de la fila: solo la cambia updatePendingProtection. Así una pausa calculada
- * antes de existir la marca no puede borrarla.
+ * antes de existir la marca no puede borrarla. `requireUsableStrategy`: para
+ * activar; falla si la estrategia está archivada.
  */
 async function updateRuntime(userId, botId, payload) {
-  const { rows } = await db.query(
+  const run = (client) => client.query(
     `UPDATE bot_instances
         SET status = $3,
             last_candle_at = $4,
@@ -198,6 +219,9 @@ async function updateRuntime(userId, botId, payload) {
       payload.onlyIfActive === true,
     ]
   );
+  const { rows } = payload.requireUsableStrategy
+    ? await updateWithUsableStrategy(userId, botId, null, run)
+    : await run(db);
   return rows[0] || null;
 }
 

@@ -225,11 +225,11 @@ class BotRuntime extends EventEmitter {
   }
 
   async activate() {
-    this.startLoop();
     await this.persistRuntime({
       status: 'active',
       ...this._manualReset('manual_activate'),
-    });
+    }, { requireUsableStrategy: true });
+    this.startLoop();
     this.emit('status', this.bot);
     return this.bot;
   }
@@ -268,7 +268,7 @@ class BotRuntime extends EventEmitter {
    * `overrides.runtime.context` sustituye al contexto anterior: quien quiera
    * conservarlo lo copia, y quien lo reinicia (defaultRuntime) lo limpia.
    */
-  async persistRuntime(overrides = {}, { onlyIfActive = false } = {}) {
+  async persistRuntime(overrides = {}, { onlyIfActive = false, requireUsableStrategy = false } = {}) {
     const now = Date.now();
     const has = (key) => Object.prototype.hasOwnProperty.call(overrides, key);
     const runtime = {
@@ -291,6 +291,7 @@ class BotRuntime extends EventEmitter {
       runtimeContextJson: JSON.stringify(runtime.context || {}),
       updatedAt: now,
       onlyIfActive,
+      requireUsableStrategy,
     });
     if (!updatedRow) {
       await this.refresh();

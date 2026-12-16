@@ -57,10 +57,11 @@ test('marca de proteccion de los bots contra Postgres', { skip }, async (t) => {
   const repo = require('../src/repositories/bots.repository');
   const schema = `bots_test_${process.pid}_${Date.now()}`;
   const scoped = new Pool({ connectionString: DATABASE_URL, options: `-c search_path=${schema}` });
-  const originalQuery = db.query;
+  const original = { query: db.query, transaction: db.transaction };
   db.query = (text, params) => scoped.query(text, params);
+  db.transaction = (fn) => fn(scoped);
   t.after(async () => {
-    db.query = originalQuery;
+    Object.assign(db, original);
     await scoped.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`);
     await scoped.end();
   });
@@ -72,6 +73,11 @@ test('marca de proteccion de los bots contra Postgres', { skip }, async (t) => {
     "SELECT conname FROM pg_constraint WHERE conrelid = 'bot_instances'::regclass AND contype = 'f'",
   );
   for (const { conname } of keys) await scoped.query(`ALTER TABLE bot_instances DROP CONSTRAINT "${conname}"`);
+
+  // Crear un bot exige una estrategia sin archivar (la columna llega en la 052).
+  await scoped.query(`ALTER TABLE strategies ADD COLUMN archived_at BIGINT;
+    INSERT INTO users(id, username, password_hash, name, created_at, updated_at) VALUES (1, 'u', 'x', 'U', 1, 1);
+    INSERT INTO strategies(id, user_id, name, script_source, created_at, updated_at) VALUES (1, 1, 'S', 's', 1, 1)`);
 
   const newBot = async () => (await repo.create(1, {
     strategyId: 1, accountId: 1, asset: 'BTC', timeframe: '15m', paramsJson: '{}', leverage: 1, marginMode: 'cross',

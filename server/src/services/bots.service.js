@@ -95,6 +95,7 @@ async function getBotRow(userId, botId) {
 async function ensureStrategy(userId, strategyId) {
   const row = await strategiesRepository.getById(userId, strategyId);
   if (!row) throw new ValidationError('strategyId invalido');
+  if (row.archived_at != null) throw new ValidationError('La estrategia está archivada: elige otra');
   return row;
 }
 

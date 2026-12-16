@@ -450,6 +450,10 @@ export const strategiesApi = {
   validateDraft: (payload = {}) => request('POST', '/strategies/validate-draft', payload),
   validate: (id, payload = {}) => request('POST', `/strategies/${id}/validate`, payload),
   backtest: (id, payload = {}) => request('POST', `/strategies/${id}/backtest`, payload),
+  listVersions: (id) => request('GET', `/strategies/${id}/versions`),
+  saveVersion: (id, payload = {}) => request('POST', `/strategies/${id}/versions`, payload),
+  getVersion: (versionId) => request('GET', `/strategies/versions/${versionId}`),
+  diffVersions: (a, b) => request('GET', `/strategies/versions/${a}/diff/${b}`),
 };
 
 export const indicatorsApi = {
