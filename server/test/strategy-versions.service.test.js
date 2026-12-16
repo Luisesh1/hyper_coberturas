@@ -1,9 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('fs');
-const os = require('os');
-const { spawnSync } = require('node:child_process');
-const { EventEmitter } = require('node:events');
 const { monitorEventLoopDelay, performance } = require('node:perf_hooks');
 const path = require('path');
 const http = require('http');
@@ -17,6 +14,7 @@ const strategyEngine = require('../src/services/strategy-engine.service');
 const strategiesService = require('../src/services/strategies.service');
 const botsService = require('../src/services/bots.service');
 const botsRepository = require('../src/repositories/bots.repository');
+const { RunnerUnavailableError } = require('../src/errors/app-error');
 const { encryptJson } = require('../src/services/settings.crypto');
 const strategiesRepository = require('../src/repositories/strategies.repository');
 const versions = require('../src/services/lab/strategy-versions.service');
@@ -87,7 +85,6 @@ test('collectIndicators fija todos si no puede asegurar cuáles se usan', async 
   for (const body of bodies) assert.deepEqual(await slugsOf(evaluate(body)), ALL, body);
   assert.deepEqual(await slugsOf('esto no es javascript ((('), ALL, 'sin poder analizarla');
   assert.deepEqual(await slugsOf('module.exports.evaluate = make();'), ALL, 'evaluate calculado');
-  assert.deepEqual(await slugsOf(`${'['.repeat(200_000)}`), ALL, 'anidamiento extremo');
 });
 
 test('collectIndicators fija todos si el evaluate exportado no está a la vista', async () => {
@@ -132,20 +129,25 @@ const declarations = (length) => {
   for (let size = 0; size < length; size += names.at(-1).length + 1) names.push(`v_${names.length.toString(36)}`);
   return names.join(',');
 };
-// Formas que acorn tarda de decenas de segundos a minutos en leer, del tamaño máximo.
+// Del tamaño máximo. Analizarlas pasa del plazo: acorn es cuadrático en las declaraciones.
 const SLOW = {
   'lista let': `${HOLD}\nlet ${declarations(149_000)};`,
   'bloques anidados': `${HOLD}\n${'{'.repeat(1_000)}var ${declarations(145_000)};${'}'.repeat(1_000)}`,
 };
 
-test('analizar un código hecho para atascar no detiene el hilo principal y fija todos', async () => {
-  const others = [
+const tooHard = (error) => error.status === 400 && /No se pudo analizar el código.*simplifícalo/.test(error.message);
+
+test('analizar un código hecho para atascar no detiene el hilo principal y no da ningún resultado', async () => {
+  const hostile = { ...SLOW, 'pila agotada': `${HOLD}\nx = ${'['.repeat(140_000)}` };
+  for (const [name, source] of Object.entries(hostile)) {
+    const { ms } = await blockedBy(() => assert.rejects(slugsOf(source), tooHard, name));
+    assert.ok(ms < 400, `${name}: ${ms} ms`);
+  }
+  // Dudosos por su propio texto: siempre se fijan todos.
+  for (const source of [
     evaluate(`f(${'ctx,'.repeat(35_000)}ctx); function f() {}`),
-    `${'function f(){}'.repeat(8_000)}${evaluate('f(ctx);'.repeat(2_000))}`,
-    evaluate(`function f({${'a,'.repeat(30_000)}}){} ${'f(ctx);'.repeat(12_000)}`),
-    evaluate('x;'.repeat(1_000_000)),
-  ];
-  for (const source of [...Object.values(SLOW), ...others]) {
+    evaluate('x;'.repeat(1_000_000)), // por encima del tamaño analizable
+  ]) {
     const { result, ms } = await blockedBy(() => slugsOf(source));
     assert.deepEqual(result, ALL, source.slice(0, 80));
     assert.ok(ms < 400, `${source.slice(0, 80)}: ${ms} ms`);
@@ -158,65 +160,23 @@ test('un código normal del tamaño máximo se analiza dentro del plazo', async 
   assert.deepEqual(await slugsOf(source), ['zeta']);
 });
 
-test('si el hilo del análisis falla, no contesta o hay cola, se fijan todos', async (t) => {
-  const { createUsageReader, selectIndicators } = require('../src/services/lab/collect-indicators');
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'usage-'));
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
-  const READY = "const { parentPort } = require('node:worker_threads'); parentPort.postMessage('ready');";
-  const crashes = {
-    'error al arrancar': "throw new Error('roto');",
-    'sale sin contestar': 'process.exit(3);',
-    'error al analizar': `${READY} parentPort.on('message', () => { throw new Error('roto'); });`,
-    'sale al analizar': `${READY} parentPort.on('message', () => process.exit(1));`,
-    'bucle infinito': `${READY} parentPort.on('message', () => { for (;;); });`,
-  };
-  for (const [name, code] of Object.entries(crashes)) {
-    const workerPath = path.join(dir, 'worker.js');
-    fs.writeFileSync(workerPath, code);
-    const used = await createUsageReader({ workerPath, timeoutMs: 300 })(HOLD);
-    assert.equal(used, null, name);
-    assert.deepEqual(selectIndicators(used, LIBRARY).map((i) => i.slug), ALL);
+test('el análisis nunca crea un RegExp con texto del código', () => {
+  const { readUsedSlugs } = require('../src/services/lab/indicator-usage');
+  const literals = ['/MARCA/', '/[/MARCA]\\//gi', '/MARCA(?<n>a)\\k<n>/v', '/MARCA\\/]/', '/MARCA(/', '/MARCA/zz', '/[\\]/MARCA]/'];
+  const source = evaluate(`${literals.map((literal) => `x(${literal}); 4 / 2 / 1;`).join('\n')} ctx.indicators.custom('zeta');`);
+  const Original = globalThis.RegExp;
+  const built = [];
+  globalThis.RegExp = new Proxy(Original, {
+    construct: (target, args) => { built.push(String(args[0])); return new target(...args); },
+    apply: (target, _self, args) => { built.push(String(args[0])); return target(...args); },
+  });
+  try {
+    assert.deepEqual(readUsedSlugs(source), ['zeta']);
+    for (const broken of ['/MARCA', '/MARCA\\\n/', '/MARCA[/']) assert.equal(readUsedSlugs(evaluate(`x(${broken}`)), null, broken);
+  } finally {
+    globalThis.RegExp = Original;
   }
-  assert.equal(await createUsageReader({ workerPath: path.join(dir, 'no-existe.js') })(HOLD), null);
-
-  // De uno en uno, y lo que no cabe en la cola contesta sin esperar.
-  fs.writeFileSync(path.join(dir, 'worker.js'), `${READY} parentPort.on('message', () => setTimeout(() => parentPort.postMessage({ slugs: [String(Date.now())] }), 100));`);
-  const read = createUsageReader({ workerPath: path.join(dir, 'worker.js'), maxQueue: 2 });
-  const results = await Promise.all(Array.from({ length: 5 }, () => read(HOLD)));
-  assert.deepEqual(results.map((r) => r === null), [false, false, false, true, true]);
-  const times = results.slice(0, 3).map(([ms]) => Number(ms));
-  assert.ok(times[1] - times[0] >= 95 && times[2] - times[1] >= 95, 'nunca dos a la vez');
-  assert.equal((await read(HOLD)).length, 1, 'y la cola se vacía');
-});
-
-test('un hilo que no muere no deja esperando ni se acumula', async () => {
-  const { createUsageReader } = require('../src/services/lab/collect-indicators');
-  let started = 0;
-  let die;
-  class Immortal extends EventEmitter {
-    constructor() { super(); started += 1; setImmediate(() => this.emit('message', 'ready')); }
-    postMessage() {}
-    terminate() { return new Promise((resolve) => { die = resolve; }); }
-  }
-  const read = createUsageReader({ WorkerClass: Immortal, timeoutMs: 10, stuckMs: 20 });
-  assert.deepEqual(await Promise.all([read(HOLD), read(HOLD)]), [null, null]);
-  assert.equal(await read(HOLD), null);
-  assert.equal(started, 1);
-  die();
-  await new Promise((resolve) => setImmediate(resolve));
-  await read(HOLD);
-  assert.equal(started, 2, 'cuando por fin muere, se vuelve a analizar');
-});
-
-test('el código más denso del tamaño máximo cabe de sobra en la memoria del hilo', () => {
-  // En otro proceso y con la cuarta parte del tope: pasarse abortaría estos tests.
-  const usage = require.resolve('../src/services/lab/indicator-usage');
-  const script = `const { readUsedSlugs } = require(${JSON.stringify(usage)});
-    for (const unit of [';', 'x;', '{}', '\`\`;', '[],', '.a', 'a=>']) {
-      readUsedSlugs(${JSON.stringify(HOLD)} + (unit === '[],' ? '[' : 'x') + unit.repeat(149_800 / unit.length) + (unit === '[],' ? ']' : ''));
-    }`;
-  const { status, stderr } = spawnSync(process.execPath, ['--max-old-space-size=64', '-e', script], { encoding: 'utf8' });
-  assert.equal(status, 0, stderr);
+  assert.deepEqual(built.filter((pattern) => pattern.includes('MARCA')), []);
 });
 
 test('comparar dos versiones enormes no detiene el hilo principal', () => {
@@ -455,13 +415,48 @@ test('un indicador literal que no existe se avisa al guardar', { skip }, async (
   assert.equal((await versions.saveVersion(1, 2, { content: { scriptSource: SOURCE } })).indicators.length, 1, 'sin lista, se copian los del usuario');
 });
 
-test('guardar un código hecho para atascar no detiene el servidor y fija todos', { skip }, async (t) => {
-  await setup(t);
-  for (const [name, scriptSource] of Object.entries(SLOW)) {
-    const { result, ms } = await blockedBy(() => versions.saveVersion(1, 2, { content: { scriptSource } }));
-    assert.deepEqual(result.indicators.map((i) => i.slug), ['no-usado', 'usado'], name);
+test('guardar un código hostil no afecta al servidor, deja libre el ejecutor y no guarda nada', { skip }, async (t) => {
+  const pool = await setup(t);
+  const regex = (length) => `/${'\\p{RGI_Emoji}'.repeat(Math.floor(length / 13))}/v`;
+  const sources = { ...SLOW };
+  for (const length of [20_000, 80_000, 149_000]) {
+    sources[`regex de ${length}`] = evaluate(`const r = ${regex(length)}; return signal.hold();`);
+    sources[`regex sin usar de ${length}`] = `${HOLD}\nfunction z() { return ${regex(length)}; }`;
+  }
+  // Al validar, el propio V8 gasta GB en esas regex: solo con la memoria limitada
+  // del contenedor (STRATEGY_RUNNER_MODE=socket). Aquí basta con analizarlas.
+  const isolated = config.strategyRunner.mode === 'socket';
+  const before = process.memoryUsage().rss;
+  for (const [name, scriptSource] of Object.entries(sources)) {
+    const { ms } = await blockedBy(async () => {
+      if (isolated || name in SLOW) {
+        const saving = versions.saveVersion(1, 2, { content: { scriptSource } });
+        const next = versions.saveVersion(1, 1);
+        await assert.rejects(saving, (error) => tooHard(error) || error.reason === 'killed' || /timeout|memoria/.test(error.message), name);
+        assert.equal((await next).number, 1, `${name}: el trabajo siguiente termina`);
+      } else {
+        assert.deepEqual(await slugsOf(scriptSource), [], name);
+      }
+    });
     assert.ok(ms < 400, `${name}: ${ms} ms`);
   }
+  assert.ok(process.memoryUsage().rss - before < 150e6, 'el servidor no carga con la memoria');
+  assert.equal(await countVersions(pool), 1, 'solo la del trabajo siguiente');
+});
+
+test('si el ejecutor no puede analizar, no se guarda nada: 503 si es pasajero, 400 si fue ese código', { skip }, async (t) => {
+  const pool = await setup(t);
+  const original = strategyEngine.analyzeIndicatorUsage;
+  t.after(() => { strategyEngine.analyzeIndicatorUsage = original; });
+  const content = { scriptSource: SOURCE, indicators: [{ slug: 'usado', scriptSource: COMPUTE }] };
+  for (const options of [undefined, { content: { scriptSource: SOURCE } }, { content }]) {
+    strategyEngine.analyzeIndicatorUsage = async () => { throw new RunnerUnavailableError(); };
+    await rejects(versions.saveVersion(1, 1, options), 503);
+  }
+  assert.equal(await countVersions(pool), 0);
+  strategyEngine.analyzeIndicatorUsage = original;
+  const saved = await versions.saveVersion(1, 1);
+  assert.deepEqual(saved.indicators.map((i) => i.slug), ['usado'], 'al reintentar, los indicadores de siempre');
 });
 
 test('con una lista propia y un uso dudoso, han de estar todos los indicadores', { skip }, async (t) => {
@@ -609,7 +604,7 @@ test('archivar y activar a la vez nunca dejan un bot activo con la estrategia ar
     await pool.query('DELETE FROM bot_instances');
     const runtime = await runtimeFor(await addBot(pool));
     const [activated, archived] = await Promise.allSettled([runtime.activate(), strategiesService.deleteStrategy(1, 1)]);
-    runtime.stopLoop();
+    runtime.destroy();
     assert.equal(Number(activated.status === 'fulfilled') + Number(archived.status === 'fulfilled'), 1,
       `${activated.reason} / ${archived.reason}`);
     const loser = activated.reason || archived.reason;
@@ -671,3 +666,49 @@ test('un bot no puede quedar con una estrategia que se archiva mientras se crea 
   assert.equal(await countVersions(pool), 0);
   assert.deepEqual((await pool.query('SELECT strategy_id FROM bot_instances')).rows, [{ strategy_id: 2 }]);
 });
+
+for (const action of ['pause', 'stop']) {
+  test(`${action}() con una activación retenida por un candado termina pronto y queda la última`, { skip }, async (t) => {
+    const pool = await setup(t);
+    const { BotRuntime } = require('../src/services/bot.service');
+    const wanted = { pause: 'paused', stop: 'stopped' }[action];
+    // Con el límite normal, la activación agota antes su plazo en la base. Con uno
+    // corto, la parada la adelanta y la base deshace la activación tardía.
+    for (const [turnLimitMs, expected] of [[undefined, 409], [100, undefined]]) {
+      await pool.query('DELETE FROM bot_instances');
+      const id = await addBot(pool, { status: 'active' });
+      const runtime = new BotRuntime(1, await botsRepository.getById(1, id), { tg: null, turnLimitMs });
+      const client = await pool.connect();
+      let activating;
+      try {
+        await client.query('BEGIN');
+        await client.query('SELECT 1 FROM strategies WHERE id = 1 FOR UPDATE');
+        activating = runtime.activate();
+        activating.catch(() => {});
+        await new Promise((resolve) => setTimeout(resolve, 50));
+        const startedAt = Date.now();
+        const stopping = runtime[action]().catch((error) => error);
+        if (!expected) {
+          // La activación tiene la fila del bot: se le deja seguir cuando la parada ya espera por ella.
+          await new Promise((resolve) => setTimeout(resolve, 150));
+          await client.query('COMMIT');
+        }
+        await stopping;
+        assert.ok(Date.now() - startedAt < 4_000, `${Date.now() - startedAt} ms`);
+      } finally {
+        await client.query('ROLLBACK');
+        client.release();
+      }
+      if (expected) await rejects(activating, expected, /activar el bot a tiempo/);
+      else await activating;
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      const { rows } = await pool.query('SELECT status, last_recovery_action FROM bot_instances');
+      assert.deepEqual(rows, [{ status: wanted, last_recovery_action: `manual_${action}` }]);
+      assert.equal(runtime.bot.status, wanted);
+      assert.equal(runtime.timer, null);
+      await runtime.activate();
+      assert.notEqual(runtime.timer, null, 'se puede volver a activar');
+      runtime.destroy();
+    }
+  });
+}

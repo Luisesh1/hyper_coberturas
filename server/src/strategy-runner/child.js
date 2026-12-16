@@ -8,7 +8,13 @@ const os = require('node:os');
 const v8 = require('node:v8');
 const { runBacktest, runIndicatorValidation, runValidation } = require('../services/strategy-engine.core');
 
-const JOBS = { validate: runValidation, backtest: runBacktest, indicator: runIndicatorValidation };
+const JOBS = {
+  validate: runValidation,
+  backtest: runBacktest,
+  indicator: runIndicatorValidation,
+  // Solo lee el código, no lo ejecuta. Se carga aquí: los demás no lo necesitan.
+  analyze: ({ source }) => ({ slugs: require('../services/lab/indicator-usage').readUsedSlugs(source) }),
+};
 
 // --permission no cubre las señales ni las prioridades, y los demás hijos y el
 // ejecutor corren con el mismo usuario. Defensa adicional, no la frontera.

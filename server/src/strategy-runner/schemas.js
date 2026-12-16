@@ -98,6 +98,7 @@ const resultSchemas = {
     diagnostics: strict({ candles: z.number(), positionSide: text.nullish() }),
   }),
   indicator: strict({ sample: z.unknown() }),
+  analyze: strict({ slugs: list(z.string(), MAX_TRADES).nullable() }),
   backtest: strict({
     metrics: z.custom(isMetrics, { error: 'métricas no válidas' }),
     candles: list(strict({

@@ -25,7 +25,11 @@ EXPOSE 3001
 STOPSIGNAL SIGTERM
 CMD ["node_modules/.bin/nodemon", "--signal", "SIGTERM", "index.js"]
 
-# === Ejecutor de scripts de usuario (sin red, secretos ni node_modules) ===
+# === Dependencias de produccion ===
+FROM base AS production-deps
+RUN npm ci --omit=dev
+
+# === Ejecutor de scripts de usuario (sin red ni secretos; de npm, solo acorn) ===
 # Dos contenedores usan esta imagen: ver strategy-runner y strategy-runner-live
 # en docker-compose. Los limites van alli.
 FROM node:22-alpine@sha256:8ea2348b068a9544dae7317b4f3aafcdc032df1647bb7d768a05a5cad1a7683f AS runner
@@ -33,6 +37,9 @@ WORKDIR /app
 COPY src/strategy-runner/run-job.js src/strategy-runner/child.js src/strategy-runner/server.js src/strategy-runner/
 COPY src/services/strategy-engine.core.js src/services/indicator-library.js src/services/
 COPY src/errors/app-error.js src/errors/
+# Lee los indicadores que usa un codigo, sin ejecutarlo (trabajo `analyze`).
+COPY src/services/lab/indicator-usage.js src/services/lab/
+COPY --from=production-deps /app/node_modules/acorn node_modules/acorn
 # a+rX: los scripts corren con otros usuarios y Node lee este codigo como ellos.
 RUN chmod -R a+rX /app && install -d -o root -g node -m 0750 /run/strategy
 # Root con el grupo node, solo para dar a cada script un usuario propio: hueco N =
@@ -45,8 +52,7 @@ STOPSIGNAL SIGTERM
 CMD ["node", "--disable-sigusr1", "src/strategy-runner/server.js"]
 
 # === Produccion (dependencias minimas, usuario non-root) ===
-FROM base AS production
-RUN npm ci --omit=dev
+FROM production-deps AS production
 COPY . .
 RUN chown -R node:node /app && install -d -o root -g node -m 0750 /run/strategy /run/strategy-live
 USER node

@@ -1,5 +1,13 @@
 const db = require('../db');
 const { assertUsable } = require('./strategies.repository');
+const { AppError } = require('../errors/app-error');
+
+// Al activar: un candado ajeno no debe retener la fila del bot, que es lo que
+// necesita una pausa. Con margen: son consultas por clave primaria.
+const ACTIVATION_LIMITS = "SET LOCAL lock_timeout = '2s'; SET LOCAL statement_timeout = '2s'";
+const TIMEOUT_CODES = ['55P03', '57014']; // lock_not_available, query_canceled
+/** Deshace la transacción en curso sin ser un fallo. */
+const SUPERSEDED = new Error('La activación ya no procede');
 
 /** Postgres no admite \0 en un texto, ni tampoco medio emoji (surrogate suelto) en un jsonb. */
 function cleanText(value) {
@@ -82,8 +90,9 @@ async function countOtherActiveByAsset(userId, accountId, asset, botId = null) {
  * Como un UPDATE de un bot, pero solo si su estrategia sigue en uso (`strategyId`,
  * o la que tenga el bot). Bloquea primero el bot y después la estrategia.
  */
-async function updateWithUsableStrategy(userId, botId, strategyId, run) {
+async function updateWithUsableStrategy(userId, botId, strategyId, run, { limits } = {}) {
   return db.transaction(async (client) => {
+    if (limits) await client.query(limits);
     const { rows } = await client.query(
       'SELECT strategy_id FROM bot_instances WHERE user_id = $1 AND id = $2 FOR NO KEY UPDATE',
       [userId, botId]
@@ -169,10 +178,31 @@ async function remove(userId, botId) {
 }
 
 /**
+ * Falla si la estrategia está archivada o si hay que esperar demasiado. Si al ir a
+ * confirmar `isCurrent()` es false (se pidió una pausa), no escribe nada. Esa
+ * pausa, si ya se está guardando, espera a la fila y queda siempre la última.
+ */
+async function activateRuntime(userId, botId, run, isCurrent = () => true) {
+  try {
+    return await updateWithUsableStrategy(userId, botId, null, async (client) => {
+      const result = await run(client);
+      if (!isCurrent()) throw SUPERSEDED;
+      return result;
+    }, { limits: ACTIVATION_LIMITS });
+  } catch (error) {
+    if (error === SUPERSEDED) return { rows: [] };
+    if (!TIMEOUT_CODES.includes(error.code)) throw error;
+    throw new AppError('No se pudo activar el bot a tiempo porque él o su estrategia se están guardando. Vuelve a intentarlo.', {
+      status: 409, code: 'BOT_BUSY', cause: error,
+    });
+  }
+}
+
+/**
  * Escribe el estado completo salvo la marca `pendingProtection`, que conserva la
  * de la fila: solo la cambia updatePendingProtection. Así una pausa calculada
  * antes de existir la marca no puede borrarla. `requireUsableStrategy`: para
- * activar; falla si la estrategia está archivada.
+ * activar; ver activateRuntime.
  */
 async function updateRuntime(userId, botId, payload) {
   const run = (client) => client.query(
@@ -220,7 +250,7 @@ async function updateRuntime(userId, botId, payload) {
     ]
   );
   const { rows } = payload.requireUsableStrategy
-    ? await updateWithUsableStrategy(userId, botId, null, run)
+    ? await activateRuntime(userId, botId, run, payload.isCurrent)
     : await run(db);
   return rows[0] || null;
 }

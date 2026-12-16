@@ -1910,11 +1910,13 @@ function raceManualAction(s, action, { erase }) {
   const getTradingService = tradingFactory.getTradingService;
   const releaseFactory = withPatched(tradingFactory, {
     getTradingService: (...args) => {
-      pending = pending || s.runtime[action]();
+      // Una parada pedida antes de enviar la orden ya impediría abrir: llega justo después.
+      if (action === 'activate') pending = pending || s.runtime[action]();
       return getTradingService(...args);
     },
   });
   s.ex.openHook = async () => {
+    pending = pending || s.runtime[action]();
     open();
     await pending;
     s.runtime.stopLoop();
@@ -2397,60 +2399,196 @@ test('I1: un respaldo de cache antes del fallo tampoco arrastra la fecha vieja',
   }
 });
 
-for (const action of ['pause', 'stop', 'stopLoop']) {
-  test(`${action}() durante la escritura de activate() no deja el bucle en marcha y manda al final`, async () => {
-    const harness = createHarness(createBotRow({ status: 'paused' }));
-    const original = botsRepository.updateRuntime;
-    const written = [];
-    const releaseRepo = withPatched(botsRepository, {
-      // Activar tarda más que pausar: comprueba la estrategia en una transacción.
-      updateRuntime: async (user, bot, data) => {
-        if (data.status === 'active') await new Promise((resolve) => setTimeout(resolve, 20));
-        written.push(data.status);
-        return original(user, bot, data);
-      },
-    });
-    const runtime = new BotRuntime(1, harness.currentRow, {});
-    try {
-      const activating = runtime.activate();
-      await new Promise((resolve) => setImmediate(resolve));
-      await Promise.all([activating, runtime[action]()]);
-      assert.equal(runtime.timer, null);
-      if (action !== 'stopLoop') {
-        assert.deepEqual(written, ['active', MANUAL_STATUS[action]]);
-        assert.equal(harness.currentRow.status, MANUAL_STATUS[action]);
-        assert.equal(runtime.bot.status, MANUAL_STATUS[action]);
-      }
-      await runtime.activate();
-      assert.notEqual(runtime.timer, null, 'activar otra vez sí lo arranca');
-    } finally {
-      runtime.stopLoop();
-      releaseRepo();
-      harness.release();
-    }
+// --- Activar, pausar, parar y la pausa del sistema a la vez ---
+
+const tick = (ms = 0) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** Un runtime cuyas escrituras pasan por `before(payload)`; al acabar se destruye. */
+function setupRaces(t, { row = createBotRow({ status: 'paused' }), before = async () => {}, turnLimitMs } = {}) {
+  const harness = createHarness(row);
+  const original = botsRepository.updateRuntime;
+  const written = [];
+  const releaseRepo = withPatched(botsRepository, {
+    updateRuntime: async (user, bot, data) => {
+      await before(data);
+      const result = await original(user, bot, data);
+      if (result) written.push(data.status);
+      return result;
+    },
+  });
+  const runtime = new BotRuntime(1, harness.currentRow, { turnLimitMs });
+  t.after(() => { runtime.destroy(); releaseRepo(); harness.release(); });
+  return { harness, runtime, written };
+}
+
+const systemPause = (runtime) => runtime._pauseBySystem({ stage: 'runtime', message: 'demasiados fallos', failures: 5 });
+
+for (const action of ['pause', 'stop']) {
+  test(`${action}() durante la escritura de activate() manda al final, sin bucle`, async (t) => {
+    // Activar tarda más que pausar: comprueba la estrategia en una transacción.
+    const { harness, runtime, written } = setupRaces(t, { before: (data) => data.status === 'active' && tick(20) });
+    const activating = runtime.activate();
+    await tick();
+    await Promise.all([activating, runtime[action]()]);
+    assert.equal(runtime.timer, null);
+    assert.deepEqual(written, ['active', MANUAL_STATUS[action]]);
+    assert.equal(harness.currentRow.status, MANUAL_STATUS[action]);
+    assert.equal(runtime.bot.status, MANUAL_STATUS[action]);
+    await runtime.activate();
+    assert.notEqual(runtime.timer, null, 'activar otra vez sí lo arranca');
   });
 }
 
-test('un activate() que falla no arranca el bucle ni impide pausar después', async () => {
-  const harness = createHarness(createBotRow({ status: 'paused' }));
-  const original = botsRepository.updateRuntime;
-  const releaseRepo = withPatched(botsRepository, {
-    updateRuntime: async (user, bot, data) => {
-      if (data.status === 'active') throw new Error('DB down');
-      return original(user, bot, data);
-    },
-  });
-  const runtime = new BotRuntime(1, harness.currentRow, {});
-  try {
-    const activating = runtime.activate();
-    const pausing = runtime.pause();
-    await assert.rejects(activating, /DB down/);
-    await pausing;
-    assert.equal(runtime.timer, null);
-    assert.equal(harness.currentRow.status, 'paused');
-  } finally {
-    runtime.stopLoop();
-    releaseRepo();
-    harness.release();
-  }
+test('un runtime destruido mientras se activa no arranca el bucle', async (t) => {
+  const { runtime } = setupRaces(t, { before: () => tick(10) });
+  const activating = runtime.activate();
+  runtime.destroy();
+  await activating;
+  assert.equal(runtime.timer, null);
 });
+
+test('un activate() que falla no arranca el bucle ni impide pausar después', async (t) => {
+  const { harness, runtime } = setupRaces(t, {
+    before: async (data) => { if (data.status === 'active') throw new Error('DB down'); },
+  });
+  const activating = runtime.activate();
+  const pausing = runtime.pause();
+  await assert.rejects(activating, /DB down/);
+  await pausing;
+  assert.equal(runtime.timer, null);
+  assert.equal(harness.currentRow.status, 'paused');
+});
+
+for (const last of ['active', 'paused']) {
+  test(`la pausa del sistema y activar a la vez: si ${last} se escribe al final, el bucle lo refleja`, async (t) => {
+    const { harness, runtime, written } = setupRaces(t, { row: createBotRow(), before: (data) => tick(data.status === 'active' ? 20 : 2) });
+    runtime.startLoop();
+    const actions = [() => systemPause(runtime), () => runtime.activate()];
+    if (last === 'paused') actions.reverse();
+    await Promise.all(actions.map((run) => run()));
+    assert.deepEqual(written, last === 'active' ? ['paused', 'active'] : ['active', 'paused']);
+    assert.equal(harness.currentRow.status, last);
+    assert.equal(runtime.bot.status, last);
+    assert.equal(runtime.timer !== null, last === 'active');
+  });
+}
+
+test('si la pausa del sistema o la del usuario no se guardan, el bot sigue activo y evaluándose', async (t) => {
+  const { harness, runtime } = setupRaces(t, {
+    row: createBotRow(), before: async (data) => { if (data.status === 'paused') throw new Error('DB down'); },
+  });
+  const events = [];
+  runtime.on('runtime_paused', () => events.push('runtime_paused'));
+  runtime.startLoop();
+  await systemPause(runtime);
+  assert.deepEqual(events, [], 'no se anuncia una pausa que no existe');
+  assert.notEqual(runtime.timer, null);
+  await assert.rejects(runtime.pause(), /DB down/);
+  assert.equal(harness.currentRow.status, 'active');
+  assert.notEqual(runtime.timer, null);
+});
+
+test('una lectura atrasada no deja un bot activo sin evaluar: el bucle relee la base', async (t) => {
+  const { runtime } = setupRaces(t, { row: createBotRow() });
+  let evaluations = 0;
+  runtime.evaluateLatest = async () => { evaluations += 1; };
+  runtime.startLoop();
+  runtime.bot.status = 'paused';
+  await runtime._tick();
+  assert.equal(runtime.bot.status, 'active');
+  assert.equal(evaluations, 1);
+  assert.notEqual(runtime.timer, null);
+});
+
+for (const action of ['pause', 'stop']) {
+  test(`${action}() no espera sin límite a un activate() que no responde`, async (t) => {
+    const { harness, runtime } = setupRaces(t, {
+      row: createBotRow(), turnLimitMs: 40, before: (data) => data.status === 'active' && new Promise(() => {}),
+    });
+    runtime.activate();
+    const startedAt = Date.now();
+    await runtime[action]();
+    assert.ok(Date.now() - startedAt < 500);
+    assert.equal(harness.currentRow.status, MANUAL_STATUS[action]);
+    assert.equal(runtime.bot.status, MANUAL_STATUS[action]);
+    assert.equal(runtime.timer, null);
+  });
+
+  test(`un activate() que responde tarde no pisa ${action}()`, async (t) => {
+    let finish;
+    const { harness, runtime } = setupRaces(t, {
+      row: createBotRow(), turnLimitMs: 40, before: (data) => data.requireUsableStrategy && new Promise((resolve) => { finish = resolve; }),
+    });
+    const activating = runtime.activate();
+    await runtime[action]();
+    // Esta base simulada escribe aunque ya no toque; la real lo deshace (bots.repository.test.js).
+    finish();
+    await activating;
+    await tick(10);
+    assert.equal(harness.currentRow.status, MANUAL_STATUS[action]);
+    assert.equal(runtime.bot.status, MANUAL_STATUS[action]);
+    assert.equal(runtime.timer, null);
+  });
+}
+
+test('una pausa cuya escritura no responde avisa a tiempo, y mientras tanto no se evalúa', async (t) => {
+  let finish;
+  const { harness, runtime } = setupRaces(t, {
+    row: createBotRow(), turnLimitMs: 40, before: () => new Promise((resolve) => { finish = resolve; }),
+  });
+  runtime.startLoop();
+  await assert.rejects(runtime.pause(), (error) => error.status === 409 && /pausa/.test(error.message));
+  assert.equal(runtime.timer, null);
+  assert.equal(await runtime.evaluateLatest({ force: true }), null);
+  finish();
+  await tick(10);
+  assert.equal(harness.currentRow.status, 'paused');
+  assert.equal(runtime.bot.status, 'paused');
+  assert.equal(runtime.timer, null);
+});
+
+for (const [name, stops] of [['sin SL/TP', {}], ['con SL/TP', { stop_loss_pct: 1, take_profit_pct: 2 }]]) {
+  for (const at of ['estrategia', 'cuenta']) {
+    test(`una evaluación en curso no abre nada tras pedir la pausa, aunque no se haya guardado (${name}, ${at})`, async () => {
+      let pausing;
+      let orders = 0;
+      let runtime;
+      const requestPause = () => { pausing = runtime.pause(); };
+      const scenario = setupRunnerScenario(createBotRow(stops), async () => {
+        if (at === 'estrategia') requestPause();
+        return { signal: { type: 'long' } };
+      });
+      ({ runtime } = scenario);
+      const original = botsRepository.updateRuntime;
+      let save;
+      const saved = new Promise((resolve) => { save = resolve; });
+      const releases = [
+        withPatched(botsRepository, {
+          updateRuntime: async (user, bot, data) => {
+            if (data.status === 'paused') await saved;
+            return original(user, bot, data);
+          },
+        }),
+        withPatched(tradingFactory, {
+          getTradingService: async () => {
+            if (at === 'cuenta') requestPause();
+            return { getMidPrice: async () => 100, openPosition: async () => { orders += 1; return {}; }, setSLTP: async () => ({}) };
+          },
+        }),
+      ];
+      try {
+        await runtime.evaluateLatest({ force: true });
+        save();
+        await pausing;
+        assert.equal(orders, 0);
+        assert.equal(scenario.harness.currentRow.status, 'paused');
+        assert.equal(JSON.parse(scenario.harness.currentRow.runtime_context_json).pendingProtection, undefined);
+        assert.equal(runtime.timer, null);
+      } finally {
+        runtime.destroy();
+        releases.forEach((release) => release());
+        scenario.release();
+      }
+    });
+  }
+}

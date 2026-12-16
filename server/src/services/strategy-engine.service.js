@@ -1,5 +1,6 @@
 const { runJob } = require('../strategy-runner/client');
 const { withBacktestBudget } = require('./backtest-budget');
+const { ValidationError } = require('../errors/app-error');
 
 const DEFAULT_TIMEOUT_MS = 1_500;
 
@@ -80,7 +81,26 @@ async function validateIndicator({ slug, source, input, params, lane = 'interact
   });
 }
 
+/**
+ * Slugs literales de indicadores propios que usa `source`, o null si el propio
+ * código no deja saberlo. Lee el código sin ejecutarlo, y nunca en el ejecutor de
+ * los bots. Si no se puede analizar, lanza: devolver null haría que el mismo
+ * código diera un resultado u otro según la carga.
+ */
+async function analyzeIndicatorUsage(source) {
+  try {
+    const { slugs } = await runJob({
+      type: 'analyze', lane: 'interactive', timeoutMs: DEFAULT_TIMEOUT_MS, payload: { source },
+    });
+    return slugs;
+  } catch (error) {
+    if (error.code === 'RUNNER_UNAVAILABLE' && error.reason !== 'killed') throw error;
+    throw new ValidationError('No se pudo analizar el código de la estrategia. Vuelve a intentarlo o simplifícalo.', { cause: error.message });
+  }
+}
+
 module.exports = {
+  analyzeIndicatorUsage,
   backtestStrategy,
   simulateBacktest,
   validateIndicator,

@@ -25,7 +25,7 @@ const registry = createRegistry({
     return runtime;
   },
   destroyFn(runtime) {
-    runtime.stopLoop();
+    runtime.destroy();
   },
 });
 

@@ -9,6 +9,7 @@ const balanceCacheService = require('./balance-cache.service');
 const tradingFactory = require('./trading.factory');
 const config = require('../config');
 const logger = require('./logger.service');
+const { AppError } = require('../errors/app-error');
 const { protectionMethods } = require('./bot-protection.mixin');
 
 const INLINE_READ_RETRIES = 2;
@@ -16,6 +17,8 @@ const STRATEGY_RETRIES = 1;
 const INLINE_RETRY_DELAY_MS = 250;
 // Una entrada dudosa bloquea nuevas entradas: se comprueba al menos cada minuto.
 const UNCONFIRMED_RETRY_MAX_MS = 60_000;
+// Lo que una pausa espera a la escritura anterior. Activar agota antes sus plazos en la base (2 s).
+const TURN_LIMIT_MS = 3_000;
 
 function parseJson(value, fallback) {
   if (value == null || value === '') return fallback;
@@ -159,8 +162,12 @@ class BotRuntime extends EventEmitter {
     this.userId = userId;
     this.bot = mapBotRow(botRow);
     this.timer = null;
-    this.loopStops = 0;
-    this._manualAction = null;
+    this.destroyed = false;
+    this.turnLimitMs = deps.turnLimitMs || TURN_LIMIT_MS;
+    this._turn = null;
+    this._stopRequest = null; // última pausa o parada pedida, si no se activó después
+    this.stopRequests = 0;
+    this._evaluationStops = 0; // stopRequests al empezar la evaluación en curso
     this.isEvaluating = false;
     this.tg = deps.tg || null;
     this._unsavedMarker = null;
@@ -216,60 +223,123 @@ class BotRuntime extends EventEmitter {
   startLoop() {
     if (this.timer) return;
     this.timer = setInterval(() => {
-      this.evaluateLatest().catch((err) => logger.warn('bot evaluateLatest loop error', { botId: this.bot?.id, error: err.message }));
+      this._tick().catch((err) => logger.warn('bot evaluateLatest loop error', { botId: this.bot?.id, error: err.message }));
     }, config.intervals.botEvalMs);
     this.timer.unref?.();
   }
 
   stopLoop() {
-    this.loopStops += 1;
     clearInterval(this.timer);
     this.timer = null;
   }
 
+  async _tick() {
+    // Una lectura atrasada puede haber dejado en memoria un estado que ya no es.
+    if (this.bot.status !== 'active') await this._inTurn(() => this.refresh()).run;
+    return this.evaluateLatest();
+  }
+
+  /** Deja de usarse este runtime. No cambia el estado guardado del bot. */
+  destroy() {
+    this.destroyed = true;
+    this.stopLoop();
+  }
+
+  /** Corre si y solo si el bot está activo, nadie ha pedido pararlo y el runtime sigue en uso. */
+  _syncLoop() {
+    if (this.bot.status === 'active' && !this._stopRequest && !this.destroyed) this.startLoop();
+    else this.stopLoop();
+  }
+
   /**
-   * Activar, pausar y parar escriben en el orden en que se piden. Activar tarda
-   * más (comprueba la estrategia): sin turno, pisaría una pausa posterior y el
-   * bot quedaría activo.
+   * Activar, pausar, parar y la pausa del sistema escriben en el orden en que se
+   * piden, y tras cada una el bucle queda según el estado final. Quien tarda más
+   * de `turnLimitMs` pierde el turno (`overtaken`) y, cuando acaba, se relee la
+   * base. `released` resuelve al acabar (true) o al perderlo (false).
    */
   _inTurn(action) {
-    const run = this._manualAction ? this._manualAction.then(action) : action();
-    const turn = run.catch(() => {}).then(() => {
-      if (this._manualAction === turn) this._manualAction = null;
-    });
-    this._manualAction = turn;
-    return run;
+    const previous = this._turn;
+    const turn = { overtaken: false };
+    let release;
+    turn.released = new Promise((resolve) => { release = resolve; });
+    this._turn = turn;
+    const run = (async () => {
+      if (previous && !(await previous.released)) previous.overtaken = true;
+      const timer = setTimeout(release, this.turnLimitMs, false);
+      try {
+        return await action(turn);
+      } finally {
+        clearTimeout(timer);
+        release(true);
+        if (turn.overtaken) this._reconcile();
+        else this._syncLoop();
+      }
+    })();
+    return { run, released: turn.released };
+  }
+
+  /** Una escritura que perdió su turno pudo llegar después de otras: manda la última parada pedida. */
+  _reconcile() {
+    this._inTurn(async () => {
+      await this.refresh();
+      if (this.bot.status === 'active' && this._stopRequest) await this._writeStop(this._stopRequest);
+      this.emit('status', this.bot);
+    }).run.catch((err) => logger.error('bot reconcile failed', { botId: this.bot?.id, error: err.message }));
+  }
+
+  /** Se pidió parar durante la evaluación en curso, esté guardado o no: no debe abrir nada. */
+  _isEvaluationHalted() {
+    return this.destroyed || this.stopRequests !== this._evaluationStops;
   }
 
   async activate() {
-    const stops = this.loopStops;
-    await this._inTurn(() => this.persistRuntime({
-      status: 'active',
-      ...this._manualReset('manual_activate'),
-    }, { requireUsableStrategy: true }));
-    // Pausado, parado o destruido mientras se guardaba: el bucle no arranca.
-    if (this.bot.status === 'active' && this.loopStops === stops) this.startLoop();
+    const stops = this.stopRequests;
+    this._stopRequest = null;
+    await this._inTurn(async (turn) => {
+      // Si después se pide parar o pierde el turno, la base deshace la activación.
+      const isCurrent = () => this.stopRequests === stops && !turn.overtaken;
+      if (!isCurrent()) return;
+      await this.persistRuntime({
+        status: 'active',
+        ...this._manualReset('manual_activate'),
+      }, { requireUsableStrategy: true, isCurrent });
+    }).run;
     this.emit('status', this.bot);
     return this.bot;
   }
 
-  async pause() {
-    this.stopLoop();
-    await this._inTurn(() => this.persistRuntime({
-      status: 'paused',
-      ...this._manualReset('manual_pause'),
-    }));
-    this.emit('status', this.bot);
-    return this.bot;
+  pause() {
+    return this._halt({ status: 'paused', action: 'manual_pause' });
   }
 
-  async stop() {
+  stop() {
+    return this._halt({ status: 'stopped', action: 'manual_stop', lastSignalHash: null });
+  }
+
+  _writeStop({ action, ...overrides }) {
+    return this.persistRuntime({ ...overrides, ...this._manualReset(action) });
+  }
+
+  /** Para el bucle y las aperturas al momento; después lo guarda, sin esperar más de dos turnos. */
+  async _halt(request) {
+    this._stopRequest = request;
+    this.stopRequests += 1;
     this.stopLoop();
-    await this._inTurn(() => this.persistRuntime({
-      status: 'stopped',
-      lastSignalHash: null,
-      ...this._manualReset('manual_stop'),
+    const { run, released } = this._inTurn(() => this._writeStop(request).catch((error) => {
+      // No se guardó: el bot sigue activo y quien lo pidió recibe el error.
+      if (this._stopRequest === request) this._stopRequest = null;
+      throw error;
     }));
+    run.catch(() => {});
+    // Con varias escrituras colgadas delante, tampoco espera a todas.
+    const limit = new Promise((resolve) => { setTimeout(resolve, 2 * this.turnLimitMs, false).unref(); });
+    if (!(await Promise.race([released, limit]))) {
+      throw new AppError(
+        `La ${request.status === 'paused' ? 'pausa' : 'parada'} está tardando en guardarse. Comprueba el estado del bot y, si sigue activo, vuelve a intentarlo.`,
+        { status: 409, code: 'BOT_BUSY' },
+      );
+    }
+    await run;
     this.emit('status', this.bot);
     return this.bot;
   }
@@ -287,7 +357,7 @@ class BotRuntime extends EventEmitter {
    * `overrides.runtime.context` sustituye al contexto anterior: quien quiera
    * conservarlo lo copia, y quien lo reinicia (defaultRuntime) lo limpia.
    */
-  async persistRuntime(overrides = {}, { onlyIfActive = false, requireUsableStrategy = false } = {}) {
+  async persistRuntime(overrides = {}, { onlyIfActive = false, requireUsableStrategy = false, isCurrent } = {}) {
     const now = Date.now();
     const has = (key) => Object.prototype.hasOwnProperty.call(overrides, key);
     const runtime = {
@@ -311,6 +381,7 @@ class BotRuntime extends EventEmitter {
       updatedAt: now,
       onlyIfActive,
       requireUsableStrategy,
+      isCurrent,
     });
     if (!updatedRow) {
       await this.refresh();
@@ -729,8 +800,7 @@ class BotRuntime extends EventEmitter {
   async _pauseBySystem({ stage, message, signal, candle, degradedStartedAt, failures }) {
     const runtime = this._runtime();
     const now = Date.now();
-    this.stopLoop();
-    await this._persistEvaluation({
+    const saved = await this._inTurn(() => this._persistEvaluation({
       status: 'paused',
       lastError: message,
       runtime: {
@@ -743,7 +813,11 @@ class BotRuntime extends EventEmitter {
         systemPauseReason: message,
         context: { ...runtime.context, degradedStartedAt, lastFailureAt: now, stage, message },
       },
-    }).catch((err) => logger.warn('bot persistRuntime failed', { botId: this.bot?.id, error: err.message }));
+    }).then(() => true)).run.catch((err) => {
+      logger.error('bot persistRuntime failed', { botId: this.bot?.id, error: err.message });
+      return false;
+    });
+    if (!saved) return; // sigue activo: la próxima evaluación lo vuelve a intentar
     const actionTaken = 'Bot pausado automaticamente por seguridad';
     await this.appendRun('paused', 'system_paused', signal, candle, {
       stage, message, actionTaken, consecutiveFailures: failures,
@@ -875,7 +949,7 @@ class BotRuntime extends EventEmitter {
   }
 
   async evaluateLatest({ force = false } = {}) {
-    if (this.isEvaluating || this.bot.status !== 'active') return null;
+    if (this.isEvaluating || this.bot.status !== 'active' || this._stopRequest || this.destroyed) return null;
 
     const runtime = this._runtime();
     if (!force && runtime.nextRetryAt && runtime.nextRetryAt > Date.now()) {
@@ -883,6 +957,7 @@ class BotRuntime extends EventEmitter {
     }
 
     this.isEvaluating = true;
+    this._evaluationStops = this.stopRequests;
     let latestCandle = null;
     let signal = null;
     let signalHash = null;
@@ -933,7 +1008,7 @@ class BotRuntime extends EventEmitter {
       await this._endRunnerOutage();
       // El usuario pudo pausar o parar el bot mientras corría el script.
       const current = await botsRepository.getById(this.userId, this.bot.id);
-      if (!current || current.status !== 'active') {
+      if (!current || current.status !== 'active' || this._isEvaluationHalted()) {
         if (current) this._loadRow(current);
         return null;
       }
@@ -1060,7 +1135,7 @@ class BotRuntime extends EventEmitter {
       const current = await botsRepository.getById(this.userId, this.bot.id).catch((error) => {
         throw new RuntimeStageError('runtime', error.message, { closedTrade, cause: error });
       });
-      if (!current || current.status !== 'active') {
+      if (!current || current.status !== 'active' || this._isEvaluationHalted()) {
         if (current) this._loadRow(current);
         return {
           action: 'close',
@@ -1113,12 +1188,14 @@ class BotRuntime extends EventEmitter {
           entryRejected: true, cause: error,
         });
       }
-      if (!marker) {
-        return {
-          action: closedTrade ? 'close' : 'open_skip',
-          details: { side: closedTrade?.side || signal.type, closedTrade, reason: 'paused_before_open' },
-        };
-      }
+    }
+    const halted = this._isEvaluationHalted();
+    if (halted && marker) await this._cancelProtectedEntry(marker);
+    if (halted || (isProtected && !marker)) {
+      return {
+        action: closedTrade ? 'close' : 'open_skip',
+        details: { side: closedTrade?.side || signal.type, closedTrade, reason: 'paused_before_open' },
+      };
     }
 
     let openResult;

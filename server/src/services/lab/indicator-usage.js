@@ -25,6 +25,30 @@ function unclear() {
   throw new Unclear();
 }
 
+/**
+ * acorn crea un RegExp por cada literal, y uno solo puede ocupar cientos de MB
+ * fuera del montón de V8. Aquí no hace falta: se salta sin mirar su sintaxis, que
+ * ya comprueba el motor al validar.
+ */
+const Parser = acorn.Parser.extend((Base) => class extends Base {
+  readRegexp() {
+    const start = this.pos;
+    let inClass = false;
+    for (; ; this.pos += 1) {
+      const char = this.input[this.pos];
+      if (char === undefined || acorn.lineBreak.test(char)) this.raise(start, 'Unterminated regular expression');
+      if (char === '/' && !inClass) break;
+      if (char === '[') inClass = true;
+      else if (char === ']') inClass = false;
+      // Lo escapado no cierra nada, pero un salto de línea tampoco vale ahí.
+      else if (char === '\\' && !acorn.lineBreak.test(this.input[this.pos + 1] ?? '\n')) this.pos += 1;
+    }
+    const pattern = this.input.slice(start, this.pos);
+    this.pos += 1;
+    return this.finishToken(acorn.tokTypes.regexp, { pattern, flags: this.readWord1(), value: null });
+  }
+});
+
 function literalString(node) {
   if (node?.type === 'Literal' && typeof node.value === 'string') return node.value;
   if (node?.type === 'TemplateLiteral' && node.expressions.length === 0) return node.quasis[0].value.cooked;
@@ -131,7 +155,7 @@ function evaluateFunctions(entries, functions) {
 
 function analyze(source) {
   // Igual que el motor, que lo compila dentro de una función.
-  const root = acorn.parse(`(function (module, exports) {\n${source}\n})`, { ecmaVersion: 'latest', sourceType: 'script' });
+  const root = Parser.parse(`(function (module, exports) {\n${source}\n})`, { ecmaVersion: 'latest', sourceType: 'script' });
   const entries = flatten(root);
   const functions = namedFunctions(entries);
   const slugs = new Set();
@@ -213,16 +237,17 @@ function analyze(source) {
 }
 
 /**
- * Slugs literales que usa el código, o null si no se puede asegurar cuáles son.
- * El tiempo de acorn crece con el cuadrado de las declaraciones: no llamarla en
- * el hilo principal, sino a través de collect-indicators.js.
+ * Slugs literales que usa el código, o null si no se puede asegurar cuáles son:
+ * depende solo del código, así que se puede repetir y da lo mismo. Agotar la pila
+ * no, y por eso lanza. Con un código hostil tarda minutos (acorn es cuadrático en
+ * las declaraciones): se llama desde el ejecutor aislado, no desde el servidor.
  */
 function readUsedSlugs(source) {
   try {
     return [...analyze(source)].sort();
   } catch (error) {
-    // Código que acorn no entiende o demasiado anidado: lo juzga el motor al validarlo.
-    if (error instanceof Unclear || error instanceof SyntaxError || error instanceof RangeError) return null;
+    // Código que acorn no entiende: lo juzga el motor al validarlo.
+    if (error instanceof Unclear || error instanceof SyntaxError) return null;
     throw error;
   }
 }
