@@ -200,8 +200,9 @@ async function listManualFills(userId, botId, asset, from, to) {
   return rows.map(mapFill);
 }
 
-async function setOrderState(userId, orderId, state) {
-  await db.query('UPDATE bot_orders SET state = $3 WHERE user_id = $1 AND id = $2', [userId, orderId, state]);
+/** `state` null: sigue abierta. `checkedAt`: de antes de preguntar. */
+async function setOrderState(userId, orderId, state, checkedAt) {
+  await db.query('UPDATE bot_orders SET state = $3, checked_at = $4 WHERE user_id = $1 AND id = $2', [userId, orderId, state, checkedAt]);
 }
 
 /** Los fills de `fillOid` son de esta orden: los guardados recuperan su papel, y los que lleguen lo tendrán. */
@@ -214,13 +215,21 @@ async function linkFills(userId, { id, botId, role, candleTime }, fillOid) {
   );
 }
 
-/** Si un SL o TP puesto desde esa entrada se ejecutó, o no se sabe, y no consta con qué fills. */
+/**
+ * Si un SL o TP puesto desde esa entrada se ejecutó, o no se sabe, y no consta con qué
+ * fills; o si hay un fill `manual` guardado después de la última vez que se preguntó por él.
+ */
 async function hasUnmatchedProtection(userId, botId, entryId) {
   const { rows } = await db.query(
     `SELECT 1 FROM bot_orders entry
        JOIN bot_orders o ON o.bot_instance_id = entry.bot_instance_id AND o.asset = entry.asset AND o.created_at >= entry.created_at
       WHERE entry.user_id = $1 AND entry.bot_instance_id = $2 AND entry.cloid = $3
-        AND ${WITHOUT_FILLS} AND o.state IN ('executed', 'unknown') LIMIT 1`,
+        AND ${WITHOUT_FILLS}
+        AND (o.state IN ('executed', 'unknown') OR (o.state IS NULL AND EXISTS (
+              SELECT 1 FROM bot_fills f
+               WHERE f.bot_instance_id = o.bot_instance_id AND upper(f.asset) = upper(o.asset) AND f.role = 'manual'
+                 AND f.time >= o.created_at - 60000 AND f.created_at > COALESCE(o.checked_at, 0))))
+      LIMIT 1`,
     [userId, botId, entryId]
   );
   return rows.length > 0;

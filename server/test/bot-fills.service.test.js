@@ -362,6 +362,54 @@ test('un SL ejecutado con otro oid se reconoce por lado, tamaño y hora', { skip
   assert.deepEqual(await s.roles(), ['entry', 'manual', 'stop', 'stop']);
 });
 
+test('un SL ejecutado con otro oid justo después de un repaso: no cierra hasta preguntar por él', { skip }, async (t) => {
+  const s = await setup(t, { stopLossPct: 2 });
+  await s.step('long');
+  await s.age();
+  assert.equal(await s.sync(), true);
+  let asked = 0;
+  const { getOrderStatus } = s.ex.reader;
+  s.ex.reader.getOrderStatus = (id) => { asked += 1; return getOrderStatus(id); };
+  botFills.limits.minIntervalMs = 10_000; // el repaso anterior aún vale como reciente
+  await s.push(s.trade(2));
+  const fill = s.trade(-1, { oid: 777, price: 98 });
+  s.market.status[s.market.slOid] = s.executed(fill);
+  await s.push(fill);
+  await s.step('close');
+  assert.deepEqual([s.ex.closes, s.market.held, asked], [[], 2, 0]);
+  assert.match((await s.botRow(s.id)).last_error, /no envía el cierre/);
+  botFills.limits.minIntervalMs = 0;
+  await s.step('hold');
+  assert.deepEqual([s.ex.closes, s.market.held, await s.record()], [[], 2, null]);
+});
+
+test('sin SL ni TP que preguntar, un fill manual recién llegado no aplaza el cierre', { skip }, async (t) => {
+  const s = await setup(t);
+  await s.step('long');
+  await s.age();
+  await s.sync();
+  botFills.limits.minIntervalMs = 10_000;
+  await s.push(s.trade(2));
+  await s.step('close');
+  assert.deepEqual([s.ex.closes.map(({ size }) => size), s.market.held], [[1], 2]);
+});
+
+test('sin constar cuánto abrió, no cierra si sus ejecuciones no cubren lo registrado', { skip }, async (t) => {
+  const s = await setup(t);
+  await s.step('long');
+  await s.age();
+  s.trade(2);
+  s.trade(-2.6); // 2 ajenos y 0,6 suyos
+  s.trade(2);
+  await s.pool.query("UPDATE bot_instances SET managed_position_json = managed_position_json - 'openedSize'");
+  await s.step('close');
+  assert.deepEqual([s.ex.closes, s.market.held], [[], 2.4]);
+  s.trade(-2); // reducida a lo que le queda: solo suya, se cierra ya
+  s.offline();
+  await s.step('close');
+  assert.deepEqual([s.ex.closes.length, s.market.held], [1, 0]);
+});
+
 for (const [name, prepare] of [
   ['dos fills cuadran', (s) => { s.market.status[s.market.slOid] = s.executed(s.trade(-1)); s.trade(-1); }],
   ['ninguno cuadra', (s) => { s.market.status[s.market.slOid] = s.executed(s.trade(-2)); }],

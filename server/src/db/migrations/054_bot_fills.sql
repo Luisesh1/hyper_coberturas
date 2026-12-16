@@ -25,6 +25,8 @@ CREATE TABLE IF NOT EXISTS bot_orders (
   created_at             BIGINT NOT NULL,
   -- SL y TP: qué fue de la orden según el exchange. NULL: abierta, o sin preguntar.
   state                  VARCHAR(10) CHECK (state IN ('executed', 'cancelled', 'unknown')),
+  -- SL y TP: cuándo se empezó a preguntar por ella la última vez.
+  checked_at             BIGINT,
   -- El `oid` de sus fills, si al dispararse se ejecutó con otro.
   fill_oid               BIGINT,
   -- Entradas: su posición ya se acabó según los fills, y no puede tener más.

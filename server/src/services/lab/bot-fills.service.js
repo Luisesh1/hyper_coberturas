@@ -315,9 +315,10 @@ async function checkProtections(account, hl) {
   const executed = [];
   for (const order of orders.slice(0, MAX_LOOKUPS)) {
     if (!hasBudget()) return false;
+    const checkedAt = Date.now();
     const answer = await hl.getOrderStatus(order.oid);
     const state = protectionState(answer);
-    if (state) await repository.setOrderState(userId, order.id, state);
+    await repository.setOrderState(userId, order.id, state, checkedAt);
     if (state === 'executed') executed.push({ order, oids: await findTriggeredOids(userId, order, answer.order) });
   }
   const claimed = executed.flatMap(({ order, oids }) => oids.map((oid) => `${order.botId}:${oid}`));
@@ -487,14 +488,15 @@ async function getOwnSize({ userId, botId, record }) {
 
 /**
  * Con las ejecuciones al día, si explican la posición que se ve (`position`, de toda la
- * cuenta) y consta qué fue de los SL y TP del bot: entonces `getOwnSize` es lo suyo.
+ * cuenta), dejan al bot al menos lo registrado y consta qué fue de sus SL y TP: lo
+ * registrado es suyo.
  */
 async function isOwnershipClear({ userId, botId, record, position }) {
   if (!record.entryId) return false;
   const stored = await repository.getPositionFills(userId, botId, record.entryId);
   const replay = stored && replayPosition({ ...record, ...stored });
   const held = toUnits(position.size);
-  if (!replay || replay.end === null || held === null) return false;
+  if (!replay || replay.end === null || held === null || replay.own < toUnits(record.size)) return false;
   const size = held < 0n ? -held : held;
   if (replay.end !== (record.side === 'long' ? size : -size)) return false;
   return !(await repository.hasUnmatchedProtection(userId, botId, record.entryId));
