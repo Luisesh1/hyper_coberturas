@@ -158,6 +158,6 @@ describe('BacktestingPage', () => {
       </MemoryRouter>,
     );
 
-    expect(await screen.findByText('Configura tu primera simulacion')).toBeTruthy();
+    expect(await screen.findByText('Configura tu primera simulación')).toBeTruthy();
   });
 });

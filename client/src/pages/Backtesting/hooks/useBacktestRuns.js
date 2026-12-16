@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { backtestingApi } from '../../../services/api';
+import { describeBacktestError } from '../../../utils/backtestErrors';
 
 const MAX_RUNS = 10;
 const COMPACT_THRESHOLD = 3;
@@ -73,6 +74,7 @@ export default function useBacktestRuns({ getPayload, selectedStrategy, addNotif
   const [compareTarget, setCompareTarget] = useState(null);
   const [isRunning, setIsRunning] = useState(false);
   const [pendingJob, setPendingJob] = useState(null);
+  const [runError, setRunError] = useState('');
   const pollRef = useRef(null);
 
   const activeResult = useMemo(
@@ -150,52 +152,67 @@ export default function useBacktestRuns({ getPayload, selectedStrategy, addNotif
 
   useEffect(() => stopPolling, [stopPolling]);
 
-  const pollJob = useCallback((jobId, payload) => {
+  const pollJob = useCallback((jobId, payload, status) => {
     // Solo puede existir un trabajo en background por instancia del hook. Si
     // este helper vuelve a invocarse por una integración futura, el polling
     // anterior se cancela antes de registrar el nuevo.
     stopPolling();
-    setPendingJob({ jobId, asset: payload.asset, timeframe: payload.timeframe });
+    const startedAt = Date.now();
+    setPendingJob({
+      jobId, asset: payload.asset, timeframe: payload.timeframe, status, waitedMs: 0, isOffline: false,
+    });
 
     const intervalId = setInterval(async () => {
+      // Con la red lenta puede haber varias consultas a la vez: solo cuenta la
+      // primera que cierra el trabajo, y ninguna si ya se dejó de esperar.
+      const isCurrent = () => pollRef.current === intervalId;
+      const note = (change) => setPendingJob((prev) => prev && { ...prev, ...change, waitedMs: Date.now() - startedAt });
+      const finish = () => { stopPolling(); setPendingJob(null); };
       try {
         const job = await backtestingApi.getJob(jobId);
+        if (!isCurrent()) return;
         if (job.status === 'completed') {
-          clearInterval(intervalId);
-          if (pollRef.current === intervalId) pollRef.current = null;
-          setPendingJob(null);
+          finish();
           addRun(payload, job.result);
           addNotification(
             'success',
-            `Backtest completado (background)\n${job.result.metrics?.trades || 0} trades | ${payload.asset}`,
+            `Backtest terminado\n${job.result.metrics?.trades || 0} operaciones | ${payload.asset}`,
             8000,
           );
         } else if (job.status === 'failed') {
-          clearInterval(intervalId);
-          if (pollRef.current === intervalId) pollRef.current = null;
-          setPendingJob(null);
-          addNotification('error', `Backtest fallido: ${job.error}`, 8000);
+          finish();
+          setRunError(describeBacktestError(job.error));
+        } else {
+          note({ status: job.status, isOffline: false });
         }
       } catch (err) {
+        if (!isCurrent()) return;
         if (Number(err?.status) === 404) {
-          clearInterval(intervalId);
-          if (pollRef.current === intervalId) pollRef.current = null;
-          setPendingJob(null);
+          finish();
           addNotification(
             'error',
             'El backtest ya no existe en el servidor (posible reinicio). Vuelve a ejecutarlo.',
             8000,
           );
+        } else {
+          // Los errores transitorios de red conservan el polling del mismo job.
+          note({ isOffline: true });
         }
-        // Los errores transitorios de red conservan el polling del mismo job.
       }
     }, POLL_INTERVAL_MS);
     pollRef.current = intervalId;
   }, [addRun, addNotification, stopPolling]);
 
+  /** El servidor no permite cancelar: aquí solo se deja de esperar el resultado. */
+  const stopWaiting = useCallback(() => {
+    stopPolling();
+    setPendingJob(null);
+  }, [stopPolling]);
+  const clearError = useCallback(() => setRunError(''), []);
+
   const execute = useCallback(async (form) => {
     if (!form.strategyId) {
-      addNotification('info', 'Selecciona una estrategia antes de correr el backtest');
+      addNotification('info', 'Selecciona una estrategia antes de ejecutar el backtest');
       return null;
     }
     if (isRunning || pendingJob) {
@@ -204,6 +221,7 @@ export default function useBacktestRuns({ getPayload, selectedStrategy, addNotif
     }
 
     setIsRunning(true);
+    setRunError('');
     const payload = getPayload();
 
     try {
@@ -212,24 +230,19 @@ export default function useBacktestRuns({ getPayload, selectedStrategy, addNotif
         addRun(payload, job.result);
         addNotification(
           'success',
-          `Simulacion completada\n${job.result.metrics?.trades || 0} trades | ${payload.asset}`,
+          `Simulación terminada\n${job.result.metrics?.trades || 0} operaciones | ${payload.asset}`,
         );
         return job.result;
       }
       if (job.status === 'failed') {
-        addNotification('error', `Backtest fallido: ${job.error}`, 8000);
+        setRunError(describeBacktestError(job.error));
         return null;
       }
 
-      addNotification(
-        'info',
-        `Backtest enviado a segundo plano\nTe notificaremos cuando termine | ${payload.asset}`,
-        6000,
-      );
-      pollJob(job.id, payload);
+      pollJob(job.id, payload, job.status);
       return null;
     } catch (err) {
-      addNotification('error', `Error al simular: ${err.message}`);
+      setRunError(describeBacktestError(err.message));
       return null;
     } finally {
       setIsRunning(false);
@@ -263,6 +276,9 @@ export default function useBacktestRuns({ getPayload, selectedStrategy, addNotif
     activeResult,
     isRunning,
     pendingJob,
+    runError,
+    clearError,
+    stopWaiting,
     execute,
   };
 }

@@ -54,7 +54,7 @@ function BacktestTopBar({
             type="button"
             className={styles.infoPill}
             onClick={onToggleConfig}
-            title="Editar configuracion"
+            title="Editar configuración"
           >
             {form.asset} &middot; {form.timeframe}
           </button>
@@ -70,14 +70,8 @@ function BacktestTopBar({
           disabled={runBlocked}
           title="Ctrl+Enter"
         >
-          {isRunning ? <><Spinner size={14} color="#92400e" /> Simulando...</> : 'Simular'}
+          {isRunning ? <><Spinner size={14} color="#92400e" /> Simulando…</> : 'Simular'}
         </button>
-        {pendingJob && (
-          <span className={styles.pendingBadge}>
-            <Spinner size={12} color="#6366f1" />
-            <span>En cola: {pendingJob.asset} {pendingJob.timeframe}</span>
-          </span>
-        )}
       </div>
 
       <div className={styles.right}>
@@ -94,8 +88,9 @@ function BacktestTopBar({
           type="button"
           className={`${styles.iconBtn} ${configOpen ? styles.iconBtnActive : ''}`}
           onClick={onToggleConfig}
-          title="Configuracion"
-          aria-label="Toggle configuracion"
+          title="Configuración"
+          aria-label="Configuración"
+          aria-pressed={configOpen}
         >
           &#9881;
         </button>
