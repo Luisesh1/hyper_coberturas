@@ -2547,6 +2547,95 @@ test('una pausa cuya escritura no responde avisa a tiempo, y mientras tanto no s
   assert.equal(runtime.timer, null);
 });
 
+/** Un bot activo cuya primera pausa avisa de que tarda (409); sus escrituras las decide `state.write`. */
+async function setupOwedStop(t, action = 'pause') {
+  const state = { attempts: 0, write: null };
+  let failFirst;
+  const { harness, runtime } = setupRaces(t, {
+    row: createBotRow(), turnLimitMs: 30,
+    before: (data) => {
+      if (data.status === 'active') return undefined;
+      state.attempts += 1;
+      if (state.attempts === 1) return new Promise((_resolve, reject) => { failFirst = reject; });
+      return state.write?.();
+    },
+  });
+  runtime.stopRetryMs = 5;
+  runtime.startLoop();
+  await assert.rejects(runtime[action](), { status: 409 });
+  return { harness, runtime, state, failFirst: () => failFirst(new Error('DB down')) };
+}
+
+for (const action of ['pause', 'stop']) {
+  test(`${action}() que avisó con un 409 y luego no se guarda se reintenta hasta guardarse`, async (t) => {
+    const { harness, runtime, state, failFirst } = await setupOwedStop(t, action);
+    state.write = () => { if (state.attempts < 4) throw new Error('DB down'); };
+    failFirst();
+    await tick(1);
+    assert.equal(harness.currentRow.status, 'active');
+    assert.equal(runtime.timer, null, 'mientras tanto no se evalúa');
+    assert.equal(await runtime.evaluateLatest({ force: true }), null);
+    await tick(120);
+    assert.equal(state.attempts, 4);
+    assert.equal(harness.currentRow.status, MANUAL_STATUS[action]);
+    assert.equal(runtime.bot.status, MANUAL_STATUS[action]);
+    assert.equal(runtime.timer, null);
+  });
+}
+
+test('repetir una pausa pendiente y que falle al momento no la cancela', async (t) => {
+  const { harness, runtime, state, failFirst } = await setupOwedStop(t);
+  let down = true;
+  state.write = () => { if (down) throw new Error('DB down'); };
+  failFirst();
+  await assert.rejects(runtime.pause(), /DB down/);
+  assert.equal(runtime.timer, null);
+  down = false;
+  await tick(60);
+  assert.equal(harness.currentRow.status, 'paused');
+});
+
+test('activar cancela los reintentos de una pausa pendiente', async (t) => {
+  const { harness, runtime, state, failFirst } = await setupOwedStop(t);
+  failFirst();
+  await runtime.activate();
+  const { attempts } = state;
+  await tick(60);
+  assert.equal(state.attempts, attempts);
+  assert.equal(harness.currentRow.status, 'active');
+  assert.notEqual(runtime.timer, null);
+});
+
+test('ningún reintento de la pausa sobrevive a destroy()', async (t) => {
+  const { runtime, state, failFirst } = await setupOwedStop(t);
+  state.write = () => { throw new Error('DB down'); };
+  failFirst();
+  await tick(1);
+  runtime.destroy();
+  const { attempts } = state;
+  await tick(60);
+  assert.equal(state.attempts, attempts);
+
+  const other = await setupOwedStop(t);
+  other.runtime.destroy();
+  other.failFirst(); // la escritura falla cuando ya no se usa
+  await tick(60);
+  assert.equal(other.state.attempts, 1);
+});
+
+test('una pausa adelantada por otra escritura cuya comprobación posterior falla también se reintenta', async (t) => {
+  const { harness, runtime, state, failFirst } = await setupOwedStop(t);
+  const releaseRepo = withPatched(botsRepository, { getById: async () => { throw new Error('DB down'); } });
+  t.after(releaseRepo);
+  state.write = () => { if (state.attempts < 3) throw new Error('DB down'); };
+  const second = runtime.pause(); // quita el turno a la primera
+  second.catch(() => {});
+  failFirst();
+  await tick(120);
+  assert.equal(harness.currentRow.status, 'paused');
+  assert.equal(runtime.timer, null);
+});
+
 for (const [name, stops] of [['sin SL/TP', {}], ['con SL/TP', { stop_loss_pct: 1, take_profit_pct: 2 }]]) {
   for (const at of ['estrategia', 'cuenta']) {
     test(`una evaluación en curso no abre nada tras pedir la pausa, aunque no se haya guardado (${name}, ${at})`, async () => {

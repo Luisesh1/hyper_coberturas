@@ -7,6 +7,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('fs');
 const path = require('path');
+const { createSchema } = require('./helpers/pg-schema');
 
 const DATABASE_URL = process.env.BOTS_TEST_DATABASE_URL;
 const skip = !DATABASE_URL && 'BOTS_TEST_DATABASE_URL no definido';
@@ -137,4 +138,45 @@ test('marca de proteccion de los bots contra Postgres', { skip }, async (t) => {
     await store({ message: DIRTY });
     assert.deepEqual(context(await repo.updateRuntime(1, id, runtimePayload({ runtimeContextJson: '{"stage":"x"}' }))), { stage: 'x' });
   });
+});
+
+const BASE_ROWS = `
+  INSERT INTO users(id,username,password_hash,name,created_at,updated_at) VALUES (1,'u1','x','U1',1,1);
+  INSERT INTO hyperliquid_accounts(id,user_id,alias,address,private_key_encrypted,created_at,updated_at) VALUES (1,1,'A','0x01','-',1,1);
+  INSERT INTO strategies(id,user_id,name,script_source,created_at,updated_at) VALUES (1,1,'S','s',1,1);
+  INSERT INTO bot_instances(id,user_id,strategy_id,hyperliquid_account_id,asset,status,created_at,updated_at)
+    VALUES (1,1,1,1,'BTC','stopped',1,1);`;
+const activation = (isCurrent) => runtimePayload({ status: 'active', requireUsableStrategy: true, isCurrent, updatedAt: 9 });
+
+test('activar con la estrategia bloqueada más del límite da 409 y suelta el bot', { skip }, async (t) => {
+  const pool = await createSchema(t, DATABASE_URL);
+  const repo = require('../src/repositories/bots.repository');
+  await pool.query(BASE_ROWS);
+  const holder = await pool.connect();
+  try {
+    await holder.query('BEGIN');
+    await holder.query('SELECT 1 FROM strategies WHERE id = 1 FOR UPDATE');
+    const startedAt = Date.now();
+    await assert.rejects(repo.updateRuntime(1, 1, activation(() => true)), { status: 409, code: 'BOT_BUSY' });
+    assert.ok(Date.now() - startedAt < 4_000, `${Date.now() - startedAt} ms`);
+    // Con la estrategia aún bloqueada, una pausa no espera.
+    assert.equal((await repo.updateRuntime(1, 1, runtimePayload())).status, 'paused');
+  } finally {
+    await holder.query('ROLLBACK');
+    holder.release();
+  }
+});
+
+test('una pausa pedida antes de confirmar la activación la deshace', { skip }, async (t) => {
+  const pool = await createSchema(t, DATABASE_URL);
+  const repo = require('../src/repositories/bots.repository');
+  await pool.query(BASE_ROWS);
+  let asked = 0;
+  // La activación ya ha escrito dentro de su transacción cuando se comprueba.
+  const superseded = await repo.updateRuntime(1, 1, activation(() => { asked += 1; return false; }));
+  assert.equal(asked, 1);
+  assert.equal(superseded, null);
+  const { rows } = await pool.query('SELECT status, updated_at FROM bot_instances');
+  assert.deepEqual(rows, [{ status: 'stopped', updated_at: '1' }]);
+  assert.equal((await repo.updateRuntime(1, 1, activation(() => true))).status, 'active');
 });

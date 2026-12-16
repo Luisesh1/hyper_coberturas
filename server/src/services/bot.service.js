@@ -19,6 +19,9 @@ const INLINE_RETRY_DELAY_MS = 250;
 const UNCONFIRMED_RETRY_MAX_MS = 60_000;
 // Lo que una pausa espera a la escritura anterior. Activar agota antes sus plazos en la base (2 s).
 const TURN_LIMIT_MS = 3_000;
+// Reintentos de una parada que no se pudo guardar: 1 s, 2 s, 4 s... hasta 1 min.
+const STOP_RETRY_MS = 1_000;
+const STOP_RETRY_MAX_MS = 60_000;
 
 function parseJson(value, fallback) {
   if (value == null || value === '') return fallback;
@@ -167,6 +170,10 @@ class BotRuntime extends EventEmitter {
     this._turn = null;
     this._stopRequest = null; // última pausa o parada pedida, si no se activó después
     this.stopRequests = 0;
+    // De la última parada ya se avisó (409) sin saber si se guardaba: se insiste hasta que conste.
+    this._stopOwed = false;
+    this._stopRetry = { timer: null, attempts: 0 };
+    this.stopRetryMs = STOP_RETRY_MS;
     this._evaluationStops = 0; // stopRequests al empezar la evaluación en curso
     this.isEvaluating = false;
     this.tg = deps.tg || null;
@@ -243,6 +250,7 @@ class BotRuntime extends EventEmitter {
   destroy() {
     this.destroyed = true;
     this.stopLoop();
+    clearTimeout(this._stopRetry.timer);
   }
 
   /** Corre si y solo si el bot está activo, nadie ha pedido pararlo y el runtime sigue en uso. */
@@ -284,7 +292,39 @@ class BotRuntime extends EventEmitter {
       await this.refresh();
       if (this.bot.status === 'active' && this._stopRequest) await this._writeStop(this._stopRequest);
       this.emit('status', this.bot);
-    }).run.catch((err) => logger.error('bot reconcile failed', { botId: this.bot?.id, error: err.message }));
+    }).run.catch((err) => {
+      logger.error('bot reconcile failed', { botId: this.bot?.id, error: err.message });
+      this._retryStop();
+    });
+  }
+
+  /** Vuelve a guardar más tarde la última parada pedida, salvo que se active o se destruya antes. */
+  _retryStop() {
+    const request = this._stopRequest;
+    clearTimeout(this._stopRetry.timer);
+    if (!request || this.destroyed) return;
+    this._stopOwed = true;
+    const delay = Math.min(this.stopRetryMs * (2 ** Math.min(this._stopRetry.attempts, 10)), STOP_RETRY_MAX_MS);
+    this._stopRetry.attempts += 1;
+    const isOwed = () => this._stopOwed && this._stopRequest === request && !this.destroyed;
+    this._stopRetry.timer = setTimeout(() => {
+      if (!isOwed()) return;
+      this._inTurn(async () => {
+        if (!isOwed()) return;
+        await this._writeStop(request);
+        this.emit('status', this.bot);
+      }).run.catch((err) => {
+        logger.error('bot stop retry failed', { botId: this.bot?.id, error: err.message });
+        if (isOwed()) this._retryStop();
+      });
+    }, delay);
+    this._stopRetry.timer.unref?.();
+  }
+
+  _settleStop() {
+    this._stopOwed = false;
+    clearTimeout(this._stopRetry.timer);
+    this._stopRetry.attempts = 0;
   }
 
   /** Se pidió parar durante la evaluación en curso, esté guardado o no: no debe abrir nada. */
@@ -295,6 +335,7 @@ class BotRuntime extends EventEmitter {
   async activate() {
     const stops = this.stopRequests;
     this._stopRequest = null;
+    this._settleStop();
     await this._inTurn(async (turn) => {
       // Si después se pide parar o pierde el turno, la base deshace la activación.
       const isCurrent = () => this.stopRequests === stops && !turn.overtaken;
@@ -316,8 +357,10 @@ class BotRuntime extends EventEmitter {
     return this._halt({ status: 'stopped', action: 'manual_stop', lastSignalHash: null });
   }
 
-  _writeStop({ action, ...overrides }) {
-    return this.persistRuntime({ ...overrides, ...this._manualReset(action) });
+  async _writeStop(request) {
+    const { action, ...overrides } = request;
+    await this.persistRuntime({ ...overrides, ...this._manualReset(action) });
+    if (this._stopRequest === request) this._settleStop();
   }
 
   /** Para el bucle y las aperturas al momento; después lo guarda, sin esperar más de dos turnos. */
@@ -326,16 +369,18 @@ class BotRuntime extends EventEmitter {
     this.stopRequests += 1;
     this.stopLoop();
     const { run, released } = this._inTurn(() => this._writeStop(request).catch((error) => {
-      // No se guardó: el bot sigue activo y quien lo pidió recibe el error.
-      if (this._stopRequest === request) this._stopRequest = null;
+      // No se guardó: el bot sigue activo y quien lo pidió recibe el error. Si ya
+      // se le había avisado de que tardaba, la parada sigue en pie y se reintenta.
+      if (this._stopRequest === request && !this._stopOwed) this._stopRequest = null;
       throw error;
     }));
-    run.catch(() => {});
+    run.catch(() => { if (this._stopRequest === request && this._stopOwed) this._retryStop(); });
     // Con varias escrituras colgadas delante, tampoco espera a todas.
     const limit = new Promise((resolve) => { setTimeout(resolve, 2 * this.turnLimitMs, false).unref(); });
     if (!(await Promise.race([released, limit]))) {
+      if (this._stopRequest === request) this._stopOwed = true;
       throw new AppError(
-        `La ${request.status === 'paused' ? 'pausa' : 'parada'} está tardando en guardarse. Comprueba el estado del bot y, si sigue activo, vuelve a intentarlo.`,
+        `La ${request.status === 'paused' ? 'pausa' : 'parada'} está tardando en guardarse. El bot no abrirá nada mientras tanto y se seguirá intentando; comprueba su estado en un momento.`,
         { status: 409, code: 'BOT_BUSY' },
       );
     }
