@@ -1,31 +1,52 @@
 import { useCallback, useEffect, useState } from 'react';
-import { indicatorsApi, strategiesApi } from '../../services/api';
+import { botsApi, indicatorsApi, strategiesApi } from '../../services/api';
 import { useTradingContext } from '../../context/TradingContext';
 import { useConfirmAction } from '../../hooks/useConfirmAction';
+import { ConfirmDialog } from '../../components/shared/ConfirmDialog';
 import { useStrategyForm } from './hooks/useStrategyForm';
 import { useIndicatorForm } from './hooks/useIndicatorForm';
 import { StrategySidebar } from './components/StrategySidebar';
 import { StrategyEditor } from './components/StrategyEditor';
 import { IndicatorEditor } from './components/IndicatorEditor';
 import { ResultsPanel } from './components/ResultsPanel';
+import { SaveVersionDialog } from './components/SaveVersionDialog';
+import { VersionsPanel } from './components/VersionsPanel';
 import styles from './StrategyStudioPage.module.css';
+
+const TABS = [['strategy', 'Código'], ['versions', 'Versiones'], ['indicator', 'Indicador']];
+
+function archiveReason(bots) {
+  const active = bots.filter((bot) => bot.status === 'active').map((bot) => `#${bot.id}`);
+  if (!active.length) return null;
+  return active.length === 1
+    ? `La usa un bot activo (${active[0]}). Páusalo o detenlo antes de archivarla.`
+    : `La usan bots activos (${active.join(', ')}). Páusalos o detenlos antes de archivarla.`;
+}
 
 function StrategyStudioPage() {
   const { addNotification } = useTradingContext();
   const [strategies, setStrategies] = useState([]);
   const [indicators, setIndicators] = useState([]);
+  const [bots, setBots] = useState([]);
   const [isLoading, setIsLoading] = useState(true);
   const [activeTab, setActiveTab] = useState('strategy');
   const [sidebarOpen, setSidebarOpen] = useState(false);
-
-  const strategyConfirm = useConfirmAction();
-  const indicatorConfirm = useConfirmAction();
+  const [isSavingVersion, setIsSavingVersion] = useState(false);
+  const [note, setNote] = useState('');
+  const [versionsKey, setVersionsKey] = useState(0);
+  const [hasNewCode, setHasNewCode] = useState(false); // se guardó algo que sus bots aún no usan
+  const { dialog, confirm } = useConfirmAction();
 
   const loadData = useCallback(async () => {
     try {
-      const [s, i] = await Promise.all([strategiesApi.list(), indicatorsApi.list()]);
+      const [s, i, b] = await Promise.all([
+        strategiesApi.list(),
+        indicatorsApi.list(),
+        botsApi.list().catch(() => []), // solo para los avisos: sin ellos se puede trabajar
+      ]);
       setStrategies(s);
       setIndicators(i);
+      setBots(b);
     } catch (err) {
       addNotification('error', `Error al cargar datos: ${err.message}`);
     } finally {
@@ -37,20 +58,73 @@ function StrategyStudioPage() {
 
   const strategyForm = useStrategyForm({ strategies, onReload: loadData, addNotification });
   const indicatorForm = useIndicatorForm({ indicators, onReload: loadData, addNotification });
+  const { form } = strategyForm;
+  const ownBots = form.id ? bots.filter((bot) => Number(bot.strategyId) === Number(form.id)) : [];
 
-  const handleDeleteStrategy = async () => {
-    const ok = await strategyConfirm.confirm({
-      title: 'Eliminar estrategia',
-      message: `¿Eliminar "${strategyForm.form.name}"? Esta accion no se puede deshacer.`,
-      confirmLabel: 'Eliminar',
+  const openStrategy = async (show) => {
+    if (strategyForm.isDirty) {
+      const ok = await confirm({
+        title: 'Hay cambios sin guardar',
+        message: `Si sigues, perderás lo que has escrito en «${form.name || 'Nueva estrategia'}».`,
+        confirmLabel: 'Descartar',
+      });
+      if (!ok) return;
+    }
+    show();
+    setNote('');
+    setHasNewCode(false);
+    setActiveTab((tab) => (tab === 'indicator' ? 'strategy' : tab));
+    setSidebarOpen(false);
+  };
+  const openIndicator = (indicator) => {
+    indicatorForm.select(indicator);
+    setActiveTab('indicator');
+    setSidebarOpen(false);
+  };
+
+  const handleSave = async () => {
+    if (await strategyForm.save()) setHasNewCode(true);
+  };
+
+  const handleArchive = async () => {
+    const ok = await confirm({
+      title: 'Archivar estrategia',
+      message: `«${form.name}» dejará de aparecer en la lista y no podrás asignarla a un bot. Sus versiones y su historial se conservan, pero por ahora no se puede recuperar desde la app.`,
+      confirmLabel: 'Archivar',
     });
-    if (ok) await strategyForm.remove();
+    if (ok) await strategyForm.archive();
+  };
+
+  const askVersion = () => {
+    if (strategyForm.validate()) setIsSavingVersion(true);
+    else setActiveTab('strategy'); // allí se ve qué falta
+  };
+
+  const saveVersion = async () => {
+    let { id } = form;
+    if (!id || strategyForm.isDirty) {
+      ({ id } = await strategyForm.persist());
+      setHasNewCode(true);
+      loadData();
+    }
+    const versions = await strategiesApi.listVersions(id);
+    const version = await strategiesApi.saveVersion(id, { parentVersionId: versions[0]?.id, changeNote: note.trim() || undefined });
+    if (versions.some((item) => item.id === version.id)) {
+      addNotification('info', `No se ha creado otra versión: este contenido ya estaba guardado como v${version.number}.`);
+    } else {
+      addNotification('success', `Versión guardada: v${version.number}`);
+      setHasNewCode(true);
+    }
+    setIsSavingVersion(false);
+    setNote('');
+    setVersionsKey((key) => key + 1);
+    await loadData();
   };
 
   const handleDeleteIndicator = async () => {
-    const ok = await indicatorConfirm.confirm({
+    const ok = await confirm({
       title: 'Eliminar indicador',
-      message: `¿Eliminar "@${indicatorForm.form.slug}"? Esta accion no se puede deshacer.`,
+      message: `¿Eliminar «@${indicatorForm.form.slug}»? Esta acción no se puede deshacer.`,
       confirmLabel: 'Eliminar',
     });
     if (ok) await indicatorForm.remove();
@@ -60,57 +134,63 @@ function StrategyStudioPage() {
     <div className={styles.page}>
       <div className={styles.hero}>
         <div className={styles.heroLeft}>
-          <button className={styles.sidebarToggle} onClick={() => setSidebarOpen(!sidebarOpen)}>
+          <button
+            type="button"
+            className={styles.sidebarToggle}
+            aria-label={sidebarOpen ? 'Cerrar la lista' : 'Abrir la lista de estrategias'}
+            aria-expanded={sidebarOpen}
+            onClick={() => setSidebarOpen(!sidebarOpen)}
+          >
             {sidebarOpen ? '✕' : '☰'}
           </button>
           <div>
-            <span className={styles.eyebrow}>Strategy Studio</span>
-            <h1 className={styles.title}>Estrategias y indicadores custom</h1>
+            <span className={styles.eyebrow}>Estrategias</span>
+            <h1 className={styles.title}>Estrategias e indicadores propios</h1>
           </div>
         </div>
       </div>
 
-      <div className={`${styles.layout} ${sidebarOpen ? styles.sidebarVisible : ''}`}>
+      <div className={styles.layout}>
         <div className={`${styles.sidebarWrap} ${sidebarOpen ? styles.sidebarWrapOpen : ''}`}>
           <StrategySidebar
             strategies={strategies}
             indicators={indicators}
+            isLoading={isLoading}
             selectedStrategyId={strategyForm.selectedId}
             selectedIndicatorId={indicatorForm.selectedId}
-            onSelectStrategy={(s) => { strategyForm.select(s); setSidebarOpen(false); }}
-            onSelectIndicator={(i) => { indicatorForm.select(i); setSidebarOpen(false); }}
-            onNewStrategy={() => { strategyForm.select(null); setActiveTab('strategy'); setSidebarOpen(false); }}
-            onNewIndicator={() => { indicatorForm.select(null); setActiveTab('indicator'); setSidebarOpen(false); }}
-            onSelectTemplate={(tpl) => { strategyForm.selectTemplate(tpl); setSidebarOpen(false); }}
+            onSelectStrategy={(s) => openStrategy(() => strategyForm.select(s))}
+            onNewStrategy={() => openStrategy(() => { strategyForm.select(null); setActiveTab('strategy'); })}
+            onSelectTemplate={(tpl) => openStrategy(() => { strategyForm.selectTemplate(tpl); setActiveTab('strategy'); })}
+            onSelectIndicator={openIndicator}
+            onNewIndicator={() => openIndicator(null)}
             activeTab={activeTab}
-            onTabChange={setActiveTab}
           />
         </div>
 
         <div className={styles.main}>
-          <div className={styles.editorTabs}>
-            <button
-              className={`${styles.editorTab} ${activeTab === 'strategy' ? styles.editorTabActive : ''}`}
-              onClick={() => setActiveTab('strategy')}
-            >
-              Estrategia
-            </button>
-            <button
-              className={`${styles.editorTab} ${activeTab === 'indicator' ? styles.editorTabActive : ''}`}
-              onClick={() => setActiveTab('indicator')}
-            >
-              Indicador
-            </button>
+          <div className={styles.editorTabs} role="group" aria-label="Qué ver">
+            {TABS.map(([id, label]) => (
+              <button
+                key={id}
+                type="button"
+                aria-pressed={activeTab === id}
+                className={`${styles.editorTab} ${activeTab === id ? styles.editorTabActive : ''}`}
+                onClick={() => setActiveTab(id)}
+              >
+                {label}
+              </button>
+            ))}
           </div>
 
-          {activeTab === 'strategy' && (
+          {activeTab !== 'indicator' && (
             <div className={styles.statusStrip}>
+              {form.id && <strong className={styles.current}>{form.name}</strong>}
               {strategyForm.isDirty && <span className={styles.statusBadge}>Sin guardar</span>}
-              {strategyForm.lastValidationAt && <span className={styles.statusBadge}>Validado con draft</span>}
-              {strategyForm.lastBacktestAt && <span className={styles.statusBadge}>Backtest con draft</span>}
-              {!strategyForm.isDirty && !strategyForm.lastValidationAt && !strategyForm.lastBacktestAt && (
+              {strategyForm.lastValidationAt && <span className={styles.statusBadge}>Borrador validado</span>}
+              {strategyForm.lastBacktestAt && <span className={styles.statusBadge}>Backtest con el borrador</span>}
+              {!form.id && !strategyForm.isDirty && (
                 <span className={styles.statusMuted}>
-                  {isLoading ? 'Cargando Strategy Studio...' : 'Selecciona o crea una estrategia para comenzar.'}
+                  {isLoading ? 'Cargando estrategias…' : 'Elige una estrategia de la lista o crea una.'}
                 </span>
               )}
             </div>
@@ -119,17 +199,20 @@ function StrategyStudioPage() {
           {activeTab === 'strategy' && (
             <>
               <StrategyEditor
-                form={strategyForm.form}
+                form={form}
                 errors={strategyForm.errors}
+                saveError={strategyForm.saveError}
+                showBotsNotice={hasNewCode && ownBots.length > 0}
+                archiveReason={archiveReason(ownBots)}
                 isSaving={strategyForm.isSaving}
                 isValidating={strategyForm.isValidating}
                 isBacktesting={strategyForm.isBacktesting}
                 onUpdate={strategyForm.update}
-                onSave={strategyForm.save}
-                onDelete={handleDeleteStrategy}
+                onSave={handleSave}
+                onSaveVersion={askVersion}
+                onArchive={handleArchive}
                 onValidate={strategyForm.runValidation}
                 onBacktest={strategyForm.runBacktest}
-                confirmDialog={strategyConfirm.dialog}
               />
               <ResultsPanel
                 validationResult={strategyForm.validationResult}
@@ -144,6 +227,10 @@ function StrategyStudioPage() {
             </>
           )}
 
+          {activeTab === 'versions' && (
+            <VersionsPanel strategyId={form.id} bots={ownBots} refreshKey={versionsKey} onSaveVersion={askVersion} />
+          )}
+
           {activeTab === 'indicator' && (
             <IndicatorEditor
               form={indicatorForm.form}
@@ -152,13 +239,23 @@ function StrategyStudioPage() {
               onUpdate={indicatorForm.update}
               onSave={indicatorForm.save}
               onDelete={handleDeleteIndicator}
-              confirmDialog={indicatorConfirm.dialog}
             />
           )}
         </div>
       </div>
 
       {sidebarOpen && <div className={styles.overlay} onClick={() => setSidebarOpen(false)} />}
+      {isSavingVersion && (
+        <SaveVersionDialog
+          strategyName={form.name}
+          isDirty={strategyForm.isDirty}
+          note={note}
+          onNoteChange={setNote}
+          onSubmit={saveVersion}
+          onClose={() => setIsSavingVersion(false)}
+        />
+      )}
+      <ConfirmDialog {...dialog} />
     </div>
   );
 }

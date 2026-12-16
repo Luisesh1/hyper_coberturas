@@ -1,5 +1,5 @@
 import { useRef, useEffect } from 'react';
-import { EditorState } from '@codemirror/state';
+import { Compartment, EditorState } from '@codemirror/state';
 import { EditorView, keymap, lineNumbers, highlightActiveLine, highlightActiveLineGutter } from '@codemirror/view';
 import { javascript } from '@codemirror/lang-javascript';
 import { oneDark } from '@codemirror/theme-one-dark';
@@ -34,11 +34,18 @@ const baseTheme = EditorView.theme({
     backgroundColor: 'rgba(99, 102, 241, 0.2) !important',
   },
   '.cm-activeLine': {
-    backgroundColor: 'rgba(255, 255, 255, 0.03)',
+    backgroundColor: 'var(--overlay-soft)',
   },
 });
 
-export function CodeEditor({ value, onChange, minHeight = '200px' }) {
+// oneDark pinta letras claras: en el tema claro se quedan sin contraste.
+const colorsFor = () => (document.documentElement.dataset.theme === 'light' ? [] : oneDark);
+
+/**
+ * Con `readOnly`, solo se lee. `maxHeight` le da scroll propio: un texto enorme
+ * no alarga la página y solo se dibuja lo que se ve.
+ */
+export function CodeEditor({ value, onChange, minHeight = '200px', maxHeight, readOnly = false, label }) {
   const containerRef = useRef(null);
   const viewRef = useRef(null);
   const onChangeRef = useRef(onChange);
@@ -52,8 +59,9 @@ export function CodeEditor({ value, onChange, minHeight = '200px' }) {
 
     const heightTheme = EditorView.theme({
       '.cm-content': { minHeight },
-      '.cm-scroller': { minHeight },
+      '.cm-scroller': { minHeight, ...(maxHeight && { maxHeight, overflow: 'auto' }) },
     });
+    const colors = new Compartment();
 
     const state = EditorState.create({
       doc: value || '',
@@ -64,7 +72,9 @@ export function CodeEditor({ value, onChange, minHeight = '200px' }) {
         bracketMatching(),
         closeBrackets(),
         javascript(),
-        oneDark,
+        EditorState.readOnly.of(readOnly),
+        EditorView.contentAttributes.of(label ? { 'aria-label': label } : {}),
+        colors.of(colorsFor()),
         baseTheme,
         heightTheme,
         syntaxHighlighting(defaultHighlightStyle, { fallback: true }),
@@ -80,8 +90,11 @@ export function CodeEditor({ value, onChange, minHeight = '200px' }) {
 
     const view = new EditorView({ state, parent: containerRef.current });
     viewRef.current = view;
+    const themeObserver = new MutationObserver(() => view.dispatch({ effects: colors.reconfigure(colorsFor()) }));
+    themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
 
     return () => {
+      themeObserver.disconnect();
       view.destroy();
       viewRef.current = null;
     };

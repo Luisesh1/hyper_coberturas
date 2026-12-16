@@ -8,6 +8,7 @@
 
 .search {
   width: 100%;
+  box-sizing: border-box;
   padding: 9px 12px;
   font-size: 0.82rem;
   color: var(--text-primary);
@@ -123,12 +124,12 @@
 
 .itemMeta {
   font-size: 0.74rem;
-  color: var(--text-tertiary);
+  color: var(--text-secondary);
 }
 
 .itemDate {
   font-size: 0.68rem;
-  color: var(--text-hint);
+  color: var(--text-secondary);
 }
 
 .headerActions {
@@ -184,3 +185,9 @@
   transition: background var(--transition-fast);
 }
 .templateItem:hover { background: rgba(245, 158, 11, 0.08); }
+
+@media (max-width: 1100px) {
+  .list { max-height: none; }
+  .search, .item, .templateItem { min-height: 44px; }
+  .addBtn, .templateToggle { width: 44px; height: 44px; }
+}

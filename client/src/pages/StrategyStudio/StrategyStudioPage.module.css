@@ -11,7 +11,7 @@
   align-items: center;
   justify-content: space-between;
   padding: 18px 22px;
-  background: linear-gradient(135deg, #0d1420 0%, #0a1628 100%);
+  background: var(--bg-primary);
   border: 1px solid rgba(56, 189, 248, 0.15);
   border-radius: var(--radius-xl);
   box-shadow: inset 0 1px 0 rgba(56, 189, 248, 0.06);
@@ -93,7 +93,13 @@
 
 .statusMuted {
   font-size: 0.78rem;
-  color: var(--text-hint);
+  color: var(--text-secondary);
+}
+
+.current {
+  color: var(--text-primary);
+  font-size: var(--fs-md);
+  overflow-wrap: anywhere;
 }
 
 /* ── Editor Tabs ─────────────────────────────────────────────────── */
@@ -111,7 +117,7 @@
   padding: 8px 20px;
   font-size: 0.82rem;
   font-weight: 700;
-  color: var(--text-tertiary);
+  color: var(--text-secondary);
   background: none;
   border: none;
   border-radius: var(--radius-sm);
@@ -132,7 +138,7 @@
 /* ── Responsive ──────────────────────────────────────────────────── */
 @media (max-width: 1100px) {
   .layout {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
 
   .sidebarWrap {
@@ -141,7 +147,8 @@
     top: 0;
     left: 0;
     bottom: 0;
-    width: 300px;
+    width: min(320px, 86vw);
+    box-sizing: border-box;
     z-index: 200;
     background: var(--bg-primary);
     border-right: 1px solid var(--border);
@@ -160,6 +167,8 @@
     display: flex;
     align-items: center;
     justify-content: center;
+    width: 44px;
+    height: 44px;
   }
 
   .overlay {
@@ -184,4 +193,7 @@
     gap: 12px;
     padding: 0;
   }
+
+  .editorTabs { width: auto; }
+  .editorTab { flex: 1; min-height: 44px; padding: 8px 6px; }
 }
