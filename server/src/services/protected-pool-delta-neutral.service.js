@@ -1298,8 +1298,8 @@ class ProtectedPoolDeltaNeutralService {
    */
   async forceCloseHedge(protection) {
     const strategyState = normalizeStrategyState(protection.strategyState);
-    const hl = await this.hlRegistry.getOrCreate(protection.userId, protection.accountId);
-    const tradingService = await this.getTradingService(protection.userId, protection.accountId);
+    const hl = await this.hlRegistry.getOrCreate(protection.userId, protection.accountId, { origin: 'hedge' });
+    const tradingService = await this.getTradingService(protection.userId, protection.accountId, { origin: 'hedge' });
     const position = await hl.getPosition(protection.inferredAsset).catch((err) => {
       logger.warn('forceCloseHedge_getPosition_failed', { protectionId: protection.id, asset: protection.inferredAsset, error: err.message });
       return null;
@@ -1552,8 +1552,8 @@ class ProtectedPoolDeltaNeutralService {
 
   async _continueDeactivation(protection, context = {}) {
     const strategyState = normalizeStrategyState(protection.strategyState);
-    const tradingService = context.tradingService || await this.getTradingService(protection.userId, protection.accountId);
-    const hl = context.hl || await this.hlRegistry.getOrCreate(protection.userId, protection.accountId);
+    const tradingService = context.tradingService || await this.getTradingService(protection.userId, protection.accountId, { origin: 'hedge' });
+    const hl = context.hl || await this.hlRegistry.getOrCreate(protection.userId, protection.accountId, { origin: 'hedge' });
 
     // Lectura de posición robusta: si el contexto ya la trae (desde el tick
     // principal) la usamos; si no (p. ej. desde requestDeactivate) pasamos por

@@ -1,0 +1,497 @@
+[
+ {
+  "action": {
+   "type": "order",
+   "orders": [
+    {
+     "a": 1,
+     "b": false,
+     "p": "2490.5",
+     "s": "1.2345",
+     "r": false,
+     "t": {
+      "limit": {
+       "tif": "Ioc"
+      }
+     },
+     "c": "0x00000000000000000000000000000001"
+    }
+   ],
+   "grouping": "na"
+  },
+  "nonce": 1800000000000,
+  "signature": {
+   "r": "0x6674eb5ff1a3ab0abf1d50cfe268ee2aecbbeaf1ef675ac53cf78fd9f39f779d",
+   "s": "0x25b71b42a75b99c64358bc053d28dd7bbed8d3efe2f4f6eb556051886c4781b3",
+   "v": 27
+  }
+ },
+ {
+  "action": {
+   "type": "order",
+   "orders": [
+    {
+     "a": 1,
+     "b": true,
+     "p": "2510",
+     "s": "1.2345",
+     "r": true,
+     "t": {
+      "limit": {
+       "tif": "Ioc"
+      }
+     },
+     "c": "0xffffffffffffffffffffffffffffffff"
+    }
+   ],
+   "grouping": "na"
+  },
+  "nonce": 1800000000001,
+  "signature": {
+   "r": "0x9389caaabd66dbccbfe379c9f50ea62deeea84959b2b399a374628b4292beaf8",
+   "s": "0x26e853226c9afc217afda1195c4b21892734bc7acf169c3e10f19aef8bed8bb7",
+   "v": 28
+  }
+ },
+ {
+  "action": {
+   "type": "order",
+   "orders": [
+    {
+     "a": 0,
+     "b": true,
+     "p": "59000",
+     "s": "0.01",
+     "r": false,
+     "t": {
+      "limit": {
+       "tif": "Gtc"
+      }
+     },
+     "c": "0x00000000000000000000000000000002"
+    }
+   ],
+   "grouping": "na"
+  },
+  "nonce": 1800000000002,
+  "signature": {
+   "r": "0x2ce88fd8d2f43be4a002639e72308d56f8497b050a0160394f3a4d59c77caade",
+   "s": "0x2e9e88cc387b9404d7e2da4a9820aac34ef28f65d62d1c034d7f4166c315746a",
+   "v": 28
+  }
+ },
+ {
+  "action": {
+   "type": "order",
+   "orders": [
+    {
+     "a": 1,
+     "b": false,
+     "p": "2400",
+     "s": "0.5",
+     "r": false,
+     "t": {
+      "trigger": {
+       "isMarket": true,
+       "triggerPx": "2400",
+       "tpsl": "sl"
+      }
+     },
+     "c": "0x00000000000000000000000000000003"
+    }
+   ],
+   "grouping": "na"
+  },
+  "nonce": 1800000000003,
+  "signature": {
+   "r": "0x432f13a7d79107b1c05d5244ef0af5f2f6ef82d5f144e1d19d6197fa4a4efc7a",
+   "s": "0x1d5e0dd4839d1cd8aef412114785d9784b00c1b667ed85cc22aaaf0822af79b2",
+   "v": 28
+  }
+ },
+ {
+  "action": {
+   "type": "order",
+   "orders": [
+    {
+     "a": 1,
+     "b": true,
+     "p": "2600.5",
+     "s": "0.5",
+     "r": true,
+     "t": {
+      "trigger": {
+       "isMarket": true,
+       "triggerPx": "2600.5",
+       "tpsl": "sl"
+      }
+     },
+     "c": "0x00000000000000000000000000000004"
+    }
+   ],
+   "grouping": "na"
+  },
+  "nonce": 1800000000004,
+  "signature": {
+   "r": "0xa7fbdfbae0e6eeffa726ca8a5ca2732b01f377512df3074445ee3947ba6db6c2",
+   "s": "0x423cf9b9ec078c598c392bd4c8a458528e805dc987ad45d139c2e5322ede9281",
+   "v": 28
+  }
+ },
+ {
+  "action": {
+   "type": "order",
+   "orders": [
+    {
+     "a": 1,
+     "b": true,
+     "p": "2200",
+     "s": "0.5",
+     "r": true,
+     "t": {
+      "trigger": {
+       "isMarket": true,
+       "triggerPx": "2200",
+       "tpsl": "tp"
+      }
+     },
+     "c": "0x00000000000000000000000000000005"
+    }
+   ],
+   "grouping": "na"
+  },
+  "nonce": 1800000000005,
+  "signature": {
+   "r": "0xc22e3f61eab0b7dee617c8a4852dc023b96840988de01b084cff278e9f4a7cc7",
+   "s": "0x0a732f51aee61073f2de384222853cf947a74ccaa2b804a4e70d90465573e1ea",
+   "v": 28
+  }
+ },
+ {
+  "action": {
+   "grouping": "normalTpsl",
+   "orders": [
+    {
+     "a": 1,
+     "b": false,
+     "p": "2395.2",
+     "s": "0.5",
+     "r": false,
+     "t": {
+      "trigger": {
+       "isMarket": true,
+       "triggerPx": "2400",
+       "tpsl": "sl"
+      }
+     },
+     "c": "0x00000000000000000000000000000006"
+    },
+    {
+     "a": 1,
+     "b": true,
+     "p": "2505",
+     "s": "0.5",
+     "r": true,
+     "t": {
+      "trigger": {
+       "isMarket": true,
+       "triggerPx": "2500",
+       "tpsl": "sl"
+      }
+     },
+     "c": "0x00000000000000000000000000000007"
+    }
+   ],
+   "type": "order"
+  },
+  "nonce": 1800000000006,
+  "signature": {
+   "r": "0xfc77c149749121a987a613dd5f2aac24bbd65d22d4781f8b6b38baa69df10d8c",
+   "s": "0x1177036e9fd1d3bbaaa42ca27ec7c7753760ce03f75c506f0302a3a76beea120",
+   "v": 27
+  }
+ },
+ {
+  "action": {
+   "type": "cancel",
+   "cancels": [
+    {
+     "a": 1,
+     "o": 4242
+    }
+   ]
+  },
+  "nonce": 1800000000007,
+  "signature": {
+   "r": "0xf1b55f29fe5223b7dd9e3e11b3fa471c67d06e4f41b4963ef9138b5f6210b890",
+   "s": "0x00c733150bdf110dfa797994ee77ab453dcf0324ac3359fd0ff242df34d49a30",
+   "v": 27
+  }
+ },
+ {
+  "action": {
+   "type": "updateLeverage",
+   "asset": 1,
+   "isCross": false,
+   "leverage": 7
+  },
+  "nonce": 1800000000008,
+  "signature": {
+   "r": "0x1ace45b25dca69febd1d7ebbb054530aa85a0f89af38d2023fac13e27d7750c3",
+   "s": "0x27c26976e6a51c242853a105ad92728e1ac6a2e23215606cfad1da4ff2a09021",
+   "v": 27
+  }
+ },
+ {
+  "action": {
+   "type": "updateIsolatedMargin",
+   "asset": 1,
+   "isBuy": false,
+   "ntli": 25000000
+  },
+  "nonce": 1800000000009,
+  "signature": {
+   "r": "0xa821ccef7a202daaa24b287861f46ddab9183fac1e588f87d0fdce4ab14af387",
+   "s": "0x185a4d9dd879cfec7f9ae6a253b709a599f2785469e31c346dbf2323ec61f20c",
+   "v": 27
+  }
+ },
+ {
+  "action": {
+   "type": "updateIsolatedMargin",
+   "asset": 1,
+   "isBuy": false,
+   "ntli": -11000000
+  },
+  "nonce": 1800000000010,
+  "signature": {
+   "r": "0xa28470675389f0963e6cbac1d519f9f2c4e343f23c593b19166991031ea28114",
+   "s": "0x6d526bf803d0904c32288ea4ac341205bcac0c23a1fa37fe191828ecddeaa7fd",
+   "v": 28
+  }
+ },
+ {
+  "action": {
+   "type": "updateLeverage",
+   "asset": 1,
+   "isCross": false,
+   "leverage": 5
+  },
+  "nonce": 1800000000011,
+  "signature": {
+   "r": "0xc4d556dea9be366902c9451196fb402ccbbbdc1111b9e9865ef128774609f170",
+   "s": "0x0dd75e3460d1af4f7d65455f6300e5b6f392c7904701fed7cd0db463f21c97e5",
+   "v": 28
+  }
+ },
+ {
+  "action": {
+   "type": "order",
+   "orders": [
+    {
+     "a": 1,
+     "b": false,
+     "p": "2497.5",
+     "s": "0.4",
+     "r": false,
+     "t": {
+      "limit": {
+       "tif": "Ioc"
+      }
+     },
+     "c": "0xcccccccccccccccccccccccccccccccc"
+    }
+   ],
+   "grouping": "na"
+  },
+  "nonce": 1800000000012,
+  "signature": {
+   "r": "0x0e2ed045900ce24c8c555ed3e3dcf423a07a47ab3087ec10146bc54a74892bea",
+   "s": "0x14f6add15ed8c8e3a0bd8b8f6999428c2c2f5dd4cc16dd7bdf19e6b1802ab62d",
+   "v": 28
+  }
+ },
+ {
+  "action": {
+   "type": "order",
+   "orders": [
+    {
+     "a": 1,
+     "b": true,
+     "p": "2700",
+     "s": "0.4",
+     "r": true,
+     "t": {
+      "trigger": {
+       "isMarket": true,
+       "triggerPx": "2700",
+       "tpsl": "sl"
+      }
+     },
+     "c": "0x00000000000000000000000000000008"
+    }
+   ],
+   "grouping": "na"
+  },
+  "nonce": 1800000000013,
+  "signature": {
+   "r": "0x11d6fa88de05db17b01e8792fb7acef72d5119b0ab2c85949be08838f256c453",
+   "s": "0x2e53cac41a6c2236c4b194e58da33c78dcf18b861b48f2c5847425a3791fd60d",
+   "v": 27
+  }
+ },
+ {
+  "action": {
+   "type": "order",
+   "orders": [
+    {
+     "a": 1,
+     "b": true,
+     "p": "2300",
+     "s": "0.4",
+     "r": true,
+     "t": {
+      "trigger": {
+       "isMarket": true,
+       "triggerPx": "2300",
+       "tpsl": "tp"
+      }
+     },
+     "c": "0x00000000000000000000000000000009"
+    }
+   ],
+   "grouping": "na"
+  },
+  "nonce": 1800000000014,
+  "signature": {
+   "r": "0xc3cc84dfdc2dd7e71b6eace7ebdf3a4653241314d3fc93bee588812e9439d9cd",
+   "s": "0x74b9316121793643863febffb481ba615afee7aeceda3f63375b426a4a805a2a",
+   "v": 27
+  }
+ },
+ {
+  "action": {
+   "type": "order",
+   "orders": [
+    {
+     "a": 1,
+     "b": true,
+     "p": "2505",
+     "s": "0.1",
+     "r": true,
+     "t": {
+      "limit": {
+       "tif": "Ioc"
+      }
+     },
+     "c": "0x00000000000000000000000000000010"
+    }
+   ],
+   "grouping": "na"
+  },
+  "nonce": 1800000000015,
+  "signature": {
+   "r": "0xed2f79d63bcd5e15ea79eacf5da7317265479bc46a3c83a165b3c30e066d9326",
+   "s": "0x0238ab8b72bd396016eb4f1d527a8be73566af47b8a54777cd6119335fcf0460",
+   "v": 27
+  }
+ },
+ {
+  "action": {
+   "type": "order",
+   "orders": [
+    {
+     "a": 1,
+     "b": true,
+     "p": "2505",
+     "s": "0.4",
+     "r": true,
+     "t": {
+      "limit": {
+       "tif": "Ioc"
+      }
+     },
+     "c": "0x00000000000000000000000000000011"
+    }
+   ],
+   "grouping": "na"
+  },
+  "nonce": 1800000000016,
+  "signature": {
+   "r": "0xda136deaa236274228d87d5392811eea96d33c0dbfaf5e35066bfe6d49e6d0cd",
+   "s": "0x38dc29baaea92b5971e4bc62eafad9d6360dc4f00cb3b1ec062bae81aec1ec65",
+   "v": 28
+  }
+ },
+ {
+  "action": {
+   "type": "updateLeverage",
+   "asset": 1,
+   "isCross": false,
+   "leverage": 5
+  },
+  "nonce": 1800000000017,
+  "signature": {
+   "r": "0x8f4914daa70d555af53b4125455c1049451bdde71a078bba60863d0f4a51fe59",
+   "s": "0x54853fd4256d911442b92bf85ca68ff97311ece991da37e6ef9167c8d3ec3115",
+   "v": 28
+  }
+ },
+ {
+  "action": {
+   "type": "updateIsolatedMargin",
+   "asset": 1,
+   "isBuy": false,
+   "ntli": 600000000
+  },
+  "nonce": 1800000000018,
+  "signature": {
+   "r": "0x580cde3cad850f23a2a879b1c77545ab82528897c7c509e1fcc2d7d50905e139",
+   "s": "0x36191ad8b175f1a048c086cf8cacafac83b73a10123dd01ad46a21962f802cc9",
+   "v": 28
+  }
+ },
+ {
+  "action": {
+   "type": "updateLeverage",
+   "asset": 1,
+   "isCross": false,
+   "leverage": 4
+  },
+  "nonce": 1800000000019,
+  "signature": {
+   "r": "0x41e90bfa664672952671ec2b972715bc7c9a2272345823f9bfb67031dfbb2265",
+   "s": "0x4a4e79f21c03726114b009cd07773037ca4020177708676354a5efe92404af0e",
+   "v": 28
+  }
+ },
+ {
+  "action": {
+   "type": "order",
+   "orders": [
+    {
+     "a": 1,
+     "b": false,
+     "p": "2400",
+     "s": "0.3",
+     "r": false,
+     "t": {
+      "trigger": {
+       "isMarket": true,
+       "triggerPx": "2400",
+       "tpsl": "sl"
+      }
+     },
+     "c": "0x00000000000000000000000000000012"
+    }
+   ],
+   "grouping": "na"
+  },
+  "nonce": 1800000000020,
+  "signature": {
+   "r": "0x20443f47eeae46f1e606552ce47880d7b3c0d2dcc16f0b3cf18dfc0b5c698027",
+   "s": "0x22f4dd334cef785484b4dbe9e95bed90b577864a6c6f5ed9d45af1af693a87b6",
+   "v": 28
+  }
+ }
+]

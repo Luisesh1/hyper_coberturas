@@ -56,7 +56,7 @@ async function main() {
   if (!protection) throw new Error(`proteccion ${protectionId} no encontrada`);
 
   const asset = protection.inferredAsset;
-  const hl = await hlRegistry.getOrCreate(USER_ID, protection.accountId);
+  const hl = await hlRegistry.getOrCreate(USER_ID, protection.accountId, { origin: 'hedge' });
   const before = await snapshot(hl, asset);
 
   if (!before.pos || Number(before.pos.szi) >= 0) {

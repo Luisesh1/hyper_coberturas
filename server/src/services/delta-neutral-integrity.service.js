@@ -98,7 +98,8 @@ class DeltaNeutralIntegrityService {
       try {
         const hl = await this.hlRegistry.getOrCreate(
           Number(issue.user_id),
-          Number(issue.hyperliquid_account_id)
+          Number(issue.hyperliquid_account_id),
+          { origin: 'hedge' }
         );
         const position = await hl.getPosition(issue.inferred_asset);
         actualQty = position && Number(position.szi) < 0 ? Math.abs(Number(position.szi)) : 0;

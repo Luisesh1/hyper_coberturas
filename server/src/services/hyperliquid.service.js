@@ -19,6 +19,7 @@ const { numericEqual } = require('../utils/format');
 const logger = require('./logger.service');
 const hlWeightBudget = require('./hl-weight-budget.service');
 const metrics = require('./metrics.service');
+const walletPurpose = require('./wallet-purpose/wallet-purpose.service');
 const {
   computeBackoffMs,
   isHyperliquidRetryableError,
@@ -154,6 +155,18 @@ function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+/**
+ * Último nonce de cada clave que firma. Hyperliquid los cuenta por firmante, no
+ * por cuenta: dos cuentas con la misma clave, o dos orígenes de una, lo comparten.
+ */
+const lastNonces = new Map();
+
+/** Solo cancela órdenes o reduce posiciones. */
+function isReducingAction(action) {
+  if (action.type === 'cancel' || action.type === 'cancelByCloid') return true;
+  return action.type === 'order' && action.orders.length > 0 && action.orders.every((order) => order.r === true);
+}
+
 class HyperliquidService {
   /**
    * @param {{ privateKey: string, address: string }} walletConfig
@@ -161,7 +174,7 @@ class HyperliquidService {
   constructor({ privateKey, address } = {}) {
     this.wallet = null;
     this.signerAddress = null;
-    this._lastNonce = 0;
+    this.origin = null;
     this.accountAddress = address ? ethers.getAddress(address) : null;
     this.address = this.accountAddress;
     if (privateKey) {
@@ -175,6 +188,17 @@ class HyperliquidService {
         logger.error('hl_wallet_init_failed', { error: err.message });
       }
     }
+  }
+
+  /**
+   * El mismo cliente, capaz de firmar en nombre de 'hedge', 'bot' o 'manual'.
+   * Sin origen solo sirve para consultar.
+   */
+  withOrigin(origin) {
+    if (!walletPurpose.ORIGINS.includes(origin)) throw new Error(`Origen de orden desconocido: ${origin}`);
+    const view = Object.create(this);
+    view.origin = origin;
+    return view;
   }
 
   // ------------------------------------------------------------------
@@ -452,7 +476,8 @@ class HyperliquidService {
   // ------------------------------------------------------------------
 
   /**
-   * Envia una accion firmada al endpoint de exchange.
+   * Envia una accion firmada al endpoint de exchange. Antes comprueba que el
+   * origen puede operar en esta wallet (ver wallet-purpose.service.js).
    * @param {object} action - La accion a ejecutar
    * @param {string|null} vaultAddress - Opcional, para operar con vault
    */
@@ -462,6 +487,7 @@ class HyperliquidService {
       err.orderNotSent = true;
       throw err;
     }
+    await this._assertAllowed(action);
     const now = Date.now();
     // El nonce se fija UNA vez por accion y `_post` reintenta el mismo payload
     // a proposito: si el primer intento si llego a HL, el reintento choca con
@@ -471,8 +497,8 @@ class HyperliquidService {
     // Por eso el arreglo del bug de reintentos fue dejar de clasificar los
     // rechazos aplicativos como transitorios, y NO refirmar con nonce nuevo:
     // refirmar convertiria un timeout en una posible doble ejecucion.
-    const nonce = Math.max(now, this._lastNonce + 1);
-    this._lastNonce = nonce;
+    const nonce = Math.max(now, (lastNonces.get(this.signerAddress) || 0) + 1);
+    lastNonces.set(this.signerAddress, nonce);
     const signature = await this._signAction(action, nonce, vaultAddress);
 
     const payload = {
@@ -483,6 +509,21 @@ class HyperliquidService {
     };
 
     return this._post(EXCHANGE_URL, payload, { trace });
+  }
+
+  async _assertAllowed(action) {
+    try {
+      if (!this.origin) throw new Error('Orden sin origen: no se envía');
+      await walletPurpose.assertOrderAllowed({
+        address: this.address,
+        origin: this.origin,
+        reducing: isReducingAction(action),
+        signer: this.signerAddress,
+      });
+    } catch (err) {
+      err.orderNotSent = true;
+      throw err;
+    }
   }
 
   _buildLimitOrder({ assetIndex, isBuy, price, size, reduceOnly = false, tif = 'Gtc', cloid = null }) {

@@ -1298,7 +1298,7 @@ class BotRuntime extends EventEmitter {
       return { action: 'skip_not_owned', details: { reason: 'position_not_owned', side: position.side } };
     }
 
-    const trading = await tradingFactory.getTradingService(this.userId, this.bot.accountId);
+    const trading = await tradingFactory.getTradingService(this.userId, this.bot.accountId, { origin: 'bot' });
 
     if (signal.type === 'close') {
       if (!position) {

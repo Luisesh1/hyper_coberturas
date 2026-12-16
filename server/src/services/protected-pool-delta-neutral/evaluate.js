@@ -186,8 +186,8 @@ const evaluateMethods = {
       return null;
     }
 
-    const hl = await this.hlRegistry.getOrCreate(activeProtection.userId, activeProtection.accountId);
-    const tradingService = await this.getTradingService(activeProtection.userId, activeProtection.accountId);
+    const hl = await this.hlRegistry.getOrCreate(activeProtection.userId, activeProtection.accountId, { origin: 'hedge' });
+    const tradingService = await this.getTradingService(activeProtection.userId, activeProtection.accountId, { origin: 'hedge' });
     let liveMarket = marketContext || await this._getHybridMarketContext(activeProtection).catch(() => null);
     if (!liveMarket?.clearinghouseState) {
       const fallbackAccountState = await hl.getClearinghouseState().catch((err) => {

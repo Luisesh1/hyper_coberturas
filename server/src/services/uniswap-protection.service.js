@@ -1700,8 +1700,8 @@ async function diagnoseDeltaNeutral(userId, protectionId, deps = {}) {
   const tradingFactory = deps.getTradingService || getTradingService;
   try {
     const hl = await (deps.hyperliquidRegistry || require('./hyperliquid.registry'))
-      .getOrCreate(userId, protection.accountId);
-    const trading = await tradingFactory(userId, protection.accountId);
+      .getOrCreate(userId, protection.accountId, { origin: 'hedge' });
+    const trading = await tradingFactory(userId, protection.accountId, { origin: 'hedge' });
     const [accountStateResult, openOrdersResult, positionResult] = await Promise.allSettled([
       trading.getAccountState({ force: true }),
       trading.getOpenOrders({ force: true }),

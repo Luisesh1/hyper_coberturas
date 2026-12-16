@@ -315,7 +315,7 @@ const protectionMethods = {
   async _protectPosition(marker, position) {
     let outcome;
     try {
-      const trading = await tradingFactory.getTradingService(this.userId, this.bot.accountId);
+      const trading = await tradingFactory.getTradingService(this.userId, this.bot.accountId, { origin: 'bot' });
       const orders = await trading.getProtectionOrders({ asset: marker.asset, side: marker.side });
       // Lo que alguien añadiera a mano no es cosa del bot.
       const size = Math.min(Math.abs(Number(position.size)), this._confirmedRecord(marker.side)?.size ?? Infinity);

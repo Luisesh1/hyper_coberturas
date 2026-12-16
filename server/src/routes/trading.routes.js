@@ -36,7 +36,7 @@ const tradingWriteLimiter = rateLimit({
 async function getTrading(userId, accountId) {
   const [account, hl, tg] = await Promise.all([
     hyperliquidAccountsService.resolveAccount(userId, accountId),
-    hlRegistry.getOrCreate(userId, accountId),
+    hlRegistry.getOrCreate(userId, accountId, { origin: 'manual' }),
     tgRegistry.getOrCreate(userId),
   ]);
   return new TradingService(userId, account, hl, tg);
