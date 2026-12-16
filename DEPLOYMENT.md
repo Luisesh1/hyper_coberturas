@@ -486,6 +486,23 @@ Agregar al crontab del servidor host (`crontab -e`):
 0 4 * * 0 cd /ruta/al/proyecto && docker compose -f docker-compose.prod.yml exec -T postgres find /backups -name "*.dump" -mtime +30 -delete
 ```
 
+### 5.3.1 Despliegue y volcado nocturno
+
+La migracion corre con `lock_timeout` de 10 s: si `pg_dump` (o una transaccion larga) tiene
+la base, falla y el servidor nuevo se reinicia en bucle mientras las coberturas quedan sin
+vigilar. Por eso `deploy.yml` ejecuta `server/src/scripts/predeploy-db-check.js` dentro del
+servidor en marcha (el archivo entra por stdin) justo despues de construir y validar la
+configuracion, **antes de reemplazar ejecutores o servidor**. Cuenta como ocupada una sesion con
+`application_name` `pg_dump*` o cualquier transaccion de mas de 30 s (la app usa transacciones de
+milisegundos; 30 s triplica el `lock_timeout`). Se ignoran la propia sesion y autovacuum.
+
+- Espera hasta 180 s (comprueba cada 5 s). Si sigue ocupada, aborta con "el servidor anterior no se ha tocado y sigue en marcha"; relanza el deploy al terminar el volcado.
+- Si la comprobacion falla (base inaccesible, consulta con error), tambien aborta: nunca da luz verde por defecto.
+- No imprime credenciales ni consultas; solo pid, `application_name`, estado y edad.
+- Ajustable con `PREDEPLOY_MAX_TX_SECONDS`, `PREDEPLOY_WAIT_SECONDS` y `PREDEPLOY_POLL_SECONDS`.
+- Probado contra Postgres real en `server/test/predeploy-db-check.test.js` (transaccion retenida, `application_name` pg_dump, espera y fallo de consulta).
+- Limite: la comprobacion es previa; un volcado que empiece despues puede aun hacer fallar la migracion. Mantener los despliegues fuera de la ventana de backup (3:00 AM, seccion 5.3).
+
 ### 5.4 Copiar backup al host
 
 ```bash

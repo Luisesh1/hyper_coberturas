@@ -88,6 +88,12 @@ jobs:
             docker compose -f docker-compose.prod.yml run --rm --no-deps -T server \
               node -e 'try { require(\"./src/config\"); } catch (error) { console.error(error.message); process.exit(1); }' \
               || stop 'La configuracion del servidor no es valida (motivo arriba). El servidor anterior sigue en marcha.'
+            # Puerta de base de datos: con un pg_dump o una transaccion larga, la
+            # migracion (lock_timeout 10 s) fallaria con el servidor viejo ya parado.
+            # Espera un rato y, si sigue ocupada o no se puede comprobar, aborta aqui.
+            # El archivo entra por stdin: la imagen en marcha aun no lo lleva.
+            docker compose -f docker-compose.prod.yml exec -T server node - < server/src/scripts/predeploy-db-check.js \
+              || stop 'La base esta ocupada (pg_dump o transaccion larga) o no se pudo comprobar. Despliegue abortado: el servidor anterior no se ha tocado y sigue en marcha. Reintenta cuando termine el volcado.'
             docker compose -f docker-compose.prod.yml up -d --wait --wait-timeout 150 strategy-runner strategy-runner-live \
               || stop 'Los ejecutores de estrategias no arrancan. El servidor anterior sigue en marcha; bots y backtests pueden estar sin ejecutor.'
             docker compose -f docker-compose.prod.yml up -d \

@@ -111,6 +111,7 @@ jobs:
           test/strategy-versions.repository.test.js
           test/bots.repository.test.js
           test/wallet-usage.sql.test.js
+          test/predeploy-db-check.test.js
 
   # Cotizaciones reales de Li.Fi y Across (fondeo cross-chain). Detecta cambios
   # de formato o de contratos de los proveedores; no bloquea el CI porque
