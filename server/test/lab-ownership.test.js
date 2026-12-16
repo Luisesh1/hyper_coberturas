@@ -1,0 +1,201 @@
+/**
+ * Nadie llega a las estrategias, versiones ni bots de otro usuario, tampoco un
+ * superuser: cada ruta responde 404, igual que con un id que no existe. Las rutas
+ * salen de los routers: una nueva sin caso aquí hace fallar la prueba.
+ * Contra Postgres desechable (BOTS_TEST_DATABASE_URL), con lo externo simulado.
+ */
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const http = require('node:http');
+const jwt = require('jsonwebtoken');
+
+const app = require('../src/app');
+const config = require('../src/config');
+const authService = require('../src/services/auth.service');
+const backtestQueue = require('../src/services/backtest-queue.service');
+const botRegistry = require('../src/services/bot.registry');
+const botsService = require('../src/services/bots.service');
+const versionsService = require('../src/services/lab/strategy-versions.service');
+const { SOURCE, setupLab } = require('./helpers/bot-lab');
+
+const DATABASE_URL = process.env.BOTS_TEST_DATABASE_URL;
+const skip = !DATABASE_URL && 'BOTS_TEST_DATABASE_URL no definido';
+
+const ROUTERS = {
+  '/strategies': require('../src/routes/strategies.routes'),
+  '/bots': require('../src/routes/bots.routes'),
+  '/backtesting': require('../src/routes/backtesting.routes'),
+  '/indicators': require('../src/routes/indicators.routes'),
+};
+
+const BOT = { accountId: 1, asset: 'BTC', timeframe: '1h', sizeUsd: 100, leverage: 1, params: {} };
+const DRAFT = { name: 'Cambiada', scriptSource: SOURCE };
+
+/**
+ * Qué se pide en cada ruta, dados los ids de otro usuario. `status` distinto de 404:
+ *   'list'  no lleva id; no debe salir nada ajeno
+ *   'body'  el id ajeno va en el cuerpo: se rechaza igual que uno que no existe
+ * Las del dueño se piden en este orden: archivar va al final.
+ */
+const CASES = {
+  'GET /strategies/': { kind: 'list' },
+  'GET /strategies/:id': { path: ({ strategy }) => `/strategies/${strategy}` },
+  'GET /strategies/versions/:versionId': { path: ({ version }) => `/strategies/versions/${version}` },
+  'GET /strategies/versions/:a/diff/:b': [
+    { path: ({ version, version2 }) => `/strategies/versions/${version}/diff/${version2}` },
+    { path: ({ version }) => `/strategies/versions/${version}/diff/OWN`, owner: false },
+    { path: ({ version }) => `/strategies/versions/OWN/diff/${version}`, owner: false },
+  ],
+  'GET /strategies/:id/versions': { path: ({ strategy }) => `/strategies/${strategy}/versions` },
+  'GET /bots/': { kind: 'list' },
+  'GET /bots/:id': { path: ({ bot }) => `/bots/${bot}` },
+  'GET /bots/:id/runs': { path: ({ bot }) => `/bots/${bot}/runs` },
+  'GET /indicators/': { kind: 'list' },
+  'GET /backtesting/jobs': { kind: 'list' },
+  'GET /backtesting/jobs/:jobId': { path: ({ job }) => `/backtesting/jobs/${job}` },
+
+  'POST /strategies/': { kind: 'own', body: () => DRAFT },
+  'POST /strategies/validate-draft': { path: () => '/strategies/validate-draft', body: ({ strategy }) => ({ strategyId: strategy, draftStrategy: DRAFT }) },
+  'POST /strategies/:id/versions': [
+    { path: ({ strategy }) => `/strategies/${strategy}/versions`, body: () => ({ changeNote: 'ajena' }) },
+    { kind: 'body', path: () => '/strategies/OWN_STRATEGY/versions', body: ({ version }) => ({ parentVersionId: version }) },
+  ],
+  'PUT /strategies/:id': { path: ({ strategy }) => `/strategies/${strategy}`, body: () => DRAFT },
+  'POST /strategies/:id/validate': { path: ({ strategy }) => `/strategies/${strategy}/validate`, body: () => ({}) },
+  'POST /strategies/:id/backtest': { path: ({ strategy }) => `/strategies/${strategy}/backtest`, body: () => ({}) },
+  'POST /backtesting/simulate': { path: () => '/backtesting/simulate', body: ({ strategy }) => ({ strategyId: strategy }) },
+  'POST /backtesting/run': { kind: 'job', path: () => '/backtesting/run', body: ({ strategy }) => ({ strategyId: strategy }) },
+  'POST /backtesting/queue': { kind: 'job', path: () => '/backtesting/queue', body: ({ strategy }) => ({ strategyId: strategy }) },
+  'POST /indicators/': { kind: 'own', body: () => ({ name: 'Nuevo', scriptSource: 'module.exports.compute = (x) => x;' }) },
+  'PUT /indicators/:id': { path: ({ indicator }) => `/indicators/${indicator}`, body: () => ({ name: 'Cambiado' }) },
+  'DELETE /indicators/:id': { path: ({ indicator }) => `/indicators/${indicator}` },
+
+  'POST /bots/': [
+    { kind: 'body', path: () => '/bots/', body: ({ strategy, own }) => ({ ...BOT, accountId: own.account, strategyId: strategy }) },
+    { kind: 'body', path: () => '/bots/', body: ({ account, own }) => ({ ...BOT, accountId: account, strategyId: own.strategy }) },
+  ],
+  'PUT /bots/:id': [
+    { path: ({ bot }) => `/bots/${bot}`, body: () => ({ leverage: 2 }) },
+    { kind: 'body', path: () => '/bots/OWN_BOT', body: ({ strategy }) => ({ strategyId: strategy }) },
+    { kind: 'body', path: () => '/bots/OWN_BOT', body: ({ account }) => ({ accountId: account }) },
+  ],
+  'POST /bots/:id/duplicate': { path: ({ bot }) => `/bots/${bot}/duplicate` },
+  'POST /bots/:id/update-version': { path: ({ bot }) => `/bots/${bot}/update-version` },
+  'POST /bots/:id/activate': { path: ({ bot }) => `/bots/${bot}/activate` },
+  'POST /bots/:id/pause': { path: ({ bot }) => `/bots/${bot}/pause` },
+  'POST /bots/:id/stop': { path: ({ bot }) => `/bots/${bot}/stop` },
+  'DELETE /bots/:id': { path: ({ bot }) => `/bots/${bot}` },
+  'DELETE /strategies/:id': { path: ({ strategy }) => `/strategies/${strategy}` },
+};
+
+/** Las rutas de un router como `MÉTODO /ruta`. Uno anidado no se ve desde aquí: hay que añadirlo a ROUTERS. */
+function routesOf(mount, router) {
+  return router.stack.flatMap((layer) => {
+    assert.notEqual(layer.name, 'router', `${mount} monta otro router: añádelo a ROUTERS`);
+    if (!layer.route) return [];
+    return Object.keys(layer.route.methods).flatMap((method) => [layer.route.path].flat().map((path) => `${method.toUpperCase()} ${mount}${path}`));
+  });
+}
+
+test('cada ruta de estrategias, versiones, backtests, indicadores y bots tiene su caso', () => {
+  const routes = Object.entries(ROUTERS).flatMap(([mount, router]) => routesOf(mount, router));
+  assert.deepEqual(routes.filter((route) => !CASES[route]), [], 'rutas sin caso de propiedad');
+  assert.deepEqual(Object.keys(CASES).filter((route) => !routes.includes(route)), [], 'casos de rutas que ya no existen');
+});
+
+const TABLES = ['strategies', 'strategy_versions', 'strategy_indicators', 'strategy_backtests', 'bot_instances', 'bot_runs', 'hyperliquid_accounts'];
+const FOREIGN_TEXT = /Principal|usado|Alfa|"userId":1\b/;
+
+async function setup(t, role) {
+  const { pool } = await setupLab(t, DATABASE_URL);
+  // Otro usuario por papel: el límite de peticiones de los bots es por usuario.
+  const other = role === 'superuser' ? 4 : 2;
+  const account = role === 'superuser' ? 4 : 3;
+  const strategy = role === 'superuser' ? 4 : 3;
+  await pool.query(`
+    INSERT INTO users(id,username,password_hash,name,role,created_at,updated_at) VALUES (4,'u4','x','U4','superuser',1,1);
+    INSERT INTO hyperliquid_accounts(id,user_id,alias,address,private_key_encrypted,created_at,updated_at)
+      SELECT 4, 4, 'Otra', '0x${'4'.repeat(40)}', private_key_encrypted, 1, 1 FROM hyperliquid_accounts WHERE id = 3;
+    INSERT INTO strategies(id,user_id,name,script_source,default_params_json,created_at,updated_at)
+      SELECT 4, 4, 'Cuarta', script_source, '{}', 1, 1 FROM strategies WHERE id = 3;`);
+  const validate = authService.validateSessionToken;
+  authService.validateSessionToken = async (token) => {
+    const { userId } = jwt.verify(token, config.jwt.secret);
+    return { userId, username: `u${userId}`, role: userId === other ? role : 'user', active: true };
+  };
+  const job = backtestQueue.enqueue(1, { strategyId: 1 }).jobId;
+  const server = http.createServer(app);
+  await new Promise((resolve) => { server.listen(0, '127.0.0.1', resolve); });
+  t.after(async () => {
+    authService.validateSessionToken = validate;
+    await new Promise((resolve) => { server.close(resolve); server.closeAllConnections(); });
+    await botRegistry.destroyAll();
+  });
+
+  const bot = await botsService.createBot(1, { ...BOT, strategyId: 1 });
+  await pool.query("INSERT INTO bot_runs(bot_instance_id,user_id,status,action,created_at) VALUES ($1,1,'success','hold',1)", [bot.id]);
+  const version2 = await versionsService.saveVersion(1, 1, { paramOverrides: { period: 99 } });
+  const ownBot = await botsService.createBot(other, { ...BOT, accountId: account, strategyId: strategy });
+  const { rows: [indicator] } = await pool.query('SELECT id FROM strategy_indicators WHERE user_id = 1 ORDER BY id LIMIT 1');
+  const foreign = { strategy: 1, version: bot.version.id, version2: version2.id, bot: bot.id, indicator: indicator.id, account: 1, job, own: { account, strategy } };
+  const missing = { strategy: 900001, version: 900002, version2: 900003, bot: 900004, indicator: 900005, account: 900006, job: 'no-existe', own: foreign.own };
+  const request = async (userId, route, item, ids) => {
+    const [method, pattern] = route.split(' ');
+    const path = (item.path ? item.path(ids) : pattern)
+      .replace('OWN_STRATEGY', strategy).replace('OWN_BOT', ownBot.id).replace('OWN', ownBot.version.id);
+    const response = await fetch(`http://127.0.0.1:${server.address().port}/api${path}`, {
+      method,
+      headers: { authorization: `Bearer ${jwt.sign({ userId }, config.jwt.secret)}`, 'content-type': 'application/json' },
+      ...(item.body && { body: JSON.stringify(item.body(ids)) }),
+    });
+    const body = await response.json();
+    // Fuera lo que cambia en cada petición, y la traza, que no sale en producción.
+    delete body.requestId;
+    delete body.errorInfo?.requestId;
+    delete body.stack;
+    return { status: response.status, body };
+  };
+  const owned = async () => JSON.stringify(await Promise.all(TABLES.map(async (table) => (
+    (await pool.query(`SELECT * FROM ${table} WHERE ${table === 'strategy_versions' ? 'strategy_id' : 'user_id'} = 1 ORDER BY id`)).rows
+  ))));
+  return { other, foreign, missing, request, owned };
+}
+
+const entries = Object.entries(CASES).flatMap(([route, items]) => [items].flat().map((item) => [route, item]));
+
+for (const role of ['user', 'superuser']) {
+  test(`un ${role} recibe 404 en todo lo de otro usuario, y no cambia nada`, { skip }, async (t) => {
+    const s = await setup(t, role);
+    const before = await s.owned();
+    for (const [route, item] of entries) {
+      if (item.kind === 'own') continue;
+      const seen = await s.request(s.other, route, item, s.foreign);
+      const text = JSON.stringify(seen.body);
+      assert.doesNotMatch(text, FOREIGN_TEXT, `${route} enseña algo ajeno`);
+      if (item.kind === 'list') {
+        assert.equal(seen.status, 200, route);
+        continue;
+      }
+      if (item.kind !== 'job') {
+        assert.equal(seen.status, item.kind === 'body' ? 400 : 404, `${route}: ${text}`);
+        // Ni siquiera se distingue de uno que no existe.
+        assert.deepEqual(seen, await s.request(s.other, route, item, s.missing), route);
+        continue;
+      }
+      // La cola acepta el trabajo: es él quien no encuentra la estrategia.
+      const job = await backtestQueue.waitForJob(seen.body.data.jobId ?? seen.body.data.id, s.other, { timeoutMs: 10_000 });
+      assert.deepEqual([job.status, job.result ?? null, job.error], ['failed', null, 'Estrategia no encontrada'], route);
+    }
+    assert.equal(await s.owned(), before, 'las filas del dueño no cambian');
+  });
+}
+
+test('con los mismos ids, su dueño no recibe 404 en ninguna', { skip }, async (t) => {
+  const s = await setup(t, 'user');
+  for (const [route, item] of entries) {
+    if (item.kind || item.owner === false) continue;
+    const { status, body } = await s.request(1, route, item, s.foreign);
+    assert.ok(![401, 404, 429].includes(status), `${route}: ${JSON.stringify(body)}`);
+    if (route.startsWith('GET')) assert.equal(status, 200, route);
+  }
+});

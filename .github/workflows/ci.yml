@@ -114,6 +114,7 @@ jobs:
           test/bot-versions.test.js
           test/bot-ownership.test.js
           test/bot-fills.service.test.js
+          test/lab-ownership.test.js
           test/pin-legacy-bots.test.js
           test/wallet-usage.sql.test.js
           test/wallet-purpose.service.test.js
