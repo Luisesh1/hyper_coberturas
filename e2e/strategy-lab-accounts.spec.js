@@ -8,6 +8,7 @@ const { test, expect } = require('@playwright/test');
 const SHOTS = process.env.E2E_SHOTS;
 const HEDGE_REASON = 'Una cuenta de coberturas no puede usarla un bot: Hyperliquid mantiene una sola posición por activo y se mezclarían.';
 const MIXED = 'Cuenta compartida con coberturas. Nadie gestiona las posiciones abiertas de este bot: revísalas.';
+const UNPROTECTED = 'La posición LONG de BTC está abierta sin SL/TP (último error: Order has invalid price)';
 const SOURCE = 'const { ema, crossover } = indicators;\nmodule.exports.evaluate = async ({ closes, params }) => {\n  const fast = ema(closes, params.fastPeriod);\n  const slow = ema(closes, params.slowPeriod);\n  return crossover(fast, slow) ? signal.long() : signal.hold();\n};';
 
 const account = (id, alias, purpose, extra = {}) => ({
@@ -43,6 +44,11 @@ function createState() {
         asset: 'SOL', accountId: 1, account: accounts[0], hasPendingChanges: true, managedPosition: { asset: 'SOL', side: 'short', size: 12 },
         lastError: MIXED, runtime: { state: 'paused_by_system', consecutiveFailures: 0, systemPauseReason: 'mixed_account', context: {} },
       }),
+      bot(15, {
+        asset: 'BTC', status: 'active', hasPendingChanges: null, managedPosition: { asset: 'BTC', side: 'long', size: 0.02 },
+        lastError: UNPROTECTED, runtime: { state: 'degraded', consecutiveFailures: 2, systemPauseReason: null, context: {} },
+      }),
+      bot(16, { asset: 'ETH', hasPendingChanges: null }),
     ],
     versions: [
       { id: 103, strategyId: 11, number: 3, parentVersionId: 102, changeNote: 'Stop más amplio y salida por inversión de tendencia', createdAt: 1765800000000 },
@@ -93,6 +99,9 @@ async function mockApi(page, state, theme = 'dark') {
       return send(target);
     }
     if (at === '/bots') return send(state.bots);
+    if ((m = at.match(/^\/bots\/(\d+)$/))) return send(state.bots.find((b) => b.id === Number(m[1])));
+    if (/^\/bots\/\d+\/activate$/.test(at)) return fail(400, 'Hay una posición abierta que no abrió este bot');
+    if ((m = at.match(/^\/bots\/(\d+)\/pause$/))) return send(Object.assign(state.bots.find((b) => b.id === Number(m[1])), { status: 'paused' }));
     if ((m = at.match(/^\/bots\/(\d+)\/update-version$/))) {
       const bot = state.bots.find((b) => b.id === Number(m[1]));
       Object.assign(bot, { version: { id: 103, number: 3 }, hasPendingChanges: false });
@@ -221,6 +230,42 @@ for (const size of SIZES) {
         await expect(page.getByRole('button', { name: 'Eliminar' })).toHaveCount(0);
       });
 
+      test('bots: reanudar confirma lo guardado y nunca arranca con cambios a medias', async () => {
+        await page.goto('/bots?bot=12');
+        await page.getByLabel(/Monto/).fill('50');
+        await expect(page.getByRole('button', { name: 'Reanudar' })).toBeDisabled();
+        await expect(page.getByText('Guarda o descarta los cambios antes de activarlo.')).toBeVisible();
+        await expectFits(page, size);
+        await shot(page, `bot-sin-guardar-${id}`);
+        await page.getByRole('button', { name: 'Descartar cambios' }).click();
+        await page.getByRole('button', { name: 'Reanudar' }).click();
+        const dialog = page.getByRole('dialog', { name: 'Reanudar bot #12' });
+        for (const part of ['BTC', '$100.00', '5x', '«Robots»', 'v2', 'dinero real']) await expect(dialog).toContainText(part);
+        await expectFits(page, size);
+        await shot(page, `bot-reanudar-${id}`);
+        await dialog.getByRole('button', { name: 'Operar con dinero real' }).click();
+        await expect(page.getByRole('alert')).toContainText('que no abrió este bot');
+      });
+
+      test('bots: un problema se lee en la lista y arriba en la ficha; pausar con posición avisa', async () => {
+        await page.goto('/bots');
+        await expect(page.getByRole('button', { name: /#15 · BTC/ })).toContainText('abierta sin SL/TP');
+        await expect(page.getByRole('button', { name: /#16 · ETH/ })).toContainText('Cambios sin comprobar');
+        await expect(page.getByText('Precios en Vivo')).toHaveCount(0);
+        await page.getByRole('button', { name: /#15 · BTC/ }).click();
+        await expect(page.getByRole('alert')).toContainText(UNPROTECTED);
+        if (size.touch) {
+          const top = (name) => page.getByRole('heading', { name, exact: true }).evaluate((el) => el.getBoundingClientRect().top);
+          expect(await top('Estado')).toBeLessThan(await top('Configuración'));
+        }
+        await expectFits(page, size);
+        await shot(page, `bot-problema-${id}`);
+        await page.getByRole('button', { name: 'Pausar' }).click();
+        await expect(page.getByRole('dialog', { name: 'Pausar bot #15' })).toContainText('sigue abierta');
+        await expectFits(page, size);
+        await shot(page, `bot-pausar-${id}`);
+      });
+
       test('bots: el selector no ofrece cuentas de coberturas y lo explica', async () => {
         await page.goto('/bots?bot=nuevo');
         await expect(page.getByText(HEDGE_REASON)).toBeVisible();
@@ -239,7 +284,7 @@ for (const size of SIZES) {
         };
         await page.goto('/estrategias');
         await openStrategy();
-        await expect(page.getByText(/La usa un bot activo \(#13\)/)).toBeVisible();
+        await expect(page.getByText(/La usan bots activos \(#13, #15\)/)).toBeVisible();
         await expectFits(page, size);
         await shot(page, `estrategia-${id}`);
 
@@ -281,12 +326,12 @@ for (const size of SIZES) {
         await page.goto('/backtesting');
         await page.getByRole('combobox', { name: 'Estrategia' }).first().selectOption('11');
         await page.keyboard.press('Control+Enter');
-        await expect(page.getByText('En cola: BTC 15m')).toBeVisible();
+        await expect(page.getByText('En cola: Squeeze con EMA 55 · BTC 15m')).toBeVisible();
         await shot(page, `backtest-en-cola-${id}`);
         state.job.status = 'running';
-        await expect(page.getByText('Calculando: BTC 15m')).toBeVisible();
+        await expect(page.getByText('Calculando: Squeeze con EMA 55 · BTC 15m')).toBeVisible();
         await page.getByRole('button', { name: 'Dejar de esperar' }).click();
-        await expect(page.getByText('Calculando: BTC 15m')).toHaveCount(0);
+        await expect(page.getByText('Calculando: Squeeze con EMA 55 · BTC 15m')).toHaveCount(0);
         expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBe(0);
       });
     });
