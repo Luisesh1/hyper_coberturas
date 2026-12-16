@@ -141,7 +141,8 @@ function operationsFromBacktest(result) {
 
 // ── Ejecuciones reales ───────────────────────────────────────────────────────
 
-const EXIT_REASONS = { exit: 'signal_close', stop: 'stop_loss', take_profit: 'take_profit', manual: 'manual' };
+// `entry`: una orden de entrada que, al invertir, cerró también lo que quedaba del lado contrario.
+const EXIT_REASONS = { entry: 'signal_reverse', exit: 'signal_close', stop: 'stop_loss', take_profit: 'take_profit', manual: 'manual' };
 
 /** Precio medio ponderado de `{ qty, notional }` (el nocional lleva el doble de decimales). */
 const averagePrice = ({ qty, notional }) => notional / qty;

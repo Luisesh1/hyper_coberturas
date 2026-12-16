@@ -1,7 +1,6 @@
 -- Órdenes y ejecuciones reales de los bots.
 --
--- Solo añade: dos tablas vacías y una columna sin valor por defecto, que no
--- reescribe bot_instances. Las claves foráneas toman un candado breve sobre las
+-- Solo añade tres tablas vacías. Las claves foráneas toman un candado breve sobre las
 -- tablas referidas; lock_timeout hace fallar la migración (y reintentar al
 -- reiniciar) en vez de dejar en cola a la aplicación. Sin ON DELETE CASCADE:
 -- el historial de un bot archivado se conserva, y la cuenta con la que operó no
@@ -24,12 +23,20 @@ CREATE TABLE IF NOT EXISTS bot_orders (
   role                   VARCHAR(12) NOT NULL CHECK (role IN ('entry', 'exit', 'stop', 'take_profit')),
   candle_time            BIGINT,
   created_at             BIGINT NOT NULL,
+  -- SL y TP: qué fue de la orden según el exchange. NULL: abierta, o sin preguntar.
+  state                  VARCHAR(10) CHECK (state IN ('executed', 'cancelled', 'unknown')),
+  -- El `oid` de sus fills, si al dispararse se ejecutó con otro.
+  fill_oid               BIGINT,
+  -- Entradas: su posición ya se acabó según los fills, y no puede tener más.
+  settled                BOOLEAN NOT NULL DEFAULT false,
   CONSTRAINT bot_orders_identified_check CHECK (cloid IS NOT NULL OR oid IS NOT NULL),
   CONSTRAINT bot_orders_bot_cloid_key UNIQUE (bot_instance_id, cloid),
   CONSTRAINT bot_orders_bot_oid_key UNIQUE (bot_instance_id, oid)
 );
 -- De quién es un fill que llega a una cuenta.
 CREATE INDEX IF NOT EXISTS bot_orders_account_oid_idx ON bot_orders (hyperliquid_account_id, oid);
+CREATE INDEX IF NOT EXISTS bot_orders_account_fill_oid_idx ON bot_orders (hyperliquid_account_id, fill_oid) WHERE fill_oid IS NOT NULL;
+CREATE INDEX IF NOT EXISTS bot_orders_open_entry_idx ON bot_orders (hyperliquid_account_id) WHERE role = 'entry' AND NOT settled;
 CREATE INDEX IF NOT EXISTS bot_orders_unresolved_idx ON bot_orders (hyperliquid_account_id) WHERE oid IS NULL;
 
 -- Decimales exactos, tal como los da Hyperliquid: sin pasar por coma flotante.
@@ -56,5 +63,11 @@ CREATE TABLE IF NOT EXISTS bot_fills (
 CREATE INDEX IF NOT EXISTS bot_fills_bot_time_idx ON bot_fills (bot_instance_id, time);
 CREATE INDEX IF NOT EXISTS bot_fills_bot_oid_idx ON bot_fills (bot_instance_id, oid);
 
--- Hasta cuándo se han repasado las ejecuciones de su cuenta; NULL: nunca.
-ALTER TABLE bot_instances ADD COLUMN IF NOT EXISTS fills_synced_until BIGINT;
+-- Hasta cuándo se han repasado las ejecuciones de un bot en cada cuenta en la que
+-- ha operado: si cambia de cuenta, lo pendiente de la anterior sigue pendiente.
+CREATE TABLE IF NOT EXISTS bot_fill_syncs (
+  bot_instance_id        INTEGER NOT NULL REFERENCES bot_instances(id) ON DELETE RESTRICT,
+  hyperliquid_account_id INTEGER NOT NULL REFERENCES hyperliquid_accounts(id) ON DELETE RESTRICT,
+  synced_until           BIGINT NOT NULL,
+  PRIMARY KEY (bot_instance_id, hyperliquid_account_id)
+);

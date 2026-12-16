@@ -226,7 +226,7 @@ function rebaseParams(version, strategy, before, after) {
 
 /** Exige que no haya posición en el activo del bot, ni una orden recién enviada que aún no se vea. */
 async function assertNoPosition(userId, row, action) {
-  // Al perder el registro ya no se sabría que fue suya una salida hecha a mano.
+  // Para que su última operación quede cerrada ya; si ahora no se puede, la recoge otro repaso.
   if (row.managed_position_json) await botFills.syncWithin({ userId, accountId: row.hyperliquid_account_id });
   const position = await readPosition(userId, row.hyperliquid_account_id, row.asset);
   if (position) {

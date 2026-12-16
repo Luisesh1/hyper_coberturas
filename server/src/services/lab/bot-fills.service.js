@@ -9,8 +9,14 @@
  * `cloid`, y se completa con el `oid` de la respuesta; si esta se pierde, el
  * repaso lo pregunta con `orderStatus`. Mientras haya una orden así, los fills de
  * `oid` desconocido de ese activo esperan al siguiente repaso en vez de darse por
- * manuales. Un fill `manual` solo se guarda si ocurrió con la posición del bot
- * abierta, según la hora y la posición que da el exchange.
+ * manuales. Un fill `manual` solo se guarda si ocurrió con una posición del bot
+ * abierta, según la hora y la posición que da el exchange. Una posición que ya no
+ * está pero de la que falta alguna salida se sigue buscando hasta que conste.
+ *
+ * Un SL o TP podría ejecutarse con otro `oid`, y su fill parecer manual. Si hay fills
+ * manuales después de ponerlo, el repaso pregunta qué fue de él: si se ejecutó y un
+ * único fill cuadra en lado, tamaño y hora, es suyo; si no, no se sabe de quién es lo
+ * que queda de una posición ampliada (`isOwnershipClear`) y el bot no la cierra.
  *
  * Nada de esto se espera al enviar una orden ni la hace fallar. Este módulo no
  * cambia la posición registrada del bot: avisa a su runtime (`onStored`), que es
@@ -22,14 +28,14 @@ const hlRegistry = require('../hyperliquid.registry');
 const hlWeightBudget = require('../hl-weight-budget.service');
 const logger = require('../logger.service');
 const KeyedMutex = require('../../utils/keyed-mutex');
-const { replayPosition, toNumber, toUnits } = require('./fill-math');
+const { replayPosition, sideOf, toNumber, toUnits } = require('./fill-math');
 
-const PAGE_LIMIT = 2_000; // máximo de fills por respuesta de userFillsByTime
-const MAX_PAGES = 5;
+const MAX_PAGES = 6; // la última solo confirma que no queda nada
 const OVERLAP_MS = 60_000; // desfase de relojes, o un fill que tardó en salir
 const UNKNOWN_ORDER_MS = 120_000; // una orden que el exchange no conoce pasado este tiempo no llegó
 const LOST_ORDER_MS = 86_400_000;
 const MAX_LOOKUPS = 10;
+const TRIGGER_MATCH_MS = 10_000; // entre que consta un SL o TP ejecutado y la hora de sus fills
 const MAX_QUEUED = 50;
 const MAX_UNSAVED = 200;
 const MAX_FAILURES = 5;
@@ -158,28 +164,60 @@ function parseFills(raw) {
   return [...fills.values()];
 }
 
-/** De los fills sin orden conocida, los que ocurrieron con la posición de un único bot abierta. */
-async function findManualFills({ userId, accountId }, fills) {
-  if (!fills.length) return [];
-  const holders = await repository.listPositionHolders(userId, accountId);
-  const manual = [];
-  for (const { botId, asset, record } of holders) {
-    const isShared = holders.some((other) => other.botId !== botId && sameAsset(other.asset, asset));
-    const own = fills.filter((fill) => sameAsset(fill.asset, asset)).map((fill) => ({ ...fill, botId, role: 'manual', candleTime: null }));
-    if (isShared || !own.length || record.pending || !record.entryId) continue;
-    const position = await repository.getPositionFills(userId, botId, record.entryId);
-    if (!position) continue;
-    const stored = new Set(position.fills.map((fill) => fill.tid));
-    const added = own.filter((fill) => !stored.has(fill.tid));
-    const replay = replayPosition({ ...record, ...position, fills: [...position.fills, ...added] });
-    if (replay) manual.push(...added.filter((fill) => replay.during.has(fill)));
-  }
-  return manual;
+/** Repasa la posición de una entrada con sus fills guardados y `added`; null si la entrada aún no consta. */
+async function replayPeriod(userId, { botId, entryId, record }, added = []) {
+  const position = await repository.getPositionFills(userId, botId, entryId);
+  if (!position) return null;
+  const side = sideOf(position.fills.find((fill) => fill.oid === position.entryOid));
+  const stored = new Set(position.fills.map((fill) => fill.tid));
+  const fills = added.filter((fill) => !stored.has(fill.tid));
+  const replay = replayPosition({ side, openedSize: record?.openedSize, entryOid: position.entryOid, fills: [...position.fills, ...fills] });
+  return replay && { ...replay, added: fills.filter((fill) => replay.during.has(fill)) };
 }
 
-/** `waitingSince`: hora del primer fill que no se puede asignar todavía, o null. */
-async function ingest({ userId, accountId, fills: raw }) {
-  const nothing = { stored: 0, waitingSince: null };
+/**
+ * De los fills sin orden conocida, los que ocurrieron con la posición de un único bot abierta.
+ * Los de una posición que el bot ya no tiene solo se asignan en el repaso (`isSweep`),
+ * que los ve en orden: uno suelto podría ser de otra abierta después a mano.
+ */
+async function findManualFills({ userId, accountId }, fills, isSweep) {
+  const result = { manual: [], needsSync: false, ended: [] };
+  if (!fills.length) return result;
+  const periods = await repository.listOpenPeriods(userId, accountId);
+  const holders = await repository.listPositionHolders(userId, accountId);
+  const claims = new Map(); // tid -> los fills que reclama cada bot
+  const unclear = []; // { botId, asset } con un registro que no se puede cruzar con sus fills
+  for (const { botId, asset, record } of holders) {
+    const entryId = record.pending ? null : record.entryId;
+    if (!entryId || !(await repository.getPositionFills(userId, botId, entryId))) unclear.push({ botId, asset });
+  }
+  for (const period of periods) {
+    const { botId, asset } = period;
+    const candidates = fills.filter((fill) => sameAsset(fill.asset, asset)).map((fill) => ({ ...fill, botId, role: 'manual', candleTime: null }));
+    if (!candidates.length) continue;
+    if (!period.record && !isSweep) {
+      result.needsSync = true;
+      continue;
+    }
+    const replay = await replayPeriod(userId, period, candidates);
+    if (replay?.own === 0n && isSweep) result.ended.push(period.id);
+    for (const fill of replay?.added ?? []) claims.set(fill.tid, [...(claims.get(fill.tid) ?? []), fill]);
+  }
+  for (const [fill, ...others] of claims.values()) {
+    const isShared = others.some(({ botId }) => botId !== fill.botId)
+      || unclear.some(({ botId, asset }) => botId !== fill.botId && sameAsset(asset, fill.asset));
+    if (!isShared) result.manual.push(fill);
+  }
+  result.needsSync = result.needsSync || result.manual.length > 0; // puede ser un SL o TP ejecutado con otro `oid`
+  return result;
+}
+
+/**
+ * `waitingSince`: hora del primer fill que no se puede asignar todavía, o null.
+ * `needsSync`: hay algo que solo aclara un repaso.
+ */
+async function ingest({ userId, accountId, fills: raw, isSweep = false }) {
+  const nothing = { waitingSince: null, needsSync: false };
   const fills = parseFills(raw);
   if (!fills.length || !(await repository.isExclusiveBotWallet(userId, accountId))) return nothing;
   await saveUnsavedOrders({ userId, accountId });
@@ -195,12 +233,13 @@ async function ingest({ userId, accountId, fills: raw }) {
     : [];
   const isWaiting = (fill) => unresolved.some((order) => sameAsset(order.asset, fill.asset) && fill.time >= order.createdAt - OVERLAP_MS);
   const waiting = unknown.filter(isWaiting);
-  const manual = await findManualFills({ userId, accountId }, unknown.filter((fill) => !isWaiting(fill)));
+  const { manual, needsSync, ended } = await findManualFills({ userId, accountId }, unknown.filter((fill) => !isWaiting(fill)), isSweep);
   for (const botId of await repository.insertFills(userId, manual, Date.now())) changed.add(botId);
+  await repository.settlePeriods(userId, ended);
 
   notify(userId, changed);
   return {
-    stored: known.length + manual.length,
+    needsSync,
     waitingSince: waiting.length ? Math.min(...waiting.map((fill) => fill.time)) : null,
   };
 }
@@ -218,8 +257,8 @@ async function ingestFills({ userId, accountId, fills }) {
     return;
   }
   try {
-    const { waitingSince } = await enqueue(account, () => ingest({ userId, accountId, fills }));
-    if (waitingSince !== null) requestSync(account);
+    const { waitingSince, needsSync } = await enqueue(account, () => ingest({ userId, accountId, fills }));
+    if (needsSync || waitingSince !== null) requestSync(account);
   } catch (err) {
     logger.warn('bot_fills_ingest_failed', { ...account, error: err.message });
     requestSync(account, limits.retryMs);
@@ -247,6 +286,66 @@ async function resolveLostOrders({ userId, accountId }, hl) {
   }
 }
 
+/** Qué dice `orderStatus` de un SL o TP; null si sigue abierto. */
+function protectionState(answer) {
+  const status = answer?.status === 'order' ? answer.order?.status : null;
+  if (status === 'open') return null;
+  if (status === 'filled' || status === 'triggered') return 'executed';
+  // canceled, marginCanceled, reduceOnlyCanceled, rejected, tickRejected, scheduledCancel…
+  return /(cancel(ed)?|rejected)$/i.test(String(status)) ? 'cancelled' : 'unknown';
+}
+
+/** Los `oid` de fills manuales que cuadran con un SL o TP ejecutado: mismo lado, tamaño y hora. */
+async function findTriggeredOids(userId, { botId, asset }, { order, statusTimestamp }) {
+  const at = Number(statusTimestamp);
+  const side = { B: 'buy', A: 'sell' }[order?.side];
+  const size = toUnits(order?.origSz);
+  if (!side || !size || !Number.isSafeInteger(at)) return [];
+  const sums = new Map();
+  for (const fill of await repository.listManualFills(userId, botId, asset, at - TRIGGER_MATCH_MS, at + TRIGGER_MATCH_MS)) {
+    if (fill.side === side) sums.set(fill.oid, (sums.get(fill.oid) ?? 0n) + toUnits(fill.size));
+  }
+  return [...sums].filter(([, sum]) => sum === size).map(([oid]) => oid);
+}
+
+/** Averigua qué fue de los SL y TP que pudieron ejecutarse con otro `oid`. Devuelve false si queda alguno sin mirar. */
+async function checkProtections(account, hl) {
+  const { userId, accountId } = account;
+  const orders = await repository.listDoubtfulProtections(userId, accountId, Date.now() - LOST_ORDER_MS);
+  const executed = [];
+  for (const order of orders.slice(0, MAX_LOOKUPS)) {
+    if (!hasBudget()) return false;
+    const answer = await hl.getOrderStatus(order.oid);
+    const state = protectionState(answer);
+    if (state) await repository.setOrderState(userId, order.id, state);
+    if (state === 'executed') executed.push({ order, oids: await findTriggeredOids(userId, order, answer.order) });
+  }
+  const claimed = executed.flatMap(({ order, oids }) => oids.map((oid) => `${order.botId}:${oid}`));
+  for (const { order, oids } of executed) {
+    const isUnique = oids.length === 1 && claimed.filter((key) => key === `${order.botId}:${oids[0]}`).length === 1;
+    if (!isUnique) continue;
+    await enqueue(account, () => repository.linkFills(userId, order, oids[0]));
+    notify(userId, [order.botId]);
+  }
+  return orders.length <= MAX_LOOKUPS;
+}
+
+/**
+ * Deja de buscar salidas de las posiciones que, según sus fills, ya se cerraron del
+ * todo. Devuelve si queda alguna que el bot ya no tiene pero de la que falta la salida.
+ */
+async function settleClosed({ userId, accountId }) {
+  const closed = [];
+  let isMissingExit = false;
+  for (const period of await repository.listOpenPeriods(userId, accountId)) {
+    const replay = await replayPeriod(userId, period);
+    if (replay?.own === 0n) closed.push(period.id);
+    else if (replay && !period.record) isMissingExit = true;
+  }
+  await repository.settlePeriods(userId, closed);
+  return isMissingExit;
+}
+
 /** Devuelve true si quedó al día; false si hay que volver más tarde. */
 async function runSync(account) {
   const { userId, accountId } = account;
@@ -261,22 +360,37 @@ async function runSync(account) {
   let startTime = Math.max(0, since - OVERLAP_MS);
   let isComplete = false;
   let waitingSince = Infinity;
+  const seen = new Set();
+  // Una respuesta corta no es la última: el límite no siempre es el documentado. Lo es
+  // la que, desde la hora del último fill visto, no trae ninguno nuevo.
   for (let page = 0; page < MAX_PAGES && !isComplete && hasBudget(); page += 1) {
     const fills = await hl.getUserFillsByTime({ startTime });
     if (!Array.isArray(fills)) throw new Error('respuesta no reconocida al leer las ejecuciones');
-    const result = await enqueue(account, () => ingest({ ...account, fills }));
+    const result = await enqueue(account, () => ingest({ ...account, fills, isSweep: true }));
     waitingSince = Math.min(waitingSince, result.waitingSince ?? Infinity);
-    isComplete = fills.length < PAGE_LIMIT;
-    if (!isComplete) startTime = Math.max(startTime + 1, ...fills.map((fill) => Number(fill.time) || 0));
+    isComplete = fills.every((fill) => seen.has(fill?.tid));
+    for (const fill of fills) {
+      seen.add(fill?.tid);
+      startTime = Math.max(startTime, Number(fill?.time) || 0);
+    }
   }
   // Nunca hacia atrás, ni más allá de lo que quede por asignar.
   await repository.setSyncedUntil(userId, accountId, Math.max(since, Math.min(isComplete ? startedAt : startTime, waitingSince)));
-  return isComplete && waitingSince === Infinity;
+  if (!isComplete || waitingSince !== Infinity) return false;
+  if (!(await checkProtections(account, hl))) return false;
+  const state = syncState(account);
+  if (!(await enqueue(account, () => settleClosed(account)))) state.searches = 0;
+  else if (state.searches < MAX_FAILURES) {
+    // El fill pudo tardar en salir. Si no aparece, lo retoman el siguiente repaso o el arranque.
+    requestSync(account, limits.retryMs * (2 ** state.searches));
+    state.searches += 1;
+  }
+  return true;
 }
 
 function syncState(account) {
   const key = keyOf(account);
-  if (!syncs.has(key)) syncs.set(key, { running: null, lastAt: 0, timer: null, dueAt: 0, laterAt: 0, failures: 0 });
+  if (!syncs.has(key)) syncs.set(key, { running: null, lastAt: 0, timer: null, dueAt: 0, laterAt: 0, failures: 0, searches: 0, isDone: false });
   return syncs.get(key);
 }
 
@@ -319,25 +433,34 @@ function syncFills({ userId, accountId }) {
     return Promise.resolve(false);
   }
   state.lastAt = Date.now();
+  state.isDone = false;
   state.running = runSync(account).then((isDone) => {
     state.failures = 0;
+    state.isDone = isDone;
     if (!isDone) requestSync(account, limits.retryMs);
     return isDone;
   }, (err) => {
     state.failures += 1;
     logger.warn('bot_fills_sync_failed', { ...account, failures: state.failures, error: err.message });
-    if (state.failures < MAX_FAILURES) requestSync(account, limits.retryMs * (2 ** (state.failures - 1)));
+    requestSync(account, limits.retryMs * (2 ** Math.min(state.failures - 1, MAX_FAILURES - 1)));
     return false;
   }).finally(() => { state.running = null; });
   return state.running;
 }
 
-/** Repasa sin esperar más de `limitMs`; si tarda, sigue por su cuenta. */
+/**
+ * Repasa sin esperar más de `limitMs`; si tarda, sigue por su cuenta. Devuelve si
+ * quedó al día. Vale el último si es de hace menos de `minIntervalMs`.
+ */
 async function syncWithin(account, limitMs = limits.waitMs) {
+  const state = syncState(account);
+  if (state.running) requestSync(account); // pudo leer antes de lo que motiva este
+  const wasDone = state.isDone && state.lastAt + limits.minIntervalMs > Date.now();
   let timer;
-  const limit = new Promise((resolve) => { timer = setTimeout(resolve, limitMs); });
-  await Promise.race([syncFills(account), limit]);
+  const limit = new Promise((resolve) => { timer = setTimeout(() => resolve(false), limitMs); });
+  const isDone = await Promise.race([syncFills(account), limit]);
   clearTimeout(timer);
+  return isDone || wasDone;
 }
 
 /** Al arrancar: también los bots en pausa pueden haber cerrado su posición por SL o TP. Nunca lanza. */
@@ -362,6 +485,21 @@ async function getOwnSize({ userId, botId, record }) {
   return replay ? toNumber(replay.own) : null;
 }
 
+/**
+ * Con las ejecuciones al día, si explican la posición que se ve (`position`, de toda la
+ * cuenta) y consta qué fue de los SL y TP del bot: entonces `getOwnSize` es lo suyo.
+ */
+async function isOwnershipClear({ userId, botId, record, position }) {
+  if (!record.entryId) return false;
+  const stored = await repository.getPositionFills(userId, botId, record.entryId);
+  const replay = stored && replayPosition({ ...record, ...stored });
+  const held = toUnits(position.size);
+  if (!replay || replay.end === null || held === null) return false;
+  const size = held < 0n ? -held : held;
+  if (replay.end !== (record.side === 'long' ? size : -size)) return false;
+  return !(await repository.hasUnmatchedProtection(userId, botId, record.entryId));
+}
+
 /** Para tests: olvida lo que hay en memoria. */
 function forgetAll() {
   for (const { timer } of syncs.values()) clearTimeout(timer);
@@ -374,6 +512,7 @@ module.exports = {
   forgetOrder,
   getOwnSize,
   ingestFills,
+  isOwnershipClear,
   limits,
   onStored,
   recordOrder,

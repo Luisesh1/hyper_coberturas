@@ -44,11 +44,16 @@ function heldBefore(fill, side) {
   return max(0n, side === 'long' ? start : -start);
 }
 
+/** La posición de toda la cuenta, con signo, justo después del fill. */
+function endOf(fill) {
+  const start = toUnits(fill.startPosition);
+  return start === null ? null : start + (fill.side === 'buy' ? 1n : -1n) * toUnits(fill.size);
+}
+
 /** Dentro del mismo milisegundo, cada fill empieza donde acabó el anterior. */
 function chainSameTime(group) {
   if (group.length < 2) return group;
   const pending = new Map(group.map((fill) => [fill, toUnits(fill.startPosition)]));
-  const endOf = (fill) => pending.get(fill) + (fill.side === 'buy' ? 1n : -1n) * toUnits(fill.size);
   if ([...pending.values()].includes(null)) return group;
   const ends = new Set(group.map(endOf));
   const byStart = new Map();
@@ -97,8 +102,9 @@ function openedBy(fill) {
  * lleguen cuando lleguen, no influyen. Al recalcularse entera, tampoco importan
  * el orden ni las repeticiones.
  *
- * Devuelve null si aún no consta la entrada. Si no, `own`, lo que le queda, y
- * `during`, los fills que ocurrieron con su posición abierta.
+ * Devuelve null si aún no consta la entrada. Si no, `own`, lo que le queda;
+ * `during`, los fills que ocurrieron con su posición abierta; y `end`, la posición
+ * de toda la cuenta tras el último, con signo, o null si no se sabe.
  */
 function replayPosition({ side, openedSize, entryOid, fills }) {
   const entries = fills.filter((fill) => fill.oid === entryOid && sideOf(fill) === side);
@@ -107,12 +113,13 @@ function replayPosition({ side, openedSize, entryOid, fills }) {
   // Puede faltar algún fill de la entrada, o la lectura ser posterior a un cierre: vale lo mayor.
   let own = max(toUnits(openedSize) ?? 0n, entries.reduce((sum, fill) => sum + openedBy(fill), 0n));
   const during = new Set();
-  for (const fill of sortFills(fills.filter((item) => item.time > enteredAt && item.oid !== entryOid))) {
+  const later = sortFills(fills.filter((item) => item.time > enteredAt && item.oid !== entryOid));
+  for (const fill of later) {
     const { before, cut } = applyFill(own, side, fill);
     if (before > 0n) during.add(fill);
     own = before - cut;
   }
-  return { own, during };
+  return { own, during, end: endOf(later.at(-1) ?? sortFills(entries).at(-1)) };
 }
 
 module.exports = { ONE, applyFill, openedBy, replayPosition, sideOf, sortFills, toNumber, toUnits };

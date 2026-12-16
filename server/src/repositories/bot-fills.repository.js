@@ -67,10 +67,14 @@ async function removeUnsentOrder(userId, botId, cloid) {
   );
 }
 
+/** Las órdenes a las que pertenecen esos `oid` de fills, sea el suyo o aquel con el que se ejecutó. */
 async function listOrdersByOid(userId, accountId, oids) {
   const { rows } = await db.query(
     `SELECT bot_instance_id, oid, role, candle_time FROM bot_orders
-      WHERE user_id = $1 AND hyperliquid_account_id = $2 AND oid = ANY($3::bigint[])`,
+      WHERE user_id = $1 AND hyperliquid_account_id = $2 AND oid = ANY($3::bigint[])
+     UNION ALL
+     SELECT bot_instance_id, fill_oid, role, candle_time FROM bot_orders
+      WHERE user_id = $1 AND hyperliquid_account_id = $2 AND fill_oid = ANY($3::bigint[])`,
     [userId, accountId, oids]
   );
   return rows.map((row) => ({
@@ -129,12 +133,97 @@ async function listPositionHolders(userId, accountId) {
   return rows.map((row) => ({ botId: row.id, asset: row.asset, record: row.managed_position_json }));
 }
 
+/** También las que tienen una posición ya cerrada de la que falta alguna salida. */
 async function listAccountsWithPositions() {
   const { rows } = await db.query(
-    `SELECT DISTINCT user_id, hyperliquid_account_id FROM bot_instances
-      WHERE archived_at IS NULL AND managed_position_json IS NOT NULL`
+    `SELECT user_id, hyperliquid_account_id FROM bot_instances
+      WHERE archived_at IS NULL AND managed_position_json IS NOT NULL
+     UNION
+     SELECT user_id, hyperliquid_account_id FROM bot_orders WHERE role = 'entry' AND NOT settled`
   );
   return rows.map((row) => ({ userId: row.user_id, accountId: row.hyperliquid_account_id }));
+}
+
+/**
+ * Posiciones de los bots en la cuenta que, según los fills, pueden seguir abiertas:
+ * la actual y las que se cerraron sin que conste cómo. Incluye bots archivados.
+ * `record`: el registro del bot si es el de esa posición; si no, null.
+ */
+async function listOpenPeriods(userId, accountId) {
+  const { rows } = await db.query(
+    `SELECT o.id, o.bot_instance_id, o.asset, o.cloid,
+            CASE WHEN b.managed_position_json->>'entryId' = o.cloid THEN b.managed_position_json END AS record
+       FROM bot_orders o JOIN bot_instances b ON b.id = o.bot_instance_id
+      WHERE o.user_id = $1 AND o.hyperliquid_account_id = $2 AND o.role = 'entry' AND NOT o.settled
+      ORDER BY o.id`,
+    [userId, accountId]
+  );
+  return rows.map((row) => ({ id: Number(row.id), botId: row.bot_instance_id, asset: row.asset, entryId: row.cloid, record: row.record }));
+}
+
+async function settlePeriods(userId, orderIds) {
+  if (!orderIds.length) return;
+  await db.query('UPDATE bot_orders SET settled = true WHERE user_id = $1 AND id = ANY($2::bigint[])', [userId, orderIds]);
+}
+
+// Un SL o TP (`o`) del que no consta ningún fill.
+const WITHOUT_FILLS = `o.role IN ('stop', 'take_profit') AND o.oid IS NOT NULL AND o.fill_oid IS NULL
+  AND NOT EXISTS (SELECT 1 FROM bot_fills own WHERE own.bot_instance_id = o.bot_instance_id AND own.oid = o.oid)`;
+
+/**
+ * SL y TP sin fills que pudieron ejecutarse con otro `oid`: después de ponerlos hay
+ * algún fill `manual` del bot en ese activo. Los ya preguntados, solo si es de `recentFrom` o después.
+ */
+async function listDoubtfulProtections(userId, accountId, recentFrom) {
+  const { rows } = await db.query(
+    `SELECT o.id, o.bot_instance_id, o.asset, o.oid, o.role, o.candle_time FROM bot_orders o
+      WHERE o.user_id = $1 AND o.hyperliquid_account_id = $2 AND ${WITHOUT_FILLS} AND o.state IS DISTINCT FROM 'cancelled'
+        AND EXISTS (SELECT 1 FROM bot_fills f
+                     WHERE f.bot_instance_id = o.bot_instance_id AND upper(f.asset) = upper(o.asset) AND f.role = 'manual'
+                       AND f.time >= CASE WHEN o.state IS NULL THEN o.created_at - 60000 ELSE $3::bigint END)
+      ORDER BY o.id DESC`,
+    [userId, accountId, recentFrom]
+  );
+  return rows.map((row) => ({
+    id: Number(row.id), botId: row.bot_instance_id, asset: row.asset, oid: Number(row.oid), role: row.role,
+    candleTime: row.candle_time == null ? null : Number(row.candle_time),
+  }));
+}
+
+/** Los fills `manual` de un bot en un activo entre dos horas. */
+async function listManualFills(userId, botId, asset, from, to) {
+  const { rows } = await db.query(
+    `SELECT ${FILL_COLUMNS} FROM bot_fills f
+      WHERE f.user_id = $1 AND f.bot_instance_id = $2 AND upper(f.asset) = upper($3) AND f.role = 'manual' AND f.time BETWEEN $4 AND $5`,
+    [userId, botId, asset, from, to]
+  );
+  return rows.map(mapFill);
+}
+
+async function setOrderState(userId, orderId, state) {
+  await db.query('UPDATE bot_orders SET state = $3 WHERE user_id = $1 AND id = $2', [userId, orderId, state]);
+}
+
+/** Los fills de `fillOid` son de esta orden: los guardados recuperan su papel, y los que lleguen lo tendrán. */
+async function linkFills(userId, { id, botId, role, candleTime }, fillOid) {
+  await db.query("UPDATE bot_orders SET state = 'executed', fill_oid = $3 WHERE user_id = $1 AND id = $2", [userId, id, fillOid]);
+  await db.query(
+    `UPDATE bot_fills SET role = $4, candle_time = $5
+      WHERE user_id = $1 AND bot_instance_id = $2 AND oid = $3 AND role = 'manual'`,
+    [userId, botId, fillOid, role, candleTime]
+  );
+}
+
+/** Si un SL o TP puesto desde esa entrada se ejecutó, o no se sabe, y no consta con qué fills. */
+async function hasUnmatchedProtection(userId, botId, entryId) {
+  const { rows } = await db.query(
+    `SELECT 1 FROM bot_orders entry
+       JOIN bot_orders o ON o.bot_instance_id = entry.bot_instance_id AND o.asset = entry.asset AND o.created_at >= entry.created_at
+      WHERE entry.user_id = $1 AND entry.bot_instance_id = $2 AND entry.cloid = $3
+        AND ${WITHOUT_FILLS} AND o.state IN ('executed', 'unknown') LIMIT 1`,
+    [userId, botId, entryId]
+  );
+  return rows.length > 0;
 }
 
 /** El `oid` de la entrada de una posición y sus fills desde ella, o null si la entrada aún no consta. */
@@ -167,20 +256,21 @@ async function listByBot(userId, botId) {
 /** Desde cuándo hay que repasar la cuenta: null si ningún bot ha enviado órdenes en ella. */
 async function getSyncStart(userId, accountId) {
   const { rows } = await db.query(
-    `SELECT min(COALESCE(b.fills_synced_until, o.first_order)) AS since
+    `SELECT min(COALESCE(s.synced_until, o.first_order)) AS since
        FROM (SELECT bot_instance_id, min(created_at) AS first_order FROM bot_orders
               WHERE user_id = $1 AND hyperliquid_account_id = $2 GROUP BY bot_instance_id) o
-       JOIN bot_instances b ON b.id = o.bot_instance_id`,
+       LEFT JOIN bot_fill_syncs s ON s.bot_instance_id = o.bot_instance_id AND s.hyperliquid_account_id = $2`,
     [userId, accountId]
   );
   return rows[0]?.since == null ? null : Number(rows[0].since);
 }
 
-/** Sin tocar `updated_at`: no es un cambio del bot. */
 async function setSyncedUntil(userId, accountId, time) {
   await db.query(
-    `UPDATE bot_instances SET fills_synced_until = $3
-      WHERE user_id = $1 AND id IN (SELECT bot_instance_id FROM bot_orders WHERE user_id = $1 AND hyperliquid_account_id = $2)`,
+    `INSERT INTO bot_fill_syncs (bot_instance_id, hyperliquid_account_id, synced_until)
+     SELECT DISTINCT bot_instance_id, hyperliquid_account_id, $3::bigint FROM bot_orders
+      WHERE user_id = $1 AND hyperliquid_account_id = $2
+     ON CONFLICT (bot_instance_id, hyperliquid_account_id) DO UPDATE SET synced_until = EXCLUDED.synced_until`,
     [userId, accountId, time]
   );
 }
@@ -188,14 +278,21 @@ async function setSyncedUntil(userId, accountId, time) {
 module.exports = {
   getPositionFills,
   getSyncStart,
+  hasUnmatchedProtection,
   insertFills,
   isExclusiveBotWallet,
+  linkFills,
   listAccountsWithPositions,
   listByBot,
+  listDoubtfulProtections,
+  listManualFills,
+  listOpenPeriods,
   listOrdersByOid,
   listPositionHolders,
   listUnresolvedOrders,
   removeUnsentOrder,
   saveOrder,
+  setOrderState,
   setSyncedUntil,
+  settlePeriods,
 };

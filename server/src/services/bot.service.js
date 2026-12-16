@@ -153,6 +153,10 @@ class RuntimeStageError extends Error {
   }
 }
 
+const UNCONFIRMED_CLOSE_RETRY_MS = 30_000;
+/** Un cierre aplazado se avisa aunque ya se hubiera avisado de que la posición es mayor. */
+const isNewNotice = (notice, known) => Boolean(notice) && (!known || (notice.kind === 'unconfirmed' && known.kind !== 'unconfirmed'));
+
 class BotRuntime extends EventEmitter {
   constructor(userId, botRow, deps = {}) {
     super();
@@ -178,6 +182,7 @@ class BotRuntime extends EventEmitter {
     this.fills = deps.fills || null; // registro de órdenes y ejecuciones (lab/bot-fills.service.js)
     this._hasNewFills = false;
     this._applyingFills = null;
+    this._hasClearOwnership = false;
     this._unsavedMarker = null;
   }
 
@@ -274,6 +279,7 @@ class BotRuntime extends EventEmitter {
   /** Deja de usarse este runtime. No cambia el estado guardado del bot. */
   destroy() {
     this.destroyed = true;
+    this.emit('destroyed');
     this.stopLoop();
     clearTimeout(this._stopRetry.timer);
   }
@@ -800,7 +806,17 @@ class BotRuntime extends EventEmitter {
         },
       },
     });
-    if (!known) await this._announceNotice(notice, { signal, candle: latestCandle });
+    if (isNewNotice(notice, known)) await this._announceNotice(notice, { signal, candle: latestCandle });
+  }
+
+  /** El aviso que queda tras aplicar una señal; undefined deja el que hubiera. */
+  _noticeAfter(execution, { ownership, position, isFallback }) {
+    if (execution.action === 'close_deferred') return this._ownershipNotice('unconfirmed', position);
+    // De un respaldo no sale ningún otro aviso: la posición puede ser ya otra.
+    if (isFallback) return undefined;
+    // Cerrada su parte de una ampliada, el resto ya no es suyo.
+    if (ownership === 'larger' && !this.managed) return this._ownershipNotice('foreign', position);
+    return this._ownershipNotice(ownership === 'unconfirmed' ? 'larger' : ownership, position);
   }
 
   /** Una sola vez por posición ajena: después queda en `last_error` mientras siga ahí. */
@@ -865,7 +881,7 @@ class BotRuntime extends EventEmitter {
       const { done } = await this._protectPosition(recognized, position);
       if (!done) return null;
       await this._setPendingProtection(null);
-    } else if (!['own', 'larger'].includes(this._classifyPosition(position, true))) {
+    } else if (!['own', 'larger', 'unconfirmed'].includes(this._classifyPosition(position, true))) {
       return null;
     }
 
@@ -1109,6 +1125,7 @@ class BotRuntime extends EventEmitter {
       runtime: notice ? {
         ...this._cleanRuntime('position_not_owned'),
         state: 'degraded',
+        nextRetryAt: notice.kind === 'unconfirmed' ? Date.now() + UNCONFIRMED_CLOSE_RETRY_MS : null,
         context: { unownedPosition: notice, stage: 'position', message: notice.message },
       } : {
         ...defaultRuntime(),
@@ -1123,7 +1140,7 @@ class BotRuntime extends EventEmitter {
       return;
     }
     if (notice) {
-      if (!runtime.context.unownedPosition) await this._announceNotice(notice, { signal, candle: latestCandle });
+      if (isNewNotice(notice, runtime.context.unownedPosition)) await this._announceNotice(notice, { signal, candle: latestCandle });
       return;
     }
 
@@ -1217,17 +1234,13 @@ class BotRuntime extends EventEmitter {
         if (current) this._loadRow(current);
         return null;
       }
-      signal = normalizeSignal(signalResult.signal);
+      signal = this._withDeferredClose(normalizeSignal(signalResult.signal));
       signalHash = createHash('sha1')
         .update(JSON.stringify({ signal, candle: latestCandle.closeTime }))
         .digest('hex');
 
       const execution = await this.applySignal(signal, latestCandle, position, ownership, snapshot);
-      // Cerrada su parte de una ampliada, el resto ya no es suyo.
-      // De un respaldo no sale ningún aviso: la posición puede ser ya otra.
-      const notice = snapshot.isFallback
-        ? undefined
-        : this._ownershipNotice(ownership === 'larger' && !this.managed ? 'foreign' : ownership, position);
+      const notice = this._noticeAfter(execution, { ownership, position, isFallback: snapshot.isFallback });
       await this._markHealthy({
         signal,
         signalHash,
@@ -1235,7 +1248,7 @@ class BotRuntime extends EventEmitter {
         notice,
         keepsDegraded: Boolean(snapshot.isFallback && execution.action === 'close'),
       });
-      await this.appendRun('success', execution.action, signal, latestCandle, execution.details);
+      if (!execution.isRepeated) await this.appendRun('success', execution.action, signal, latestCandle, execution.details);
       this.emit('evaluated', this.bot, {
         candle: latestCandle,
         signal,
@@ -1297,7 +1310,7 @@ class BotRuntime extends EventEmitter {
   /**
    * `ownership`: de quién es `position` (ver classifyPosition). Con `isFallback`
    * puede cerrar, pero no abrir. `repeatsCandle` en el resultado: queda señal por
-   * aplicar y la vela no debe darse por evaluada.
+   * aplicar y la vela no debe darse por evaluada. `isRepeated`: ya consta en el historial.
    */
   async applySignal(signal, candle, position, ownership = position ? 'own' : 'none', { isFallback = false } = {}) {
     const normalizedAsset = this.bot.asset;
@@ -1307,6 +1320,15 @@ class BotRuntime extends EventEmitter {
     }
     if (['foreign', 'uncertain'].includes(ownership)) {
       return { action: 'skip_not_owned', details: { reason: 'position_not_owned', side: position.side } };
+    }
+
+    if (ownership === 'unconfirmed' && signal.type !== position.side) {
+      return {
+        action: 'close_deferred',
+        details: { reason: 'ownership_unconfirmed', side: position.side },
+        repeatsCandle: true,
+        isRepeated: this._runtime().context.unownedPosition?.kind === 'unconfirmed',
+      };
     }
 
     const trading = await tradingFactory.getTradingService(this.userId, this.bot.accountId, { origin: 'bot' });

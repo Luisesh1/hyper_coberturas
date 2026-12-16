@@ -87,6 +87,12 @@ test('en una posición ampliada a mano, la operación del bot solo lleva lo suyo
   assert.deepEqual([operation.status, operation.pnl, operation.fees], ['closed', 3, 2]);
 });
 
+test('lo que cierra la propia orden de la inversión lleva su motivo', () => {
+  const add = tape();
+  const [first, second] = operationsFromFills([add('entry', 'buy', '1', '100'), add('entry', 'sell', '2', '110')]);
+  assert.deepEqual([first.exits.map(({ qty, reason }) => [qty, reason]), second.side, second.qty], [[[1, 'signal_reverse']], 'short', 1]);
+});
+
 test('si falta una salida, la siguiente entrada es otra operación y la anterior queda incompleta', () => {
   const entry = (time, oid) => ({ tid: oid, oid, time, asset: 'BTC', side: 'buy', price: '100', size: '1', fee: '0', startPosition: '0', role: 'entry' });
   assert.deepEqual(operationsFromFills([entry(1, 1), entry(2, 2)]).map((op) => [op.status, op.incomplete]), [['closed', true], ['open', undefined]]);
@@ -128,7 +134,7 @@ async function eventually(check) {
 /** Un exchange con una posición en BTC, sus fills tal como los da Hyperliquid, y un bot activo de 1 BTC. */
 async function setup(t, extra = {}) {
   const lab = await setupLab(t, DATABASE_URL);
-  const market = { fills: [], oid: 1000, tid: 5000, held: 0, time: Date.now(), byCloid: {} };
+  const market = { fills: [], oid: 1000, tid: 5000, held: 0, time: Date.now(), byCloid: {}, status: {} };
   const fixed = (value) => Number(value.toFixed(8));
   /** Ejecuta en el exchange y devuelve el fill. No se lo cuenta a nadie. */
   const trade = (delta, { oid = (market.oid += 1), price = 100, ...more } = {}) => {
@@ -158,8 +164,12 @@ async function setup(t, extra = {}) {
   market.reads = 0;
   lab.ex.reader = {
     getUserFillsByTime: async ({ startTime }) => { market.reads += 1; return market.fills.filter((fill) => fill.time >= startTime); },
-    getOrderStatus: async (cloid) => (market.byCloid[cloid] ? { status: 'order', order: { order: { oid: market.byCloid[cloid] }, status: 'filled' } } : { status: 'unknownOid' }),
+    getOrderStatus: async (id) => {
+      if (typeof id === 'number') return market.status[id] ?? { status: 'order', order: { order: { oid: id }, status: 'open' } };
+      return market.byCloid[id] ? { status: 'order', order: { order: { oid: market.byCloid[id] }, status: 'filled' } } : { status: 'unknownOid' };
+    },
   };
+  const online = lab.ex.reader;
   const { limits } = botFills;
   const original = { ...limits };
   // Sin repasos por su cuenta: cada prueba decide cuándo llegan los fills.
@@ -186,6 +196,10 @@ async function setup(t, extra = {}) {
       await runtime.refresh();
     },
     /** Sin consultar las ejecuciones por HTTP: solo las que lleguen. */
+    online: () => { lab.ex.reader = online; },
+    /** Lo que dice `orderStatus` de un SL de 1 BTC ejecutado cuando ese fill. */
+    executed: (fill) => ({ status: 'order', order: { order: { side: 'A', sz: '0.0', origSz: '1.0' }, status: 'triggered', statusTimestamp: fill.time } }),
+    runs: async (action) => (await lab.pool.query('SELECT 1 FROM bot_runs WHERE action = $1', [action])).rows.length,
     offline: () => { lab.ex.reader = { getUserFillsByTime: async () => { throw new Error('sin red'); }, getOrderStatus: async () => { throw new Error('sin red'); } }; },
   };
 }
@@ -251,15 +265,189 @@ test('lo mismo si el WebSocket no avisó: se repasan las ejecuciones antes de de
   assert.deepEqual([s.ex.closes.length, s.market.held, await s.record()], [0, 2, null]);
 });
 
-test('sin las ejecuciones se comporta como antes: cierra lo registrado y nada más', { skip }, async (t) => {
+for (const [name, cut] of [
+  ['el repaso falla', (s) => s.offline()],
+  ['no queda peso de Hyperliquid', (s, t) => {
+    const { getSnapshot } = hlWeightBudget;
+    s.online = () => { hlWeightBudget.getSnapshot = getSnapshot; };
+    t.after(s.online);
+    hlWeightBudget.getSnapshot = () => ({ used: 700, hardLimit: 1200 });
+  }],
+]) {
+  test(`ampliada y sin ejecuciones al día (${name}): no cierra, avisa una vez y lo aplica al saberse`, { skip }, async (t) => {
+    const s = await setup(t, { stopLossPct: 2 });
+    await s.step('long');
+    await s.age();
+    const candle = (await s.botRow(s.id)).last_candle_at;
+    cut(s, t);
+    s.trade(2);
+    s.trade(-1, { oid: s.market.slOid, price: 98 });
+    for (const signal of ['close', 'short', 'hold']) await s.step(signal);
+    const row = await s.botRow(s.id);
+    assert.deepEqual([s.ex.closes, s.market.held, row.status, row.runtime_state, row.last_candle_at], [[], 2, 'active', 'degraded', candle]);
+    assert.match(row.last_error, /no envía el cierre, y lo reintentará solo.*cierra la posición entera, o redúcela hasta 1/);
+    assert.ok(Number(row.next_retry_at) > Date.now());
+    assert.deepEqual([await s.runs('position_not_owned'), await s.runs('close_deferred')], [1, 1]);
+    s.online();
+    await s.step('hold');
+    assert.deepEqual([s.ex.closes, s.market.held, await s.record()], [[], 2, null], 'lo que queda es del usuario');
+  });
+}
+
+test('un cierre aplazado se envía al confirmarse que su parte sigue abierta, aunque la señal ya no lo pida', { skip }, async (t) => {
   const s = await setup(t, { stopLossPct: 2 });
   await s.step('long');
   await s.age();
-  s.offline();
   s.trade(2);
-  s.trade(-1, { oid: s.market.slOid, price: 98 });
+  await s.step('hold');
+  s.offline();
   await s.step('close');
-  assert.deepEqual(s.ex.closes.map(({ size }) => size), [1]);
+  await s.step('hold');
+  assert.deepEqual(s.ex.closes, []);
+  assert.equal(await s.runs('position_not_owned'), 2, 'el de ampliada y el del cierre aplazado');
+  s.online();
+  await s.step('hold');
+  assert.deepEqual([s.ex.closes.map(({ size }) => size), s.market.held], [[1], 2]);
+  await s.step('hold');
+  assert.equal(s.ex.closes.length, 1);
+});
+
+test('si la estrategia vuelve a pedir el mismo lado, el cierre aplazado se descarta', { skip }, async (t) => {
+  const s = await setup(t);
+  await s.step('long');
+  await s.age();
+  s.trade(2);
+  s.offline();
+  for (const signal of ['close', 'long']) await s.step(signal);
+  s.online();
+  await s.step('hold');
+  assert.deepEqual(s.ex.closes, []);
+});
+
+test('una posición solo suya se cierra sin ejecuciones y sin esperarlas', { skip }, async (t) => {
+  const s = await setup(t);
+  await s.step('long');
+  await s.age();
+  let reads = 0;
+  s.ex.reader.getUserFillsByTime = () => { reads += 1; return new Promise(() => {}); };
+  await s.step('close');
+  assert.deepEqual([s.ex.closes.length, s.market.held, reads], [1, 0, 0]);
+});
+
+test('las ejecuciones han de explicar la posición que se ve: si falta alguna, no cierra', { skip }, async (t) => {
+  const s = await setup(t, { stopLossPct: 2 });
+  await s.step('long');
+  await s.age();
+  s.trade(2);
+  s.trade(-1, { oid: s.market.slOid });
+  const late = s.market.fills.pop();
+  await s.step('close');
+  assert.deepEqual(s.ex.closes, []);
+  s.market.fills.push(late);
+  await s.step('close');
+  assert.deepEqual([s.ex.closes, await s.record()], [[], null]);
+});
+
+test('un SL ejecutado con otro oid se reconoce por lado, tamaño y hora', { skip }, async (t) => {
+  const s = await setup(t, { stopLossPct: 2, takeProfitPct: 4 });
+  await s.step('long');
+  await s.age();
+  s.trade(2);
+  const parts = [s.trade(-0.4, { oid: 777, price: 98 }), s.trade(-0.6, { oid: 777, price: 98 })];
+  s.market.status[s.market.slOid] = s.executed(parts[1]);
+  await s.push(...s.market.fills);
+  assert.deepEqual([await s.roles(), (await s.record()).size], [['entry', 'manual', 'manual', 'manual'], 1]);
+  await s.step('close');
+  assert.deepEqual([s.ex.closes, s.market.held, await s.record()], [[], 2, null]);
+  assert.deepEqual(await s.roles(), ['entry', 'manual', 'stop', 'stop']);
+});
+
+for (const [name, prepare] of [
+  ['dos fills cuadran', (s) => { s.market.status[s.market.slOid] = s.executed(s.trade(-1)); s.trade(-1); }],
+  ['ninguno cuadra', (s) => { s.market.status[s.market.slOid] = s.executed(s.trade(-2)); }],
+  ['el que cuadra es de otra hora', (s) => { s.trade(-1); s.market.status[s.market.slOid] = s.executed({ time: s.market.time + 60_000 }); s.trade(-0.4); s.trade(-0.6); }],
+  ['el exchange no lo conoce', (s) => { s.trade(-2); s.market.status[s.market.slOid] = { status: 'unknownOid' }; }],
+]) {
+  test(`un SL ejecutado sin saber con qué fills (${name}): no cierra y lo dice; con la posición reducida a su parte, sí`, { skip }, async (t) => {
+    const s = await setup(t, { stopLossPct: 2 });
+    await s.step('long');
+    await s.age();
+    s.trade(4);
+    prepare(s);
+    for (const signal of ['close', 'close']) await s.step(signal);
+    assert.deepEqual([s.ex.closes, s.market.held], [[], 3]);
+    assert.match((await s.botRow(s.id)).last_error, /no confirman que su parte \(1\) siga abierta/);
+    s.trade(-2); // lo que pide el aviso
+    await s.step('hold');
+    assert.deepEqual([s.ex.closes.length, s.market.held], [1, 0]);
+  });
+}
+
+test('con su SL aún abierto, lo vendido a mano es manual y el cierre sale', { skip }, async (t) => {
+  const s = await setup(t, { stopLossPct: 2 });
+  await s.step('long');
+  await s.age();
+  s.trade(2);
+  s.trade(-1);
+  await s.step('close');
+  assert.deepEqual([s.ex.closes.map(({ size }) => size), s.market.held], [[1], 1]);
+});
+
+test('una salida hecha a mano que no se pudo leer al desaparecer la posición se recoge después', { skip }, async (t) => {
+  const s = await setup(t);
+  await s.step('long');
+  await s.push(s.market.fills[0]);
+  await s.age();
+  s.offline();
+  s.trade(-1);
+  await s.step('hold');
+  assert.equal(await s.record(), null);
+  // Y el usuario opera después por su cuenta.
+  const foreign = [s.trade(2), s.trade(-1)];
+  await s.push(foreign[1]);
+  assert.deepEqual(await s.roles(), ['entry']);
+  s.online();
+  await botFills.syncOpenPositions(0);
+  await eventually(async () => assert.deepEqual(await s.roles(), ['entry', 'manual']));
+  const [operation] = operationsFromFills(await botFillsRepository.listByBot(1, s.id));
+  assert.deepEqual([operation.status, operation.exits[0].reason], ['closed', 'manual']);
+  await s.push(s.trade(-0.5));
+  await s.sync();
+  assert.deepEqual(await s.roles(), ['entry', 'manual'], 'lo ajeno posterior no es suyo');
+  assert.deepEqual(await botFillsRepository.listOpenPeriods(1, 1), []);
+});
+
+test('una salida que tarda en publicarse se vuelve a buscar sola', { skip }, async (t) => {
+  const s = await setup(t);
+  await s.step('long');
+  await s.age();
+  s.trade(-1);
+  const late = s.market.fills.pop();
+  Object.assign(botFills.limits, { afterOrderMs: 10, retryMs: 20 });
+  await s.step('hold');
+  assert.deepEqual([await s.record(), await s.roles()], [null, ['entry']]);
+  s.market.fills.push(late);
+  await eventually(async () => assert.deepEqual(await s.roles(), ['entry', 'manual']));
+});
+
+test('lo pendiente de una cuenta se recoge aunque el bot ya opere en otra', { skip }, async (t) => {
+  const s = await setup(t);
+  await s.step('long');
+  await s.age();
+  s.offline();
+  s.trade(-1);
+  await s.step('hold');
+  await s.runtime.pause();
+  await botsService.updateBot(1, s.id, { ...INPUT, accountId: 2 });
+  await botFills.recordOrder({ userId: 1, botId: s.id, accountId: 2, asset: 'BTC', role: 'entry', oid: 9 });
+  s.online();
+  const { fills } = s.market;
+  s.market.fills = [];
+  assert.equal(await botFills.syncFills({ userId: 1, accountId: 2 }), true);
+  s.market.fills = fills;
+  await s.pool.query('UPDATE bot_fill_syncs SET synced_until = synced_until + 600000');
+  await s.sync();
+  assert.deepEqual(await s.roles(), ['entry', 'manual']);
 });
 
 test('una reducción manual de una posición ampliada quita primero lo ajeno', { skip }, async (t) => {
@@ -320,7 +508,6 @@ test('lo que llega durante una evaluación se aplica al acabar, no a mitad de un
   await s.push(s.market.fills[0]);
   await s.age();
   s.trade(2);
-  s.offline();
   const { close } = s.ex;
   let during;
   s.ex.close = async (...args) => {
@@ -412,8 +599,9 @@ test('al arrancar también se repasa un bot en pausa con posición; al eliminarl
   await botFills.syncOpenPositions(0);
   await eventually(async () => assert.deepEqual(await s.roles(), ['entry']));
   s.trade(-1);
+  botFills.limits.afterOrderMs = 10; // si el del arranque sigue en marcha, hace falta otro
   await botsService.deleteBot(1, s.id);
-  assert.deepEqual(await s.roles(), ['entry', 'manual']);
+  await eventually(async () => assert.deepEqual(await s.roles(), ['entry', 'manual']));
   const [operation] = operationsFromFills(await botFillsRepository.listByBot(1, s.id));
   assert.equal(operation.status, 'closed');
 });
@@ -499,7 +687,7 @@ test('repaso: una vez por cuenta a la vez, desde el último, y sin gastar el pes
   assert.equal(s.market.reads, 0, 'sin órdenes no hay nada que repasar');
   await s.step('long');
   await Promise.all([s.sync(), s.sync(), s.sync()]);
-  assert.equal(s.market.reads, 1);
+  assert.equal(s.market.reads, 2);
   botFills.limits.minIntervalMs = 60_000;
   assert.equal(await s.sync(), false);
   botFills.limits.minIntervalMs = 0;
@@ -514,13 +702,13 @@ test('repaso: una vez por cuenta a la vez, desde el último, y sin gastar el pes
   hlWeightBudget.getSnapshot = () => ({ used: 700, hardLimit: 1200 });
   t.after(() => { hlWeightBudget.getSnapshot = getSnapshot; });
   assert.equal(await s.sync(), false);
-  assert.equal(starts.length, 1);
+  assert.equal(starts.length, 2, 'una con fills y otra que no trae nada nuevo');
 });
 
 test('repaso: pagina hasta un máximo y sigue donde lo dejó; un fallo no avanza', { skip }, async (t) => {
   const s = await setup(t);
   await s.step('long');
-  const cursor = async () => Number((await s.botRow(s.id)).fills_synced_until);
+  const cursor = async () => Number((await s.pool.query('SELECT synced_until FROM bot_fill_syncs')).rows[0].synced_until);
   const [entry] = s.market.fills;
   const base = entry.time;
   const starts = [];
@@ -530,12 +718,24 @@ test('repaso: pagina hasta un máximo y sigue donde lo dejó; un fallo no avanza
     return Array.from({ length: 2000 }, (_, i) => ({ ...entry, coin: 'ETH', tid: starts.length * 10_000 + i, oid: 5, time: base + starts.length * 1000 }));
   };
   assert.equal(await s.sync(), false);
-  assert.equal(starts.length, 5);
-  assert.deepEqual(starts.slice(1), [1, 2, 3, 4].map((page) => base + page * 1000));
-  assert.equal(await cursor(), base + 5000);
+  assert.equal(starts.length, 6);
+  assert.deepEqual(starts.slice(1), [1, 2, 3, 4, 5].map((page) => base + page * 1000));
+  assert.equal(await cursor(), base + 6000);
   s.offline();
   assert.equal(await s.sync(), false);
-  assert.equal(await cursor(), base + 5000);
+  assert.equal(await cursor(), base + 6000);
+});
+
+test('repaso: con páginas más cortas que el límite documentado no se deja nada', { skip }, async (t) => {
+  const s = await setup(t);
+  await s.step('long');
+  for (let i = 0; i < 1200; i += 1) s.trade(i % 2 ? -0.1 : 0.1);
+  s.trade(-1);
+  const { getUserFillsByTime: read } = s.ex.reader;
+  s.ex.reader.getUserFillsByTime = async (args) => (await read(args)).slice(0, 500);
+  assert.equal(await s.sync(), true);
+  assert.equal((await s.stored()).length, 1202);
+  assert.equal(await s.record(), null);
 });
 
 test('archivar un bot conserva su historial, y la cuenta con la que operó no se puede borrar', { skip }, async (t) => {
@@ -548,8 +748,8 @@ test('archivar un bot conserva su historial, y la cuenta con la que operó no se
   assert.deepEqual(await s.roles(), ['entry', 'exit']);
   await assert.rejects(accountsService.deleteAccount(1, 1), (err) => err.status === 400 && /historial/.test(err.message));
   const { rows } = await s.pool.query(`SELECT confdeltype FROM pg_constraint
-    WHERE contype = 'f' AND conrelid IN ('bot_orders'::regclass, 'bot_fills'::regclass)`);
-  assert.deepEqual([rows.length, rows.every((row) => row.confdeltype === 'r')], [5, true]);
+    WHERE contype = 'f' AND conrelid IN ('bot_orders'::regclass, 'bot_fills'::regclass, 'bot_fill_syncs'::regclass)`);
+  assert.deepEqual([rows.length, rows.every((row) => row.confdeltype === 'r')], [7, true]);
 });
 
 test('el cliente pide los fills por tiempo, sin reintentar, y apunta su peso', async (t) => {

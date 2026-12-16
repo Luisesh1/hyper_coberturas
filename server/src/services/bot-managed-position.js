@@ -19,8 +19,11 @@
  *
  * El tamaño no dice de quién es lo que se cerró de una posición ampliada por
  * fuera; las ejecuciones sí. Tras cada lectura, y al llegar ejecuciones nuevas, el
- * registro baja a lo que ellas dejan al bot. Nunca lo amplían ni reviven, y si no
- * constan o no se pueden leer queda como lo deja la lectura.
+ * registro baja a lo que ellas dejan al bot. Nunca lo amplían ni reviven.
+ *
+ * Si la posición cabe en lo registrado, se cierra sin esperar a las ejecuciones. Si
+ * es mayor, solo cuando están al día y explican la posición que se ve: sin saber de
+ * quién es lo que queda, el cierre se aplaza, se avisa y se reintenta.
  * Se mezcla en BotRuntime.prototype via Object.assign.
  */
 
@@ -36,6 +39,8 @@ const MAX_SIZE_RATIO = 1.01;
 const DUST = 1e-9;
 
 const sizeOf = (position) => Math.abs(Number(position.size));
+/** Hay más de lo registrado. */
+const isLarger = (record, position) => Boolean(record && position) && sizeOf(position) > record.size * MAX_SIZE_RATIO;
 /** Quita el ruido de restar decimales: el exchange usa como mucho 8. */
 const cleanSize = (size) => Number(size.toFixed(8));
 const isRecent = (record, now) => now - (record.settleFrom || record.openedAt) < ENTRY_SETTLE_MS;
@@ -105,12 +110,14 @@ function matchManagedPosition(record, position, now) {
  *   none       no hay
  *   own        la del bot
  *   larger     la del bot, ampliada por fuera: solo le pertenece lo registrado
+ *   unconfirmed  como `larger`, pero no consta que lo registrado siga siendo suyo:
+ *              pudo cerrarse por SL, TP o a mano
  *   foreign    no la abrió el bot
  *   uncertain  puede ser la de una entrada que nunca se confirmó
  *   wait       aún no se sabe: orden reciente que no se ve, o lectura de respaldo en
  *              la que no sale la suya (puede haber otra que no se ve)
  */
-function classifyPosition(record, position, { isFresh, lastClose, now }) {
+function classifyPosition(record, position, { isFresh, lastClose, now, hasClearOwnership }) {
   if (!record) {
     if (!position) return isFresh ? 'none' : 'wait';
     const isLate = lastClose?.side === position.side && now - lastClose.at < ENTRY_SETTLE_MS;
@@ -120,7 +127,8 @@ function classifyPosition(record, position, { isFresh, lastClose, now }) {
   if (position?.side !== record.side) return 'wait';
   // Se envió el cierre de su parte y no se sabe si llegó: un respaldo puede ser anterior a él.
   if (record.closingFrom && !isFresh) return 'wait';
-  return sizeOf(position) > record.size * MAX_SIZE_RATIO ? 'larger' : 'own';
+  if (!isLarger(record, position)) return 'own';
+  return hasClearOwnership ? 'larger' : 'unconfirmed';
 }
 
 /** Al activar: si hay posición en el activo, ha de ser la que el bot dejó registrada. */
@@ -162,20 +170,24 @@ const managedPositionMethods = {
    */
   async _reconcileManaged(position, { canSync = true } = {}) {
     const entry = this.managed;
+    this._hasClearOwnership = !this.fills; // sin registro de ejecuciones (tests) manda el tamaño
     if (!entry) return false;
     let seen = matchManagedPosition(entry, position, Date.now());
-    if (canSync && !entry.pending && (seen?.size !== entry.size || sizeOf(position || { size: 0 }) > seen.size * MAX_SIZE_RATIO)) {
-      // Cambió, o hay más de lo suyo: las ejecuciones aclaran qué se cerró. El
-      // repaso necesita el registro aún sin tocar para saber de quién son.
-      await this._waitForFillSync();
+    let next = await this._limitByFills(seen);
+    const isKnownOver = Boolean(seen) && !next;
+    if (canSync && !entry.pending && !isKnownOver && (next?.size !== entry.size || isLarger(next, position))) {
+      // Cambió, o hay más de lo suyo: las ejecuciones aclaran qué se cerró.
+      const isSynced = await this._waitForFillSync();
       seen = matchManagedPosition(entry, position, Date.now());
+      next = await this._limitByFills(seen);
+      if (isSynced && isLarger(next, position)) this._hasClearOwnership = !this.fills || await this._checkOwnership(next, position);
     }
-    const next = await this._limitByFills(seen);
     const isOver = Boolean(seen) && !next;
     // Si cabe en lo suyo, la lectura puede ser anterior a esas ejecuciones.
     if (isOver && position && sizeOf(position) <= entry.size * MAX_SIZE_RATIO) this._lastClose = { side: entry.side, at: Date.now() };
     if (isDeepStrictEqual(next, this.managed)) return isOver;
     await this._setManagedPosition(next);
+    if (!next) this._requestFillSync(); // su última salida pudo no haberse publicado aún
     // Una entrada en duda resulta ser suya y ya no consta su SL/TP: se comprueba y se coloca.
     if (entry.pending && next?.side === entry.side && this._hasProtectionConfig() && !this._pendingProtection()) {
       await this._setPendingProtection({
@@ -221,8 +233,19 @@ const managedPositionMethods = {
     this.fills?.requestSync({ userId: this.userId, accountId: this.bot.accountId });
   },
 
+  /** Repasa las ejecuciones, con un límite de espera. Devuelve si están al día. */
   async _waitForFillSync() {
-    await this.fills?.syncWithin({ userId: this.userId, accountId: this.bot.accountId });
+    return Boolean(await this.fills?.syncWithin({ userId: this.userId, accountId: this.bot.accountId }));
+  },
+
+  /** Si las ejecuciones explican la posición ampliada que se ve y, por tanto, qué parte es del bot. */
+  async _checkOwnership(record, position) {
+    try {
+      return await this.fills.isOwnershipClear({ userId: this.userId, botId: this.bot.id, record, position });
+    } catch (err) {
+      logger.warn('bot ownership check failed', { botId: this.bot?.id, error: err.message });
+      return false;
+    }
   },
 
   /** El registro, reducido a lo que las ejecuciones dejan al bot; null si ya cerró lo suyo. */
@@ -302,20 +325,34 @@ const managedPositionMethods = {
   },
 
   _classifyPosition(position, isFresh) {
-    return classifyPosition(this.managed, position, { isFresh, lastClose: this._lastClose, now: Date.now() });
+    return classifyPosition(this.managed, position, {
+      isFresh, lastClose: this._lastClose, now: Date.now(), hasClearOwnership: !this.fills || (isFresh && this._hasClearOwnership),
+    });
+  },
+
+  /**
+   * Un cierre aplazado sigue pendiente aunque la vela siguiente ya no lo pida, hasta
+   * que se aplique, la estrategia pida el mismo lado o la posición sea otra.
+   */
+  _withDeferredClose(signal) {
+    const notice = this._runtime().context.unownedPosition;
+    const isPending = notice?.kind === 'unconfirmed' && this.managed && notice.openedAt === this.managed.openedAt;
+    return isPending && signal.type === 'hold' ? { ...signal, type: 'close' } : signal;
   },
 
   /** Aviso de una posición que el bot no puede tratar como suya, o null. */
   _ownershipNotice(kind, position) {
-    if (!['foreign', 'uncertain', 'larger'].includes(kind)) return null;
+    if (!['foreign', 'uncertain', 'larger', 'unconfirmed'].includes(kind)) return null;
     const label = `${position.side === 'long' ? 'LONG' : 'SHORT'} en ${this.bot.asset}`;
     return {
       kind,
       side: position.side,
+      ...(kind === 'unconfirmed' && { openedAt: this.managed.openedAt }),
       message: {
         foreign: `Hay una posición ${label} que no abrió este bot: no la tocará ni abrirá otra mientras siga abierta`,
         uncertain: `Hay una posición ${label} que no se puede confirmar como la de la última entrada del bot: no la tocará, no le pondrá SL/TP ni abrirá otra mientras siga así. Revísala en Hyperliquid`,
         larger: `La posición ${label} es mayor que la que abrió este bot: solo cerrará su parte (${this.managed?.size}) y no abrirá la contraria. Sus SL/TP siguen puestos: revísalos en Hyperliquid cuando la cierre`,
+        unconfirmed: `La estrategia pide cerrar la posición ${label}, pero es mayor que la que abrió este bot y las ejecuciones de Hyperliquid aún no confirman que su parte (${this.managed?.size}) siga abierta. Para no cerrar contratos tuyos no envía el cierre, y lo reintentará solo en cuanto se confirme. Si no se resuelve, entra en Hyperliquid y cierra la posición entera, o redúcela hasta ${this.managed?.size}: el bot cerrará lo que quede`,
       }[kind],
     };
   },
