@@ -358,6 +358,169 @@ test('una inversión cuyo cierre falla no da por abierta una posición ajena', {
   assert.equal((await s.runs('execution_reconciled')).length, 0);
 });
 
+// ── SL pendiente de su posición ──────────────────────────────────────────────
+
+const markerOf = (row) => JSON.parse(row.runtime_context_json).pendingProtection;
+const rejectSl = async () => { throw Object.assign(new Error('rechazado'), { exchangeRejected: true }); };
+
+/** Con la entrada llena y el SL rechazado. `sent` recoge los SL que se envían después. */
+async function setupUnprotected(t) {
+  const s = await setup(t, { stopLossPct: 2 });
+  const sent = [];
+  s.ex.sltp = rejectSl;
+  await s.step('long');
+  assert.ok(markerOf(await s.row()));
+  const accept = () => { s.ex.sltp = async (args) => { sent.push(args); return { result: { slOid: 1 } }; }; };
+  return { ...s, sent, accept };
+}
+
+for (const aged of [false, true]) {
+  test(`un añadido manual que mueve el precio de entrada no le quita el SL a su posición (${aged ? 'pasado' : 'dentro de'} el margen)`, { skip }, async (t) => {
+    const s = await setupUnprotected(t);
+    if (aged) await s.age();
+    s.ex.positions = [position('long', 1.005, { entryPrice: 100.03 })];
+    for (let i = 0; i < 2; i += 1) {
+      await s.step('hold');
+      const row = await s.row();
+      assert.ok(markerOf(row), 'se sigue intentando');
+      assert.equal(row.runtime_state, 'degraded');
+      assert.match(row.last_error, /abierta sin .*SL/);
+    }
+    s.accept();
+    await s.step('hold');
+    assert.deepEqual(s.sent.map(({ side, size }) => [side, size]), [['long', 1]], 'solo por lo registrado');
+    const row = await s.row();
+    assert.deepEqual([markerOf(row), row.last_error, row.runtime_state], [undefined, null, 'healthy']);
+  });
+}
+
+test('lo mismo con el precio ya pasado del SL: no lo envía, pero sigue avisando y lo pone si vuelve', { skip }, async (t) => {
+  const s = await setupUnprotected(t);
+  s.accept();
+  s.ex.mark = 97;
+  s.ex.positions = [position('long', 1.005, { entryPrice: 100.03 })];
+  for (let i = 0; i < 2; i += 1) {
+    await s.step('hold');
+    const row = await s.row();
+    assert.deepEqual([s.sent.length, row.runtime_state], [0, 'degraded']);
+    assert.match(row.last_error, /sin .*SL.*ya superó/);
+  }
+  s.ex.mark = 100;
+  await s.step('hold');
+  assert.equal(s.sent.length, 1);
+  assert.equal((await s.row()).runtime_state, 'healthy');
+});
+
+for (const [name, seen] of [['cerrada', null], ['invertida', position('short', 1)]]) {
+  test(`${name} por fuera: una lectura que puede ir atrasada no quita la marca del SL`, { skip }, async (t) => {
+    const s = await setupUnprotected(t);
+    const { positions } = s.ex;
+    s.accept();
+    s.ex.positions = seen ? [seen] : [];
+    await s.step('close');
+    assert.ok(markerOf(await s.row()), 'recién abierta: aún puede no verse');
+    assert.match((await s.row()).last_error, /sin .*SL/);
+    assert.deepEqual([s.sent.length, s.ex.closes.length], [0, 0]);
+    s.ex.positions = positions;
+    await s.step('hold');
+    assert.equal(s.sent.length, 1);
+  });
+
+  test(`${name} por fuera, pasado el margen: se quita la marca del SL`, { skip }, async (t) => {
+    const s = await setupUnprotected(t);
+    await s.age();
+    s.accept();
+    s.ex.positions = seen ? [seen] : [];
+    await s.step('hold');
+    const row = await s.row();
+    assert.deepEqual([markerOf(row), s.sent.length], [undefined, 0]);
+    if (seen) assert.match(row.last_error, /SHORT.*no abrió este bot/);
+    else assert.deepEqual([row.last_error, row.runtime_state], [null, 'healthy']);
+  });
+}
+
+test('una entrada que no se pudo confirmar sigue avisando, también en pausa, y recupera su SL si al final es suya', { skip }, async (t) => {
+  const s = await setup(t, { stopLossPct: 2 });
+  const sent = [];
+  s.ex.sltp = async (args) => { sent.push(args); return { result: { slOid: 1 } }; };
+  s.ex.open = async () => { throw new Error('timeout'); };
+  await s.step('long');
+  const before = s.events.length;
+  s.ex.positions = [position('long', 4)];
+  await s.step('hold');
+  let row = await s.row();
+  assert.deepEqual([row.runtime_state, sent.length], ['degraded', 0]);
+  assert.match(row.last_error, /LONG.*BTC/);
+  await s.age();
+  await s.step('hold');
+  assert.deepEqual(s.events.slice(before).map(({ event }) => event), ['runtime_warning'], 'un solo aviso');
+
+  for (const action of ['pause', 'stop']) {
+    await s.state.runtime[action]();
+    row = await s.row();
+    assert.match(row.last_error, /no se puede confirmar/);
+    assert.equal(row.runtime_state, 'degraded');
+  }
+  await assert.rejects(s.state.runtime.activate(), { status: 400 });
+  assert.match((await s.row()).last_error, /no se puede confirmar/);
+
+  s.ex.positions = [position('long', 1)];
+  await s.state.runtime.activate();
+  s.state.runtime.stopLoop();
+  assert.match((await s.row()).last_error, /sin .*SL/, 'es suya y no tiene SL');
+  await s.step('hold');
+  row = await s.row();
+  assert.deepEqual([sent.length, row.last_error, row.runtime_state], [1, null, 'healthy']);
+});
+
+test('editar sin posición también retira el aviso de la entrada sin confirmar', { skip }, async (t) => {
+  const s = await setup(t);
+  t.after(() => botRegistry.destroyAll());
+  s.ex.open = async () => { throw new Error('timeout'); };
+  await s.step('long');
+  await s.age();
+  s.ex.positions = [position('long', 4)];
+  await s.step('hold');
+  await s.state.runtime.pause();
+  await botRegistry.getOrCreate(1, s.id);
+  s.ex.positions = [];
+  await botsService.updateBot(1, s.id, { ...INPUT, asset: 'ETH' });
+  await botRegistry.stop(1, s.id);
+  const bot = await botsService.getBot(1, s.id);
+  assert.deepEqual([bot.lastError, bot.runtime.state], [null, 'healthy']);
+});
+
+// ── Respaldo de la cuenta ────────────────────────────────────────────────────
+
+test('sin lectura fresca no abre, no gasta la vela, avisa una vez y sigue solo al volver', { skip }, async (t) => {
+  const s = await setup(t);
+  s.ex.down = true;
+  s.ex.cached = [];
+  for (let i = 0; i < 3; i += 1) await s.step('long');
+  assert.deepEqual([s.ex.orders, (await s.row()).last_candle_at, (await s.row()).status], [[], null, 'active']);
+  assert.equal((await s.runs('fallback_cache_used')).length, 1);
+  assert.equal(s.events.filter(({ event }) => event === 'runtime_fallback_applied').length, 1);
+  s.ex.down = false;
+  await s.state.runtime.evaluateLatest(); // el ciclo normal, sin forzar
+  const row = await s.row();
+  assert.deepEqual([s.ex.orders, row.last_error, row.runtime_state], [['open_long'], null, 'healthy']);
+  assert.ok(Number(row.last_candle_at) > 0);
+});
+
+test('invertir con un respaldo cierra lo suyo y deja la apertura para la siguiente lectura fresca', { skip }, async (t) => {
+  const s = await setup(t);
+  await s.step('long');
+  const before = (await s.row()).last_candle_at;
+  s.ex.down = true;
+  s.ex.cached = s.ex.positions;
+  await s.step('short');
+  assert.deepEqual(s.ex.orders, ['open_long', 'close']);
+  assert.equal((await s.row()).last_candle_at, before);
+  s.ex.down = false;
+  await s.step('short');
+  assert.deepEqual(s.ex.orders, ['open_long', 'close', 'open_short']);
+});
+
 // ── Pausa pendiente y edición ────────────────────────────────────────────────
 
 test('la API enseña una pausa pendiente de guardar hasta que se guarda', { skip }, async (t) => {

@@ -677,11 +677,12 @@ test('una segunda caida tras recuperarse vuelve a avisar y el backoff empieza de
 });
 
 test('caida del ejecutor con respaldo de cuenta: un solo aviso y sin filas por reintento', async () => {
-  const scenario = setupRunnerScenario(createBotRow(), async () => { throw runnerError('unreachable'); });
+  // Con su posición en el respaldo sí se evalúa: aún puede cerrarla.
+  const scenario = setupRunnerScenario(createBotRow({ managed_position_json: OWN_SHORT }), async () => { throw runnerError('unreachable'); });
   const release = [
     withPatched(balanceCacheService, {
       getSnapshot: async () => { throw new Error('Balance down'); },
-      getCachedSnapshot: () => ({ positions: [], accountValue: 1000 }),
+      getCachedSnapshot: () => ({ positions: [SHORT_POSITION], accountValue: 1000 }),
     }),
   ];
   try {
@@ -712,13 +713,13 @@ test('el tiempo de caida del ejecutor no cuenta como degradado ante un fallo de 
   const realNow = Date.now.bind(Date);
   const releaseClock = withPatched(Date, { now: () => realNow() + offset });
   let down = true;
-  const scenario = setupRunnerScenario(createBotRow(), async () => {
+  const scenario = setupRunnerScenario(createBotRow({ managed_position_json: OWN_SHORT }), async () => {
     if (down) throw runnerError('unreachable');
     return { signal: { type: 'long' } };
   });
   const releaseBalance = withPatched(balanceCacheService, {
     getSnapshot: async () => { throw new Error('Balance down'); },
-    getCachedSnapshot: () => ({ positions: [], accountValue: 1000 }),
+    getCachedSnapshot: () => ({ positions: [SHORT_POSITION], accountValue: 1000 }),
   });
   const releaseTrading = patchFailingTrading();
   try {
@@ -1069,6 +1070,7 @@ unprotectedTest('sin SL/TP: en la misma vela se reintenta sin volver a ejecutar 
 
 unprotectedTest('si el usuario cierra la posicion a mano, no se vuelve a entrar en la misma vela', {}, async (s) => {
   s.ex.position = null;
+  s.advance(121_000); // recién abierta, la lectura podría ir atrasada
   await s.tick();
   assert.equal(s.count('open'), 1);
   assert.equal(s.marker(), undefined);
@@ -1604,7 +1606,8 @@ unprotectedTest('I4: con el mismo precio de entrada y menos tamano se protege lo
   assert.equal(s.marker(), undefined);
 });
 
-unprotectedTest('I4: otro precio de entrada es otra posicion: no se coloca nada y se avisa una vez', {}, async (s) => {
+unprotectedTest('I4: sin registro, otro precio de entrada es otra posicion: no se coloca nada y se avisa una vez', {}, async (s) => {
+  s.harness.currentRow.managed_position_json = null;
   const sent = s.ex.sent.length;
   s.ex.position = { ...s.ex.position, entryPrice: s.ex.close * 1.01 };
   s.ex.failSetSLTP = false;
@@ -1614,16 +1617,20 @@ unprotectedTest('I4: otro precio de entrada es otra posicion: no se coloca nada 
   assert.equal(s.ex.sent.length, sent);
   assert.equal(s.marker(), undefined);
   assert.equal(s.warnings().filter((item) => /ya no es la que abrió el bot/.test(item.message)).length, 1);
+  assert.match(s.runtime.bot.lastError, /no abrió este bot/, 'sigue a la vista');
   assert.equal(events(s, 'runtime_recovered'), 0);
 });
 
-test('I4: el precio de llenado distingue la posicion desde la primera lectura', async () => {
+test('I4: con registro, un precio de llenado distinto no le quita el SL/TP a la posicion', async () => {
   const s = setupProtectionScenario();
   s.ex.openResult = { result: { avgPx: s.ex.close * 1.02 } };
   try {
     await s.evaluate();
+    assert.ok(s.marker());
+    s.ex.failSetSLTP = false;
+    await s.evaluate();
     assert.equal(s.marker(), undefined);
-    assert.equal(s.warnings().some((item) => /ya no es la que abrió el bot/.test(item.message)), true);
+    assert.equal(s.ex.orders.length, 2);
   } finally {
     s.release();
   }
@@ -1835,6 +1842,8 @@ for (const failSetSLTP of [true, false]) {
       s.ex.position = null;
       await s.runtime.activate();
       s.runtime.stopLoop();
+      await s.tick();
+      s.advance(121_000);
       await s.tick();
       assert.equal(s.count('open'), 1);
       assert.equal(s.marker(), undefined);

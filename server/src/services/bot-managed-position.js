@@ -98,11 +98,12 @@ function matchManagedPosition(record, position, now) {
  *   larger     la del bot, ampliada por fuera: solo le pertenece lo registrado
  *   foreign    no la abrió el bot
  *   uncertain  puede ser la de una entrada que nunca se confirmó
- *   wait       aún no se sabe: orden reciente que no se ve, o lectura de respaldo
+ *   wait       aún no se sabe: orden reciente que no se ve, o lectura de respaldo en
+ *              la que no sale la suya (puede haber otra que no se ve)
  */
 function classifyPosition(record, position, { isFresh, lastClose, now }) {
   if (!record) {
-    if (!position) return 'none';
+    if (!position) return isFresh ? 'none' : 'wait';
     const isLate = lastClose?.side === position.side && now - lastClose.at < ENTRY_SETTLE_MS;
     return isFresh && !isLate && position.size != null ? 'foreign' : 'wait';
   }
@@ -147,7 +148,30 @@ const managedPositionMethods = {
   /** Con una lectura fresca de la cuenta, nunca con un respaldo. */
   async _reconcileManaged(position) {
     const next = matchManagedPosition(this.managed, position, Date.now());
-    if (!isDeepStrictEqual(next, this.managed)) await this._setManagedPosition(next);
+    if (isDeepStrictEqual(next, this.managed)) return;
+    const entry = this.managed;
+    await this._setManagedPosition(next);
+    // Una entrada en duda resulta ser suya y ya no consta su SL/TP: se comprueba y se coloca.
+    if (entry.pending && next?.side === entry.side && this._hasProtectionConfig() && !this._pendingProtection()) {
+      await this._setPendingProtection({
+        asset: this.bot.asset,
+        accountId: this.bot.accountId,
+        side: entry.side,
+        referencePrice: entry.referencePrice,
+        midPrice: entry.midPrice,
+        requestedSize: entry.requestedSize,
+        since: entry.openedAt,
+        filled: true,
+        confirmed: false,
+        attempts: 1,
+        missing: this._configuredKinds(),
+      });
+    }
+  },
+
+  /** El registro confirmado de ese lado, o null. */
+  _confirmedRecord(side) {
+    return this.managed && !this.managed.pending && this.managed.side === side ? this.managed : null;
   },
 
   /**
@@ -187,7 +211,7 @@ const managedPositionMethods = {
       side: position.side,
       message: {
         foreign: `Hay una posición ${label} que no abrió este bot: no la tocará ni abrirá otra mientras siga abierta`,
-        uncertain: `Hay una posición ${label} que no se puede confirmar como la de la última entrada del bot: no la tocará ni abrirá otra mientras siga así. Revísala en Hyperliquid`,
+        uncertain: `Hay una posición ${label} que no se puede confirmar como la de la última entrada del bot: no la tocará, no le pondrá SL/TP ni abrirá otra mientras siga así. Revísala en Hyperliquid`,
         larger: `La posición ${label} es mayor que la que abrió este bot: solo cerrará su parte (${this.managed?.size}) y no abrirá la contraria. Sus SL/TP siguen puestos: revísalos en Hyperliquid cuando la cierre`,
       }[kind],
     };

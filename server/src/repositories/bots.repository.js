@@ -203,9 +203,10 @@ async function update(userId, botId, payload) {
               strategy_version_id = $14,
               managed_position_json = CASE WHEN $15::boolean THEN NULL ELSE managed_position_json END,
               last_error = CASE WHEN $15::boolean THEN NULL ELSE last_error END,
-              runtime_context_json = CASE WHEN $15::boolean THEN (${STORED_CONTEXT} - 'pendingProtection')::text ELSE runtime_context_json END,
+              runtime_context_json = CASE WHEN $15::boolean THEN (${STORED_CONTEXT} - 'pendingProtection' - 'unownedPosition')::text ELSE runtime_context_json END,
               system_pause_reason = CASE WHEN strategy_version_id IS NULL AND $14::int IS NOT NULL THEN NULL ELSE system_pause_reason END,
-              runtime_state = CASE WHEN strategy_version_id IS NULL AND $14::int IS NOT NULL THEN 'healthy' ELSE runtime_state END,
+              runtime_state = CASE WHEN strategy_version_id IS NULL AND $14::int IS NOT NULL THEN 'healthy'
+                                   WHEN $15::boolean AND runtime_state = 'degraded' THEN 'healthy' ELSE runtime_state END,
               updated_at = $13
         WHERE user_id = $1 AND id = $2
         RETURNING *`,

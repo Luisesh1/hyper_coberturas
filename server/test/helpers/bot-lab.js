@@ -59,7 +59,7 @@ async function setupLab(t, databaseUrl) {
     [tradingFactory, {
       getTradingService: async () => ({
         getMidPrice: async () => PRICE,
-        getMarkPrice: async () => PRICE,
+        getMarkPrice: async () => ex.mark ?? PRICE,
         getProtectionOrders: async () => [],
         setSLTP: async (args) => { ex.orders.push('sltp'); return ex.sltp ? ex.sltp(args) : { result: { slOid: 1 } }; },
         openPosition: async ({ side, size }) => {

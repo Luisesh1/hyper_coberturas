@@ -159,7 +159,6 @@ class BotRuntime extends EventEmitter {
     this.bot = mapBotRow(botRow);
     this._applyManaged(parseJson(botRow.managed_position_json, null));
     this._unsavedManaged = null;
-    this._abandonedSide = null;
     this._lastClose = null; // último cierre completo: una lectura puede ir atrasada
     this.version = null; // la fijada, ya leída: es inmutable
     this.timer = null;
@@ -203,17 +202,24 @@ class BotRuntime extends EventEmitter {
     return { ...defaultRuntime(), lastRecoveryAt: Date.now(), lastRecoveryAction: action };
   }
 
-  /** Runtime tras una acción manual: empieza de cero salvo la marca de posición sin SL/TP. */
+  /**
+   * Runtime tras una acción manual: empieza de cero salvo la marca de posición sin
+   * SL/TP y, al parar, el aviso de una entrada sin confirmar (activar ya la comprueba).
+   */
   _manualReset(action) {
     const now = Date.now();
     const marker = this._pendingProtection();
+    const notice = action === 'manual_activate' ? null : this._unconfirmedNotice();
     return {
-      lastError: marker ? this._unprotectedText() : null,
+      lastError: notice ? this._lingeringText() : this._unprotectedText() || null,
       runtime: {
         ...this._cleanRuntime(action),
-        ...(marker && {
+        ...((marker || notice) && {
           state: 'degraded',
-          context: { pendingProtection: marker, degradedStartedAt: now, stage: 'protection' },
+          context: {
+            ...(notice && { unownedPosition: notice, stage: 'position' }),
+            ...(marker && { pendingProtection: marker, degradedStartedAt: now, stage: 'protection' }),
+          },
         }),
       },
     };
@@ -580,6 +586,9 @@ class BotRuntime extends EventEmitter {
     // ni cuentan como degradación.
     // Con una posición sin SL/TP tampoco: no deben tapar ese error.
     if (runtime.context?.runnerOutage || runtime.context?.pendingProtection) return;
+    // La misma caída, sin ninguna evaluación completa entre medias.
+    if (runtime.state === 'degraded' && runtime.context?.stage === stage
+      && runtime.lastRecoveryAction === (details.action || 'fallback_cache_used')) return;
     const now = Date.now();
     const nextContext = {
       ...runtime.context,
@@ -650,7 +659,7 @@ class BotRuntime extends EventEmitter {
       if (cached) {
         await this._markFallback('balance_snapshot', error.message, null, {
           action: 'fallback_cache_used',
-          actionTaken: 'Usando snapshot de cuenta cacheado mientras se recupera balance-cache',
+          actionTaken: 'No se puede leer la cuenta: el bot no abrirá nada hasta que vuelva',
         });
         return { ...cached, isFallback: true };
       }
@@ -794,7 +803,7 @@ class BotRuntime extends EventEmitter {
     const details = { stage: 'position', message: notice.message, actionTaken: 'Revisa esa posición en Hyperliquid' };
     await this.appendRun('warning', 'position_not_owned', signal, candle, { ...details, side: notice.side, kind: notice.kind })
       .catch((err) => logger.warn('bot appendRun failed', { botId: this.bot?.id, error: err.message }));
-    if (this._abandonedSide !== notice.side) this._emitRuntimeEvent('runtime_warning', details);
+    this._emitRuntimeEvent('runtime_warning', details);
   }
 
   async _attemptExecutionRecovery(error) {
@@ -1124,7 +1133,6 @@ class BotRuntime extends EventEmitter {
 
     this.isEvaluating = true;
     this._evaluationStops = this.stopRequests;
-    this._abandonedSide = null;
     let latestCandle = null;
     let signal = null;
     let signalHash = null;
@@ -1194,10 +1202,10 @@ class BotRuntime extends EventEmitter {
         .update(JSON.stringify({ signal, candle: latestCandle.closeTime }))
         .digest('hex');
 
-      const execution = await this.applySignal(signal, latestCandle, position, ownership);
+      const execution = await this.applySignal(signal, latestCandle, position, ownership, snapshot);
       // Cerrada su parte de una ampliada, el resto ya no es suyo.
       const notice = this._ownershipNotice(ownership === 'larger' && !this.managed ? 'foreign' : ownership, position);
-      await this._markHealthy({ signal, signalHash, latestCandle, notice });
+      await this._markHealthy({ signal, signalHash, latestCandle: execution.repeatsCandle ? null : latestCandle, notice });
       await this.appendRun('success', execution.action, signal, latestCandle, execution.details);
       this.emit('evaluated', this.bot, {
         candle: latestCandle,
@@ -1253,8 +1261,12 @@ class BotRuntime extends EventEmitter {
     }
   }
 
-  /** `ownership`: de quién es `position` (ver classifyPosition). */
-  async applySignal(signal, candle, position, ownership = position ? 'own' : 'none') {
+  /**
+   * `ownership`: de quién es `position` (ver classifyPosition). Con `isFallback`
+   * puede cerrar, pero no abrir. `repeatsCandle` en el resultado: queda señal por
+   * aplicar y la vela no debe darse por evaluada.
+   */
+  async applySignal(signal, candle, position, ownership = position ? 'own' : 'none', { isFallback = false } = {}) {
     const normalizedAsset = this.bot.asset;
 
     if (signal.type === 'hold') {
@@ -1318,6 +1330,13 @@ class BotRuntime extends EventEmitter {
         return {
           action: 'close',
           details: { side: position.side, closedTrade, reason: 'position_not_owned' },
+        };
+      }
+      if (isFallback) {
+        return {
+          action: 'close',
+          details: { side: position.side, closedTrade, reason: 'account_unread' },
+          repeatsCandle: true,
         };
       }
       // El usuario pudo pausar o parar durante el cierre: no se abre la contraria.

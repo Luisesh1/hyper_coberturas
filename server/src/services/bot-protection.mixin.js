@@ -176,9 +176,20 @@ const protectionMethods = {
    */
   async _syncInactiveError() {
     const row = await botsRepository.updateLastError(
-      this.userId, this.bot.id, this._unprotectedText() || null, Date.now(), { onlyIfInactive: true },
+      this.userId, this.bot.id, this._lingeringText(), Date.now(), { onlyIfInactive: true },
     ).catch((err) => { logger.warn('bot updateLastError failed', { botId: this.bot?.id, error: err.message }); return null; });
     if (row) this._loadRow(row);
+  },
+
+  /** Aviso de una entrada que no se pudo confirmar, o null: sigue siendo cierto con el bot parado. */
+  _unconfirmedNotice() {
+    const notice = this._runtime().context.unownedPosition;
+    return notice?.kind === 'uncertain' ? notice : null;
+  },
+
+  /** Lo que hay que seguir diciendo con el bot parado, o null. */
+  _lingeringText() {
+    return [this._unprotectedText(), this._unconfirmedNotice()?.message].filter(Boolean).join('. ') || null;
   },
 
   _missingLabel(marker) {
@@ -307,8 +318,7 @@ const protectionMethods = {
       const trading = await tradingFactory.getTradingService(this.userId, this.bot.accountId);
       const orders = await trading.getProtectionOrders({ asset: marker.asset, side: marker.side });
       // Lo que alguien añadiera a mano no es cosa del bot.
-      const own = this.managed?.side === marker.side ? this.managed.size : Infinity;
-      const size = Math.min(Math.abs(Number(position.size)), own);
+      const size = Math.min(Math.abs(Number(position.size)), this._confirmedRecord(marker.side)?.size ?? Infinity);
       const prices = this._buildProtectionPrices(marker.side, marker.referencePrice);
       const sizes = Object.fromEntries(KINDS.map((kind) => [
         kind, this._uncoveredSize(kind, prices[`${kind}Price`], marker, orders, size),
@@ -344,13 +354,16 @@ const protectionMethods = {
 
   /**
    * Comprueba que la posición vista es la que abrió el bot y la apunta en la
-   * marca. El mismo precio de entrada con menos tamaño es un cierre parcial;
-   * otro precio es otra posición. Devuelve null si no es la del bot.
+   * marca. Manda el registro confirmado; el precio de entrada, que cambia con
+   * cualquier añadido, solo cuenta si no lo hay. Devuelve null si no es la del bot.
    */
   _recognizePosition(marker, position) {
     const entryPrice = Number(position.entryPrice);
-    if (!(entryPrice > 0)) throw new Error('No se pudo leer el precio de entrada de la posición');
-    if (marker.entryPrice) {
+    const isRecorded = Boolean(this._confirmedRecord(marker.side));
+    if (!isRecorded && !(entryPrice > 0)) throw new Error('No se pudo leer el precio de entrada de la posición');
+    if (isRecorded) {
+      // Es la suya.
+    } else if (marker.entryPrice) {
       if (Math.abs(entryPrice - marker.entryPrice) > marker.entryPrice * ENTRY_PRICE_TOLERANCE) return null;
     } else if (!couldBeEntry(marker, entryPrice, Math.abs(Number(position.size)))) {
       return null;
@@ -390,12 +403,16 @@ const protectionMethods = {
     });
   },
 
+  /** El aviso queda puesto mientras la posición siga ahí: puede ser suya y no tener SL/TP. */
   _abandonForeignPosition(marker) {
-    this._abandonedSide = marker.side; // esta evaluación ya avisa de ella
     const reason = marker.entryPrice
       ? 'ya no es la que abrió el bot (otro precio de entrada)'
       : 'no coincide con la entrada que envió el bot (tamaño o precio distintos)';
-    return this._abandonPosition(marker, `La posición ${marker.side.toUpperCase()} de ${marker.asset} ${reason}: el bot no le pondrá SL/TP`);
+    const message = `La posición ${marker.side.toUpperCase()} de ${marker.asset} ${reason}: el bot no le pondrá SL/TP`;
+    const runtime = this._runtime();
+    const unownedPosition = { kind: this.managed?.pending ? 'uncertain' : 'foreign', side: marker.side, message };
+    this.bot.runtime = { ...runtime, context: { ...runtime.context, unownedPosition } };
+    return this._abandonPosition(marker, message);
   },
 
   /** Con el ejecutor caído el bot sigue degradado: esa incidencia es otra. */
@@ -434,7 +451,7 @@ const protectionMethods = {
    * Primer paso de cada evaluación con la marca puesta: comprueba si la posición
    * sigue abierta y reintenta protegerla. Si no lo consigue, la marca queda y la
    * evaluación continúa, para que la estrategia aún pueda cerrarla.
-   * Devuelve true si la entrada sigue en duda y no debe evaluarse ninguna señal.
+   * Devuelve true si no se sabe qué hay abierto y no debe evaluarse ninguna señal.
    */
   async _retryPendingProtection() {
     const marker = this._pendingProtection();
@@ -456,6 +473,7 @@ const protectionMethods = {
         this.userId, this.bot.accountId, { force: true },
       ));
       position = this._findPosition(snapshot);
+      await this._reconcileManaged(position);
       if (position?.side === marker.side) recognized = this._recognizePosition(marker, position);
     } catch (error) {
       // No poder leer la cuenta no significa que no haya posición.
@@ -464,6 +482,8 @@ const protectionMethods = {
       return this._isEntryUnresolved(null);
     }
     if (position?.side !== marker.side) {
+      // Recién abierta, la lectura puede ir atrasada: el registro decide cuándo ya no está.
+      if (marker.confirmed && this._confirmedRecord(marker.side)) return true;
       await this._handleAbsentPosition(marker);
       return this._isEntryUnresolved(position);
     }
