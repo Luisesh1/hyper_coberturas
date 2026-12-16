@@ -112,7 +112,9 @@ function signInChild(env) {
   return spawnSync(process.execPath, ['-e', script], {
     cwd: require('node:path').join(__dirname, '..'),
     encoding: 'utf8',
-    env: { DOTENV_CONFIG_PATH: '/dev/null', NODE_ENV: 'development', ...env },
+    // dotenv no pisa variables ya definidas y config trata '' como no definida:
+    // asi un server/.env local no contamina el hijo.
+    env: { NODE_ENV: 'development', HL_API_URL: '', HL_WS_URL: '', HL_NETWORK: '', ...env },
   });
 }
 
