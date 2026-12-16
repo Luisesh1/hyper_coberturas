@@ -1,5 +1,6 @@
 const db = require('../db');
 const { rowToHedge } = require('./hedge.mapper');
+const walletPurpose = require('../services/wallet-purpose/wallet-purpose.service');
 
 function exec(executor) {
   return executor || db;
@@ -36,8 +37,18 @@ async function loadAllByUser(userId, accountId = null) {
   });
 }
 
+/** Crea la cobertura y, en la misma transacción, reserva su wallet para coberturas. */
 async function create(hedge) {
-  const { rows } = await db.query(
+  return db.transaction(async (client) => {
+    if (hedge.accountId != null) {
+      await walletPurpose.claim(client, { userId: hedge.userId, accountId: hedge.accountId, purpose: 'hedge' });
+    }
+    return insert(hedge, client);
+  });
+}
+
+async function insert(hedge, client) {
+  const { rows } = await client.query(
     `INSERT INTO hedges (
        user_id, hyperliquid_account_id, asset, direction, entry_price, exit_price, size, leverage, label,
        margin_mode, status, created_at, position_key, last_reconciled_at, protected_pool_id, protected_role,

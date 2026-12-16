@@ -21,6 +21,7 @@ const hlRegistry      = require('../services/hyperliquid.registry');
 const hedgeRegistry   = require('../services/hedge.registry');
 const balanceCacheService = require('../services/balance-cache.service');
 const hyperliquidAccountsService = require('../services/hyperliquid-accounts.service');
+const walletPurpose = require('../services/wallet-purpose/wallet-purpose.service');
 const protectedPoolRepository = require('../repositories/protected-uniswap-pool.repository');
 const settingsService = require('../services/settings.service');
 const rpcRuntime = require('../services/rpc-runtime.service');
@@ -174,12 +175,19 @@ router.put('/wallet', asyncHandler(async (req, res) => {
   });
 }));
 
+const INVALID_PURPOSE = "purpose debe ser 'hedge', 'bots' o null";
+
+function parsePurpose(value) {
+  if (value != null && !['hedge', 'bots'].includes(value)) throw new ValidationError(INVALID_PURPOSE);
+  return value ?? null;
+}
+
 router.get('/hyperliquid-accounts', asyncHandler(async (req, res) => {
   const userId = req.user.userId;
   const refreshAccountId = req.query.refreshAccountId ? Number(req.query.refreshAccountId) : null;
   const accounts = await hyperliquidAccountsService.listAccounts(userId);
   const enriched = await balanceCacheService.enrichAccounts(userId, accounts, { forceAccountId: refreshAccountId });
-  res.json({ success: true, data: enriched });
+  res.json({ success: true, data: await walletPurpose.attachPurposes(enriched) });
 }));
 
 router.get('/hyperliquid-accounts/:id/summary', asyncHandler(async (req, res) => {
@@ -201,12 +209,13 @@ router.get('/hyperliquid-accounts/:id/summary', asyncHandler(async (req, res) =>
 
 router.post('/hyperliquid-accounts', asyncHandler(async (req, res) => {
   const userId = req.user.userId;
-  const { alias, address, privateKey, isDefault } = req.body;
+  const { alias, address, privateKey, isDefault, purpose } = req.body;
   const account = await hyperliquidAccountsService.createAccount(userId, {
     alias,
     address,
     privateKey,
     isDefault,
+    purpose: parsePurpose(purpose),
   });
   balanceCacheService.invalidateUser(userId);
   await hlRegistry.reload(userId, account.id).catch((err) => logger.warn('hlRegistry reload failed', { userId, accountId: account.id, error: err.message }));
@@ -229,6 +238,14 @@ router.put('/hyperliquid-accounts/:id', asyncHandler(async (req, res) => {
     await hedgeRegistry.reload(userId, accountId);
   }
   res.json({ success: true, data: account });
+}));
+
+/** Reserva la wallet para 'hedge' o 'bots', o la deja sin asignar (null). */
+router.put('/hyperliquid-accounts/:id/purpose', asyncHandler(async (req, res) => {
+  if (req.body.purpose === undefined) throw new ValidationError(INVALID_PURPOSE);
+  const purpose = parsePurpose(req.body.purpose);
+  await walletPurpose.setPurpose(req.user.userId, Number(req.params.id), purpose);
+  res.json({ success: true, data: { id: Number(req.params.id), purpose } });
 }));
 
 router.put('/hyperliquid-accounts/:id/default', asyncHandler(async (req, res) => {

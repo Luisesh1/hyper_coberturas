@@ -8,6 +8,8 @@ const settingsRepository = require('../src/repositories/settings.repository');
 const accountsRepository = require('../src/repositories/hyperliquid-account.repository');
 const service = require('../src/services/hyperliquid-accounts.service');
 
+require('./helpers/free-wallets').useFreeWallets();
+
 function withPatched(object, patches) {
   const originals = {};
   for (const [key, value] of Object.entries(patches)) {

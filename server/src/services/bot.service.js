@@ -1,6 +1,7 @@
 const { EventEmitter } = require('events');
 const { createHash } = require('crypto');
 const botsRepository = require('../repositories/bots.repository');
+const walletPurpose = require('./wallet-purpose/wallet-purpose.service');
 const versionsRepository = require('../repositories/strategy-versions.repository');
 const marketDataService = require('./market-data.service');
 const strategyEngine = require('./strategy-engine.service');
@@ -400,18 +401,19 @@ class BotRuntime extends EventEmitter {
   }
 
   /**
-   * Antes de activar: versión asignada y, en su activo, ninguna posición que no
-   * sea la que dejó registrada. Devuelve lo que se comprobó, para que la base
+   * Antes de activar: versión asignada, cuenta que se pueda usar para bots y, en
+   * su activo, ninguna posición que no sea la que dejó registrada. Devuelve lo que se comprobó, para que la base
    * rechace la activación si entretanto cambió.
    */
   async _checkActivation() {
     await this.refresh();
     const { accountId, asset, strategyVersionId } = this.bot;
     if (strategyVersionId == null) throw new ValidationError(botsRepository.NO_VERSION);
+    const emptyWallet = await walletPurpose.prepareClaim({ userId: this.userId, accountId, purpose: 'bots' });
     const position = await readPosition(this.userId, accountId, asset);
     await this._reconcileManaged(position);
     assertOwnPosition(this.managed, position, asset);
-    return { accountId, asset, strategyVersionId };
+    return { accountId, asset, strategyVersionId, emptyWallet };
   }
 
   pause() {

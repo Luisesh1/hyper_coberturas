@@ -3,6 +3,8 @@ const db = require('../db');
 const settingsRepository = require('../repositories/settings.repository');
 const accountsRepository = require('../repositories/hyperliquid-account.repository');
 const { decryptValue, encryptJson } = require('./settings.crypto');
+const walletPurpose = require('./wallet-purpose/wallet-purpose.service');
+const logger = require('./logger.service');
 const { ValidationError } = require('../errors/app-error');
 
 function shortAddress(address = '') {
@@ -123,7 +125,20 @@ async function getAccount(userId, accountId, { includePrivateKey = false } = {})
   return mapAccountRow(row, { includePrivateKey });
 }
 
-async function resolveAccount(userId, accountId, { includePrivateKey = false } = {}) {
+/** Una cobertura que no eligió cuenta no usa la predeterminada si es de bots. */
+async function assertDefaultAvailable(account, purpose) {
+  let reserved = false;
+  try {
+    reserved = await walletPurpose.isReservedForOther(account.address, purpose);
+  } catch (err) {
+    // Sin poder leer el uso, las coberturas siguen: se vuelve a mirar al enviar la orden.
+    logger.warn('wallet_purpose_unchecked', { accountId: account.id, error: err.message });
+  }
+  if (reserved) throw new ValidationError('La cuenta predeterminada está reservada para otro uso. Elige otra cuenta.');
+}
+
+/** `defaultFor`: si no se indica cuenta, para qué uso se quiere la predeterminada. */
+async function resolveAccount(userId, accountId, { includePrivateKey = false, defaultFor = null } = {}) {
   if (accountId != null && accountId !== '') {
     return getAccount(userId, Number(accountId), { includePrivateKey });
   }
@@ -132,17 +147,20 @@ async function resolveAccount(userId, accountId, { includePrivateKey = false } =
   if (!account) {
     throw new ValidationError('No hay cuentas de Hyperliquid configuradas');
   }
+  if (defaultFor) await assertDefaultAvailable(account, defaultFor);
   if (!includePrivateKey) return account;
   return getAccount(userId, account.id, { includePrivateKey: true });
 }
 
-async function createAccount(userId, { alias, address, privateKey, isDefault = false }) {
+/** `purpose`: 'hedge' o 'bots' para reservarla ya; sin él queda sin asignar. */
+async function createAccount(userId, { alias, address, privateKey, isDefault = false, purpose = null }) {
   const normalizedAddress = normalizeAddress(address);
   const normalizedAlias = normalizeAlias(alias, normalizedAddress);
   const normalizedPrivateKey = normalizePrivateKey(privateKey, { required: true });
 
   await ensureLegacyWalletMigrated(userId);
   const existingCount = await accountsRepository.countByUser(userId);
+  const empty = purpose ? await walletPurpose.prepareClaim({ address: normalizedAddress, purpose }) : null;
 
   try {
     const row = await db.transaction(async (client) => {
@@ -150,7 +168,7 @@ async function createAccount(userId, { alias, address, privateKey, isDefault = f
       if (shouldBeDefault) {
         await accountsRepository.clearDefault(userId, client);
       }
-      return accountsRepository.create(
+      const created = await accountsRepository.create(
         userId,
         {
           alias: normalizedAlias,
@@ -161,6 +179,8 @@ async function createAccount(userId, { alias, address, privateKey, isDefault = f
         },
         client
       );
+      if (purpose) await walletPurpose.claim(client, { userId, accountId: created.id, purpose, empty });
+      return created;
     });
     return mapAccountRow(row);
   } catch (err) {
@@ -181,9 +201,17 @@ async function updateAccount(userId, accountId, { alias, address, privateKey, is
   const normalizedAddress = normalizeAddress(address || current.address);
   const normalizedAlias = normalizeAlias(alias || current.alias, normalizedAddress);
   const normalizedPrivateKey = normalizePrivateKey(privateKey, { required: false });
+  const changesAddress = String(current.address).trim().toLowerCase() !== normalizedAddress.toLowerCase();
 
   try {
     const row = await db.transaction(async (client) => {
+      if (changesAddress) {
+        await walletPurpose.assertAccountUnused(client, {
+          userId,
+          accountId,
+          message: 'No se puede cambiar la dirección de una cuenta con coberturas, protecciones, orquestadores o bots sin archivar',
+        });
+      }
       if (isDefault) {
         await accountsRepository.clearDefault(userId, client);
       }
@@ -202,6 +230,7 @@ async function updateAccount(userId, accountId, { alias, address, privateKey, is
         client
       );
     });
+    if (changesAddress) await walletPurpose.releaseIfOrphan(current.address);
     return mapAccountRow(row);
   } catch (err) {
     if (err?.code === '23505') {
@@ -240,6 +269,12 @@ async function deleteAccount(userId, accountId) {
   let deleted;
   try {
     deleted = await db.transaction(async (client) => {
+      // Los orquestadores y las creaciones de LP en curso no tienen una clave foránea que lo impida.
+      await walletPurpose.assertAccountUnused(client, {
+        userId,
+        accountId,
+        message: 'No se puede eliminar una cuenta con coberturas, protecciones, orquestadores o bots sin archivar',
+      });
       const row = await accountsRepository.deleteById(userId, accountId, client);
       if (row?.is_default) {
         const remaining = await accountsRepository.listByUser(userId, client);
@@ -258,6 +293,7 @@ async function deleteAccount(userId, accountId) {
     }
     throw err;
   }
+  await walletPurpose.releaseIfOrphan(current.address);
   return mapAccountRow(deleted);
 }
 

@@ -67,6 +67,7 @@ async function runProtectionPreflight({ userId, plan }, deps = {}) {
   const accountsService = deps.accountsService || require('../hyperliquid-accounts.service');
   const marketService = deps.marketService || require('../market.service');
   const balanceCache = deps.balanceCache || require('../balance-cache.service');
+  const walletPurposeService = deps.walletPurposeService || require('../wallet-purpose/wallet-purpose.service');
   const protectedPoolRepository = deps.protectedPoolRepository
     || require('../../repositories/protected-uniswap-pool.repository');
 
@@ -102,7 +103,8 @@ async function runProtectionPreflight({ userId, plan }, deps = {}) {
   // conflictos, y evaluar el resto a medias daría un informe engañoso.
   let account;
   try {
-    account = await accountsService.resolveAccount(userId, protection.accountId);
+    account = await accountsService.resolveAccount(userId, protection.accountId, { defaultFor: 'hedge' });
+    if (await walletPurposeService.isReservedForOther(account.address, 'hedge')) throw new Error(walletPurposeService.UNAVAILABLE);
     computed.accountId = account?.id ?? protection.accountId ?? null;
     setCheck('account', true, `Cuenta #${computed.accountId}`);
   } catch (err) {

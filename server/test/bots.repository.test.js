@@ -10,6 +10,7 @@ const { createSchema } = require('./helpers/pg-schema');
 const DATABASE_URL = process.env.BOTS_TEST_DATABASE_URL;
 const skip = !DATABASE_URL && 'BOTS_TEST_DATABASE_URL no definido';
 
+const WALLET = `0x${'1'.repeat(40)}`;
 const MARKER = { side: 'long', asset: 'BTC', referencePrice: 100 };
 
 function runtimePayload(overrides = {}) {
@@ -59,9 +60,11 @@ test('marca de proteccion de los bots contra Postgres', { skip }, async (t) => {
   );
   for (const { conname } of keys) await scoped.query(`ALTER TABLE bot_instances DROP CONSTRAINT "${conname}"`);
 
-  // Crear un bot exige una estrategia sin archivar.
+  // Crear un bot exige una estrategia sin archivar y una cuenta para bots.
   await scoped.query(`INSERT INTO users(id, username, password_hash, name, created_at, updated_at) VALUES (1, 'u', 'x', 'U', 1, 1);
-    INSERT INTO strategies(id, user_id, name, script_source, created_at, updated_at) VALUES (1, 1, 'S', 's', 1, 1)`);
+    INSERT INTO strategies(id, user_id, name, script_source, created_at, updated_at) VALUES (1, 1, 'S', 's', 1, 1);
+    INSERT INTO hyperliquid_accounts(id, user_id, alias, address, created_at, updated_at) VALUES (1, 1, 'A', '${WALLET}', 1, 1);
+    INSERT INTO wallet_purposes VALUES ('${WALLET}', 'bots', 1)`);
 
   let bots = 0; // solo puede haber uno activo por activo
   const newBot = async () => (await repo.create(1, {
@@ -126,7 +129,8 @@ test('marca de proteccion de los bots contra Postgres', { skip }, async (t) => {
 
 const BASE_ROWS = `
   INSERT INTO users(id,username,password_hash,name,created_at,updated_at) VALUES (1,'u1','x','U1',1,1);
-  INSERT INTO hyperliquid_accounts(id,user_id,alias,address,private_key_encrypted,created_at,updated_at) VALUES (1,1,'A','0x01','-',1,1);
+  INSERT INTO hyperliquid_accounts(id,user_id,alias,address,private_key_encrypted,created_at,updated_at) VALUES (1,1,'A','${WALLET}','-',1,1);
+  INSERT INTO wallet_purposes VALUES ('${WALLET}','bots',1);
   INSERT INTO strategies(id,user_id,name,script_source,created_at,updated_at) VALUES (1,1,'S','s',1,1);
   INSERT INTO strategy_versions(id,strategy_id,number,script_source,content_hash,created_by_user_id,created_at) VALUES (1,1,1,'s','h',1,1);
   INSERT INTO bot_instances(id,user_id,strategy_id,strategy_version_id,hyperliquid_account_id,asset,status,created_at,updated_at)

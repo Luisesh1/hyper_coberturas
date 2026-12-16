@@ -3,6 +3,7 @@ const botsRepository = require('../repositories/bots.repository');
 const strategiesRepository = require('../repositories/strategies.repository');
 const strategyIndicatorsRepository = require('../repositories/strategy-indicators.repository');
 const hyperliquidAccountsService = require('./hyperliquid-accounts.service');
+const walletPurpose = require('./wallet-purpose/wallet-purpose.service');
 const { parseId } = require('./strategies.service');
 const strategyEngine = require('./strategy-engine.service');
 const marketDataService = require('./market-data.service');
@@ -237,6 +238,9 @@ const toRow = (bot, extra) => ({
   ...bot, paramsJson: JSON.stringify(bot.params || {}), now: Date.now(), ...extra,
 });
 
+/** Comprueba que la cuenta se puede reservar para bots; la reserva se hace al guardar el bot. */
+const checkWallet = (userId, accountId) => walletPurpose.prepareClaim({ userId, accountId, purpose: 'bots' });
+
 /** El runtime cargado, si lo hay, debe conocer lo que se acaba de guardar. */
 async function reloadRuntime(userId, botId, { withoutPosition }) {
   await botRegistry.get(userId, botId)?.reloadAfterEdit({ withoutPosition });
@@ -255,10 +259,12 @@ async function getBot(userId, botId) {
 
 async function createBot(userId, input) {
   const { strategy, ...bot } = await normalizeInput(userId, input);
+  const emptyWallet = await checkWallet(userId, bot.accountId);
   // Si algo falla después, queda una versión sin bot, nunca un bot a medias.
   const version = await pinDraft(userId, strategy, bot);
   const row = await botsRepository.create(userId, toRow(bot, {
     strategyVersionId: version.id,
+    emptyWallet,
     status: input.status && ['draft', 'paused', 'stopped'].includes(input.status) ? input.status : 'draft',
   }));
   return getBot(userId, row.id);
@@ -283,6 +289,7 @@ async function updateBot(userId, botId, input) {
     await assertNoPosition(userId, row, 'cambiar la versión, los parámetros, la cuenta o el activo');
   }
 
+  const emptyWallet = bot.accountId === current.accountId ? null : await checkWallet(userId, bot.accountId);
   let strategyVersionId = current.version?.id;
   if (usesDraft) {
     strategyVersionId = (await pinDraft(userId, strategy, bot)).id;
@@ -293,7 +300,7 @@ async function updateBot(userId, botId, input) {
     if (changesParams) strategyVersionId = (await versionsService.deriveVersion(userId, version.id, params)).id;
   }
   const saved = await botsRepository.update(userId, row.id, toRow(bot, {
-    strategyVersionId, withoutPosition, expectedUpdatedAt: row.updated_at,
+    strategyVersionId, withoutPosition, emptyWallet, expectedUpdatedAt: row.updated_at,
   }));
   if (!saved) throw new NotFoundError('Bot no encontrado');
   await reloadRuntime(userId, row.id, { withoutPosition });
@@ -334,8 +341,9 @@ async function deleteBot(userId, botId) {
 async function duplicateBot(userId, botId) {
   const current = mapBot(await getBotRow(userId, botId));
   const strategy = await ensureStrategy(userId, current.strategyId);
+  const emptyWallet = await checkWallet(userId, current.accountId);
   const strategyVersionId = current.version?.id ?? (await pinDraft(userId, strategy, current)).id;
-  const row = await botsRepository.create(userId, toRow(current, { strategyVersionId, status: 'draft' }));
+  const row = await botsRepository.create(userId, toRow(current, { strategyVersionId, emptyWallet, status: 'draft' }));
   return getBot(userId, row.id);
 }
 

@@ -1,8 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const fs = require('fs');
 const { monitorEventLoopDelay, performance } = require('node:perf_hooks');
-const path = require('path');
 const http = require('http');
 const jwt = require('jsonwebtoken');
 
@@ -17,6 +15,7 @@ const botsService = require('../src/services/bots.service');
 const botsRepository = require('../src/repositories/bots.repository');
 const { RunnerUnavailableError } = require('../src/errors/app-error');
 const { encryptJson } = require('../src/services/settings.crypto');
+const { createSchema } = require('./helpers/pg-schema');
 const strategiesRepository = require('../src/repositories/strategies.repository');
 const versions = require('../src/services/lab/strategy-versions.service');
 
@@ -286,50 +285,25 @@ test('un id no numérico o fuera de rango da 400 o 404 sin llegar a la base', as
 
 const DATABASE_URL = process.env.TEST_DATABASE_URL;
 const skip = !DATABASE_URL && 'TEST_DATABASE_URL no definido';
-const MIGRATIONS_DIR = path.join(__dirname, '../src/db/migrations');
+const WALLET = `0x${'1'.repeat(40)}`;
 const SOURCE = evaluate("ctx.indicators.custom('usado', ctx.market.candles()); return signal.hold();");
 const COMPUTE = 'module.exports.compute = (input) => input.map(() => 1);';
 
 /** Esquema temporal con todas las migraciones; el módulo db apunta a él. */
 async function setup(t) {
-  const { Pool } = require('pg');
-  const schema = `svs_test_${process.pid}_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
-  const admin = new Pool({ connectionString: DATABASE_URL, max: 1 });
-  await admin.query(`CREATE SCHEMA ${schema}`);
-  const pool = new Pool({ connectionString: DATABASE_URL, options: `-c search_path=${schema}`, max: 8 });
-  const original = { query: db.query, transaction: db.transaction, candles: marketDataService.getCandles, snapshot: balanceCacheService.getSnapshot };
-  db.query = (text, params) => pool.query(text, params);
-  db.transaction = async (fn) => {
-    const client = await pool.connect();
-    try {
-      await client.query('BEGIN');
-      const result = await fn(client);
-      await client.query('COMMIT');
-      return result;
-    } catch (err) {
-      await client.query('ROLLBACK');
-      throw err;
-    } finally {
-      client.release();
-    }
-  };
+  const pool = await createSchema(t, DATABASE_URL);
+  const original = { candles: marketDataService.getCandles, snapshot: balanceCacheService.getSnapshot };
   marketDataService.getCandles = async () => CANDLES;
   balanceCacheService.getSnapshot = async () => ({ positions: [] });
-  t.after(async () => {
-    Object.assign(db, { query: original.query, transaction: original.transaction });
+  t.after(() => {
     marketDataService.getCandles = original.candles;
     balanceCacheService.getSnapshot = original.snapshot;
-    await pool.end();
-    await admin.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`);
-    await admin.end();
   });
-  for (const file of fs.readdirSync(MIGRATIONS_DIR).filter((f) => /^\d+_.*\.sql$/.test(f)).sort()) {
-    await pool.query(fs.readFileSync(path.join(MIGRATIONS_DIR, file), 'utf8'));
-  }
   await pool.query(`
     INSERT INTO users(id,username,password_hash,name,created_at,updated_at) VALUES (1,'u1','x','U1',1,1),(2,'u2','x','U2',1,1);
     INSERT INTO hyperliquid_accounts(id,user_id,alias,address,private_key_encrypted,created_at,updated_at)
-      VALUES (1,1,'Cuenta Alfa','0x01','-',1,1);`);
+      VALUES (1,1,'Cuenta Alfa','${WALLET}','-',1,1);
+    INSERT INTO wallet_purposes VALUES ('${WALLET}','bots',1);`);
   await pool.query('UPDATE hyperliquid_accounts SET private_key_encrypted = $1', [encryptJson({ privateKey: 'clave-de-prueba' })]);
   const insert = `INSERT INTO strategies(id,user_id,name,script_source,default_params_json,created_at,updated_at)
                   VALUES ($1,$2,$3,$4,$5,1,1)`;
@@ -677,6 +651,15 @@ test('un bot no puede quedar con una estrategia que se archiva mientras se crea 
   assert.deepEqual((await pool.query('SELECT strategy_id FROM bot_instances')).rows, [{ strategy_id: 2 }]);
 });
 
+/** Espera a que otra conexión esté parada en un candado de `client`. */
+async function waitUntilBlockedBy(pool, client) {
+  const deadline = Date.now() + 10_000;
+  while (!(await pool.query('SELECT 1 FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid))', [client.processID])).rows.length) {
+    assert.ok(Date.now() < deadline, 'nadie llegó a esperar el candado');
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+}
+
 for (const action of ['pause', 'stop']) {
   test(`${action}() con una activación retenida por un candado termina pronto y queda la última`, { skip }, async (t) => {
     const pool = await setup(t);
@@ -695,7 +678,7 @@ for (const action of ['pause', 'stop']) {
         await client.query('SELECT 1 FROM strategies WHERE id = 1 FOR UPDATE');
         activating = runtime.activate();
         activating.catch(() => {});
-        await new Promise((resolve) => setTimeout(resolve, 50));
+        await waitUntilBlockedBy(pool, client);
         const startedAt = Date.now();
         const stopping = runtime[action]().catch((error) => error);
         if (!expected) {

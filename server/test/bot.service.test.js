@@ -21,6 +21,8 @@ const {
 } = require('../src/scripts/seed-sqzmom-ema55-strategy');
 const { evaluate, startRunnerProcess } = require('./helpers/strategy-runner');
 
+require('./helpers/free-wallets').useFreeWallets();
+
 function withPatched(object, patches) {
   const originals = {};
   for (const [key, value] of Object.entries(patches)) {

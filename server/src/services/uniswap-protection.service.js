@@ -3,6 +3,7 @@ const db = require('../db');
 const hedgeRegistry = require('./hedge.registry');
 const marketService = require('./market.service');
 const hyperliquidAccountsService = require('./hyperliquid-accounts.service');
+const walletPurposeService = require('./wallet-purpose/wallet-purpose.service');
 const hedgeRepository = require('../repositories/hedge.repository');
 const protectedPoolRepository = require('../repositories/protected-uniswap-pool.repository');
 const logger = require('./logger.service');
@@ -955,7 +956,7 @@ async function createDeltaNeutralProtectedPool({
     : deltaMetrics.hedgeNotionalUsd;
 
   const account = await (deps.hyperliquidAccountsService || hyperliquidAccountsService)
-    .resolveAccount(userId, accountId);
+    .resolveAccount(userId, accountId, { defaultFor: 'hedge' });
   const repository = deps.protectedPoolRepository || protectedPoolRepository;
   const existing = await repository.findReusableByIdentity(userId, {
     network: snapshot.network,
@@ -1122,22 +1123,27 @@ async function createDeltaNeutralProtectedPool({
     deps
   );
 
+  // La protección y la reserva de la wallet para coberturas, en la misma transacción.
+  const reserveWallet = (write) => (deps.walletPurposeService || walletPurposeService)
+    .withClaim({ userId, accountId: account.id, purpose: 'hedge' }, write);
   if (protectionId) {
-    await repository.reactivate(userId, protectionId, {
-      ...baseRecord,
-      poolSnapshot,
-      ...initialRangeMetrics,
-      updatedAt: createdAt,
+    await reserveWallet(async (client) => {
+      await repository.reactivate(userId, protectionId, {
+        ...baseRecord,
+        poolSnapshot,
+        ...initialRangeMetrics,
+        updatedAt: createdAt,
+      }, client);
+      if (typeof repository.assignCreationOperation === 'function') {
+        await repository.assignCreationOperation(userId, protectionId, creationOperationId ?? null, client);
+      }
     });
-    if (typeof repository.assignCreationOperation === 'function') {
-      await repository.assignCreationOperation(userId, protectionId, creationOperationId ?? null);
-    }
   } else {
-    protectionId = await repository.create({
+    protectionId = await reserveWallet((client) => repository.create({
       ...baseRecord,
       poolSnapshot,
       ...initialRangeMetrics,
-    });
+    }, client));
     await repository.updateSnapshot(userId, protectionId, {
       poolAddress: snapshot.poolAddress,
       token0Symbol: snapshot.token0.symbol,
@@ -1271,7 +1277,7 @@ async function createProtectedPool({
 
   const normalizedLeverage = normalizeRequestedLeverage(leverage, candidate.maxLeverage);
   const account = await (deps.hyperliquidAccountsService || hyperliquidAccountsService)
-    .resolveAccount(userId, accountId);
+    .resolveAccount(userId, accountId, { defaultFor: 'hedge' });
   const repository = deps.protectedPoolRepository || protectedPoolRepository;
   const linkedHedgeRepository = deps.hedgeRepository || hedgeRepository;
   const existing = await repository.findReusableByIdentity(
@@ -1387,19 +1393,22 @@ async function createProtectedPool({
   });
   const poolSnapshot = applyRangeMetricsToPoolSnapshot(baseStoredSnapshot, initialRangeMetrics, deps);
 
+  // La protección y la reserva de la wallet para coberturas, en la misma transacción.
+  const reserveWallet = (write) => (deps.walletPurposeService || walletPurposeService)
+    .withClaim({ userId, accountId: account.id, purpose: 'hedge' }, write);
   if (protectionId) {
-    await repository.reactivate(userId, protectionId, {
+    await reserveWallet((client) => repository.reactivate(userId, protectionId, {
       ...baseRecord,
       poolSnapshot,
       ...initialRangeMetrics,
       updatedAt: createdAt,
-    }, executor);
+    }, client));
   } else {
-    protectionId = await repository.create({
+    protectionId = await reserveWallet((client) => repository.create({
       ...baseRecord,
       poolSnapshot,
       ...initialRangeMetrics,
-    }, executor);
+    }, client));
     await repository.updateSnapshot(userId, protectionId, {
       poolAddress: snapshot.poolAddress,
       token0Symbol: snapshot.token0.symbol,

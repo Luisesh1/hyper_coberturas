@@ -1,6 +1,7 @@
 const db = require('../db');
 const { assertUsable } = require('./strategies.repository');
 const { assertAssignable } = require('./strategy-versions.repository');
+const walletPurpose = require('../services/wallet-purpose/wallet-purpose.service');
 const { AppError, ValidationError } = require('../errors/app-error');
 
 // Al activar: un candado ajeno no debe retener la fila del bot, que es lo que
@@ -145,6 +146,7 @@ async function create(userId, payload) {
   const { rows } = await db.transaction(async (client) => {
     await assertUsable(client, userId, payload.strategyId);
     if (payload.strategyVersionId != null) await assertAssignable(client, userId, payload.strategyId, payload.strategyVersionId);
+    await walletPurpose.claim(client, { userId, accountId: payload.accountId, purpose: 'bots', empty: payload.emptyWallet });
     return client.query(
       `INSERT INTO bot_instances (
          user_id, strategy_id, hyperliquid_account_id, asset, timeframe, params_json, leverage,
@@ -180,14 +182,20 @@ async function create(userId, payload) {
  * `withoutPosition`: se comprobó que no hay posición, así que sobran su registro,
  * la marca de «sin SL/TP» y el último error, que son de la configuración anterior.
  * Al asignar versión a un bot que no tenía, deja de estar pausado por eso.
+ * Si cambia de cuenta, la nueva queda reservada para bots.
  */
 async function update(userId, botId, payload) {
+  let changesAccount = false;
   const check = (bot) => {
     if (bot.status === 'active') throw new ValidationError('No se puede editar un bot activo. Paúsalo primero.');
     if (payload.expectedUpdatedAt != null && bot.updated_at !== payload.expectedUpdatedAt) throw changedMeanwhile('guardaba');
+    changesAccount = bot.hyperliquid_account_id !== payload.accountId;
   };
   const { rows } = await updateWithUsableStrategy(userId, botId, payload.strategyId, async (client) => {
     if (payload.strategyVersionId != null) await assertAssignable(client, userId, payload.strategyId, payload.strategyVersionId);
+    if (changesAccount) {
+      await walletPurpose.claim(client, { userId, accountId: payload.accountId, purpose: 'bots', empty: payload.emptyWallet });
+    }
     return client.query(
       `UPDATE bot_instances
           SET strategy_id = $3,
@@ -254,19 +262,23 @@ async function archive(userId, botId, { expectedUpdatedAt, now }) {
 }
 
 /**
- * Falla si la estrategia está archivada, si el bot no tiene versión, si ya no es
+ * Falla si la estrategia está archivada, si el bot no tiene versión, si su cuenta
+ * no se puede reservar para bots, si ya no es
  * lo que se comprobó contra el exchange (`expected`) o si hay que esperar
  * demasiado. Si al ir a confirmar `isCurrent()` es false (se pidió una pausa), no escribe nada. Esa
  * pausa, si ya se está guardando, espera a la fila y queda siempre la última.
  */
 async function activateRuntime(userId, botId, run, isCurrent = () => true, expected = null) {
+  let accountId;
   const check = (bot) => {
+    accountId = bot.hyperliquid_account_id;
     if (bot.strategy_version_id == null) throw new ValidationError(NO_VERSION);
     if (expected && (bot.strategy_version_id !== expected.strategyVersionId
       || bot.hyperliquid_account_id !== expected.accountId || bot.asset !== expected.asset)) throw changedMeanwhile('activaba');
   };
   try {
     return await updateWithUsableStrategy(userId, botId, null, async (client) => {
+      await walletPurpose.claim(client, { userId, accountId, purpose: 'bots', empty: expected?.emptyWallet });
       const result = await run(client);
       if (!isCurrent()) throw SUPERSEDED;
       return result;

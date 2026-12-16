@@ -6,6 +6,8 @@ const {
   buildOrchestratorPayload,
 } = require('../src/services/lp-orchestrator/create-saga');
 
+require('./helpers/free-wallets').useFreeWallets();
+
 const BASE_PLAN = {
   name: 'WETH/USDC 0.05% · Arbitrum',
   network: 'arbitrum',
