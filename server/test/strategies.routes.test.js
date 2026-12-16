@@ -85,7 +85,8 @@ test('POST /api/strategies/:id/backtest delega al flujo unificado de backtesting
   const originalValidateSessionToken = authService.validateSessionToken;
   const originalSimulateBacktest = backtestingService.simulateBacktest;
   authService.validateSessionToken = async () => buildSessionUser();
-  backtestingService.simulateBacktest = async (_userId, body) => ({
+  backtestingService.simulateBacktest = async (_userId, body, { onScreen }) => ({
+    onScreen,
     config: {
       strategyId: body.strategyId,
       strategyMode: body.draftStrategy ? 'draft' : 'saved',
@@ -130,6 +131,7 @@ test('POST /api/strategies/:id/backtest delega al flujo unificado de backtesting
     assert.equal(json.success, true);
     assert.equal(json.data.config.strategyId, 11);
     assert.equal(json.data.config.strategyMode, 'draft');
+    assert.equal(json.data.onScreen, true);
     assert.equal(json.data.metrics.trades, 4);
   } finally {
     authService.validateSessionToken = originalValidateSessionToken;

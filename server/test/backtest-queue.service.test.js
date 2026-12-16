@@ -87,3 +87,66 @@ test('sin memoria libre, un backtest espera y luego falla con un 429 claro', asy
   await assert.rejects(withBacktestBudget(big, {}, async () => { throw new Error('corte'); }), /corte/);
   assert.equal(await withBacktestBudget(big, { waitMs: 50 }, async () => 'libre'), 'libre');
 });
+
+test('quien espera en pantalla recibe la memoria antes que la cola, sin dejarla sin sitio para siempre', async (t) => {
+  const { withBacktestBudget } = require('../src/services/backtest-budget');
+  const flush = async () => { for (let i = 0; i < 5; i += 1) await new Promise(setImmediate); };
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  const order = [];
+  const finish = {};
+  const launch = (name, candles, options) => withBacktestBudget(Array(candles).fill({}), options, () => {
+    order.push(name);
+    return new Promise((resolve) => { finish[name] = resolve; });
+  }).catch((error) => order.push(`${name}: ${error.code}`));
+  const queued = { waitMs: 300_000 };
+  const onScreen = { waitMs: 10_000, onScreen: true };
+
+  const all = [launch('ocupa', 20_000, {}), launch('cola', 10_000, queued), launch('pantalla', 15_000, onScreen)];
+  await flush();
+  assert.deepEqual(order, ['ocupa']);
+  // La cola llegó antes y los dos no caben juntos.
+  finish.ocupa();
+  await flush();
+  assert.deepEqual(order, ['ocupa', 'pantalla']);
+
+  // Mientras la cola es paciente, lo que se pide en pantalla sigue entrando…
+  t.mock.timers.tick(119_000);
+  all.push(launch('otra', 1_000, onScreen));
+  await flush();
+  assert.equal(order.at(-1), 'otra');
+  // …y a los dos minutos le toca a ella.
+  t.mock.timers.tick(1_000);
+  all.push(launch('tarde', 1_000, onScreen));
+  await flush();
+  assert.equal(order.at(-1), 'otra');
+  finish.pantalla();
+  await flush();
+  assert.deepEqual(order.slice(-2), ['cola', 'tarde']);
+
+  for (const name of ['otra', 'cola', 'tarde']) finish[name]();
+  await Promise.all(all);
+});
+
+test('quien deja de esperar en pantalla deja pasar a la cola, y muchos en pantalla no la echan', async () => {
+  const { withBacktestBudget } = require('../src/services/backtest-budget');
+  const candles = (count) => Array(count).fill({});
+  let finish;
+  const running = withBacktestBudget(candles(12_000), {}, () => new Promise((resolve) => { finish = resolve; }));
+  const crowd = Array.from({ length: 20 }, () => assert.rejects(
+    withBacktestBudget(candles(15_000), { waitMs: 100, onScreen: true }, async () => 'no'), { code: 'BACKTEST_BUSY' },
+  ));
+  // Cabría ya, pero tiene delante a los de pantalla.
+  const queued = withBacktestBudget(candles(5_000), { waitMs: 5_000 }, async () => 'cola');
+  assert.equal(await Promise.race([queued, new Promise((resolve) => { setTimeout(resolve, 30, 'espera'); })]), 'espera');
+  await Promise.all(crowd);
+  assert.equal(await queued, 'cola');
+  finish();
+  await running;
+});
+
+test('la cola no pide prioridad de pantalla', async (t) => {
+  const { mock } = t.mock.method(backtestingService, 'simulateBacktest', async () => ({ metrics: {} }));
+  const { jobId } = queue.enqueue(921, {});
+  await queue.waitForJob(jobId, 921, { timeoutMs: 1_000 });
+  assert.equal(mock.calls[0].arguments[2].onScreen, undefined);
+});

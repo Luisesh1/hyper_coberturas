@@ -60,7 +60,8 @@ test('POST /api/backtesting/simulate responde data para usuario autenticado', as
   const originalValidateSessionToken = authService.validateSessionToken;
   const originalSimulateBacktest = backtestingService.simulateBacktest;
   authService.validateSessionToken = async () => buildSessionUser();
-  backtestingService.simulateBacktest = async (userId, body) => ({
+  backtestingService.simulateBacktest = async (userId, body, { onScreen }) => ({
+    onScreen,
     config: { strategyId: body.strategyId, asset: 'BTC', timeframe: '15m' },
     metrics: { trades: 1 },
     candles: [],
@@ -87,6 +88,7 @@ test('POST /api/backtesting/simulate responde data para usuario autenticado', as
       body: JSON.stringify({ strategyId: 11 }),
     });
     const json = await res.json();
+    assert.equal(json.data.onScreen, true);
 
     assert.equal(res.status, 200);
     assert.equal(json.success, true);

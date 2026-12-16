@@ -12,7 +12,7 @@ const { createRunner, assertSafeResult } = require('../src/strategy-runner/run-j
 const strategyEngine = require('../src/services/strategy-engine.service');
 
 const {
-  HOLD, PROCESS, RUNNER_ENTRY, SERVER_DIR, evaluate, job, request, startRunnerProcess, tempDir,
+  HOLD, PROCESS, RUNNER_ENTRY, SERVER_DIR, backtestJob, evaluate, job, request, startRunnerProcess, tempDir,
 } = require('./helpers/strategy-runner');
 
 const embedded = createRunnerClient({ mode: 'embedded' });
@@ -150,6 +150,32 @@ test('los backtests corren de uno en uno por defecto y de dos en dos si se pide'
   const container = (env) => startRunnerProcess(t, { lanes: 'interactive,batch', env });
   assert.equal(await batchOverlap(await container({})), 1);
   assert.equal(await batchOverlap(await container({ STRATEGY_RUNNER_BATCH_SLOTS: '2' })), 2);
+});
+
+/** Estrategia que no hace nada hasta que pasan `ms`. */
+const spin = (ms) => evaluate(`const end = Date.now() + ${ms}; while (Date.now() < end) {} ${HOLD}`);
+
+test('una validación pasa por delante de los backtests en pantalla que esperan', async () => {
+  const { run } = createRunner();
+  const order = [];
+  const launch = (type, name) => {
+    const { payload } = type === 'backtest' ? backtestJob(HOLD) : job(HOLD);
+    return run(rawJob({ type, lane: 'interactive', timeoutMs: 10_000, payload: { ...payload, source: spin(150) } })).then(() => order.push(name));
+  };
+  await Promise.all([launch('backtest', 'uno'), launch('backtest', 'dos'), launch('backtest', 'tres'), launch('validate', 'validación'), launch('indicator', 'indicador').catch(() => order.push('indicador'))]);
+  assert.deepEqual(order, ['uno', 'validación', 'indicador', 'dos', 'tres']);
+});
+
+test('se puede validar mientras corre el backtest en pantalla más grande y más lento', async () => {
+  const candles = Array.from({ length: 20_000 }, (_, i) => ({ time: i, closeTime: i + 1, open: 1.5, high: 2.5, low: 0.5, close: 1.5, volume: 1.5 }));
+  // Agota el plazo de la ruta síncrona: nadie ocupa el hueco más tiempo.
+  const slowest = assert.rejects(
+    strategyEngine.simulateBacktest({ source: evaluate('while (true) {}'), baseContext: { market: { candles }, account: {}, params: {} }, lane: 'interactive' }),
+    { code: 'VALIDATION_ERROR', message: /timeout/ },
+  );
+  const { signal } = await strategyEngine.validateStrategy({ source: evaluate(HOLD), context: { market: { candles }, account: {}, params: {} } });
+  assert.equal(signal.type, 'hold');
+  await slowest;
 });
 
 test('la espera en cola tiene límite y no consume el plazo del trabajo', async () => {

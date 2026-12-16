@@ -372,3 +372,30 @@ test('las comparativas se calculan una tras otra, después del backtest principa
     ['buyHold', 'comprar y mantener'], ['noCosts', 'propia con comisión 0'],
   ]);
 });
+
+test('un backtest en pantalla no espera al de la cola, que termina con el mismo resultado', async (t) => {
+  const candles = Array.from({ length: 40 }, (_, i) => ({ time: i, closeTime: i + 1, open: 100 + i, high: 102 + i, low: 99 + i, close: 101 + i, volume: 1 }));
+  t.mock.method(strategiesService, 'resolveRuntimeStrategy', async (_userId, { draftStrategy }) => ({
+    strategy: { name: 'Draft', assetUniverse: ['BTC'], timeframe: '15m', scriptSource: draftStrategy.source }, mode: 'draft',
+  }));
+  t.mock.method(strategiesService, 'buildValidationContext', async () => ({
+    customIndicators: [], context: { market: { candles }, account: {}, params: {} },
+  }));
+  const source = (ms) => `module.exports.evaluate = async function evaluate(ctx) {
+    if (ctx.market.candles().length === 40) { const end = Date.now() + ${ms}; while (Date.now() < end) {} }
+    return ctx.account.position() ? signal.close() : signal.long();
+  };`;
+  const finished = [];
+  const run = async (name, ms, options) => {
+    const result = await backtestingService.simulateBacktest(1, { draftStrategy: { source: source(ms) }, feeBps: 5 }, options);
+    finished.push(name);
+    return result;
+  };
+  const alone = await run('sola', 0, {});
+  const queued = run('cola', 1_500, { timeoutMs: 300_000 });
+  await new Promise((resolve) => { setTimeout(resolve, 300); });
+  const onScreen = await run('pantalla', 0, { onScreen: true });
+  assert.deepEqual(finished, ['sola', 'pantalla']);
+  assert.deepEqual(onScreen, alone);
+  assert.deepEqual(await queued, alone);
+});

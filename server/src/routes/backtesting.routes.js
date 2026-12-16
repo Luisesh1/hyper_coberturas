@@ -28,7 +28,7 @@ router.post('/run', asyncHandler(async (req, res) => {
 
 router.post('/simulate', asyncHandler(async (req, res) => {
   const { userId } = req.user;
-  await respondWithBacktest(res, userId, (onLease) => backtestingService.simulateBacktest(userId, req.body, { onLease }));
+  await respondWithBacktest(res, userId, (onLease) => backtestingService.simulateBacktest(userId, req.body, { onLease, onScreen: true }));
 }));
 
 router.post('/queue', asyncHandler(async (req, res) => {

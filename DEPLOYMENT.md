@@ -211,15 +211,15 @@ validaciones del editor. El de los bots en real (`strategy-runner-live`) no camb
 
 | Variable | Por defecto | Valores |
 |---|---|---|
-| `STRATEGY_RUNNER_BATCH_SLOTS` | `1` | Backtests a la vez: `1` o `2`. Los demas esperan su turno. |
+| `STRATEGY_RUNNER_BATCH_SLOTS` | `1` | Backtests de la cola a la vez: `1` o `2`. Los demas esperan su turno. |
 | `STRATEGY_RUNNER_MEMORY` | `768m` | Memoria maxima: entero con `m` o `g`, desde `512m`. |
 | `STRATEGY_RUNNER_CPUS` | `1` | Nucleos maximos, p. ej. `0.5`. Sin pasar de los que tiene la maquina. |
 
 - Compose las lee del `.env` de la raiz. **En `server/.env` no tienen efecto**, salvo
   `STRATEGY_RUNNER_BATCH_SLOTS` en desarrollo sin Docker (modo `embedded`), donde no
   hay limite de memoria ni de CPU.
-- Con un solo hueco, el backtest del editor espera a que terminen los pasos de otro que
-  este en marcha: puede tardar minutos si el otro es de 20.000 velas.
+- El backtest del editor no espera a la cola: tiene su propio hueco, que comparte con las
+  validaciones, y mas prioridad de CPU. Mientras corre, el de la cola avanza mas lento.
 - Para aplicarlas: `docker compose -f docker-compose.prod.yml up -d --wait strategy-runner`.
   Corta el backtest que este en marcha; no toca el servidor ni los bots.
 - Con un valor no valido (`0` incluido, que quitaria el limite) el ejecutor no arranca y

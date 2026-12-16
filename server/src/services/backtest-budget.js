@@ -14,6 +14,9 @@ const BASE = 4 * MB;
 const PER_CANDLE = 10 * 1024;
 const MAX_WAITING = 20;
 const DEFAULT_WAIT_MS = 10_000;
+// Lo que la cola cede el paso a quien espera en pantalla. Espera 5 min en total:
+// los que queden en marcha tienen tiempo de acabar.
+const QUEUE_PATIENCE_MS = 2 * 60_000;
 
 let used = 0;
 const waiting = [];
@@ -33,13 +36,24 @@ function makeRoom(bytes) {
   return true;
 }
 
-// Pasa el primero que quepa: uno grande no bloquea a los pequeños.
+/**
+ * A quién le toca: solo a quienes esperan en pantalla, si hay alguno; pero si
+ * la cola ya ha cedido bastante, solo a ella.
+ */
+function turn() {
+  const overdue = waiting.find((entry) => !entry.onScreen && Date.now() - entry.since >= QUEUE_PATIENCE_MS);
+  if (overdue) return [overdue];
+  const onScreen = waiting.filter((entry) => entry.onScreen);
+  return onScreen.length ? onScreen : waiting;
+}
+
+// Pasa el primero que quepa: uno grande no bloquea a los pequeños de su turno.
 function admit() {
-  for (const entry of [...waiting]) {
-    if (makeRoom(entry.bytes)) {
-      waiting.splice(waiting.indexOf(entry), 1);
-      entry.start();
-    }
+  for (;;) {
+    const entry = turn().find(({ bytes }) => makeRoom(bytes));
+    if (!entry) return;
+    waiting.splice(waiting.indexOf(entry), 1);
+    entry.start();
   }
 }
 
@@ -79,34 +93,39 @@ function createLease(bytes) {
   return lease;
 }
 
-async function reserve(candles, { waitMs = DEFAULT_WAIT_MS } = {}) {
+async function reserve(candles, { waitMs = DEFAULT_WAIT_MS, onScreen = false } = {}) {
   const count = Array.isArray(candles) ? candles.length : 0;
   if (count > MAX_CANDLES) {
     throw new ValidationError(`El backtest admite ${MAX_CANDLES} velas como máximo y el periodo pedido tiene ${count}`);
   }
   const bytes = BASE + (count * PER_CANDLE);
-  if (makeRoom(bytes)) return createLease(bytes);
-  if (waiting.length >= MAX_WAITING) throw new BacktestBusyError();
   return new Promise((resolve, reject) => {
-    const entry = { bytes };
-    const timer = setTimeout(() => {
+    const entry = { bytes, onScreen, since: Date.now() };
+    const leave = () => {
+      clearTimeout(entry.timer);
       waiting.splice(waiting.indexOf(entry), 1);
       reject(new BacktestBusyError());
-    }, waitMs);
+      admit(); // quizá solo le cedían el paso a él
+    };
     entry.start = () => {
-      clearTimeout(timer);
+      clearTimeout(entry.timer);
       resolve(createLease(bytes));
     };
+    entry.timer = setTimeout(leave, waitMs);
     waiting.push(entry);
+    admit();
+    // Se cuentan aparte: muchos en pantalla no dejan a la cola sin plaza.
+    if (waiting.includes(entry) && waiting.filter((other) => other.onScreen === onScreen).length > MAX_WAITING) leave();
   });
 }
 
 /**
  * Ejecuta `task(lease)` con una reserva. Al terminar la libera, salvo que se
  * pase `onLease`: entonces quien recibe el resultado la libera al soltarlo.
+ * `onScreen`: pasa por delante de la cola.
  */
-async function withBacktestBudget(candles, { waitMs, onLease } = {}, task) {
-  const lease = await reserve(candles, { waitMs });
+async function withBacktestBudget(candles, { waitMs, onLease, onScreen } = {}, task) {
+  const lease = await reserve(candles, { waitMs, onScreen });
   let handedOver = false;
   try {
     const result = await task(lease);

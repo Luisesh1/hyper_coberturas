@@ -331,16 +331,20 @@ function createRunner({ lanes = LANES, execPath = process.execPath, childUid } =
   function next(lane) {
     const state = states.get(lane);
     while (state.freeSlots.length && state.queue.length) {
-      state.queue.shift().start(state.freeSlots.pop());
+      // Las validaciones duran 1,5 s y los backtests en pantalla, hasta 8: detrás
+      // de varios agotarían su espera.
+      const short = state.queue.findIndex((entry) => entry.type !== 'backtest');
+      const [entry] = state.queue.splice(Math.max(short, 0), 1);
+      entry.start(state.freeSlots.pop());
     }
   }
 
   /** Espera un hueco del carril y da su número. Quien lo recibe debe devolverlo. */
-  function acquire(lane, signal) {
+  function acquire(lane, type, signal) {
     const { queue } = states.get(lane);
     return new Promise((resolve, reject) => {
       let timer = null;
-      const entry = {};
+      const entry = { type };
       const cleanup = () => {
         clearTimeout(timer);
         signal?.removeEventListener('abort', leave);
@@ -377,7 +381,7 @@ function createRunner({ lanes = LANES, execPath = process.execPath, childUid } =
     state.pendingBytes += bytes;
     try {
       const body = await readBody();
-      const slot = await acquire(lane, signal);
+      const slot = await acquire(lane, type, signal);
       try {
         const uid = childUid === undefined ? undefined : childUid + slot;
         const { nice, killFirst } = lanes[lane];

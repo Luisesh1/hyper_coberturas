@@ -49,7 +49,7 @@ router.post('/:id/backtest', asyncHandler(async (req, res) => {
     strategyId: Number(req.params.id),
   };
   const { userId } = req.user;
-  await respondWithBacktest(res, userId, (onLease) => backtestingService.simulateBacktest(userId, payload, { onLease }));
+  await respondWithBacktest(res, userId, (onLease) => backtestingService.simulateBacktest(userId, payload, { onLease, onScreen: true }));
 }));
 
 module.exports = router;

@@ -84,7 +84,7 @@ export function createHttpClient({
       // disparó, normalizamos SIEMPRE el mensaje a uno amigable.
       if (timedOut) {
         const timeoutError = new Error(
-          `La petición se canceló por timeout (${effectiveTimeoutMs}ms). El servidor puede seguir procesándola — intenta refrescar en unos segundos.`
+          options.timeoutMessage || `La petición se canceló por timeout (${effectiveTimeoutMs}ms). El servidor puede seguir procesándola — intenta refrescar en unos segundos.`
         );
         timeoutError.code = 'REQUEST_TIMEOUT';
         timeoutError.cause = err;

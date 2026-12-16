@@ -67,6 +67,13 @@ export function StrategyEditor({ form, errors, isSaving, isValidating, isBacktes
         )}
       </div>
 
+      {isBacktesting && (
+        <p className={styles.waiting} role="status">
+          Calculando el backtest. Suele tardar unos segundos; si hay otros en marcha, puede llegar a 2 minutos.
+          Si cambias la estrategia, se descarta.
+        </p>
+      )}
+
       {confirmDialog.open && (
         <ConfirmDialog
           title={confirmDialog.title}

@@ -122,6 +122,7 @@ async function buildBenchmarks({
   from,
   to,
   timeoutMs,
+  lane,
   lease,
 }) {
   const benchmarkInputs = [
@@ -159,6 +160,7 @@ async function buildBenchmarks({
       slippageBps: benchmark.slippageBps,
       // Las comparativas no muestran indicadores: pedirlos solo gasta memoria.
       overlayRequests: [],
+      lane,
       lease,
       ...(timeoutMs ? { timeoutMs } : {}),
     });
@@ -203,9 +205,11 @@ async function buildBenchmarks({
 
 /**
  * `waitMs`: espera máxima si no hay memoria para otro backtest. `onLease`: ver
- * withBacktestBudget.
+ * withBacktestBudget. `onScreen`: alguien espera la respuesta. Va por el carril
+ * del editor, con más CPU, y no espera a los backtests de la cola.
  */
-async function simulateBacktest(userId, input = {}, { timeoutMs, waitMs, onLease } = {}) {
+async function simulateBacktest(userId, input = {}, { timeoutMs, waitMs, onLease, onScreen = false } = {}) {
+  const lane = onScreen ? 'interactive' : 'batch';
   const { strategy, strategyId, mode: strategyMode, shouldPersist } = await resolveStrategyForSimulation(userId, input);
   if (!strategy) {
     throw new ValidationError('strategyId o draftStrategy es requerido');
@@ -256,7 +260,7 @@ async function simulateBacktest(userId, input = {}, { timeoutMs, waitMs, onLease
   const pctEquity = strategyUsesFullEquity ? 100 : normalizeNumber(input.pctEquity, 10);
 
   const { candles } = validationContext.context.market;
-  return withBacktestBudget(candles, { waitMs, onLease }, async (lease) => {
+  return withBacktestBudget(candles, { waitMs, onLease, onScreen }, async (lease) => {
     const result = await strategyEngine.simulateBacktest({
       source: strategy.scriptSource,
       baseContext: validationContext.context,
@@ -271,6 +275,7 @@ async function simulateBacktest(userId, input = {}, { timeoutMs, waitMs, onLease
       feeBps,
       slippageBps,
       overlayRequests,
+      lane,
       lease,
       ...(timeoutMs ? { timeoutMs } : {}),
     });
@@ -304,6 +309,7 @@ async function simulateBacktest(userId, input = {}, { timeoutMs, waitMs, onLease
       from,
       to,
       timeoutMs,
+      lane,
       lease,
     });
 
