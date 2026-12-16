@@ -7,6 +7,7 @@
  * La marca vive en `runtime.context.pendingProtection` y se guarda ANTES de
  * enviar la entrada, así que sobrevive a una caída del proceso:
  *   asset, accountId, side, referencePrice, candleTime
+ *   requestedSize, midPrice, orderMidPrice   para reconocer la posición que abra
  *   since          cuándo se empezó la entrada
  *   settleFrom     cuándo terminó (dudosa) la llamada que la enviaba
  *   filled         el exchange confirmó la entrada
@@ -21,6 +22,7 @@
 const botsRepository = require('../repositories/bots.repository');
 const balanceCacheService = require('./balance-cache.service');
 const tradingFactory = require('./trading.factory');
+const config = require('../config');
 const logger = require('./logger.service');
 const { formatPrice } = require('../utils/format');
 
@@ -35,13 +37,34 @@ const ENTRY_SETTLE_MS = 120_000;
 const ABSENCE_GAP_MS = 10_000;
 // El exchange y el snapshot redondean distinto el precio de entrada.
 const ENTRY_PRICE_TOLERANCE = 1e-4;
+const SIZE_TOLERANCE = 1e-6;
 
 const KINDS = ['sl', 'tp'];
 const KIND_LABEL = { sl: 'stop (SL)', tp: 'take-profit (TP)' };
 
 const protectionMethods = {
+  /** La marca guardada, o null. Una sin lado, activo o precio no sirve y cuenta como inválida. */
   _pendingProtection() {
-    return this.bot.runtime?.context?.pendingProtection || null;
+    const marker = this.bot.runtime?.context?.pendingProtection;
+    const valid = ['long', 'short'].includes(marker?.side)
+      && typeof marker.asset === 'string' && marker.asset !== ''
+      && marker.referencePrice > 0;
+    return valid ? marker : null;
+  },
+
+  /** Quita una marca ilegible: no dice qué proteger, así que solo queda avisar. */
+  async _discardInvalidMarker() {
+    if (!this.bot.runtime?.context?.pendingProtection || this._pendingProtection()) return;
+    await this._setPendingProtection(null);
+    const message = `El control de SL/TP guardado para ${this.bot.asset} no es válido y se descarta: puede haber una posición abierta sin SL/TP`;
+    logger.error('bot invalid pendingProtection discarded', { botId: this.bot?.id });
+    await this.appendRun('warning', 'protection_not_needed', null, null, { stage: 'protection', message })
+      .catch((err) => logger.warn('bot appendRun failed', { botId: this.bot?.id, error: err.message }));
+    this._emitRuntimeEvent('runtime_warning', {
+      stage: 'protection',
+      message,
+      actionTaken: 'Revisa la posición en el exchange',
+    });
   },
 
   _hasProtectionConfig() {
@@ -66,7 +89,7 @@ const protectionMethods = {
    * debe hacer que el bot vuelva a entrar con la misma señal.
    */
   async _setPendingProtection(marker, { operatedCandle = null } = {}) {
-    if (!marker && !operatedCandle && !this._pendingProtection() && !this._unsavedMarker) return;
+    if (!marker && !operatedCandle && !this.bot.runtime?.context?.pendingProtection && !this._unsavedMarker) return;
     const candle = operatedCandle || (marker?.filled || marker?.confirmed ? marker.candleTime : null);
     this._applyMarker(marker, candle);
     try {
@@ -81,7 +104,8 @@ const protectionMethods = {
 
   /**
    * Guarda la marca antes de enviar la entrada. Lanza si no se puede guardar
-   * (no debe enviarse) y devuelve false si el bot ya no está activo.
+   * (no debe enviarse) y devuelve null si el bot ya no está activo. Tras el
+   * envío hay que usar la marca devuelta: la de memoria la puede pisar una pausa.
    */
   async _beginProtectedEntry(entry) {
     const { previous: _nested, ...previous } = this._pendingProtection() || {};
@@ -108,17 +132,15 @@ const protectionMethods = {
       throw err;
     }
     this._unsavedMarker = null;
-    if (row.status === 'active') return true;
+    if (row.status === 'active') return marker;
     this._loadRow(row);
     await this._setPendingProtection(restored);
     await this._syncInactiveError();
-    return false;
+    return null;
   },
 
   /** La entrada no se envió o el exchange la rechazó: vuelve a lo que había, sin avisos. */
-  async _cancelProtectedEntry() {
-    const marker = this._pendingProtection();
-    if (!marker) return;
+  async _cancelProtectedEntry(marker) {
     await this._setPendingProtection(marker.previous || null);
     await this._syncInactiveError();
   },
@@ -158,14 +180,15 @@ const protectionMethods = {
   },
 
   /**
-   * Con la marca puesta, un snapshot sin la posición puede ser un respaldo
-   * viejo: se toma la marcada para no abrir otra encima ni perder un cierre.
+   * La posición real, si se ve. Si no, con una marcada que ya se había visto, un
+   * snapshot sin ella es un respaldo viejo: se toma la marcada para no abrir otra
+   * encima ni perder un cierre.
    */
   _positionForSignal(snapshot) {
     const position = this._findPosition(snapshot);
     const marker = this._pendingProtection();
-    if (!marker || position?.side === marker.side) return position;
-    return { asset: marker.asset, side: marker.side, size: null, entryPrice: marker.entryPrice || marker.referencePrice };
+    if (position || !marker?.confirmed) return position;
+    return { asset: marker.asset, side: marker.side, size: null, entryPrice: marker.entryPrice };
   },
 
   _buildProtectionPrices(signalType, referencePrice) {
@@ -213,7 +236,7 @@ const protectionMethods = {
       } catch (error) {
         outcome.missing.push(kind);
         outcome.errors.push(error.message);
-        if (!error.exchangeRejected) outcome.ambiguous = true;
+        if (!error.exchangeRejected && !error.orderNotSent) outcome.ambiguous = true;
       }
     }
     return outcome;
@@ -277,6 +300,21 @@ const protectionMethods = {
   },
 
   /**
+   * ¿Pudo abrir esta posición la entrada que envió el bot? No puede ser mayor de
+   * lo pedido (un llenado parcial sí es menor) ni tener un precio que la orden no
+   * admitía: su límite era el mid ± el deslizamiento. Si no se conoce ese mid
+   * exacto (caída del proceso) se usa el leído justo antes, con el doble de margen.
+   */
+  _couldBeOurEntry(marker, entryPrice, size) {
+    if (size > marker.requestedSize * (1 + SIZE_TOLERANCE)) return false;
+    const slippage = config.trading.marketOrderSlippage;
+    const [center, margin] = marker.orderMidPrice
+      ? [marker.orderMidPrice, slippage]
+      : [marker.midPrice || marker.referencePrice, slippage * 2];
+    return Math.abs(entryPrice - center) <= center * (margin + ENTRY_PRICE_TOLERANCE);
+  },
+
+  /**
    * Comprueba que la posición vista es la que abrió el bot y la apunta en la
    * marca. El mismo precio de entrada con menos tamaño es un cierre parcial;
    * otro precio es otra posición. Devuelve null si no es la del bot.
@@ -284,7 +322,9 @@ const protectionMethods = {
   _recognizePosition(marker, position) {
     const entryPrice = Number(position.entryPrice);
     if (!(entryPrice > 0)) throw new Error('No se pudo leer el precio de entrada de la posición');
-    if (marker.entryPrice && Math.abs(entryPrice - marker.entryPrice) > marker.entryPrice * ENTRY_PRICE_TOLERANCE) {
+    if (marker.entryPrice) {
+      if (Math.abs(entryPrice - marker.entryPrice) > marker.entryPrice * ENTRY_PRICE_TOLERANCE) return null;
+    } else if (!this._couldBeOurEntry(marker, entryPrice, Math.abs(Number(position.size)))) {
       return null;
     }
     const { previous: _closed, absentAt: _absent, ...rest } = marker;
@@ -323,7 +363,10 @@ const protectionMethods = {
   },
 
   _abandonForeignPosition(marker) {
-    return this._abandonPosition(marker, `La posición ${marker.side.toUpperCase()} de ${marker.asset} ya no es la que abrió el bot (otro precio de entrada): el bot no le pondrá SL/TP`);
+    const reason = marker.entryPrice
+      ? 'ya no es la que abrió el bot (otro precio de entrada)'
+      : 'no coincide con la entrada que envió el bot (tamaño o precio distintos)';
+    return this._abandonPosition(marker, `La posición ${marker.side.toUpperCase()} de ${marker.asset} ${reason}: el bot no le pondrá SL/TP`);
   },
 
   /** Con el ejecutor caído el bot sigue degradado: esa incidencia es otra. */
@@ -349,22 +392,28 @@ const protectionMethods = {
     await this._dropMarker(marker, 'La entrada dudosa no llegó a abrir posición', marker.previous || null);
   },
 
+  /** Entrada dudosa sin posición a la vista: no se sabe sobre qué aplicar una señal. */
+  _isEntryUnresolved(position) {
+    return !position && this._pendingProtection()?.confirmed === false;
+  },
+
   /**
    * Primer paso de cada evaluación con la marca puesta: comprueba si la posición
    * sigue abierta y reintenta protegerla. Si no lo consigue, la marca queda y la
    * evaluación continúa, para que la estrategia aún pueda cerrarla.
+   * Devuelve true si la entrada sigue en duda y no debe evaluarse ninguna señal.
    */
   async _retryPendingProtection() {
     const marker = this._pendingProtection();
-    if (!marker) return;
+    if (!marker) return false;
 
     if (marker.asset !== this.bot.asset || marker.accountId !== this.bot.accountId) {
       await this._abandonPosition(marker, `${this._unprotectedText()} y el bot ya no la gestiona porque se cambió su activo o su cuenta`);
-      return;
+      return false;
     }
     if (!this._hasProtectionConfig()) {
       await this._abandonPosition(marker, 'El bot ya no tiene SL/TP configurado', { warn: false });
-      return;
+      return false;
     }
 
     let recognized;
@@ -379,15 +428,15 @@ const protectionMethods = {
       // No poder leer la cuenta no significa que no haya posición.
       logger.warn('bot protection snapshot failed', { botId: this.bot?.id, error: error.message });
       await this._setPendingProtection({ ...marker, lastRetryError: error.message });
-      return;
+      return this._isEntryUnresolved(null);
     }
     if (position?.side !== marker.side) {
       await this._handleAbsentPosition(marker);
-      return;
+      return this._isEntryUnresolved(position);
     }
     if (!recognized) {
       await this._abandonForeignPosition(marker);
-      return;
+      return false;
     }
 
     // Vista por primera vez: hasta ahora solo se sospechaba que existía.
@@ -395,7 +444,7 @@ const protectionMethods = {
     const { done, newBeyond } = await this._protectPosition(recognized, position);
     if (done) {
       await this._confirmProtection(recognized);
-      return;
+      return false;
     }
     await this._syncInactiveError();
     if (this.bot.status === 'active' && (!marker.confirmed || newBeyond)) {
@@ -405,6 +454,7 @@ const protectionMethods = {
         actionTaken: 'El bot seguirá intentando colocarlo',
       });
     }
+    return false;
   },
 
   async _confirmProtection(marker) {

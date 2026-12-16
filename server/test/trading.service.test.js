@@ -321,3 +321,15 @@ test('openPosition distingue un fallo previo al envio de uno posterior', async (
     release();
   }
 });
+
+test('getMidPrice lee el mid del activo y falla si no esta', async () => {
+  const { service } = createTrading();
+  assert.equal(await service.getMidPrice({ asset: 'btc' }), 50000);
+  await assert.rejects(service.getMidPrice({ asset: 'SOL' }), /no disponible/);
+});
+
+test('un fallo tras enviar la entrada lleva el mid con el que se calculo la orden', async () => {
+  const args = { asset: 'BTC', side: 'long', size: 0.001, leverage: 5, marginMode: 'cross' };
+  const { service } = createTrading({ hl: { placeOrder: async () => { throw new Error('timeout'); } } });
+  await assert.rejects(service.openPosition(args), (err) => err.orderMidPrice === 50000);
+});

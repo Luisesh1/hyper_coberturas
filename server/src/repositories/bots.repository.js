@@ -132,6 +132,11 @@ async function remove(userId, botId) {
   return rowCount > 0;
 }
 
+/**
+ * Escribe el estado completo salvo la marca `pendingProtection`, que conserva la
+ * de la fila: solo la cambia updatePendingProtection. Así una pausa calculada
+ * antes de existir la marca no puede borrarla.
+ */
 async function updateRuntime(userId, botId, payload) {
   const { rows } = await db.query(
     `UPDATE bot_instances
@@ -147,7 +152,13 @@ async function updateRuntime(userId, botId, payload) {
             last_recovery_at = $12,
             last_recovery_action = $13,
             system_pause_reason = $14,
-            runtime_context_json = $15,
+            runtime_context_json = (
+              ($15::jsonb - 'pendingProtection') || CASE
+                WHEN COALESCE(NULLIF(runtime_context_json, ''), '{}')::jsonb ? 'pendingProtection'
+                THEN jsonb_build_object('pendingProtection', runtime_context_json::jsonb -> 'pendingProtection')
+                ELSE '{}'::jsonb
+              END
+            )::text,
             updated_at = $16
       WHERE user_id = $1 AND id = $2 AND (NOT $17::boolean OR status = 'active')
       RETURNING *`,

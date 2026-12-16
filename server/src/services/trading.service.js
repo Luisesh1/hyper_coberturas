@@ -73,7 +73,8 @@ class TradingService {
 
   /**
    * Si falla antes de enviar la orden, el error lleva `orderNotSent`; si el
-   * exchange la rechazó, `exchangeRejected`. Sin ninguna, pudo llenarse.
+   * exchange la rechazó, `exchangeRejected`. Sin ninguna, pudo llenarse, y
+   * `orderMidPrice` es el mid con el que se calculó su precio límite.
    */
   async openPosition(params) {
     const progress = { orderSent: false };
@@ -81,6 +82,7 @@ class TradingService {
       return await this._openPosition(params, progress);
     } catch (err) {
       if (!progress.orderSent) err.orderNotSent = true;
+      else err.orderMidPrice = progress.midPrice;
       throw err;
     }
   }
@@ -183,6 +185,7 @@ class TradingService {
       }
 
       progress.orderSent = true;
+      progress.midPrice = midPrice;
       const result = await this.hl.placeOrder({
         assetIndex,
         isBuy,
@@ -377,6 +380,13 @@ class TradingService {
       protection.push({ kind, oid: Number(order.oid), triggerPx, size, coversPosition, timestamp });
     }
     return protection;
+  }
+
+  async getMidPrice({ asset }) {
+    const mids = await this.hl.getAllMids();
+    const price = strictNumber(mids?.[asset.toUpperCase()]);
+    if (!(price > 0)) throw new Error(`Precio no disponible para ${asset}`);
+    return price;
   }
 
   /** Precio mark del activo, el que usa Hyperliquid para disparar los SL/TP. */

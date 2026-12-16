@@ -73,6 +73,9 @@ function createHarness(initialRow = createBotRow()) {
     getById: async () => currentRow,
     updateRuntime: async (_userId, _botId, payload) => {
       if (payload.onlyIfActive && currentRow.status !== 'active') return null;
+      // Igual que el SQL: la marca de proteccion solo la cambia updatePendingProtection.
+      const { pendingProtection } = JSON.parse(currentRow.runtime_context_json);
+      const { pendingProtection: _ignored, ...context } = JSON.parse(payload.runtimeContextJson);
       currentRow = createBotRow({
         ...currentRow,
         status: payload.status,
@@ -87,7 +90,7 @@ function createHarness(initialRow = createBotRow()) {
         last_recovery_at: payload.lastRecoveryAt,
         last_recovery_action: payload.lastRecoveryAction,
         system_pause_reason: payload.systemPauseReason,
-        runtime_context_json: payload.runtimeContextJson,
+        runtime_context_json: JSON.stringify(pendingProtection ? { ...context, pendingProtection } : context),
         updated_at: payload.updatedAt,
       });
       return currentRow;
@@ -958,6 +961,10 @@ function setupProtectionScenario(rowOverrides = {}) {
           if (ex.ordersDown) throw new Error('Orders down');
           return ex.orders.map((order) => ({ ...order }));
         },
+        getMidPrice: async () => {
+          if (ex.mid === null) throw new Error('Mid down');
+          return ex.mid ?? close;
+        },
         getMarkPrice: async () => {
           if (!ex.mark) throw new Error('Mark down');
           return ex.mark;
@@ -1407,14 +1414,6 @@ test('C1: una entrada dudosa solo se descarta pasado el margen y con dos lectura
   assert.equal(s.count('sltp'), 0);
 }));
 
-test('C1: una senal close no borra una entrada dudosa que no se ve', () => withDoubtfulEntry(false, async (s) => {
-  s.ex.signal = 'close';
-  await s.evaluate();
-  assert.equal(s.count('close'), 1);
-  assert.ok(s.marker());
-  assert.equal(events(s, 'runtime_recovered'), 0);
-}));
-
 test('C1: la cuenta ilegible tras una entrada dudosa conserva la marca', async () => {
   const s = setupProtectionScenario();
   Object.assign(s.ex, { openError: 'timeout', openFillsOnError: true });
@@ -1483,7 +1482,7 @@ test('I1: una marca que no se pudo actualizar no se pierde al recargar la fila',
   });
   try {
     await s.evaluate();
-    assert.equal(s.marker().filled, false, 'en la base sigue la version previa');
+    assert.equal(s.marker().slOid, undefined, 'en la base sigue la version previa');
     down = false;
     s.ex.sltpHook = null;
     s.ex.ordersDown = true;
@@ -1858,7 +1857,10 @@ test('I1: pausar y activar con la base fallando no pierde lo que se sabia de la 
     assert.equal(s.marker().tpOid, undefined);
     await s.runtime.activate();
     s.runtime.stopLoop();
-    assert.ok(s.marker().tpOid, 'la activacion guarda la marca de memoria');
+    assert.ok(s.runtime.bot.runtime.context.pendingProtection.tpOid, 'sigue en memoria');
+    down = false;
+    await s.runtime.pause();
+    assert.ok(s.marker().tpOid, 'se guarda en cuanto la base responde');
     assert.equal(s.marker().confirmed, true);
   } finally {
     releaseRepo();
@@ -1879,3 +1881,283 @@ unprotectedTest('un cierre fallido al invertir no protege con la marca vieja una
   assert.equal(s.ex.sent.length, sent + 2, 'solo el reintento previo al cierre');
   assert.equal(s.marker().side, 'long');
 });
+
+// --- Ronda 2 ---------------------------------------------------------------
+
+/**
+ * El usuario pulsa `action` justo antes de que exista la marca y su escritura
+ * llega a la base despues de guardarla. `erase` imita una base que la pisa.
+ */
+function raceManualAction(s, action, { erase }) {
+  const original = botsRepository.updateRuntime;
+  let open;
+  const gate = new Promise((resolve) => { open = resolve; });
+  let pending;
+  let payload;
+  const releaseRepo = withPatched(botsRepository, {
+    updateRuntime: async (user, bot, data) => {
+      if (data.onlyIfActive || payload) return original(user, bot, data);
+      payload = data;
+      await gate;
+      await original(user, bot, data);
+      if (erase) s.harness.currentRow.runtime_context_json = data.runtimeContextJson;
+      return s.harness.currentRow;
+    },
+  });
+  const getTradingService = tradingFactory.getTradingService;
+  const releaseFactory = withPatched(tradingFactory, {
+    getTradingService: (...args) => {
+      pending = pending || s.runtime[action]();
+      return getTradingService(...args);
+    },
+  });
+  s.ex.openHook = async () => {
+    open();
+    await pending;
+    s.runtime.stopLoop();
+  };
+  return () => { releaseFactory(); releaseRepo(); };
+}
+
+const MANUAL_STATUS = { pause: 'paused', stop: 'stopped', activate: 'active' };
+
+for (const action of ['pause', 'stop', 'activate']) {
+  for (const erase of [true, false]) {
+    for (const timeout of [false, true]) {
+      test(`N1: ${action}() que escribe despues de la marca (pisa ${erase}, timeout ${timeout}): la marca vale y se protege`, async () => {
+        const s = setupProtectionScenario();
+        Object.assign(s.ex, timeout ? { openError: 'timeout', openFillsOnError: true, hideSnapshot: true } : {});
+        const release = raceManualAction(s, action, { erase });
+        try {
+          await s.evaluate();
+          assert.equal(s.harness.currentRow.status, MANUAL_STATUS[action], 'no cambia lo que eligio el usuario');
+          for (const args of s.ex.sent) {
+            assert.equal(args.asset, 'BTC');
+            assert.ok((args.slPrice || args.tpPrice) > 0);
+          }
+          assert.equal(s.ex.sent.length >= 2, !timeout);
+          assert.equal(s.marker().side, 'long');
+          assert.equal(s.marker().asset, 'BTC');
+          assert.equal(s.warnings().length, 1);
+          for (const manual of ['stop', 'pause', 'activate']) await s.runtime[manual]();
+          s.runtime.stopLoop();
+          Object.assign(s.ex, { hideSnapshot: false, failSetSLTP: false });
+          await s.evaluate();
+          assert.equal(s.ex.orders.length, 2);
+          assert.equal(s.marker(), undefined);
+          assert.equal(s.count('open'), 1);
+        } finally {
+          release();
+          s.release();
+        }
+      });
+    }
+  }
+}
+
+test('N1: la marca se vuelve a guardar al llenarse la entrada, sin esperar al SL/TP', async () => {
+  const s = setupProtectionScenario();
+  let during;
+  s.ex.failSetSLTP = false;
+  s.ex.openHook = () => { s.harness.currentRow.runtime_context_json = '{}'; };
+  s.ex.sltpHook = async () => { await new Promise((resolve) => setImmediate(resolve)); during = during || s.marker(); };
+  try {
+    await s.evaluate();
+    assert.equal(during?.side, 'long');
+    assert.equal(during.filled, true);
+    assert.equal(s.marker(), undefined);
+  } finally {
+    s.release();
+  }
+});
+
+for (const broken of [{ attempts: 2 }, { side: 'long', referencePrice: 100 }, { asset: 'BTC', referencePrice: 100 }, 'x']) {
+  test(`N1: una marca guardada invalida (${JSON.stringify(broken)}) no bloquea nada y se avisa una vez`, async () => {
+    const s = setupProtectionScenario({ runtime_context_json: JSON.stringify({ pendingProtection: broken }) });
+    s.ex.signal = 'hold';
+    try {
+      for (const manual of ['pause', 'stop', 'activate']) {
+        await s.runtime[manual]();
+        assert.equal(s.harness.currentRow.status, MANUAL_STATUS[manual]);
+      }
+      s.runtime.stopLoop();
+      await s.evaluate();
+      await s.evaluate();
+      assert.equal(s.marker(), undefined);
+      assert.equal(s.ex.sent.length, 0);
+      assert.equal(s.warnings().length, 1);
+      assert.match(s.warnings()[0].message, /control de SL\/TP/);
+      assert.equal(events(s, 'runtime_recovered'), 0);
+    } finally {
+      s.release();
+    }
+  });
+}
+
+/** Deja pasar el backoff real hasta la siguiente evaluacion del bucle. */
+async function nextLoop(s) {
+  const wait = s.runtime.bot.runtime.nextRetryAt - Date.now();
+  if (wait > 0) s.advance(wait + 1);
+  await s.runtime.evaluateLatest();
+}
+
+const OUTCOME = {
+  never: { hold: [0, 1], long: [0, 2], short: [0, 2], close: [0, 1] },
+  appears: { hold: [0, 1], long: [0, 1], short: [1, 2], close: [1, 1] },
+};
+
+for (const signal of ['hold', 'long', 'short', 'close']) {
+  for (const [outcome, expected] of Object.entries(OUTCOME)) {
+    test(`N2: senal ${signal} con una entrada dudosa que ${outcome === 'never' ? 'nunca aparece' : 'aparece despues'}`, () => (
+      withDoubtfulEntry(outcome === 'appears', async (s) => {
+        const before = { runs: s.harness.runs.length, events: s.events.length };
+        // La senal nueva llega con una vela nueva: la de la entrada ya esta operada si se lleno.
+        const next = { ...s.ex.candles.at(-1), closeTime: s.ex.candles.at(-1).closeTime + 1_000 };
+        s.ex.candles.push(next);
+        s.ex.signal = signal;
+        for (let i = 0; i < 3; i += 1) {
+          await nextLoop(s);
+          assert.ok(s.marker());
+        }
+        assert.deepEqual([s.count('close'), s.count('open'), s.count('sltp')], [0, 1, 0], 'ninguna orden');
+        assert.equal(s.runtime.bot.runtime.consecutiveFailures, 0);
+        assert.equal(s.harness.currentRow.last_candle_at, null, 'la vela no se gasta');
+        assert.deepEqual([s.harness.runs.length, s.events.length], [before.runs, before.events], 'en silencio');
+
+        Object.assign(s.ex, { hideSnapshot: false, openError: null, failSetSLTP: false });
+        for (let i = 0; i < 8 && s.harness.currentRow.last_candle_at !== next.closeTime; i += 1) await nextLoop(s);
+        assert.equal(s.harness.currentRow.status, 'active');
+        assert.deepEqual([s.count('close'), s.count('open')], expected[signal], 'la senal se evalua al resolverse');
+        assert.equal(s.marker(), undefined);
+        assert.equal(s.runtime.bot.runtime.state, 'healthy');
+      })
+    ));
+  }
+}
+
+test('N2: sin poder leer la cuenta, una entrada dudosa tampoco opera sobre un respaldo viejo', () => withDoubtfulEntry(true, async (s) => {
+  s.ex.snapshotDown = true;
+  s.ex.cached = { positions: [{ asset: 'BTC', side: 'short', size: -1, entryPrice: 100 }], accountValue: 1000 };
+  for (const signal of ['long', 'close']) {
+    s.ex.signal = signal;
+    await s.evaluate();
+  }
+  assert.deepEqual([s.count('close'), s.count('open')], [0, 1]);
+  assert.ok(s.marker());
+}));
+
+test('D4: con una posicion real visible del otro lado se usa la real', () => withDoubtfulEntry(false, async (s) => {
+  const real = { asset: 'BTC', side: 'short', size: -0.5, entryPrice: 123 };
+  Object.assign(s.ex, { hideSnapshot: false, position: real, signal: 'close' });
+  let seen;
+  const releaseEngine = withPatched(strategyEngine, {
+    validateStrategy: async ({ context }) => { seen = context.account.position; return { signal: { type: 'close' } }; },
+  });
+  try {
+    await s.evaluate();
+    assert.deepEqual(seen, real);
+    assert.equal(s.count('close'), 1);
+    assert.equal(s.ex.position, null);
+  } finally {
+    releaseEngine();
+  }
+}));
+
+/** Aparece una posicion del mismo lado tras una entrada dudosa; dice si el bot la adopta. */
+async function adoptionCase({ size = 1, factor = 1, mid, errorMid, paused = false }) {
+  const s = setupProtectionScenario();
+  Object.assign(s.ex, { openError: 'timeout', hideSnapshot: true, mid, openErrorProps: errorMid && { orderMidPrice: s.ex.close * errorMid } });
+  try {
+    await s.evaluate();
+    const { requestedSize } = s.marker();
+    assert.ok(requestedSize > 0);
+    if (paused) {
+      await s.runtime.pause();
+      s.advance(3 * 24 * 3_600_000);
+      await s.runtime.activate();
+      s.runtime.stopLoop();
+    }
+    Object.assign(s.ex, {
+      hideSnapshot: false, failSetSLTP: false, signal: 'hold',
+      position: { asset: 'BTC', side: 'long', size: requestedSize * size, entryPrice: s.ex.close * factor },
+    });
+    const warned = s.warnings().length;
+    await s.evaluate();
+    await s.evaluate();
+    assert.equal(s.marker(), undefined);
+    const adopted = s.ex.orders.length === 2;
+    if (!adopted) {
+      assert.equal(s.ex.sent.length, 0);
+      assert.equal(s.warnings().length, warned + 1, 'un solo aviso');
+      assert.match(s.warnings().at(-1).message, /no coincide con la entrada que envió el bot/);
+      assert.equal(events(s, 'runtime_recovered'), 0);
+    }
+    return adopted;
+  } finally {
+    s.release();
+  }
+}
+
+test('D1: solo se adopta una posicion que pudo salir de la entrada enviada', async () => {
+  const slip = config.trading.marketOrderSlippage;
+  for (const [label, options, expected] of [
+    ['igual', {}, true],
+    ['llenado parcial', { size: 0.3 }, true],
+    ['redondeo de tamano', { size: 1 + 1e-9 }, true],
+    ['mayor que lo pedido', { size: 1.05 }, false],
+    ['precio en el limite de la orden', { errorMid: 1, factor: 1 + slip }, true],
+    ['precio fuera por arriba', { errorMid: 1, factor: 1 + (slip * 2.5) }, false],
+    ['precio fuera por abajo', { errorMid: 1, factor: 1 - (slip * 2.5) }, false],
+    ['el mid de la orden manda sobre la vela', { errorMid: 1.03, factor: 1.03 }, true],
+    ['el mid de la orden descarta el de la vela', { errorMid: 1.03, factor: 1 }, false],
+    ['abierta a mano dias despues', { paused: true, factor: 1.02 }, false],
+    ['sin mid se usa la vela', { mid: null }, true],
+  ]) {
+    assert.equal(await adoptionCase(options), expected, label);
+  }
+});
+
+test('D5: un SL/TP que no llego a enviarse no es dudoso y se reintenta en el acto', async () => {
+  const s = setupProtectionScenario();
+  let calls = 0;
+  s.ex.failSetSLTP = false;
+  s.ex.sltpHook = () => {
+    calls += 1;
+    if (calls <= 2) throw Object.assign(new Error('breaker abierto'), { orderNotSent: true });
+  };
+  try {
+    await s.evaluate();
+    assert.deepEqual(s.sentKinds(), ['sl', 'tp', 'sl', 'tp']);
+    assert.equal(s.marker(), undefined);
+    assert.equal(s.ex.orders.length, 2);
+  } finally {
+    s.release();
+  }
+});
+
+unprotectedTest('D4: con la marca confirmada, una posicion visible del otro lado tambien manda', {}, async (s) => {
+  const real = { asset: 'BTC', side: 'short', size: -1, entryPrice: 100 };
+  assert.equal(s.runtime._positionForSignal({ positions: [real] }), real);
+  assert.equal(s.runtime._positionForSignal({ positions: [] }).side, 'long');
+});
+
+for (const signal of ['close', 'long']) {
+  test(`N2: si la posicion visible desaparece al cerrarla (${signal}), la entrada dudosa espera en silencio`, () => withDoubtfulEntry(false, async (s) => {
+    const before = s.events.length;
+    Object.assign(s.ex, { hideSnapshot: false, position: { asset: 'BTC', side: 'short', size: -1, entryPrice: 100 }, signal });
+    const releaseEngine = withPatched(strategyEngine, {
+      validateStrategy: async () => { s.ex.position = null; return { signal: { type: signal } }; },
+    });
+    try {
+      await s.evaluate();
+      assert.equal(s.count('close'), 1);
+      assert.equal(s.count('open'), 1);
+      assert.ok(s.marker());
+      assert.equal(s.runtime.bot.runtime.consecutiveFailures, 0);
+      assert.equal(s.harness.currentRow.last_candle_at, null);
+      assert.equal(s.events.length, before);
+    } finally {
+      releaseEngine();
+    }
+  }));
+}

@@ -174,6 +174,11 @@ class BotRuntime extends EventEmitter {
     if (this._unsavedMarker) this._applyMarker(this._unsavedMarker.marker, this._unsavedMarker.candle);
   }
 
+  _saveUnsavedMarker() {
+    const { marker, candle } = this._unsavedMarker;
+    return this._setPendingProtection(marker, { operatedCandle: candle });
+  }
+
   _cleanRuntime(action) {
     return { ...defaultRuntime(), lastRecoveryAt: Date.now(), lastRecoveryAction: action };
   }
@@ -286,13 +291,9 @@ class BotRuntime extends EventEmitter {
       await this.refresh();
       return this.bot;
     }
-    // Se escribió el contexto entero: la marca en memoria ya está guardada.
-    this._unsavedMarker = null;
-    this.bot = {
-      ...this.bot,
-      ...mapBotRow(updatedRow),
-      lastSignal: parseJson(updatedRow.last_signal_json, null),
-    };
+    this._loadRow(updatedRow);
+    // Esta escritura no toca la marca: si había una sin guardar, se reintenta.
+    if (this._unsavedMarker) await this._saveUnsavedMarker();
     return this.bot;
   }
 
@@ -518,6 +519,7 @@ class BotRuntime extends EventEmitter {
       });
       return;
     }
+    await this._setPendingProtection(marker);
     await this._persistEvaluation({
       status: 'active',
       lastCandleAt: latestCandle?.closeTime ?? this.bot.lastCandleAt,
@@ -536,12 +538,11 @@ class BotRuntime extends EventEmitter {
         lastRecoveryAction: 'protection_pending',
         systemPauseReason: null,
         context: {
-          ...runtime.context,
+          ...this._runtime().context,
           degradedStartedAt,
           lastFailureAt: now,
           stage: 'protection',
           message,
-          pendingProtection: marker,
         },
       },
     });
@@ -557,6 +558,8 @@ class BotRuntime extends EventEmitter {
     if (!snapshot) return null;
 
     const position = this._findPosition(snapshot);
+    // Falló un cierre y no queda nada a la vista, con una entrada aún en duda.
+    if (!error.entryStartedAt && this._isEntryUnresolved(position)) return { unresolved: true };
     const details = {
       stage: error.stage,
       message: error.message,
@@ -566,10 +569,6 @@ class BotRuntime extends EventEmitter {
 
     if (error.signal.type === 'close') {
       if (!position) {
-        if (this._pendingProtection()?.confirmed === false) {
-          // Entrada dudosa que aún puede aparecer: una lectura no basta.
-          return { action: 'close_skip', details: { reason: 'position_not_visible' } };
-        }
         details.recoveryResult = 'position_already_closed';
         await this._setPendingProtection(null);
         await this.appendRun('warning', 'execution_reconciled', error.signal, error.candle, details).catch((err) => logger.warn('bot appendRun failed', { botId: this.bot?.id, error: err.message }));
@@ -872,12 +871,18 @@ class BotRuntime extends EventEmitter {
 
       if (!botRow || !strategyRow) return null;
       this._loadRow(botRow);
-      if (this._unsavedMarker) await this._setPendingProtection(this._unsavedMarker.marker, { operatedCandle: this._unsavedMarker.candle });
+      if (this._unsavedMarker) await this._saveUnsavedMarker();
+      await this._discardInvalidMarker();
       if (this.bot.status !== 'active') return null;
 
       const hadPendingProtection = Boolean(this._pendingProtection());
-      await this._retryPendingProtection();
+      const unresolved = await this._retryPendingProtection();
       if (this.bot.status !== 'active') return null;
+      if (unresolved) {
+        // Ni se evalúa ni se gasta la vela: la señal se verá al resolverse.
+        await this._markUnprotected({});
+        return null;
+      }
 
       const candles = await this._getCandles(force);
       const closedCandles = candles.filter((item) => item.closeTime < Date.now());
@@ -895,6 +900,10 @@ class BotRuntime extends EventEmitter {
 
       const snapshot = await this._getSnapshot(true);
       const position = this._positionForSignal(snapshot);
+      if (this._isEntryUnresolved(position)) {
+        await this._markUnprotected({});
+        return null;
+      }
       const signalResult = await this._evaluateStrategy(strategyRow, indicatorRows, closedCandles, position);
       await this._endRunnerOutage();
       // El usuario pudo pausar o parar el bot mientras corría el script.
@@ -929,6 +938,10 @@ class BotRuntime extends EventEmitter {
         candle: error.candle || latestCandle,
       }).catch((err) => { logger.warn('bot execution recovery failed', { botId: this.bot?.id, error: err.message }); return null; });
 
+      if (recoveredExecution?.unresolved) {
+        await this._markUnprotected({});
+        return null;
+      }
       if (recoveredExecution) {
         await this._markHealthy({ signal, signalHash, latestCandle });
         await this.appendRun('success', recoveredExecution.action, signal, latestCandle, {
@@ -1061,18 +1074,23 @@ class BotRuntime extends EventEmitter {
     });
 
     const isProtected = this._hasProtectionConfig();
+    // Copia propia: una pausa simultánea puede dejar la de memoria sin ella.
+    let marker = null;
     if (isProtected) {
-      let active;
+      // Solo sirve para reconocer luego la posición; sin él se usa el de la vela.
+      const midPrice = await Promise.resolve()
+        .then(() => trading.getMidPrice({ asset: normalizedAsset }))
+        .catch((err) => { logger.warn('bot mid price unavailable', { botId: this.bot?.id, error: err.message }); return null; });
       try {
-        active = await this._beginProtectedEntry({
-          side: signal.type, referencePrice, since: entryStartedAt, candleTime: candle.closeTime,
+        marker = await this._beginProtectedEntry({
+          side: signal.type, referencePrice, requestedSize: size, midPrice, since: entryStartedAt, candleTime: candle.closeTime,
         });
       } catch (error) {
         throw failure('execution', `No se envía la entrada porque no se pudo guardar su control de SL/TP: ${error.message}`, {
           entryRejected: true, cause: error,
         });
       }
-      if (!active) {
+      if (!marker) {
         return {
           action: closedTrade ? 'close' : 'open_skip',
           details: { side: closedTrade?.side || signal.type, closedTrade, reason: 'paused_before_open' },
@@ -1092,19 +1110,27 @@ class BotRuntime extends EventEmitter {
       });
     } catch (error) {
       const entryRejected = Boolean(error.orderNotSent || error.exchangeRejected);
-      if (isProtected && entryRejected) await this._cancelProtectedEntry();
-      else if (isProtected) await this._setPendingProtection({ ...this._pendingProtection(), settleFrom: Date.now() });
+      if (isProtected && entryRejected) {
+        await this._cancelProtectedEntry(marker);
+      } else if (isProtected) {
+        await this._setPendingProtection({
+          ...marker, settleFrom: Date.now(), ...(error.orderMidPrice && { orderMidPrice: error.orderMidPrice }),
+        });
+      }
       throw failure('execution', error.message, { entryStartedAt, entryRejected, cause: error });
     }
 
     if (isProtected) {
       const fillPrice = Number(openResult?.result?.avgPx) || null;
-      const marker = { ...this._pendingProtection(), filled: true, settleFrom: Date.now(), ...(fillPrice && { entryPrice: fillPrice }) };
+      marker = { ...marker, filled: true, settleFrom: Date.now(), ...(fillPrice && { entryPrice: fillPrice }) };
+      // Se vuelve a guardar por si una pausa la pisó, sin retrasar el stop.
+      const saved = this._setPendingProtection(marker);
       // Es parte de la entrada: se envía aunque el usuario acabe de pausar.
       const outcome = await this._sendProtection(trading, marker, {
         sl: this.bot.stopLossPct ? size : 0,
         tp: this.bot.takeProfitPct ? size : 0,
       }, { price: fillPrice, recheckStatus: false });
+      await saved;
       if (outcome.missing.length) {
         await this._setPendingProtection(this._markerAfter(marker, outcome));
         throw failure('protection', outcome.errors.join('; '), {
