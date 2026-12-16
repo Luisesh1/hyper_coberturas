@@ -46,4 +46,24 @@ describe('HyperliquidAccountsSection', () => {
     expect(ctx.refreshAccounts).toHaveBeenCalled();
     expect(document.activeElement).toBe(trigger);
   });
+
+  it('un cambio de uso fallido vuelve a leer las cuentas', async () => {
+    settingsApi.setHyperliquidAccountPurpose.mockRejectedValue(new Error('corte'));
+    render(<HyperliquidAccountsSection onOpenForm={() => {}} onDeleteAccount={() => {}} />);
+    await userEvent.click(within(card('Robots')).getByRole('button', { name: /Cambiar uso/ }));
+    await userEvent.click(screen.getByRole('radio', { name: /Sin asignar/ }));
+    await userEvent.click(screen.getByRole('button', { name: 'Guardar uso' }));
+    await screen.findByRole('alert');
+    expect(ctx.refreshAccounts).toHaveBeenCalled();
+    expect(screen.getByRole('dialog')).toBeTruthy();
+  });
+
+  it('una carga fallida no se confunde con no tener cuentas', () => {
+    ctx.accounts = [];
+    ctx.accountsError = 'sin red';
+    render(<HyperliquidAccountsSection onOpenForm={() => {}} onDeleteAccount={() => {}} />);
+    expect(screen.getByRole('alert').textContent).toContain('sin red');
+    expect(screen.queryByText('No hay cuentas')).toBeNull();
+    ctx.accountsError = '';
+  });
 });

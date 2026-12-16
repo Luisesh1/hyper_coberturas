@@ -6,7 +6,7 @@ import { PurposeField } from './PurposeField';
 import styles from './AccountFormModal.module.css';
 
 /** Cambia el uso de una cuenta. Si el servidor se niega, el motivo queda en el diálogo. */
-export function AccountPurposeModal({ account, onClose, onSaved }) {
+export function AccountPurposeModal({ account, onClose, onSaved, onFailed }) {
   const current = account.purpose ?? null;
   const [purpose, setPurpose] = useState(current);
   const [saving, setSaving] = useState(false);
@@ -21,6 +21,7 @@ export function AccountPurposeModal({ account, onClose, onSaved }) {
     } catch (err) {
       setError(err.message);
       setSaving(false);
+      onFailed?.(); // sin respuesta, el cambio pudo quedar hecho
     }
   }
 

@@ -4,14 +4,16 @@ import { settingsApi } from '../../../services/api';
 import { formatUsd } from '../../../utils/hyperliquidAccounts';
 import { purposeLabel } from '../../../utils/accountPurpose';
 import { AccountPurposeTag } from '../../../components/shared/AccountPurposeTag';
+import { Notice } from '../../../components/shared/Notice';
 import { SkeletonCardList } from '../../../components/shared/Skeleton';
 import { EmptyState } from '../../../components/shared/EmptyState';
 import { AccountPurposeModal } from './AccountPurposeModal';
 import styles from './HyperliquidAccountsSection.module.css';
 
 export function HyperliquidAccountsSection({ onOpenForm, onDeleteAccount }) {
-  const { accounts, refreshAccounts, isLoadingAccounts, addNotification } = useTradingContext();
-  const [purposeAccount, setPurposeAccount] = useState(null);
+  const { accounts, accountsError, refreshAccounts, isLoadingAccounts, addNotification } = useTradingContext();
+  const [purposeId, setPurposeId] = useState(null);
+  const purposeAccount = accounts.find((account) => account.id === purposeId) || null;
 
   useEffect(() => {
     if (accounts.length === 0) {
@@ -32,7 +34,7 @@ export function HyperliquidAccountsSection({ onOpenForm, onDeleteAccount }) {
   async function handlePurposeSaved(purpose) {
     const { alias } = purposeAccount;
     await refreshAccounts();
-    setPurposeAccount(null);
+    setPurposeId(null);
     addNotification('success', `«${alias}»: ${purposeLabel(purpose).toLowerCase()}`);
   }
 
@@ -48,13 +50,19 @@ export function HyperliquidAccountsSection({ onOpenForm, onDeleteAccount }) {
 
       {isLoadingAccounts && accounts.length === 0 && <SkeletonCardList count={2} height={150} />}
 
-      {!isLoadingAccounts && accounts.length === 0 && (
+      {accountsError && !isLoadingAccounts && (
+        <Notice tone="error" role="alert" actions={<button type="button" className="btn btn-secondary" onClick={() => refreshAccounts()}>Reintentar</button>}>
+          No se han podido cargar las cuentas: {accountsError}
+        </Notice>
+      )}
+
+      {!isLoadingAccounts && !accountsError && accounts.length === 0 && (
         <EmptyState
           icon="🔑"
           title="No hay cuentas"
-          description="Añade tu primera cuenta de Hyperliquid para empezar. Si ya tenías alguna, puede que no se haya podido cargar."
-          action="Volver a cargar"
-          onAction={() => refreshAccounts()}
+          description="Añade tu primera cuenta de Hyperliquid para empezar."
+          action="+ Nueva cuenta"
+          onAction={() => onOpenForm(null)}
         />
       )}
 
@@ -75,7 +83,7 @@ export function HyperliquidAccountsSection({ onOpenForm, onDeleteAccount }) {
                 <button
                   type="button"
                   className={account.purpose ? styles.actionBtn : styles.chooseBtn}
-                  onClick={() => setPurposeAccount(account)}
+                  onClick={() => setPurposeId(account.id)}
                 >
                   {account.purpose ? 'Cambiar uso' : 'Elegir uso'}
                 </button>
@@ -91,7 +99,7 @@ export function HyperliquidAccountsSection({ onOpenForm, onDeleteAccount }) {
       )}
 
       {purposeAccount && (
-        <AccountPurposeModal account={purposeAccount} onClose={() => setPurposeAccount(null)} onSaved={handlePurposeSaved} />
+        <AccountPurposeModal account={purposeAccount} onClose={() => setPurposeId(null)} onSaved={handlePurposeSaved} onFailed={refreshAccounts} />
       )}
     </div>
   );
