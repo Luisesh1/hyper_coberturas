@@ -90,7 +90,7 @@ async function shape(pool) {
     indexes: await q(`SELECT tablename, indexname, indexdef FROM pg_indexes
         WHERE schemaname = current_schema() ORDER BY 1,2`),
     triggers: await q(`SELECT tgrelid::regclass::text t, tgname, pg_get_triggerdef(oid) def FROM pg_trigger
-        WHERE NOT tgisinternal AND tgrelid::regclass::text LIKE '%strategy_versions' ORDER BY 1,2`),
+        WHERE NOT tgisinternal AND tgrelid = 'strategy_versions'::regclass ORDER BY 1,2`),
   };
 }
 
@@ -130,7 +130,7 @@ test('las claves foráneas pasan a RESTRICT y ninguna tabla nueva usa CASCADE', 
   const { rows } = await pool.query(
     `SELECT conrelid::regclass::text t, a.attname col, c.confdeltype d, c.convalidated ok
        FROM pg_constraint c JOIN pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = c.conkey[1]
-      WHERE c.contype = 'f' AND c.connamespace = current_schema()::regnamespace
+      WHERE c.contype = 'f' AND c.connamespace = current_schema()::regnamespace AND array_length(c.conkey, 1) = 1
         AND (c.conrelid::regclass::text, a.attname) IN
           (('bot_instances','strategy_id'),('bot_instances','hyperliquid_account_id'),
            ('protected_uniswap_pools','hyperliquid_account_id'),('bot_runs','bot_instance_id'))`);
@@ -139,6 +139,10 @@ test('las claves foráneas pasan a RESTRICT y ninguna tabla nueva usa CASCADE', 
     assert.equal(r.d, 'r', `${r.t}.${r.col} debe ser RESTRICT`);
     assert.equal(r.ok, true, `${r.t}.${r.col} validada`);
   }
+  const { rows: pinned } = await pool.query(
+    `SELECT confdeltype d, convalidated ok FROM pg_constraint WHERE conrelid = 'bot_instances'::regclass
+        AND conname = 'bot_instances_version_same_strategy_fkey'`);
+  assert.deepEqual(pinned, [{ d: 'r', ok: true }]);
   const { rows: cascades } = await pool.query(
     `SELECT conname FROM pg_constraint WHERE contype = 'f' AND confdeltype = 'c'
         AND conrelid::regclass::text = 'strategy_versions'`);

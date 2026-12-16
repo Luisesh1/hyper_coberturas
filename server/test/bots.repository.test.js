@@ -1,12 +1,10 @@
 /**
  * Integración contra Postgres real: solo corre con BOTS_TEST_DATABASE_URL
- * apuntando a una base desechable. Aplica la migración 001 en un esquema
- * temporal y lo borra al terminar.
+ * apuntando a una base desechable. Cada test aplica las migraciones en un
+ * esquema temporal y lo borra al terminar.
  */
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const fs = require('fs');
-const path = require('path');
 const { createSchema } = require('./helpers/pg-schema');
 
 const DATABASE_URL = process.env.BOTS_TEST_DATABASE_URL;
@@ -53,35 +51,21 @@ test('las escrituras de estado limpian los textos que Postgres rechaza', async (
 });
 
 test('marca de proteccion de los bots contra Postgres', { skip }, async (t) => {
-  const { Pool } = require('pg');
-  const db = require('../src/db');
+  const scoped = await createSchema(t, DATABASE_URL);
   const repo = require('../src/repositories/bots.repository');
-  const schema = `bots_test_${process.pid}_${Date.now()}`;
-  const scoped = new Pool({ connectionString: DATABASE_URL, options: `-c search_path=${schema}` });
-  const original = { query: db.query, transaction: db.transaction };
-  db.query = (text, params) => scoped.query(text, params);
-  db.transaction = (fn) => fn(scoped);
-  t.after(async () => {
-    Object.assign(db, original);
-    await scoped.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`);
-    await scoped.end();
-  });
-
-  await scoped.query(`CREATE SCHEMA ${schema}`);
-  await scoped.query(fs.readFileSync(path.join(__dirname, '../src/db/migrations/001_initial_schema.sql'), 'utf8'));
   // Aquí solo importa la fila del bot, no sus usuario, cuenta y estrategia.
   const { rows: keys } = await scoped.query(
     "SELECT conname FROM pg_constraint WHERE conrelid = 'bot_instances'::regclass AND contype = 'f'",
   );
   for (const { conname } of keys) await scoped.query(`ALTER TABLE bot_instances DROP CONSTRAINT "${conname}"`);
 
-  // Crear un bot exige una estrategia sin archivar (la columna llega en la 052).
-  await scoped.query(`ALTER TABLE strategies ADD COLUMN archived_at BIGINT;
-    INSERT INTO users(id, username, password_hash, name, created_at, updated_at) VALUES (1, 'u', 'x', 'U', 1, 1);
+  // Crear un bot exige una estrategia sin archivar.
+  await scoped.query(`INSERT INTO users(id, username, password_hash, name, created_at, updated_at) VALUES (1, 'u', 'x', 'U', 1, 1);
     INSERT INTO strategies(id, user_id, name, script_source, created_at, updated_at) VALUES (1, 1, 'S', 's', 1, 1)`);
 
+  let bots = 0; // solo puede haber uno activo por activo
   const newBot = async () => (await repo.create(1, {
-    strategyId: 1, accountId: 1, asset: 'BTC', timeframe: '15m', paramsJson: '{}', leverage: 1, marginMode: 'cross',
+    strategyId: 1, accountId: 1, asset: `A${bots += 1}`, timeframe: '15m', paramsJson: '{}', leverage: 1, marginMode: 'cross',
     size: 1, stopLossPct: 1, takeProfitPct: 1, status: 'active', now: 1,
   })).id;
   const context = (row) => JSON.parse(row.runtime_context_json);
@@ -144,8 +128,9 @@ const BASE_ROWS = `
   INSERT INTO users(id,username,password_hash,name,created_at,updated_at) VALUES (1,'u1','x','U1',1,1);
   INSERT INTO hyperliquid_accounts(id,user_id,alias,address,private_key_encrypted,created_at,updated_at) VALUES (1,1,'A','0x01','-',1,1);
   INSERT INTO strategies(id,user_id,name,script_source,created_at,updated_at) VALUES (1,1,'S','s',1,1);
-  INSERT INTO bot_instances(id,user_id,strategy_id,hyperliquid_account_id,asset,status,created_at,updated_at)
-    VALUES (1,1,1,1,'BTC','stopped',1,1);`;
+  INSERT INTO strategy_versions(id,strategy_id,number,script_source,content_hash,created_by_user_id,created_at) VALUES (1,1,1,'s','h',1,1);
+  INSERT INTO bot_instances(id,user_id,strategy_id,strategy_version_id,hyperliquid_account_id,asset,status,created_at,updated_at)
+    VALUES (1,1,1,1,1,'BTC','stopped',1,1);`;
 const activation = (isCurrent) => runtimePayload({ status: 'active', requireUsableStrategy: true, isCurrent, updatedAt: 9 });
 
 test('activar con la estrategia bloqueada más del límite da 409 y suelta el bot', { skip }, async (t) => {

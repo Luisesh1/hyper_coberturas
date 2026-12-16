@@ -8,7 +8,7 @@
 const botsRepository = require('../repositories/bots.repository');
 const { BotRuntime } = require('./bot.service');
 const tgRegistry = require('./telegram.registry');
-const { ValidationError } = require('../errors/app-error');
+const { NotFoundError, ValidationError } = require('../errors/app-error');
 const { createRegistry } = require('./registry.factory');
 
 const registry = createRegistry({
@@ -19,7 +19,7 @@ const registry = createRegistry({
       botsRepository.getById(userId, botId),
       tgRegistry.getOrCreate(userId),
     ]);
-    if (!row) throw new Error(`Bot ${botId} no encontrado`);
+    if (!row) throw new NotFoundError('Bot no encontrado');
     const runtime = new BotRuntime(userId, row, { tg });
     if (runtime.bot.status === 'active') runtime.startLoop();
     return runtime;
@@ -36,7 +36,7 @@ async function getOrCreateActiveForUser(userId) {
 
 async function activate(userId, botId) {
   const row = await botsRepository.getById(userId, botId);
-  if (!row) throw new Error('Bot no encontrado');
+  if (!row) throw new NotFoundError('Bot no encontrado');
   const collisionCount = await botsRepository.countOtherActiveByAsset(
     userId, row.hyperliquid_account_id, row.asset, botId,
   );

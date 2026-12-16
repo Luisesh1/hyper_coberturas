@@ -193,18 +193,37 @@ async function saveVersion(userId, strategyId, options) {
 
   const existing = await versionsRepository.findByHash(db, strategy.id, contentHash);
   if (existing) return existing;
-  await assertIndicators(userId, content, used === undefined ? await findUsedSlugs(content.scriptSource) : used);
+  const usedIndicators = used === undefined ? await findUsedSlugs(content.scriptSource) : used;
+  await assertIndicators(userId, content, usedIndicators);
   await validateContent(userId, strategy, content);
+  return freeze(userId, strategy, { ...content, contentHash, usedIndicators, parentVersionId, changeNote });
+}
 
+function freeze(userId, strategy, version) {
   return db.transaction(async (client) => {
     // Desde aquí la estrategia está bloqueada: otro guardado o un archivado esperan.
     const number = await versionsRepository.nextNumber(client, strategy.id);
     await strategiesRepository.assertUsable(client, userId, strategy.id);
-    const saved = await versionsRepository.findByHash(client, strategy.id, contentHash);
+    const saved = await versionsRepository.findByHash(client, strategy.id, version.contentHash);
     return saved || versionsRepository.create(client, {
-      ...content, strategyId: strategy.id, number, parentVersionId, contentHash, changeNote, createdByUserId: userId,
+      ...version, strategyId: strategy.id, number, createdByUserId: userId,
     });
   });
+}
+
+/** El mismo código e indicadores de una versión con otros parámetros, sin mirar el borrador. */
+async function deriveVersion(userId, versionId, params) {
+  const base = await getVersion(userId, versionId);
+  const strategy = await strategiesService.getStrategy(userId, base.strategyId);
+  const content = {
+    scriptSource: base.scriptSource, params: normalizeParams(params, 'params'), indicators: base.indicators, contract: base.contract,
+  };
+  const contentHash = hashContent(content);
+  const existing = await versionsRepository.findByHash(db, strategy.id, contentHash);
+  if (existing) return existing;
+  await validateContent(userId, strategy, content);
+  const usedIndicators = await versionsRepository.getUsedIndicators(base.id);
+  return freeze(userId, strategy, { ...content, contentHash, usedIndicators, parentVersionId: base.id, changeNote: null });
 }
 
 async function getVersion(userId, versionId) {
@@ -238,6 +257,7 @@ async function diffVersions(userId, aId, bId) {
 module.exports = {
   buildContent,
   collectIndicators,
+  deriveVersion,
   diffVersions,
   getVersion,
   hashContent,

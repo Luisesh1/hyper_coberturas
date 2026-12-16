@@ -46,6 +46,25 @@ const MID_PRICE_TIMEOUT_MS = 2_000;
 const KINDS = ['sl', 'tp'];
 const KIND_LABEL = { sl: 'stop (SL)', tp: 'take-profit (TP)' };
 
+/**
+ * ¿Pudo abrir esta posición la entrada que envió el bot? No puede ser mayor de
+ * lo pedido (un llenado parcial sí es menor). Una IOC solo tiene un límite, el
+ * mid con su deslizamiento en contra: un largo no se llena más caro ni un corto
+ * más barato. A favor puede llenarse a cualquier precio, y con el mercado
+ * moviéndose pasa; ahí solo se descarta lo que se aleja demasiado. Si no se
+ * conoce el mid exacto (caída del proceso) se usa el leído justo antes, con el
+ * doble de margen en el lado del límite.
+ */
+function couldBeEntry(marker, entryPrice, size) {
+  if (size > marker.requestedSize * (1 + SIZE_TOLERANCE)) return false;
+  const slippage = config.trading.marketOrderSlippage;
+  const [mid, limit] = marker.orderMidPrice
+    ? [marker.orderMidPrice, slippage]
+    : [marker.midPrice || marker.referencePrice, slippage * 2];
+  const against = (marker.side === 'long' ? entryPrice - mid : mid - entryPrice) / mid;
+  return against <= limit + ENTRY_PRICE_TOLERANCE && against >= -(FAVORABLE_FILL_RANGE + ENTRY_PRICE_TOLERANCE);
+}
+
 const protectionMethods = {
   /** La marca guardada, o null. Una sin lado, activo o precio no sirve y cuenta como inválida. */
   _pendingProtection() {
@@ -305,25 +324,6 @@ const protectionMethods = {
     return { done: false, newBeyond };
   },
 
-  /**
-   * ¿Pudo abrir esta posición la entrada que envió el bot? No puede ser mayor de
-   * lo pedido (un llenado parcial sí es menor). Una IOC solo tiene un límite, el
-   * mid con su deslizamiento en contra: un largo no se llena más caro ni un corto
-   * más barato. A favor puede llenarse a cualquier precio, y con el mercado
-   * moviéndose pasa; ahí solo se descarta lo que se aleja demasiado. Si no se
-   * conoce el mid exacto (caída del proceso) se usa el leído justo antes, con el
-   * doble de margen en el lado del límite.
-   */
-  _couldBeOurEntry(marker, entryPrice, size) {
-    if (size > marker.requestedSize * (1 + SIZE_TOLERANCE)) return false;
-    const slippage = config.trading.marketOrderSlippage;
-    const [mid, limit] = marker.orderMidPrice
-      ? [marker.orderMidPrice, slippage]
-      : [marker.midPrice || marker.referencePrice, slippage * 2];
-    const against = (marker.side === 'long' ? entryPrice - mid : mid - entryPrice) / mid;
-    return against <= limit + ENTRY_PRICE_TOLERANCE && against >= -(FAVORABLE_FILL_RANGE + ENTRY_PRICE_TOLERANCE);
-  },
-
   /** Mid justo antes de la entrada, o null si no llega a tiempo. */
   async _readEntryMidPrice(trading) {
     let timer;
@@ -350,7 +350,7 @@ const protectionMethods = {
     if (!(entryPrice > 0)) throw new Error('No se pudo leer el precio de entrada de la posición');
     if (marker.entryPrice) {
       if (Math.abs(entryPrice - marker.entryPrice) > marker.entryPrice * ENTRY_PRICE_TOLERANCE) return null;
-    } else if (!this._couldBeOurEntry(marker, entryPrice, Math.abs(Number(position.size)))) {
+    } else if (!couldBeEntry(marker, entryPrice, Math.abs(Number(position.size)))) {
       return null;
     }
     const { previous: _closed, absentAt: _absent, ...rest } = marker;
@@ -503,4 +503,4 @@ const protectionMethods = {
   },
 };
 
-module.exports = { protectionMethods };
+module.exports = { couldBeEntry, ENTRY_PRICE_TOLERANCE, ENTRY_SETTLE_MS, protectionMethods };

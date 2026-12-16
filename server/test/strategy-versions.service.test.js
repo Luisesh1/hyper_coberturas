@@ -10,6 +10,7 @@ const db = require('../src/db');
 const config = require('../src/config');
 const authService = require('../src/services/auth.service');
 const marketDataService = require('../src/services/market-data.service');
+const balanceCacheService = require('../src/services/balance-cache.service');
 const strategyEngine = require('../src/services/strategy-engine.service');
 const strategiesService = require('../src/services/strategies.service');
 const botsService = require('../src/services/bots.service');
@@ -296,7 +297,7 @@ async function setup(t) {
   const admin = new Pool({ connectionString: DATABASE_URL, max: 1 });
   await admin.query(`CREATE SCHEMA ${schema}`);
   const pool = new Pool({ connectionString: DATABASE_URL, options: `-c search_path=${schema}`, max: 8 });
-  const original = { query: db.query, transaction: db.transaction, candles: marketDataService.getCandles };
+  const original = { query: db.query, transaction: db.transaction, candles: marketDataService.getCandles, snapshot: balanceCacheService.getSnapshot };
   db.query = (text, params) => pool.query(text, params);
   db.transaction = async (fn) => {
     const client = await pool.connect();
@@ -313,9 +314,11 @@ async function setup(t) {
     }
   };
   marketDataService.getCandles = async () => CANDLES;
+  balanceCacheService.getSnapshot = async () => ({ positions: [] });
   t.after(async () => {
     Object.assign(db, { query: original.query, transaction: original.transaction });
     marketDataService.getCandles = original.candles;
+    balanceCacheService.getSnapshot = original.snapshot;
     await pool.end();
     await admin.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`);
     await admin.end();
@@ -342,6 +345,13 @@ async function setup(t) {
 const addBot = async (pool, { strategyId = 1, status = 'stopped', asset = 'BTC' } = {}) => (await pool.query(
   `INSERT INTO bot_instances(user_id,strategy_id,hyperliquid_account_id,asset,status,created_at,updated_at)
    VALUES (1,$1,1,$2,$3,1,1) RETURNING id`, [strategyId, asset, status])).rows[0].id;
+/** Un bot que se puede activar: con una versión de su estrategia. */
+const addPinnedBot = async (pool, options) => {
+  const { id: versionId } = await versions.saveVersion(1, 1);
+  const id = await addBot(pool, options);
+  await pool.query('UPDATE bot_instances SET strategy_version_id = $2 WHERE id = $1', [id, versionId]);
+  return id;
+};
 const countVersions = async (pool) => (await pool.query('SELECT count(*)::int AS n FROM strategy_versions')).rows[0].n;
 const rejects = (promise, status, pattern, label) => assert.rejects(promise, (err) => {
   assert.equal(err.status, status, `${label || ''} ${err.stack}`);
@@ -602,7 +612,7 @@ test('archivar y activar a la vez nunca dejan un bot activo con la estrategia ar
   for (let i = 0; i < 20; i += 1) {
     await pool.query('UPDATE strategies SET archived_at = NULL WHERE id = 1');
     await pool.query('DELETE FROM bot_instances');
-    const runtime = await runtimeFor(await addBot(pool));
+    const runtime = await runtimeFor(await addPinnedBot(pool));
     const [activated, archived] = await Promise.allSettled([runtime.activate(), strategiesService.deleteStrategy(1, 1)]);
     runtime.destroy();
     assert.equal(Number(activated.status === 'fulfilled') + Number(archived.status === 'fulfilled'), 1,
@@ -617,7 +627,7 @@ test('archivar y activar a la vez nunca dejan un bot activo con la estrategia ar
   for (const first of ['archivar', 'activar']) {
     await pool.query('UPDATE strategies SET archived_at = NULL WHERE id = 1');
     await pool.query('DELETE FROM bot_instances');
-    const id = await addBot(pool);
+    const id = await addPinnedBot(pool);
     const runtime = await runtimeFor(id);
     const client = await pool.connect();
     let second;
@@ -676,7 +686,7 @@ for (const action of ['pause', 'stop']) {
     // corto, la parada la adelanta y la base deshace la activación tardía.
     for (const [turnLimitMs, expected] of [[undefined, 409], [100, undefined]]) {
       await pool.query('DELETE FROM bot_instances');
-      const id = await addBot(pool, { status: 'active' });
+      const id = await addPinnedBot(pool, { status: 'active' });
       const runtime = new BotRuntime(1, await botsRepository.getById(1, id), { tg: null, turnLimitMs });
       const client = await pool.connect();
       let activating;

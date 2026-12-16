@@ -26,8 +26,8 @@
  *    (lp_orchestrators) distintos de archived; y creaciones de LP orquestado en
  *    curso (position_action_operations, kind orchestrated_lp_create, estado no
  *    terminal) cuyo orquestador aun no existe.
- *  - Uso de BOTS: todos los bot_instances. Los "activos" (los que operan) son
- *    status = 'active'.
+ *  - Uso de BOTS: todos los bot_instances sin archivar. Los "activos" (los que
+ *    operan) son status = 'active'.
  *  - Se agrupa por lower(btrim(address)) entre todos los usuarios.
  *  - Una referencia solo cuenta si el usuario que la hace es el dueno de la
  *    cuenta (la app resuelve las cuentas filtrando por usuario: otro usuario
@@ -82,6 +82,8 @@ WITH refs AS (
   SELECT 'bot', b.id::int, b.user_id::int, b.hyperliquid_account_id::int, s.name, b.asset, b.status
     FROM bot_instances b
     LEFT JOIN strategies s ON s.id = b.strategy_id
+   -- Via to_jsonb: el informe tambien corre antes de la migracion 052, sin esa columna.
+   WHERE to_jsonb(b) ->> 'archived_at' IS NULL
 )
 SELECT a.id::int AS account_id, a.user_id::int AS account_user_id, a.alias,
        lower(btrim(a.address)) AS address, a.id::int AS account_ref,

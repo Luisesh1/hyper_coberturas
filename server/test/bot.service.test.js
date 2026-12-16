@@ -5,6 +5,8 @@ const { BotRuntime } = require('../src/services/bot.service');
 const botsService = require('../src/services/bots.service');
 const botsRepository = require('../src/repositories/bots.repository');
 const strategiesRepository = require('../src/repositories/strategies.repository');
+const versionsRepository = require('../src/repositories/strategy-versions.repository');
+const versionsService = require('../src/services/lab/strategy-versions.service');
 const strategyIndicatorsRepository = require('../src/repositories/strategy-indicators.repository');
 const marketDataService = require('../src/services/market-data.service');
 const strategyEngine = require('../src/services/strategy-engine.service');
@@ -37,6 +39,8 @@ function createBotRow(overrides = {}) {
     id: 21,
     user_id: 1,
     strategy_id: 7,
+    strategy_version_id: 5,
+    managed_position_json: null,
     hyperliquid_account_id: 3,
     asset: 'BTC',
     timeframe: '15m',
@@ -106,6 +110,11 @@ function createHarness(initialRow = createBotRow()) {
       });
       return currentRow;
     },
+    updateManagedPosition: async (_userId, _botId, record, now, { onlyIfActive = false } = {}) => {
+      if (onlyIfActive && currentRow.status !== 'active') return null;
+      currentRow = createBotRow({ ...currentRow, managed_position_json: record, updated_at: now });
+      return currentRow;
+    },
     updateLastError: async (_userId, _botId, lastError, now, { onlyIfInactive = false } = {}) => {
       if (onlyIfInactive && currentRow.status === 'active') return null;
       currentRow = createBotRow({ ...currentRow, last_error: lastError, updated_at: now });
@@ -157,20 +166,15 @@ function buildClosedCandles(length = 260) {
 }
 
 function patchStaticDeps() {
-  const releaseStrategies = withPatched(strategiesRepository, {
+  return withPatched(versionsRepository, {
     getById: async () => ({
-      id: 7,
-      script_source: 'async function evaluate(){ return { signal: { type: "hold" } }; }',
-      default_params_json: '{}',
+      id: 5,
+      strategyId: 7,
+      scriptSource: 'async function evaluate(){ return { signal: { type: "hold" } }; }',
+      params: {},
+      indicators: [],
     }),
   });
-  const releaseIndicators = withPatched(strategyIndicatorsRepository, {
-    listByUser: async () => [],
-  });
-  return () => {
-    releaseStrategies();
-    releaseIndicators();
-  };
 }
 
 test('usa fallback cacheado, registra el error fechado y vuelve a healthy', async () => {
@@ -352,15 +356,8 @@ test('bot evalua SQZMOM EMA55 con parametros del bot sin abrir entradas deshabil
   const harness = createHarness(createBotRow({
     params_json: JSON.stringify(params),
   }));
-  const releaseStrategies = withPatched(strategiesRepository, {
-    getById: async () => ({
-      id: 7,
-      script_source: SQZMOM_EMA55_SOURCE,
-      default_params_json: JSON.stringify(getSqzmomEma55Params()),
-    }),
-  });
-  const releaseIndicators = withPatched(strategyIndicatorsRepository, {
-    listByUser: async () => [],
+  const releaseVersions = withPatched(versionsRepository, {
+    getById: async () => ({ id: 5, strategyId: 7, scriptSource: SQZMOM_EMA55_SOURCE, params, indicators: [] }),
   });
   const releaseMarket = withPatched(marketDataService, {
     getCandles: async () => buildClosedCandles(260),
@@ -390,8 +387,7 @@ test('bot evalua SQZMOM EMA55 con parametros del bot sin abrir entradas deshabil
     assert.equal(harness.runs.some((row) => row.status === 'success' && row.action === 'hold'), true);
   } finally {
     harness.release();
-    releaseStrategies();
-    releaseIndicators();
+    releaseVersions();
     releaseMarket();
     releaseBalance();
   }
@@ -429,7 +425,14 @@ test('createBot permite estrategia agnostica y valida con asset/timeframe config
       return { signal: { type: 'hold' }, diagnostics: { candles: 260 } };
     },
   });
+  const releaseVersions = withPatched(versionsService, {
+    saveVersion: async (_userId, strategyId, { paramOverrides }) => {
+      assert.deepEqual([strategyId, paramOverrides], [7, { emaLen: 34, enableShort: false }]);
+      return { id: 12 };
+    },
+  });
   const releaseRepo = withPatched(botsRepository, {
+    listDraftStates: async () => ({ states: [], library: {} }),
     create: async (_userId, payload) => {
       createdPayload = payload;
       return createBotRow({
@@ -481,6 +484,7 @@ test('createBot permite estrategia agnostica y valida con asset/timeframe config
     assert.equal(bot.asset, 'ETH');
     assert.equal(bot.timeframe, '1h');
     assert.equal(createdPayload.asset, 'ETH');
+    assert.equal(createdPayload.strategyVersionId, 12);
     assert.equal(createdPayload.timeframe, '1h');
     assert.equal(validatedContext.params.emaLen, 34);
     assert.equal(validatedContext.params.enableShort, false);
@@ -490,6 +494,7 @@ test('createBot permite estrategia agnostica y valida con asset/timeframe config
     releaseIndicators();
     releaseMarket();
     releaseEngine();
+    releaseVersions();
     releaseRepo();
   }
 });
@@ -2416,8 +2421,9 @@ function setupRaces(t, { row = createBotRow({ status: 'paused' }), before = asyn
       return result;
     },
   });
+  const releaseBalance = withPatched(balanceCacheService, { getSnapshot: async () => ({ positions: [] }) });
   const runtime = new BotRuntime(1, harness.currentRow, { turnLimitMs });
-  t.after(() => { runtime.destroy(); releaseRepo(); harness.release(); });
+  t.after(() => { runtime.destroy(); releaseBalance(); releaseRepo(); harness.release(); });
   return { harness, runtime, written };
 }
 
@@ -2452,6 +2458,8 @@ test('un activate() que falla no arranca el bucle ni impide pausar después', as
     before: async (data) => { if (data.status === 'active') throw new Error('DB down'); },
   });
   const activating = runtime.activate();
+  activating.catch(() => {});
+  await tick(); // ya comprobó la cuenta y está escribiendo
   const pausing = runtime.pause();
   await assert.rejects(activating, /DB down/);
   await pausing;
@@ -2506,6 +2514,7 @@ for (const action of ['pause', 'stop']) {
       row: createBotRow(), turnLimitMs: 40, before: (data) => data.status === 'active' && new Promise(() => {}),
     });
     runtime.activate();
+    await tick();
     const startedAt = Date.now();
     await runtime[action]();
     assert.ok(Date.now() - startedAt < 500);
@@ -2520,6 +2529,7 @@ for (const action of ['pause', 'stop']) {
       row: createBotRow(), turnLimitMs: 40, before: (data) => data.requireUsableStrategy && new Promise((resolve) => { finish = resolve; }),
     });
     const activating = runtime.activate();
+    await tick();
     await runtime[action]();
     // Esta base simulada escribe aunque ya no toque; la real lo deshace (bots.repository.test.js).
     finish();

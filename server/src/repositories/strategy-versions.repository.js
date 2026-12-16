@@ -1,5 +1,5 @@
 const db = require('../db');
-const { NotFoundError } = require('../errors/app-error');
+const { NotFoundError, ValidationError } = require('../errors/app-error');
 
 /**
  * Versiones inmutables de estrategia. La tabla rechaza UPDATE y DELETE, así que
@@ -42,9 +42,10 @@ async function create(client, row) {
   const { rows } = await client.query(
     `INSERT INTO strategy_versions (
        strategy_id, number, parent_version_id, script_source, params_json,
-       indicators_json, contract, content_hash, change_note, created_by_user_id, created_at
+       indicators_json, contract, content_hash, change_note, created_by_user_id, created_at,
+       used_indicators_json
      )
-     SELECT s.id, $2, $3, $4, $5::jsonb, $6::jsonb, $7, $8, $9, s.user_id, $11
+     SELECT s.id, $2, $3, $4, $5::jsonb, $6::jsonb, $7, $8, $9, s.user_id, $11, $12::jsonb
        FROM strategies s
       WHERE s.id = $1 AND s.user_id = $10
      RETURNING id, strategy_id, number, parent_version_id, script_source,
@@ -62,6 +63,7 @@ async function create(client, row) {
       row.changeNote ?? null,
       row.createdByUserId,
       row.now ?? Date.now(),
+      row.usedIndicators ? JSON.stringify(row.usedIndicators) : null,
     ]
   );
   if (!rows[0]) throw new NotFoundError('Estrategia no encontrada');
@@ -76,6 +78,22 @@ async function getById(userId, id) {
     [userId, id]
   );
   return mapRow(rows[0]);
+}
+
+/** Los slugs que usa su código, o null si el análisis no lo dejó claro. */
+async function getUsedIndicators(versionId) {
+  const { rows } = await db.query('SELECT used_indicators_json AS used FROM strategy_versions WHERE id = $1', [versionId]);
+  return rows[0]?.used ?? null;
+}
+
+/** Exige que la versión sea de esa estrategia y la estrategia del usuario. */
+async function assertAssignable(client, userId, strategyId, versionId) {
+  const { rows } = await client.query(
+    `SELECT 1 FROM strategy_versions v JOIN strategies s ON s.id = v.strategy_id
+      WHERE v.id = $1 AND v.strategy_id = $2 AND s.user_id = $3`,
+    [versionId, strategyId, userId]
+  );
+  if (!rows[0]) throw new ValidationError('La versión no es de la estrategia del bot');
 }
 
 async function listByStrategy(userId, strategyId) {
@@ -120,4 +138,4 @@ async function nextNumber(client, strategyId) {
   return rows[0].next;
 }
 
-module.exports = { create, findByHash, getById, listByStrategy, nextNumber };
+module.exports = { assertAssignable, create, findByHash, getById, getUsedIndicators, listByStrategy, nextNumber };

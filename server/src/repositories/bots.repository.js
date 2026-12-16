@@ -1,11 +1,13 @@
 const db = require('../db');
 const { assertUsable } = require('./strategies.repository');
-const { AppError } = require('../errors/app-error');
+const { assertAssignable } = require('./strategy-versions.repository');
+const { AppError, ValidationError } = require('../errors/app-error');
 
 // Al activar: un candado ajeno no debe retener la fila del bot, que es lo que
 // necesita una pausa. Con margen: son consultas por clave primaria.
 const ACTIVATION_LIMITS = "SET LOCAL lock_timeout = '2s'; SET LOCAL statement_timeout = '2s'";
 const TIMEOUT_CODES = ['55P03', '57014']; // lock_not_available, query_canceled
+const NO_VERSION = 'El bot no tiene una versión de estrategia asignada. Pulsa «Actualizar» para guardar la actual y asignársela antes de activarlo.';
 /** Deshace la transacción en curso sin ser un fallo. */
 const SUPERSEDED = new Error('La activación ya no procede');
 
@@ -25,10 +27,13 @@ const STORED_CONTEXT = String.raw`regexp_replace(
                 '(\\\\)|\\u(?:0000|d[89a-f][0-9a-f][0-9a-f])', '\1', 'g'
               )::jsonb`;
 
+// Un bot archivado es como si no existiera: solo quedan su fila y su historial.
 const SELECT_BASE = `
   SELECT b.*,
+         v.number AS strategy_version_number,
          s.name AS strategy_name,
          s.timeframe AS strategy_timeframe,
+         s.archived_at AS strategy_archived_at,
          s.default_params_json AS strategy_default_params_json,
          a.alias AS account_alias,
          a.address AS account_address,
@@ -36,13 +41,14 @@ const SELECT_BASE = `
     FROM bot_instances b
     JOIN strategies s ON s.id = b.strategy_id
     JOIN hyperliquid_accounts a ON a.id = b.hyperliquid_account_id
+    LEFT JOIN strategy_versions v ON v.id = b.strategy_version_id
     LEFT JOIN strategy_backtests bt ON bt.strategy_id = s.id
 `;
 
 async function listByUser(userId) {
   const { rows } = await db.query(
     `${SELECT_BASE}
-      WHERE b.user_id = $1
+      WHERE b.user_id = $1 AND b.archived_at IS NULL
       ORDER BY b.updated_at DESC, b.id DESC`,
     [userId]
   );
@@ -52,7 +58,7 @@ async function listByUser(userId) {
 async function getById(userId, botId) {
   const { rows } = await db.query(
     `${SELECT_BASE}
-      WHERE b.user_id = $1 AND b.id = $2`,
+      WHERE b.user_id = $1 AND b.id = $2 AND b.archived_at IS NULL`,
     [userId, botId]
   );
   return rows[0] || null;
@@ -61,7 +67,7 @@ async function getById(userId, botId) {
 async function listActiveByUser(userId) {
   const { rows } = await db.query(
     `${SELECT_BASE}
-      WHERE b.user_id = $1 AND b.status = 'active'
+      WHERE b.user_id = $1 AND b.status = 'active' AND b.archived_at IS NULL
       ORDER BY b.id ASC`,
     [userId]
   );
@@ -87,17 +93,49 @@ async function countOtherActiveByAsset(userId, accountId, asset, botId = null) {
 }
 
 /**
+ * Lo necesario para comparar la versión fijada de cada bot con el borrador de su
+ * estrategia. Los indicadores van como huellas: no hace falta traer su código.
+ */
+async function listDraftStates(userId, botId = null) {
+  const [{ rows: states }, { rows: indicators }] = await Promise.all([
+    db.query(
+      `SELECT b.id, b.strategy_version_id, b.params_json, s.default_params_json,
+              s.script_source = v.script_source AS same_script,
+              v.params_json AS version_params,
+              v.used_indicators_json AS used_indicators,
+              (SELECT jsonb_object_agg(item ->> 'slug', md5(item ->> 'scriptSource'))
+                 FROM jsonb_array_elements(v.indicators_json) item
+                WHERE s.script_source = v.script_source) AS pinned_indicators
+         FROM bot_instances b
+         JOIN strategies s ON s.id = b.strategy_id
+         LEFT JOIN strategy_versions v ON v.id = b.strategy_version_id
+        WHERE b.user_id = $1 AND b.archived_at IS NULL AND ($2::int IS NULL OR b.id = $2::int)`,
+      [userId, botId]
+    ),
+    db.query('SELECT slug, md5(script_source) AS digest FROM strategy_indicators WHERE user_id = $1', [userId]),
+  ]);
+  return { states, library: Object.fromEntries(indicators.map(({ slug, digest }) => [slug, digest])) };
+}
+
+function changedMeanwhile(action) {
+  return new AppError(`El bot cambió mientras se ${action}. Vuelve a intentarlo.`, { status: 409, code: 'BOT_CHANGED' });
+}
+
+/**
  * Como un UPDATE de un bot, pero solo si su estrategia sigue en uso (`strategyId`,
  * o la que tenga el bot). Bloquea primero el bot y después la estrategia.
+ * `check(bot)` recibe la fila ya bloqueada y lanza si no procede.
  */
-async function updateWithUsableStrategy(userId, botId, strategyId, run, { limits } = {}) {
+async function updateWithUsableStrategy(userId, botId, strategyId, run, { limits, check } = {}) {
   return db.transaction(async (client) => {
     if (limits) await client.query(limits);
     const { rows } = await client.query(
-      'SELECT strategy_id FROM bot_instances WHERE user_id = $1 AND id = $2 FOR NO KEY UPDATE',
+      `SELECT strategy_id, strategy_version_id, hyperliquid_account_id, asset, status, updated_at
+         FROM bot_instances WHERE user_id = $1 AND id = $2 AND archived_at IS NULL FOR NO KEY UPDATE`,
       [userId, botId]
     );
     if (!rows[0]) return { rows: [] };
+    check?.(rows[0]);
     await assertUsable(client, userId, strategyId ?? rows[0].strategy_id);
     return run(client);
   });
@@ -106,13 +144,14 @@ async function updateWithUsableStrategy(userId, botId, strategyId, run, { limits
 async function create(userId, payload) {
   const { rows } = await db.transaction(async (client) => {
     await assertUsable(client, userId, payload.strategyId);
+    if (payload.strategyVersionId != null) await assertAssignable(client, userId, payload.strategyId, payload.strategyVersionId);
     return client.query(
       `INSERT INTO bot_instances (
          user_id, strategy_id, hyperliquid_account_id, asset, timeframe, params_json, leverage,
          margin_mode, size, stop_loss_pct, take_profit_pct, status, last_error,
-         created_at, updated_at
+         created_at, updated_at, strategy_version_id
        )
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, NULL, $13, $13)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, NULL, $13, $13, $14)
        RETURNING *`,
       [
         userId,
@@ -128,67 +167,109 @@ async function create(userId, payload) {
         payload.takeProfitPct,
         payload.status,
         payload.now,
+        payload.strategyVersionId ?? null,
       ]
     );
   });
   return rows[0];
 }
 
+/**
+ * Edita un bot que no esté activo. `expectedUpdatedAt`: la fila que se comprobó
+ * contra el exchange; si ha cambiado después (p. ej. se activó y se pausó), 409.
+ * `withoutPosition`: se comprobó que no hay posición, así que sobran su registro,
+ * la marca de «sin SL/TP» y el último error, que son de la configuración anterior.
+ * Al asignar versión a un bot que no tenía, deja de estar pausado por eso.
+ */
 async function update(userId, botId, payload) {
-  const { rows } = await updateWithUsableStrategy(userId, botId, payload.strategyId, (client) => client.query(
-    `UPDATE bot_instances
-        SET strategy_id = $3,
-            hyperliquid_account_id = $4,
-            asset = $5,
-            timeframe = $6,
-            params_json = $7,
-            leverage = $8,
-            margin_mode = $9,
-            size = $10,
-            stop_loss_pct = $11,
-            take_profit_pct = $12,
-            updated_at = $13
-      WHERE user_id = $1 AND id = $2
-      RETURNING *`,
-    [
-      userId,
-      botId,
-      payload.strategyId,
-      payload.accountId,
-      payload.asset,
-      payload.timeframe,
-      payload.paramsJson,
-      payload.leverage,
-      payload.marginMode,
-      payload.size,
-      payload.stopLossPct,
-      payload.takeProfitPct,
-      payload.now,
-    ]
-  ));
+  const check = (bot) => {
+    if (bot.status === 'active') throw new ValidationError('No se puede editar un bot activo. Paúsalo primero.');
+    if (payload.expectedUpdatedAt != null && bot.updated_at !== payload.expectedUpdatedAt) throw changedMeanwhile('guardaba');
+  };
+  const { rows } = await updateWithUsableStrategy(userId, botId, payload.strategyId, async (client) => {
+    if (payload.strategyVersionId != null) await assertAssignable(client, userId, payload.strategyId, payload.strategyVersionId);
+    return client.query(
+      `UPDATE bot_instances
+          SET strategy_id = $3,
+              hyperliquid_account_id = $4,
+              asset = $5,
+              timeframe = $6,
+              params_json = $7,
+              leverage = $8,
+              margin_mode = $9,
+              size = $10,
+              stop_loss_pct = $11,
+              take_profit_pct = $12,
+              strategy_version_id = $14,
+              managed_position_json = CASE WHEN $15::boolean THEN NULL ELSE managed_position_json END,
+              last_error = CASE WHEN $15::boolean THEN NULL ELSE last_error END,
+              runtime_context_json = CASE WHEN $15::boolean THEN (${STORED_CONTEXT} - 'pendingProtection')::text ELSE runtime_context_json END,
+              system_pause_reason = CASE WHEN strategy_version_id IS NULL AND $14::int IS NOT NULL THEN NULL ELSE system_pause_reason END,
+              runtime_state = CASE WHEN strategy_version_id IS NULL AND $14::int IS NOT NULL THEN 'healthy' ELSE runtime_state END,
+              updated_at = $13
+        WHERE user_id = $1 AND id = $2
+        RETURNING *`,
+      [
+        userId,
+        botId,
+        payload.strategyId,
+        payload.accountId,
+        payload.asset,
+        payload.timeframe,
+        payload.paramsJson,
+        payload.leverage,
+        payload.marginMode,
+        payload.size,
+        payload.stopLossPct,
+        payload.takeProfitPct,
+        payload.now,
+        payload.strategyVersionId ?? null,
+        payload.withoutPosition === true,
+      ]
+    );
+  }, { check });
   return rows[0] || null;
 }
 
-async function remove(userId, botId) {
-  const { rowCount } = await db.query(
-    'DELETE FROM bot_instances WHERE user_id = $1 AND id = $2',
-    [userId, botId]
-  );
-  return rowCount > 0;
+/**
+ * Archiva: la fila y sus bot_runs se conservan. Con las mismas condiciones que
+ * editar. Devuelve false si no existe o ya estaba archivado.
+ */
+async function archive(userId, botId, { expectedUpdatedAt, now }) {
+  return db.transaction(async (client) => {
+    const { rows } = await client.query(
+      'SELECT status, updated_at FROM bot_instances WHERE user_id = $1 AND id = $2 AND archived_at IS NULL FOR NO KEY UPDATE',
+      [userId, botId]
+    );
+    if (!rows[0]) return false;
+    if (rows[0].status === 'active') throw new ValidationError('No se puede eliminar un bot activo. Deténlo primero.');
+    if (rows[0].updated_at !== expectedUpdatedAt) throw changedMeanwhile('eliminaba');
+    await client.query(
+      'UPDATE bot_instances SET archived_at = $3, managed_position_json = NULL, updated_at = $3 WHERE user_id = $1 AND id = $2',
+      [userId, botId, now]
+    );
+    return true;
+  });
 }
 
 /**
- * Falla si la estrategia está archivada o si hay que esperar demasiado. Si al ir a
- * confirmar `isCurrent()` es false (se pidió una pausa), no escribe nada. Esa
+ * Falla si la estrategia está archivada, si el bot no tiene versión, si ya no es
+ * lo que se comprobó contra el exchange (`expected`) o si hay que esperar
+ * demasiado. Si al ir a confirmar `isCurrent()` es false (se pidió una pausa), no escribe nada. Esa
  * pausa, si ya se está guardando, espera a la fila y queda siempre la última.
  */
-async function activateRuntime(userId, botId, run, isCurrent = () => true) {
+async function activateRuntime(userId, botId, run, isCurrent = () => true, expected = null) {
+  const check = (bot) => {
+    if (bot.strategy_version_id == null) throw new ValidationError(NO_VERSION);
+    if (expected && (bot.strategy_version_id !== expected.strategyVersionId
+      || bot.hyperliquid_account_id !== expected.accountId || bot.asset !== expected.asset)) throw changedMeanwhile('activaba');
+  };
   try {
     return await updateWithUsableStrategy(userId, botId, null, async (client) => {
       const result = await run(client);
       if (!isCurrent()) throw SUPERSEDED;
       return result;
-    }, { limits: ACTIVATION_LIMITS });
+    }, { limits: ACTIVATION_LIMITS, check });
   } catch (error) {
     if (error === SUPERSEDED) return { rows: [] };
     if (!TIMEOUT_CODES.includes(error.code)) throw error;
@@ -227,7 +308,7 @@ async function updateRuntime(userId, botId, payload) {
               END
             )::text,
             updated_at = $16
-      WHERE user_id = $1 AND id = $2 AND (NOT $17::boolean OR status = 'active')
+      WHERE user_id = $1 AND id = $2 AND archived_at IS NULL AND (NOT $17::boolean OR status = 'active')
       RETURNING *`,
     [
       userId,
@@ -250,7 +331,7 @@ async function updateRuntime(userId, botId, payload) {
     ]
   );
   const { rows } = payload.requireUsableStrategy
-    ? await activateRuntime(userId, botId, run, payload.isCurrent)
+    ? await activateRuntime(userId, botId, run, payload.isCurrent, payload.expected)
     : await run(db);
   return rows[0] || null;
 }
@@ -272,6 +353,23 @@ async function updatePendingProtection(userId, botId, marker, now, operatedCandl
       WHERE user_id = $1 AND id = $2
       RETURNING *`,
     [userId, botId, toCleanJson(marker ? { pendingProtection: marker } : {}), now, operatedCandle]
+  );
+  return rows[0] || null;
+}
+
+/**
+ * Guarda o borra (null) la posición que abrió el bot (ver bot-managed-position.js).
+ * Solo toca esa columna: ni una pausa la pisa ni cambia ella el estado.
+ * `onlyIfActive`: antes de enviar una orden; sin fila, no debe enviarse.
+ */
+async function updateManagedPosition(userId, botId, record, now, { onlyIfActive = false } = {}) {
+  const { rows } = await db.query(
+    `UPDATE bot_instances
+        SET managed_position_json = $3::jsonb,
+            updated_at = GREATEST($4::bigint, updated_at + 1)
+      WHERE user_id = $1 AND id = $2 AND (NOT $5::boolean OR status = 'active')
+      RETURNING *`,
+    [userId, botId, record ? JSON.stringify(record) : null, now, onlyIfActive]
   );
   return rows[0] || null;
 }
@@ -325,16 +423,19 @@ async function listRuns(userId, botId, { limit = 500 } = {}) {
 }
 
 module.exports = {
+  NO_VERSION,
   appendRun,
+  archive,
   countOtherActiveByAsset,
   create,
   getById,
   listActiveByUser,
   listByUser,
+  listDraftStates,
   listRuns,
-  remove,
   update,
   updateLastError,
+  updateManagedPosition,
   updatePendingProtection,
   updateRuntime,
 };

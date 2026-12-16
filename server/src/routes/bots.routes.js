@@ -49,6 +49,11 @@ router.post('/:id/duplicate', asyncHandler(async (req, res) => {
   res.status(201).json({ success: true, data });
 }));
 
+router.post('/:id/update-version', botLifecycleLimiter, asyncHandler(async (req, res) => {
+  const data = await botsService.updateBotVersion(req.user.userId, req.params.id);
+  res.json({ success: true, data });
+}));
+
 router.post('/:id/activate', botLifecycleLimiter, asyncHandler(async (req, res) => {
   await botRegistry.activate(req.user.userId, Number(req.params.id));
   const data = await botsService.getBot(req.user.userId, Number(req.params.id));

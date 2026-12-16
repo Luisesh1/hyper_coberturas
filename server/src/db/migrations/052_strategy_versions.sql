@@ -21,6 +21,9 @@ CREATE TABLE IF NOT EXISTS strategy_versions (
   script_source      TEXT NOT NULL,
   params_json        JSONB NOT NULL DEFAULT '{}'::jsonb,
   indicators_json    JSONB NOT NULL DEFAULT '[]'::jsonb,
+  -- Slugs que usa el código según el análisis al guardar; NULL si no está claro
+  -- (se fijaron todos). Permite saber si hay cambios sin volver a analizarlo.
+  used_indicators_json JSONB,
   contract           VARCHAR(10) NOT NULL DEFAULT 'legacy' CHECK (contract IN ('legacy', 'v2')),
   content_hash       TEXT NOT NULL,
   change_note        TEXT,
@@ -69,8 +72,7 @@ END $$;
 -- defecto constante en el catálogo.
 ALTER TABLE strategies    ADD COLUMN IF NOT EXISTS archived_at BIGINT;
 ALTER TABLE bot_instances ADD COLUMN IF NOT EXISTS archived_at BIGINT;
-ALTER TABLE bot_instances ADD COLUMN IF NOT EXISTS strategy_version_id INTEGER
-  REFERENCES strategy_versions(id) ON DELETE RESTRICT;
+ALTER TABLE bot_instances ADD COLUMN IF NOT EXISTS strategy_version_id INTEGER;
 ALTER TABLE bot_instances ADD COLUMN IF NOT EXISTS managed_position_json JSONB;
 ALTER TABLE bot_instances ADD COLUMN IF NOT EXISTS execution_profile VARCHAR(10) NOT NULL DEFAULT 'legacy';
 
@@ -84,6 +86,27 @@ BEGIN
   END IF;
 END $$;
 ALTER TABLE bot_instances VALIDATE CONSTRAINT bot_instances_execution_profile_check;
+
+DO $$
+BEGIN
+  -- La versión de un bot ha de ser de SU estrategia (sin versión no se comprueba).
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'bot_instances_version_same_strategy_fkey'
+                  AND conrelid = 'bot_instances'::regclass) THEN
+    ALTER TABLE bot_instances
+      ADD CONSTRAINT bot_instances_version_same_strategy_fkey
+      FOREIGN KEY (strategy_id, strategy_version_id)
+      REFERENCES strategy_versions (strategy_id, id) ON DELETE RESTRICT NOT VALID;
+  END IF;
+  -- Un bot archivado nunca opera.
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'bot_instances_archived_not_active_check'
+                  AND conrelid = 'bot_instances'::regclass) THEN
+    ALTER TABLE bot_instances
+      ADD CONSTRAINT bot_instances_archived_not_active_check
+      CHECK (archived_at IS NULL OR status <> 'active') NOT VALID;
+  END IF;
+END $$;
+ALTER TABLE bot_instances VALIDATE CONSTRAINT bot_instances_version_same_strategy_fkey;
+ALTER TABLE bot_instances VALIDATE CONSTRAINT bot_instances_archived_not_active_check;
 
 -- ── CASCADE a RESTRICT ───────────────────────────────────────────────────────
 -- Se busca la restricción real por tabla, columna y tabla referenciada (no por
