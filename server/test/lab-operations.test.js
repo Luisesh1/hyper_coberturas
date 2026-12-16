@@ -34,6 +34,27 @@ const LONG_PLAIN = `module.exports.evaluate = async function evaluate(ctx) {
   return signal.long();
 };`;
 
+const SHORT_WITH_PARTIAL = `module.exports.evaluate = async function evaluate(ctx) {
+  const position = ctx.account.position();
+  if (position || ctx.market.candles().length !== 3) return signal.hold();
+  return signal.short({ meta: { partialTarget: 98, partialPercent: 40, breakEvenAfterPartial: true } });
+};`;
+
+const REVERSE = `module.exports.evaluate = async function evaluate(ctx) {
+  const count = ctx.market.candles().length;
+  if (count === 3) return signal.long();
+  if (count === 5) return signal.short();
+  return signal.hold();
+};`;
+
+// Entra en la vela 3 y de nuevo en la 4 si ya no hay posicion (tras el stop de la vela 4).
+const REENTER = `module.exports.evaluate = async function evaluate(ctx) {
+  const position = ctx.account.position();
+  const count = ctx.market.candles().length;
+  if (position || count < 3 || count > 4) return signal.hold();
+  return signal.long();
+};`;
+
 const run = (source, candles, extra = {}) => runBacktest({
   source,
   baseContext: { market: { candles }, account: { position: null }, params: {} },
@@ -129,19 +150,147 @@ test('cada posicion tiene su positionId y sus salidas lo comparten', async () =>
 test('resultados guardados sin los campos nuevos no hacen fallar operationsFromBacktest', () => {
   const legacy = {
     trades: [
-      { side: 'long', entryPrice: 100, exitPrice: 102, entryTime: 1, exitTime: 2, qty: 4, pnl: 7, fees: 0.5, reason: 'partial_atr' },
-      { side: 'long', entryPrice: 100, exitPrice: 99, entryTime: 1, exitTime: 3, qty: 6, pnl: -7, fees: 0.5, reason: 'stop_loss' },
+      { side: 'long', entryPrice: 100, exitPrice: 102, entryTime: 1, exitTime: 2, qty: 4, pnl: 7.25, fees: 0.5, reason: 'partial_atr' },
+      { side: 'long', entryPrice: 100, exitPrice: 99, entryTime: 1, exitTime: 3, qty: 6, pnl: -3.5, fees: 0.25, reason: 'stop_loss' },
       { side: 'short', entryPrice: 50, exitPrice: 49, entryTime: 5, exitTime: 6, qty: 1, pnl: 1, fees: 0.1, reason: 'signal_close' },
     ],
   };
   const operations = operationsFromBacktest(legacy);
   assert.equal(operations.length, 2);
   assert.equal(operations[0].exits.length, 2);
-  assert.equal(operations[0].pnl, 0);
+  assert.equal(operations[0].pnl, 3.75);
+  assert.equal(operations[0].fees, 0.75);
+  assert.equal(operations[0].qty, 10);
   assert.deepEqual(operations[0].stop, []);
   assert.deepEqual(operations[0].takeProfit, []);
   assert.deepEqual(operationsFromBacktest({}), []);
   assert.deepEqual(operationsFromBacktest(null), []);
+});
+
+test('trades antiguos sin hora o precio de entrada no se funden en un grupo comun', () => {
+  const operations = operationsFromBacktest({
+    trades: [
+      { side: 'long', exitTime: 2, exitPrice: 1, qty: 1, pnl: 1 },
+      { side: 'long', exitTime: 3, exitPrice: 1, qty: 1, pnl: 2 },
+      { side: 'long', entryTime: 1, exitTime: 3, exitPrice: 1, qty: 1, pnl: 4 },
+    ],
+  });
+  assert.equal(operations.length, 3);
+  assert.deepEqual(operations.map((operation) => operation.pnl), [1, 2, 4]);
+});
+
+test('los ids son unicos aunque un positionId guardado coincida con un id derivado', () => {
+  const operations = operationsFromBacktest({
+    trades: [
+      { side: 'long', entryPrice: 100, entryTime: 1, exitTime: 2, exitPrice: 101, qty: 1, pnl: 1 },
+      { positionId: 'legacy:long|1|100', side: 'long', entryPrice: 100, entryTime: 1, exitTime: 2, exitPrice: 101, qty: 1, pnl: 2 },
+      { positionId: 'pos-1', side: 'short', entryPrice: 100, entryTime: 5, exitTime: 6, exitPrice: 99, qty: 1, pnl: 3 },
+    ],
+  });
+  assert.equal(operations.length, 3);
+  assert.equal(new Set(operations.map((operation) => operation.id)).size, 3);
+  assert.equal(operations[2].id, 'pos-1');
+});
+
+test('un parcial con break-even tocado en la misma vela conserva el tramo de ancho cero (largo)', async () => {
+  // Vela 3: toca 102 (parcial) y cae a 99 (stop en break-even) en la misma vela.
+  const candles = [flat(0, 100), flat(1, 100), flat(2, 100), flat(3, 101, 103, 99), flat(4, 100)];
+  const result = await run(LONG_WITH_PARTIAL, candles, { stopLossPct: 5 });
+  const [operation] = operationsFromBacktest(result);
+  assert.deepEqual(operation.exits.map((exit) => exit.reason), ['partial_atr', 'stop_loss']);
+  const closeTime = candles[3].closeTime;
+  assert.deepEqual(operation.stop, [
+    { from: candles[2].closeTime, to: closeTime, price: 95 },
+    { from: closeTime, to: closeTime, price: 100 },
+  ]);
+  assert.equal(operation.exits[1].time, closeTime);
+  assert.equal(operation.exits[1].price, 100);
+});
+
+test('un parcial con break-even tocado en la misma vela conserva el tramo de ancho cero (corto)', async () => {
+  const source = SHORT_WITH_PARTIAL;
+  const candles = [flat(0, 100), flat(1, 100), flat(2, 100), flat(3, 99, 101, 97), flat(4, 100)];
+  const result = await run(source, candles, { stopLossPct: 5 });
+  const [operation] = operationsFromBacktest(result);
+  assert.equal(operation.side, 'short');
+  assert.deepEqual(operation.exits.map((exit) => exit.reason), ['partial_atr', 'stop_loss']);
+  const closeTime = candles[3].closeTime;
+  assert.deepEqual(operation.stop, [
+    { from: candles[2].closeTime, to: closeTime, price: 105 },
+    { from: closeTime, to: closeTime, price: 100 },
+  ]);
+  assert.equal(operation.exits[1].price, 100);
+  assert.equal(operation.pnl, Number(sum(operation.exits, 'pnl').toFixed(4)));
+});
+
+test('una posicion corta con parcial reconcilia y su stop va por encima de la entrada', async () => {
+  const candles = [flat(0, 100), flat(1, 100), flat(2, 100), flat(3, 99, 99.5, 97.5), flat(4, 98, 98.5, 97), flat(5, 98)];
+  const result = await run(SHORT_WITH_PARTIAL, candles, { stopLossPct: 5, takeProfitPct: 10 });
+  const [operation] = operationsFromBacktest(result);
+  assert.equal(operation.side, 'short');
+  assert.equal(operation.stop[0].price, 105);
+  assert.equal(operation.stop[1].price, 100);
+  assert.equal(operation.takeProfit.length, 1);
+  assert.equal(operation.takeProfit[0].price, 90);
+  assert.equal(operation.exits.length, 2);
+  assert.equal(operation.exits[1].reason, 'end_of_range');
+  assert.equal(operation.pnl, Number(sum(result.trades, 'pnl').toFixed(4)));
+  assert.equal(operation.pnl, result.metrics.netPnl);
+});
+
+test('solo take profit: el stop va vacio y el take profit tiene un tramo', async () => {
+  const candles = [flat(0, 100), flat(1, 100), flat(2, 100), flat(3, 100), flat(4, 100)];
+  const result = await run(LONG_PLAIN, candles, { takeProfitPct: 4 });
+  const [operation] = operationsFromBacktest(result);
+  assert.deepEqual(operation.stop, []);
+  assert.deepEqual(operation.takeProfit, [{ from: candles[2].closeTime, to: candles[4].closeTime, price: 104 }]);
+});
+
+test('una inversion produce dos operaciones con ids distintos y la segunda entra al cierre de la primera', async () => {
+  const candles = [flat(0, 100), flat(1, 100), flat(2, 100), flat(3, 101), flat(4, 102), flat(5, 103)];
+  const result = await run(REVERSE, candles);
+  const operations = operationsFromBacktest(result);
+  assert.equal(operations.length, 2);
+  assert.deepEqual(operations.map((operation) => operation.side), ['long', 'short']);
+  assert.deepEqual(operations.map((operation) => operation.exits[0].reason), ['signal_reverse', 'end_of_range']);
+  assert.equal(operations[0].exits[0].time, operations[1].entry.time);
+  assert.equal(new Set(operations.map((operation) => operation.id)).size, 2);
+  assert.equal(Number(sum(operations, 'pnl').toFixed(4)), result.metrics.netPnl);
+});
+
+test('dos posiciones en la misma vela (cierre por stop y nueva entrada) son operaciones distintas', async () => {
+  // Largo en la vela 2, el stop salta en la 3 y la estrategia vuelve a entrar en esa misma vela.
+  const candles = [flat(0, 100), flat(1, 100), flat(2, 100), flat(3, 100, 100, 90), flat(4, 100)];
+  const result = await run(REENTER, candles, { stopLossPct: 5 });
+  const operations = operationsFromBacktest(result);
+  assert.equal(operations.length, 2);
+  assert.equal(operations[0].exits[0].reason, 'stop_loss');
+  assert.equal(operations[0].exits[0].time, operations[1].entry.time);
+  assert.notEqual(operations[0].id, operations[1].id);
+  assert.equal(operations[1].exits[0].reason, 'end_of_range');
+  assert.equal(operations[1].stop[0].from, candles[3].closeTime);
+});
+
+test('el esquema de riskHistory exige tiempos finitos ordenados, precios no negativos y un maximo de 8 tramos', async () => {
+  const candles = [flat(0, 100), flat(1, 100), flat(2, 100), flat(3, 101, 103, 100.5), flat(4, 100, 100.5, 99)];
+  const result = await run(LONG_WITH_PARTIAL, candles, { stopLossPct: 5, takeProfitPct: 10 });
+  const forge = (change) => {
+    const copy = JSON.parse(JSON.stringify(result));
+    change(copy.trades[1].riskHistory, copy.trades[1]);
+    return resultSchemas.backtest.safeParse(copy).success;
+  };
+  assert.equal(forge(() => {}), true);
+  assert.equal(forge((history) => { history[0].from = null; }), false);
+  assert.equal(forge((history) => { history[0].to = null; }), false);
+  assert.equal(forge((history) => { delete history[0].from; }), false);
+  assert.equal(forge((history) => { history[0].to = history[0].from - 1; }), false);
+  assert.equal(forge((history) => { history[0].stopPrice = -1; }), false);
+  assert.equal(forge((history) => { history[0].takeProfitPrice = -0.5; }), false);
+  assert.equal(forge((history) => { history[0].stopPrice = null; }), true);
+  assert.equal(forge((history, trade) => { trade.riskHistory = Array.from({ length: 8 }, () => history[0]); }), true);
+  assert.equal(forge((history, trade) => { trade.riskHistory = Array.from({ length: 9 }, () => history[0]); }), false);
+  // Un tramo de ancho cero es valido.
+  assert.equal(forge((history) => { history[0].to = history[0].from; }), true);
 });
 
 test('un backtest real con parcial y riesgo pasa la validacion estricta del runner', async () => {

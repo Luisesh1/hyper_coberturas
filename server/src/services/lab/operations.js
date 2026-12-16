@@ -32,23 +32,61 @@
 const finite = (value) => (Number.isFinite(Number(value)) && value !== null && value !== '' ? Number(value) : 0);
 const roundTo = (value, digits) => Number(value.toFixed(digits));
 
-/** Agrupa los trades por posicion. Sin `positionId` (resultados antiguos) usa la entrada. */
+const hasValue = (value) => value != null && value !== '' && Number.isFinite(Number(value));
+
+/**
+ * Agrupa los trades por posicion. Sin `positionId` (resultados antiguos) usa
+ * lado, hora y precio de entrada; si falta la hora o el precio no hay forma de
+ * saber que trades son de la misma posicion y cada uno queda solo.
+ */
 function groupTrades(trades) {
   const groups = new Map();
-  trades.forEach((trade) => {
+  trades.forEach((trade, tradeIndex) => {
     if (!trade || typeof trade !== 'object') return;
-    const key = trade.positionId != null
-      ? `id:${trade.positionId}`
-      : `legacy:${trade.side}|${trade.entryTime}|${trade.entryPrice}`;
-    if (!groups.has(key)) groups.set(key, { key, positionId: trade.positionId ?? null, trades: [] });
+    let key;
+    if (trade.positionId != null) {
+      key = `id:${trade.positionId}`;
+    } else if (hasValue(trade.entryTime) && hasValue(trade.entryPrice)) {
+      key = `legacy:${trade.side}|${trade.entryTime}|${trade.entryPrice}`;
+    } else {
+      key = `legacy:trade-${tradeIndex}`;
+    }
+    if (!groups.has(key)) {
+      groups.set(key, {
+        positionId: trade.positionId != null ? String(trade.positionId) : null,
+        derivedId: key,
+        trades: [],
+      });
+    }
     groups.get(key).trades.push(trade);
   });
   return [...groups.values()];
 }
 
+/** Ids unicos: los guardados mandan y un id derivado que choque con otro recibe un sufijo. */
+function assignIds(groups) {
+  const used = new Set(groups.filter((group) => group.positionId != null).map((group) => group.positionId));
+  for (const group of groups) {
+    if (group.positionId != null) {
+      group.id = group.positionId;
+      continue;
+    }
+    let id = group.derivedId;
+    for (let n = 2; used.has(id); n += 1) id = `${group.derivedId}~${n}`;
+    used.add(id);
+    group.id = id;
+  }
+  return groups;
+}
+
 /**
  * Tramos de un nivel (stop o take profit) a partir del historial de riesgo.
  * Los tramos sin precio se omiten y los contiguos con el mismo precio se unen.
+ *
+ * `from` y `to` son cierres de vela. Un tramo de ancho cero (`from === to`)
+ * significa que el nivel cambio y se uso dentro de esa misma vela (p. ej. el
+ * parcial mueve el stop a break-even y la propia vela lo toca). Nunca se
+ * descarta: el grafico necesita el nivel con el que se cerro la operacion.
  */
 function levelSegments(riskHistory, priceKey) {
   const segments = [];
@@ -65,7 +103,7 @@ function levelSegments(riskHistory, priceKey) {
   return segments;
 }
 
-function buildOperation(group, index) {
+function buildOperation(group) {
   const { trades } = group;
   const first = trades[0];
   const exits = trades.map((trade) => ({
@@ -79,7 +117,7 @@ function buildOperation(group, index) {
   const riskHistory = trades[trades.length - 1].riskHistory;
 
   return {
-    id: group.positionId != null ? String(group.positionId) : `legacy-${index + 1}`,
+    id: group.id,
     side: first.side,
     entry: { time: first.entryTime, price: first.entryPrice, reason: null },
     exits,
@@ -96,7 +134,7 @@ function buildOperation(group, index) {
 
 function operationsFromBacktest(result) {
   const trades = Array.isArray(result?.trades) ? result.trades : [];
-  return groupTrades(trades).map(buildOperation);
+  return assignIds(groupTrades(trades)).map(buildOperation);
 }
 
 module.exports = { operationsFromBacktest };

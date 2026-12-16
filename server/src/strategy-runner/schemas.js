@@ -65,12 +65,14 @@ const strict = (shape) => z.strictObject(shape, {
   error: (issue) => (issue.code === 'unrecognized_keys' ? 'tiene campos desconocidos' : 'debe ser un objeto'),
 });
 
-// Un stop y un take profit cambian pocas veces por posicion (break-even tras el
-// parcial): el historial de una operacion es corto aunque haya miles de velas.
-const MAX_RISK_SEGMENTS = 100;
+// Un stop y un take profit cambian pocas veces por posicion (hoy el motor emite
+// 2 tramos como mucho: apertura y break-even tras el parcial).
+const MAX_RISK_SEGMENTS = 8;
+const instant = z.number({ error: 'debe ser un número' }).finite();
+const level = z.number({ error: 'debe ser un número' }).finite().min(0, { error: 'no puede ser negativo' }).nullable();
 const riskHistory = list(strict({
-  from: number, to: number, stopPrice: number, takeProfitPrice: number,
-}), MAX_RISK_SEGMENTS);
+  from: instant, to: instant, stopPrice: level, takeProfitPrice: level,
+}).refine((segment) => segment.to >= segment.from, { error: 'el tramo acaba antes de empezar' }), MAX_RISK_SEGMENTS);
 
 const points = list(strict({ time: number, value: number }), MAX_CANDLES);
 
