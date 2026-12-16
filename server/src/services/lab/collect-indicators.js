@@ -1,210 +1,109 @@
-const acorn = require('acorn');
+const path = require('node:path');
+const { Worker } = require('node:worker_threads');
+const logger = require('../logger.service');
+
+const WORKER_PATH = path.join(__dirname, 'indicator-usage.worker.js');
+const MAX_SOURCE_LENGTH = 150_000; // una estrategia real ocupa unas decenas de miles
+// Un código normal del tamaño máximo tarda unas décimas de segundo, también con
+// la máquina cargada. Más de 1 s solo lo necesita uno hecho para atascar.
+const TIMEOUT_MS = 1_000;
+// Arrancar el hilo no depende del código recibido y no gasta su plazo.
+const BOOT_TIMEOUT_MS = 5_000;
+const STUCK_MS = 2_000;
+const MAX_QUEUE = 8;
+// Muy por encima de lo que necesita el código más denso del tamaño máximo (cabe
+// en 64 MB). Que no se baje: un hilo que llega a su tope puede abortar el
+// proceso entero, no solo el hilo. Lo que acota la memoria es el tamaño.
+const RESOURCE_LIMITS = { maxOldGenerationSizeMb: 256, maxYoungGenerationSizeMb: 32, stackSizeMb: 4 };
 
 /**
- * Qué indicadores propios usa una estrategia, leyendo su código sin ejecutarlo.
- *
- * El motor los expone solo como `ctx.indicators.custom(slug, input, params)`
- * (strategy-engine.core.js). Se sigue `ctx` por sus alias, destructuraciones y
- * funciones auxiliares; lo que no encaje en una forma conocida (slug calculado,
- * `custom` suelto, corchetes, `Object.values`…) cuenta como duda y se fijan
- * todos: sobrar uno no rompe nada, faltar uno sí. Un indicador no puede usar
- * otro: el motor lo compila aparte, sin `ctx`, y le pasa copias JSON.
+ * Un hilo por análisis. Resuelve siempre, con null si algo falla, y cuando el
+ * hilo ya no existe. Si no muere al pedírselo, avisa con `onStuck(salida)`.
  */
-
-// Topes para que un código enrevesado no ocupe el servidor: al pasarlos, hay duda.
-const MAX_SOURCE_LENGTH = 300_000;
-const MAX_PASSES = 20;
-const MAX_ARGUMENTS = 20;
-const MAX_HOMONYMS = 20;
-const NAMES = ['custom', 'indicators'];
-
-/** No se puede asegurar qué indicadores usa. */
-class Unclear extends Error {}
-
-function unclear() {
-  throw new Unclear();
-}
-
-function literalString(node) {
-  if (node?.type === 'Literal' && typeof node.value === 'string') return node.value;
-  if (node?.type === 'TemplateLiteral' && node.expressions.length === 0) return node.quasis[0].value.cooked;
-  return null;
-}
-
-/** Todos los nodos con su padre y la propiedad que ocupan. Sin recursión: el código puede anidar mucho. */
-function flatten(root) {
-  const entries = [{ node: root, up: null, key: null }];
-  for (let i = 0; i < entries.length; i += 1) {
-    const up = entries[i];
-    for (const [key, value] of Object.entries(up.node)) {
-      for (const child of Array.isArray(value) ? value : [value]) {
-        if (child && typeof child.type === 'string') entries.push({ node: child, up, key });
-      }
-    }
-  }
-  return entries;
-}
-
-const isFunction = (node) => /^(ArrowFunctionExpression|FunctionExpression|FunctionDeclaration)$/.test(node?.type);
-const isMember = (node, name) => node.type === 'MemberExpression' && !node.computed && node.property.name === name;
-/** `x.algo`: x se usa solo para leer una propiedad con nombre. */
-const isPlainObject = ({ up, key }) => up.node.type === 'MemberExpression' && key === 'object' && !up.node.computed;
-
-/** Un nombre de propiedad, no una variable. */
-function isPropertyName({ up, key }) {
-  if (key === 'property') return !up.node.computed;
-  return key === 'key' && !up.node.computed;
-}
-
-/** Funciones con nombre propio e inequívoco: nada más en el código usa ese nombre para otra cosa. */
-function namedFunctions(entries) {
-  const functions = new Map();
-  const reused = new Set();
-  for (const entry of entries) {
-    const { node, up, key } = entry;
-    if (node.type !== 'Identifier' || isPropertyName(entry)) continue;
-    const parent = up.node;
-    const declared = (key === 'id' && isFunction(parent) && parent)
-      || (key === 'id' && parent.type === 'VariableDeclarator' && up.up.node.kind === 'const' && isFunction(parent.init) && parent.init);
-    if (declared) {
-      if (!functions.has(node.name)) functions.set(node.name, []);
-      functions.get(node.name).push(declared);
-      if (functions.get(node.name).length > MAX_HOMONYMS) unclear();
-      continue;
-    }
-    const onlyRead = (parent.type === 'CallExpression')
-      || (parent.type === 'AssignmentExpression' && key === 'right')
-      || (parent.type === 'Property' && up.up.node.type === 'ObjectExpression');
-    if (!onlyRead) reused.add(node.name);
-  }
-  for (const name of reused) functions.delete(name);
-  return functions;
-}
-
-/** Las funciones que pueden ser `evaluate`, cuyo primer parámetro es ctx. */
-function evaluateFunctions(entries, functions) {
-  const found = new Set();
-  for (const { node, up } of entries) {
-    let value = null;
-    if (node.type === 'AssignmentExpression' && isMember(node.left, 'evaluate')) value = node.right;
-    else if (node.type === 'Property' && !node.computed && node.key.name === 'evaluate' && up.node.type === 'ObjectExpression') {
-      if (node.kind !== 'init') unclear();
-      value = node.value;
-    }
-    if (!value) continue;
-    const targets = isFunction(value) ? [value] : functions.get(value.name);
-    if (!targets) unclear();
-    targets.forEach((fn) => found.add(fn));
-  }
-  return found.size ? found : unclear();
-}
-
-function analyze(source) {
-  // Igual que el motor, que lo compila dentro de una función.
-  const root = acorn.parse(`(function (module, exports) {\n${source}\n})`, { ecmaVersion: 'latest', sourceType: 'script' });
-  const entries = flatten(root);
-  const functions = namedFunctions(entries);
-  const slugs = new Set();
-  const contexts = new Set(); // variables que contienen ctx
-  const groups = new Set(); // variables que contienen ctx.indicators
-  const checked = new Set();
-
-  /** `{ a, b: c }` sacado de ctx: sin resto ni claves calculadas, que esconderían lo que llevan. */
-  function checkPattern(pattern) {
-    if (checked.has(pattern)) return;
-    checked.add(pattern);
-    if (pattern.properties.some((p) => p.type !== 'Property' || p.computed)) unclear();
-  }
-  function bind(target, names) {
-    if (target?.type === 'Identifier') names.add(target.name);
-    else if (target?.type === 'ObjectPattern') checkPattern(target);
-    else unclear();
-  }
-  function bindParam(fn, index) {
-    const params = fn.params.slice(0, index + 1);
-    if (params.some((p) => p.type === 'RestElement')) unclear();
-    const param = params[index];
-    if (param) bind(param.type === 'AssignmentPattern' ? param.left : param, contexts);
-  }
-  /** Una lectura de ctx o de ctx.indicators. */
-  function checkUse(entry, names) {
-    const { node, up, key } = entry;
-    const parent = up.node;
-    if (isPlainObject(entry)) return;
-    if (parent.type === 'VariableDeclarator') {
-      if (key === 'init') bind(parent.id, names);
+function runWorker({ WorkerClass, workerPath, timeoutMs, stuckMs, source, onStuck }) {
+  return new Promise((resolve) => {
+    let worker;
+    let timer = null;
+    let done = false;
+    const finish = (slugs, reason) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      if (reason) logger.warn('indicator_analysis_failed', { reason });
+      const gone = Promise.resolve(worker?.terminate()).catch(() => {});
+      const limit = setTimeout(() => { onStuck(gone); resolve(slugs); }, stuckMs);
+      gone.then(() => { clearTimeout(limit); resolve(slugs); });
+    };
+    try {
+      // Sin variables de entorno: no necesita ningún secreto.
+      worker = new WorkerClass(workerPath, { env: {}, execArgv: [], resourceLimits: RESOURCE_LIMITS });
+    } catch (error) {
+      finish(null, error.message);
       return;
     }
-    if (names === contexts && node.type === 'Identifier') {
-      if (key === 'params' || (parent.type === 'AssignmentPattern' && key === 'left' && up.key === 'params')) return;
-      if (parent.type === 'CallExpression' && key === 'arguments' && parent.callee.type === 'Identifier') {
-        const args = parent.arguments.slice(0, MAX_ARGUMENTS);
-        const index = args.indexOf(node);
-        if (index === -1 || args.slice(0, index).some((a) => a.type === 'SpreadElement')) unclear();
-        (functions.get(parent.callee.name) || unclear()).forEach((fn) => bindParam(fn, index));
+    worker.on('message', (message) => {
+      if (message !== 'ready') {
+        finish(message.slugs);
         return;
       }
-    }
-    if (names === groups && key === 'value' && parent.type === 'Property' && up.up.node.type === 'ObjectPattern') return;
-    unclear();
-  }
-
-  for (const entry of entries) {
-    const { node, up, key } = entry;
-    if (node.type === 'WithStatement' || (node.type === 'Identifier' && node.name === 'arguments' && !isPropertyName(entry))) unclear();
-    if (isMember(node, 'custom')) {
-      const slug = up.node.type === 'CallExpression' && key === 'callee' ? literalString(up.node.arguments[0]) : null;
-      slugs.add(slug ?? unclear());
-    } else if (node.type === 'Identifier' && node.name === 'custom' && !(up.node.type === 'MemberExpression' && key === 'property')) {
-      unclear();
-    } else if (NAMES.includes(literalString(node))) {
-      unclear();
-    }
-    if (isMember(node, 'indicators')) checkUse(entry, groups);
-    if (node.type === 'Property' && up.node.type === 'ObjectPattern' && !node.computed && node.key.name === 'indicators') {
-      if (node.value.type !== 'Identifier') unclear();
-      groups.add(node.value.name);
-    }
-  }
-
-  evaluateFunctions(entries, functions).forEach((fn) => bindParam(fn, 0));
-  // Cada alias puede descubrir otro: se repite hasta que no aparece ninguno.
-  let known = -1;
-  for (let pass = 0; known !== contexts.size + groups.size; pass += 1) {
-    if (pass === MAX_PASSES) unclear();
-    known = contexts.size + groups.size;
-    for (const entry of entries) {
-      if (entry.node.type !== 'Identifier' || isPropertyName(entry)) continue;
-      if (contexts.has(entry.node.name)) checkUse(entry, contexts);
-      if (groups.has(entry.node.name)) checkUse(entry, groups);
-    }
-  }
-  return slugs;
-}
-
-/** Slugs literales que usa el código, o null si no se puede asegurar cuáles son. */
-function findUsedSlugs(source) {
-  if (source.length > MAX_SOURCE_LENGTH) return null;
-  try {
-    return [...analyze(source)].sort();
-  } catch (error) {
-    // Código que acorn no entiende o demasiado anidado: lo juzga el motor al validarlo.
-    if (error instanceof Unclear || error instanceof SyntaxError || error instanceof RangeError) return null;
-    throw error;
-  }
+      clearTimeout(timer);
+      timer = setTimeout(() => finish(null, 'timeout'), timeoutMs);
+      worker.postMessage(source);
+    });
+    worker.on('error', (error) => finish(null, String(error?.message)));
+    worker.on('messageerror', () => finish(null, 'messageerror'));
+    worker.on('exit', () => finish(null, 'exit'));
+    timer = setTimeout(() => finish(null, 'boot_timeout'), BOOT_TIMEOUT_MS);
+  });
 }
 
 /**
- * Copia de los indicadores que usa `source`, ordenados por slug; todos si hay
- * duda. Los slugs que no están en `userIndicators` se omiten: avisar de ellos
- * es cosa de quien guarda.
+ * Analiza de uno en uno: varias peticiones a la vez no ocupan más de un núcleo.
+ * Con la cola llena, o con un hilo que no termina, responde null sin esperar.
  */
-function collectIndicators(source, userIndicators) {
-  const used = findUsedSlugs(source);
+function createUsageReader({
+  WorkerClass = Worker, workerPath = WORKER_PATH, timeoutMs = TIMEOUT_MS, stuckMs = STUCK_MS, maxQueue = MAX_QUEUE,
+} = {}) {
+  let stuck = false;
+  const onStuck = (gone) => {
+    stuck = true;
+    logger.error('indicator_analysis_stuck', {});
+    gone.then(() => { stuck = false; });
+  };
+  const run = (source) => (stuck ? null : runWorker({ WorkerClass, workerPath, timeoutMs, stuckMs, source, onStuck }));
+  let waiting = 0;
+  let last = Promise.resolve();
+
+  /** Slugs literales que usa el código, o null si no se puede asegurar cuáles son. */
+  return async function findUsedSlugs(source) {
+    if (source.length > MAX_SOURCE_LENGTH || stuck) return null;
+    if (waiting > maxQueue) {
+      logger.warn('indicator_analysis_failed', { reason: 'queue_full' });
+      return null;
+    }
+    waiting += 1;
+    last = last.then(() => run(source)).finally(() => { waiting -= 1; });
+    return last;
+  };
+}
+
+const findUsedSlugs = createUsageReader();
+
+/** Copia de los indicadores de `used`, ordenados por slug; todos si `used` es null. */
+function selectIndicators(used, userIndicators) {
+  const slugs = used && new Set(used);
   return userIndicators
-    .filter(({ slug }) => !used || used.includes(slug))
+    .filter(({ slug }) => !slugs || slugs.has(slug))
     .map(({ slug, scriptSource }) => ({ slug, scriptSource }))
     .sort((a, b) => (a.slug < b.slug ? -1 : 1));
 }
 
-module.exports = { collectIndicators, findUsedSlugs };
+/**
+ * Los indicadores que usa `source`; todos si hay duda. Los slugs que no están en
+ * `userIndicators` se omiten: avisar de ellos es cosa de quien guarda.
+ */
+async function collectIndicators(source, userIndicators) {
+  return selectIndicators(await findUsedSlugs(source), userIndicators);
+}
+
+module.exports = { collectIndicators, createUsageReader, findUsedSlugs, selectIndicators };

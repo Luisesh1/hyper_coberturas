@@ -1,11 +1,39 @@
 /** Diferencias entre dos contenidos de versión. */
 
-// Celdas de la tabla de comparación: unas 1.000 × 1.000 líneas en el tramo distinto.
-const MAX_CELLS = 1_000_000;
+// Trabajo máximo de una comparación entera, con todos sus indicadores: ocupa el
+// hilo principal unas decenas de milisegundos como mucho.
+const MAX_CELLS = 1_000_000; // líneas distintas de un lado por las del otro
+const MAX_LINES = 20_000;
 
-/** Líneas comunes, quitadas y añadidas, en orden. Lista vacía si el texto es el mismo. */
-function diffLines(before, after) {
+/** Presupuesto que comparten todas las llamadas a diffLines de una comparación. */
+function createDiffBudget() {
+  return { cells: MAX_CELLS, lines: MAX_LINES };
+}
+
+/** Líneas de un texto, sin contar más allá de `max`. */
+function countLines(text, max) {
+  if (text == null) return 0;
+  let count = 1;
+  for (let at = text.indexOf('\n'); at !== -1 && count <= max; at = text.indexOf('\n', at + 1)) count += 1;
+  return count;
+}
+
+/**
+ * Líneas comunes, quitadas y añadidas, en orden. Lista vacía si el texto es el
+ * mismo. Sin presupuesto para comparar un tramo, se da entero como quitado y
+ * añadido; sin él para separar las líneas, cada texto va en una sola entrada.
+ */
+function diffLines(before, after, budget) {
   if (before === after) return [];
+  const count = countLines(before, budget.lines) + countLines(after, budget.lines);
+  if (count > budget.lines) {
+    return [
+      ...(before == null ? [] : [{ type: 'removed', line: before, aLine: 1, bLine: null }]),
+      ...(after == null ? [] : [{ type: 'added', line: after, aLine: null, bLine: 1 }]),
+    ];
+  }
+  budget.lines -= count;
+
   const a = before == null ? [] : before.split('\n');
   const b = after == null ? [] : after.split('\n');
   let start = 0;
@@ -24,20 +52,25 @@ function diffLines(before, after) {
   const cols = endB - start;
   let i = 0;
   let j = 0;
-  // Subsecuencia común más larga. Si el tramo distinto es enorme, se da entero
-  // como quitado y añadido: correcto, aunque menos fino.
-  if (rows * cols <= MAX_CELLS) {
+  if (rows * cols <= budget.cells) {
+    budget.cells -= rows * cols;
+    // Un número por línea distinta: comparar textos largos en cada celda es caro.
+    const ids = new Map();
+    const idOf = (line) => ids.get(line) ?? ids.set(line, ids.size).get(line);
+    const left = Uint32Array.from(a.slice(start, endA), idOf);
+    const right = Uint32Array.from(b.slice(start, endB), idOf);
+    // Subsecuencia común más larga.
     const width = cols + 1;
     const lengths = new Uint32Array((rows + 1) * width);
     for (let r = rows - 1; r >= 0; r -= 1) {
       for (let c = cols - 1; c >= 0; c -= 1) {
-        lengths[(r * width) + c] = a[start + r] === b[start + c]
+        lengths[(r * width) + c] = left[r] === right[c]
           ? lengths[((r + 1) * width) + c + 1] + 1
           : Math.max(lengths[((r + 1) * width) + c], lengths[(r * width) + c + 1]);
       }
     }
     while (i < rows && j < cols) {
-      if (a[start + i] === b[start + j]) same(start + i++, start + j++);
+      if (left[i] === right[j]) same(start + i++, start + j++);
       else if (lengths[((i + 1) * width) + j] >= lengths[(i * width) + j + 1]) removed(start + i++);
       else added(start + j++);
     }
@@ -57,4 +90,4 @@ function diffKeys(a, b, equal) {
   });
 }
 
-module.exports = { diffKeys, diffLines };
+module.exports = { createDiffBudget, diffKeys, diffLines };

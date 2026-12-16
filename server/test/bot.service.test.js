@@ -2396,3 +2396,61 @@ test('I1: un respaldo de cache antes del fallo tampoco arrastra la fecha vieja',
     scenario.release();
   }
 });
+
+for (const action of ['pause', 'stop', 'stopLoop']) {
+  test(`${action}() durante la escritura de activate() no deja el bucle en marcha y manda al final`, async () => {
+    const harness = createHarness(createBotRow({ status: 'paused' }));
+    const original = botsRepository.updateRuntime;
+    const written = [];
+    const releaseRepo = withPatched(botsRepository, {
+      // Activar tarda más que pausar: comprueba la estrategia en una transacción.
+      updateRuntime: async (user, bot, data) => {
+        if (data.status === 'active') await new Promise((resolve) => setTimeout(resolve, 20));
+        written.push(data.status);
+        return original(user, bot, data);
+      },
+    });
+    const runtime = new BotRuntime(1, harness.currentRow, {});
+    try {
+      const activating = runtime.activate();
+      await new Promise((resolve) => setImmediate(resolve));
+      await Promise.all([activating, runtime[action]()]);
+      assert.equal(runtime.timer, null);
+      if (action !== 'stopLoop') {
+        assert.deepEqual(written, ['active', MANUAL_STATUS[action]]);
+        assert.equal(harness.currentRow.status, MANUAL_STATUS[action]);
+        assert.equal(runtime.bot.status, MANUAL_STATUS[action]);
+      }
+      await runtime.activate();
+      assert.notEqual(runtime.timer, null, 'activar otra vez sí lo arranca');
+    } finally {
+      runtime.stopLoop();
+      releaseRepo();
+      harness.release();
+    }
+  });
+}
+
+test('un activate() que falla no arranca el bucle ni impide pausar después', async () => {
+  const harness = createHarness(createBotRow({ status: 'paused' }));
+  const original = botsRepository.updateRuntime;
+  const releaseRepo = withPatched(botsRepository, {
+    updateRuntime: async (user, bot, data) => {
+      if (data.status === 'active') throw new Error('DB down');
+      return original(user, bot, data);
+    },
+  });
+  const runtime = new BotRuntime(1, harness.currentRow, {});
+  try {
+    const activating = runtime.activate();
+    const pausing = runtime.pause();
+    await assert.rejects(activating, /DB down/);
+    await pausing;
+    assert.equal(runtime.timer, null);
+    assert.equal(harness.currentRow.status, 'paused');
+  } finally {
+    runtime.stopLoop();
+    releaseRepo();
+    harness.release();
+  }
+});

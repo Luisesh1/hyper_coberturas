@@ -159,6 +159,8 @@ class BotRuntime extends EventEmitter {
     this.userId = userId;
     this.bot = mapBotRow(botRow);
     this.timer = null;
+    this.loopStops = 0;
+    this._manualAction = null;
     this.isEvaluating = false;
     this.tg = deps.tg || null;
     this._unsavedMarker = null;
@@ -220,37 +222,54 @@ class BotRuntime extends EventEmitter {
   }
 
   stopLoop() {
+    this.loopStops += 1;
     clearInterval(this.timer);
     this.timer = null;
   }
 
+  /**
+   * Activar, pausar y parar escriben en el orden en que se piden. Activar tarda
+   * más (comprueba la estrategia): sin turno, pisaría una pausa posterior y el
+   * bot quedaría activo.
+   */
+  _inTurn(action) {
+    const run = this._manualAction ? this._manualAction.then(action) : action();
+    const turn = run.catch(() => {}).then(() => {
+      if (this._manualAction === turn) this._manualAction = null;
+    });
+    this._manualAction = turn;
+    return run;
+  }
+
   async activate() {
-    await this.persistRuntime({
+    const stops = this.loopStops;
+    await this._inTurn(() => this.persistRuntime({
       status: 'active',
       ...this._manualReset('manual_activate'),
-    }, { requireUsableStrategy: true });
-    this.startLoop();
+    }, { requireUsableStrategy: true }));
+    // Pausado, parado o destruido mientras se guardaba: el bucle no arranca.
+    if (this.bot.status === 'active' && this.loopStops === stops) this.startLoop();
     this.emit('status', this.bot);
     return this.bot;
   }
 
   async pause() {
     this.stopLoop();
-    await this.persistRuntime({
+    await this._inTurn(() => this.persistRuntime({
       status: 'paused',
       ...this._manualReset('manual_pause'),
-    });
+    }));
     this.emit('status', this.bot);
     return this.bot;
   }
 
   async stop() {
     this.stopLoop();
-    await this.persistRuntime({
+    await this._inTurn(() => this.persistRuntime({
       status: 'stopped',
       lastSignalHash: null,
       ...this._manualReset('manual_stop'),
-    });
+    }));
     this.emit('status', this.bot);
     return this.bot;
   }

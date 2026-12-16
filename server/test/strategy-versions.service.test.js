@@ -1,6 +1,10 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('fs');
+const os = require('os');
+const { spawnSync } = require('node:child_process');
+const { EventEmitter } = require('node:events');
+const { monitorEventLoopDelay, performance } = require('node:perf_hooks');
 const path = require('path');
 const http = require('http');
 const jwt = require('jsonwebtoken');
@@ -26,10 +30,10 @@ const CANDLES = Array.from({ length: 5 }, (_, i) => ({
 // ── Puro ─────────────────────────────────────────────────────────────────────
 
 const LIBRARY = [{ slug: 'zeta', scriptSource: 'z' }, { slug: 'alfa', scriptSource: 'a' }, { slug: 'b_1', scriptSource: 'b' }];
-const slugsOf = (source) => collectIndicators(source, LIBRARY).map((i) => i.slug);
+const slugsOf = async (source) => (await collectIndicators(source, LIBRARY)).map((i) => i.slug);
 const ALL = ['alfa', 'b_1', 'zeta'];
 
-test('collectIndicators fija solo los slugs literales, en orden estable', () => {
+test('collectIndicators fija solo los slugs literales, en orden estable', async () => {
   const cases = [
     ["return ctx.indicators.ema([], {});", []],
     ["ctx.indicators.custom('zeta', []);", ['zeta']],
@@ -46,13 +50,13 @@ test('collectIndicators fija solo los slugs literales, en orden estable', () => 
     ["const closes = [1]; return closes[0] + closes[closes.length - 1];", []],
     ["ctx.indicators.custom('no-existe')", []],
   ];
-  for (const [body, expected] of cases) assert.deepEqual(slugsOf(evaluate(body)), expected, body);
-  assert.deepEqual(slugsOf("module.exports = { async evaluate({ indicators }) { indicators.custom('zeta'); } };"), ['zeta']);
-  assert.deepEqual(slugsOf("const evaluate = async (x) => x.indicators.custom('zeta'); module.exports = { evaluate };"), ['zeta']);
-  assert.deepEqual(collectIndicators(evaluate("ctx.indicators.custom('zeta')"), LIBRARY), [{ slug: 'zeta', scriptSource: 'z' }]);
+  for (const [body, expected] of cases) assert.deepEqual(await slugsOf(evaluate(body)), expected, body);
+  assert.deepEqual(await slugsOf("module.exports = { async evaluate({ indicators }) { indicators.custom('zeta'); } };"), ['zeta']);
+  assert.deepEqual(await slugsOf("const evaluate = async (x) => x.indicators.custom('zeta'); module.exports = { evaluate };"), ['zeta']);
+  assert.deepEqual(await collectIndicators(evaluate("ctx.indicators.custom('zeta')"), LIBRARY), [{ slug: 'zeta', scriptSource: 'z' }]);
 });
 
-test('collectIndicators fija todos si no puede asegurar cuáles se usan', () => {
+test('collectIndicators fija todos si no puede asegurar cuáles se usan', async () => {
   const bodies = [
     'const s = ctx.params.slug; ctx.indicators.custom(s, []);',
     "ctx.indicators.custom('ze' + 'ta');",
@@ -80,25 +84,165 @@ test('collectIndicators fija todos si no puede asegurar cuáles se usan', () => 
     "ctx.indicators.\\u0063ustom(ctx.params.k);",
     "arguments[0].x;",
   ];
-  for (const body of bodies) assert.deepEqual(slugsOf(evaluate(body)), ALL, body);
-  assert.deepEqual(slugsOf('esto no es javascript ((('), ALL, 'sin poder analizarla');
-  assert.deepEqual(slugsOf('module.exports.evaluate = make();'), ALL, 'evaluate calculado');
-  assert.deepEqual(slugsOf(`${'['.repeat(200_000)}`), ALL, 'anidamiento extremo');
+  for (const body of bodies) assert.deepEqual(await slugsOf(evaluate(body)), ALL, body);
+  assert.deepEqual(await slugsOf('esto no es javascript ((('), ALL, 'sin poder analizarla');
+  assert.deepEqual(await slugsOf('module.exports.evaluate = make();'), ALL, 'evaluate calculado');
+  assert.deepEqual(await slugsOf(`${'['.repeat(200_000)}`), ALL, 'anidamiento extremo');
 });
 
-test('collectIndicators acota el trabajo con código hecho para atascarlo', () => {
+test('collectIndicators fija todos si el evaluate exportado no está a la vista', async () => {
+  const decoy = "const helper = { evaluate(ctx) { return ctx.market.lastPrice(); } };";
   const sources = [
-    evaluate(`f(${'ctx,'.repeat(70_000)}ctx); function f() {}`),
-    `${'function f(){}'.repeat(20_000)}${evaluate('f(ctx);'.repeat(2_000))}`,
-    `${'module.exports.evaluate=f;'.repeat(11_000)}function f(c){}`,
-    evaluate(`function f({${'a,'.repeat(50_000)}}){} ${'f(ctx);'.repeat(25_000)}`),
-    evaluate(Array.from({ length: 10_000 }, (_, i) => `const c${i + 1} = c${i};`).reverse().join('').replace('= c0;', '= ctx;')),
+    `${decoy} class S { evaluate(ctx) { const g = 'indic' + 'ators'; return ctx[g]['cus' + 'tom']('zeta'); } } module.exports = new S();`,
+    `${decoy} class S { run(ctx) { return ctx[ctx.params.g][ctx.params.f]('zeta'); } } const s = new S(); module.exports['evaluate'] = (ctx) => s.run(ctx);`,
+    `${decoy} module.exports = { 'evaluate': (ctx) => ctx[ctx.params.g][ctx.params.f]('zeta') };`,
+    `${decoy} Object.assign(module.exports, make());`,
+    `${decoy} module.exports = make();`,
+    `${decoy} module.exports = { ...make() };`,
+    `${decoy} const m = module; m.exports = make();`,
+    `${decoy} module['exports'] = make();`,
+    `${decoy} const e = exports; e[k] = make();`,
+    `${decoy} class S { evaluate = (ctx) => ctx[k]; } module.exports = new S();`,
+  ];
+  for (const source of sources) assert.deepEqual(await slugsOf(source), ALL, source);
+  const clear = "{ async evaluate(ctx) { ctx.indicators.custom('zeta'); } }";
+  for (const source of [`module.exports = ${clear};`, `exports = module.exports = ${clear};`, `${decoy} module.exports = ${clear};`,
+    "exports.evaluate = (ctx) => ctx.indicators.custom('zeta');"]) {
+    assert.deepEqual(await slugsOf(source), ['zeta'], source);
+  }
+});
+
+/** El mayor rato que `run` tiene ocupado el hilo principal, en ms. */
+async function blockedBy(run) {
+  const delay = monitorEventLoopDelay({ resolution: 10 });
+  delay.enable();
+  try {
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    const result = await run();
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    return { result, ms: delay.max / 1e6 };
+  } finally {
+    delay.disable();
+  }
+}
+
+const HOLD = evaluate('return signal.hold();');
+const declarations = (length) => {
+  const names = [];
+  for (let size = 0; size < length; size += names.at(-1).length + 1) names.push(`v_${names.length.toString(36)}`);
+  return names.join(',');
+};
+// Formas que acorn tarda de decenas de segundos a minutos en leer, del tamaño máximo.
+const SLOW = {
+  'lista let': `${HOLD}\nlet ${declarations(149_000)};`,
+  'bloques anidados': `${HOLD}\n${'{'.repeat(1_000)}var ${declarations(145_000)};${'}'.repeat(1_000)}`,
+};
+
+test('analizar un código hecho para atascar no detiene el hilo principal y fija todos', async () => {
+  const others = [
+    evaluate(`f(${'ctx,'.repeat(35_000)}ctx); function f() {}`),
+    `${'function f(){}'.repeat(8_000)}${evaluate('f(ctx);'.repeat(2_000))}`,
+    evaluate(`function f({${'a,'.repeat(30_000)}}){} ${'f(ctx);'.repeat(12_000)}`),
     evaluate('x;'.repeat(1_000_000)),
   ];
-  for (const source of sources) {
-    const start = Date.now();
-    slugsOf(source);
-    assert.ok(Date.now() - start < 3_000, `${source.slice(0, 80)}: ${Date.now() - start} ms`);
+  for (const source of [...Object.values(SLOW), ...others]) {
+    const { result, ms } = await blockedBy(() => slugsOf(source));
+    assert.deepEqual(result, ALL, source.slice(0, 80));
+    assert.ok(ms < 400, `${source.slice(0, 80)}: ${ms} ms`);
+  }
+});
+
+test('un código normal del tamaño máximo se analiza dentro del plazo', async () => {
+  const line = "  if (ctx.params.a > 1) { const b = Math.max(1, Number(ctx.params.a || 2)); ctx.market.candles({ limit: b }); }\n";
+  const source = evaluate(`${line.repeat(Math.floor(148_000 / line.length))} ctx.indicators.custom('zeta');`);
+  assert.deepEqual(await slugsOf(source), ['zeta']);
+});
+
+test('si el hilo del análisis falla, no contesta o hay cola, se fijan todos', async (t) => {
+  const { createUsageReader, selectIndicators } = require('../src/services/lab/collect-indicators');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'usage-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const READY = "const { parentPort } = require('node:worker_threads'); parentPort.postMessage('ready');";
+  const crashes = {
+    'error al arrancar': "throw new Error('roto');",
+    'sale sin contestar': 'process.exit(3);',
+    'error al analizar': `${READY} parentPort.on('message', () => { throw new Error('roto'); });`,
+    'sale al analizar': `${READY} parentPort.on('message', () => process.exit(1));`,
+    'bucle infinito': `${READY} parentPort.on('message', () => { for (;;); });`,
+  };
+  for (const [name, code] of Object.entries(crashes)) {
+    const workerPath = path.join(dir, 'worker.js');
+    fs.writeFileSync(workerPath, code);
+    const used = await createUsageReader({ workerPath, timeoutMs: 300 })(HOLD);
+    assert.equal(used, null, name);
+    assert.deepEqual(selectIndicators(used, LIBRARY).map((i) => i.slug), ALL);
+  }
+  assert.equal(await createUsageReader({ workerPath: path.join(dir, 'no-existe.js') })(HOLD), null);
+
+  // De uno en uno, y lo que no cabe en la cola contesta sin esperar.
+  fs.writeFileSync(path.join(dir, 'worker.js'), `${READY} parentPort.on('message', () => setTimeout(() => parentPort.postMessage({ slugs: [String(Date.now())] }), 100));`);
+  const read = createUsageReader({ workerPath: path.join(dir, 'worker.js'), maxQueue: 2 });
+  const results = await Promise.all(Array.from({ length: 5 }, () => read(HOLD)));
+  assert.deepEqual(results.map((r) => r === null), [false, false, false, true, true]);
+  const times = results.slice(0, 3).map(([ms]) => Number(ms));
+  assert.ok(times[1] - times[0] >= 95 && times[2] - times[1] >= 95, 'nunca dos a la vez');
+  assert.equal((await read(HOLD)).length, 1, 'y la cola se vacía');
+});
+
+test('un hilo que no muere no deja esperando ni se acumula', async () => {
+  const { createUsageReader } = require('../src/services/lab/collect-indicators');
+  let started = 0;
+  let die;
+  class Immortal extends EventEmitter {
+    constructor() { super(); started += 1; setImmediate(() => this.emit('message', 'ready')); }
+    postMessage() {}
+    terminate() { return new Promise((resolve) => { die = resolve; }); }
+  }
+  const read = createUsageReader({ WorkerClass: Immortal, timeoutMs: 10, stuckMs: 20 });
+  assert.deepEqual(await Promise.all([read(HOLD), read(HOLD)]), [null, null]);
+  assert.equal(await read(HOLD), null);
+  assert.equal(started, 1);
+  die();
+  await new Promise((resolve) => setImmediate(resolve));
+  await read(HOLD);
+  assert.equal(started, 2, 'cuando por fin muere, se vuelve a analizar');
+});
+
+test('el código más denso del tamaño máximo cabe de sobra en la memoria del hilo', () => {
+  // En otro proceso y con la cuarta parte del tope: pasarse abortaría estos tests.
+  const usage = require.resolve('../src/services/lab/indicator-usage');
+  const script = `const { readUsedSlugs } = require(${JSON.stringify(usage)});
+    for (const unit of [';', 'x;', '{}', '\`\`;', '[],', '.a', 'a=>']) {
+      readUsedSlugs(${JSON.stringify(HOLD)} + (unit === '[],' ? '[' : 'x') + unit.repeat(149_800 / unit.length) + (unit === '[],' ? ']' : ''));
+    }`;
+  const { status, stderr } = spawnSync(process.execPath, ['--max-old-space-size=64', '-e', script], { encoding: 'utf8' });
+  assert.equal(status, 0, stderr);
+});
+
+test('comparar dos versiones enormes no detiene el hilo principal', () => {
+  const { createDiffBudget, diffLines } = require('../src/services/lab/version-diff');
+  const text = (seed, lines, width = 1) => Array.from({ length: lines }, (_, i) => `${'x'.repeat(width)}${(i * seed) % 997}`).join('\n');
+  const rebuild = (parts, skip) => parts.filter((p) => p.type !== skip).map((p) => p.line).join('\n');
+  const cases = {
+    '100 indicadores de 1.000 líneas': Array.from({ length: 100 }, () => [text(3, 1_000), text(7, 1_000)]),
+    'líneas largas': [[text(3, 1_000, 900), text(7, 1_000, 900)]],
+    'un millón de líneas': [['\n'.repeat(1_000_000), `x${'\n'.repeat(999_999)}`]],
+  };
+  for (const [name, pairs] of Object.entries(cases)) {
+    let best = Infinity;
+    let diffs;
+    // El mejor de tres: mide el trabajo, no la carga de la máquina.
+    for (let i = 0; i < 3; i += 1) {
+      const budget = createDiffBudget?.();
+      const start = performance.now();
+      diffs = pairs.map(([a, b]) => diffLines(a, b, budget));
+      best = Math.min(best, performance.now() - start);
+    }
+    assert.ok(best < 100, `${name}: ${best} ms`);
+    diffs.forEach((diff, i) => {
+      assert.equal(rebuild(diff, 'added'), pairs[i][0], `${name}: se recupera el texto anterior`);
+      assert.equal(rebuild(diff, 'removed'), pairs[i][1], `${name}: y el nuevo`);
+    });
   }
 });
 
@@ -309,6 +453,30 @@ test('un indicador literal que no existe se avisa al guardar', { skip }, async (
   await rejects(versions.saveVersion(1, 2), 400, /fantasma/);
   await rejects(versions.saveVersion(1, 2, { content: { scriptSource: SOURCE, indicators: [] } }), 400, /usado/);
   assert.equal((await versions.saveVersion(1, 2, { content: { scriptSource: SOURCE } })).indicators.length, 1, 'sin lista, se copian los del usuario');
+});
+
+test('guardar un código hecho para atascar no detiene el servidor y fija todos', { skip }, async (t) => {
+  await setup(t);
+  for (const [name, scriptSource] of Object.entries(SLOW)) {
+    const { result, ms } = await blockedBy(() => versions.saveVersion(1, 2, { content: { scriptSource } }));
+    assert.deepEqual(result.indicators.map((i) => i.slug), ['no-usado', 'usado'], name);
+    assert.ok(ms < 400, `${name}: ${ms} ms`);
+  }
+});
+
+test('con una lista propia y un uso dudoso, han de estar todos los indicadores', { skip }, async (t) => {
+  const pool = await setup(t);
+  const scriptSource = evaluate("if (ctx.params.k) ctx.indicators[ctx.params.k]('usado'); return signal.hold();");
+  const save = (slugs) => versions.saveVersion(1, 2, {
+    content: { scriptSource, indicators: slugs.map((slug) => ({ slug, scriptSource: COMPUTE })) },
+  });
+  await rejects(save([]), 400, /Faltan: .*usado/);
+  await rejects(save(['usado']), 400, /Faltan: no-usado$/);
+  const saved = await save(['usado', 'extra', 'no-usado']);
+  assert.equal(saved.indicators.length, 3);
+  // Lo ya guardado se sigue pudiendo recuperar aunque después haya otro indicador.
+  await pool.query(`INSERT INTO strategy_indicators(user_id,name,slug,script_source,created_at,updated_at) VALUES (1,'X','nuevo','x',1,1)`);
+  assert.equal((await save(['usado', 'extra', 'no-usado'])).id, saved.id);
 });
 
 test('contenido y opciones ajenos a lo esperado dan 400', { skip }, async (t) => {

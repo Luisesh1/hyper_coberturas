@@ -1,12 +1,13 @@
 const { createHash } = require('node:crypto');
+const { isDeepStrictEqual } = require('node:util');
 const db = require('../../db');
 const strategiesRepository = require('../../repositories/strategies.repository');
 const versionsRepository = require('../../repositories/strategy-versions.repository');
 const indicatorsRepository = require('../../repositories/strategy-indicators.repository');
 const strategiesService = require('../strategies.service');
 const strategyEngine = require('../strategy-engine.service');
-const { collectIndicators, findUsedSlugs } = require('./collect-indicators');
-const { diffKeys, diffLines } = require('./version-diff');
+const { collectIndicators, findUsedSlugs, selectIndicators } = require('./collect-indicators');
+const { createDiffBudget, diffKeys, diffLines } = require('./version-diff');
 const { ValidationError, NotFoundError } = require('../../errors/app-error');
 
 const CONTENT_KEYS = ['scriptSource', 'params', 'indicators', 'contract'];
@@ -63,15 +64,18 @@ async function listIndicators(userId) {
  * reparto que bot.service.js (los de la estrategia y, encima, los propios).
  */
 async function buildContent(userId, strategy, paramOverrides = {}) {
-  return {
-    scriptSource: strategy.scriptSource,
-    params: {
-      ...normalizeParams(strategy.defaultParams ?? {}, 'defaultParams'),
-      ...normalizeParams(paramOverrides ?? {}, 'paramOverrides'),
-    },
-    indicators: collectIndicators(strategy.scriptSource, await listIndicators(userId)),
-    contract: 'legacy',
+  return (await analyzeDraft(userId, strategy, paramOverrides)).content;
+}
+
+/** `used`: los slugs que usa el código, o null si no está claro. Se analiza una vez por guardado. */
+async function analyzeDraft(userId, strategy, paramOverrides) {
+  const params = {
+    ...normalizeParams(strategy.defaultParams ?? {}, 'defaultParams'),
+    ...normalizeParams(paramOverrides ?? {}, 'paramOverrides'),
   };
+  const used = await findUsedSlugs(strategy.scriptSource);
+  const indicators = selectIndicators(used, await listIndicators(userId));
+  return { used, content: { scriptSource: strategy.scriptSource, params, indicators, contract: 'legacy' } };
 }
 
 function normalizeScript(value, label) {
@@ -98,29 +102,34 @@ function normalizeIndicators(list) {
   return indicators;
 }
 
-/** Contenido que envía quien llama. Sin `indicators`, se copian los suyos que use el código. */
-async function normalizeContent(userId, content, paramOverrides) {
+/**
+ * Contenido que envía quien llama. Sin `indicators`, se copian los suyos que use
+ * el código. Con ellos no hace falta analizarlo aún: `used` queda sin definir.
+ */
+async function analyzeInput(userId, content, paramOverrides) {
   if (!isObject(content)) throw new ValidationError('content debe ser un objeto JSON');
   const unknown = Object.keys(content).find((key) => !CONTENT_KEYS.includes(key));
   if (unknown !== undefined) throw new ValidationError(`content tiene un campo desconocido: ${unknown.slice(0, 50)}`);
   if ((content.contract ?? 'legacy') !== 'legacy') throw new ValidationError('El contrato de la versión debe ser legacy');
 
   const scriptSource = normalizeScript(content.scriptSource, 'content.scriptSource');
-  const normalized = {
-    scriptSource,
-    params: {
-      ...normalizeParams(content.params ?? {}, 'content.params'),
-      ...normalizeParams(paramOverrides ?? {}, 'paramOverrides'),
-    },
-    indicators: content.indicators == null
-      ? collectIndicators(scriptSource, await listIndicators(userId))
-      : normalizeIndicators(content.indicators),
-    contract: 'legacy',
+  const params = {
+    ...normalizeParams(content.params ?? {}, 'content.params'),
+    ...normalizeParams(paramOverrides ?? {}, 'paramOverrides'),
   };
+  let used;
+  let indicators;
+  if (content.indicators == null) {
+    used = await findUsedSlugs(scriptSource);
+    indicators = selectIndicators(used, await listIndicators(userId));
+  } else {
+    indicators = normalizeIndicators(content.indicators);
+  }
+  const normalized = { scriptSource, params, indicators, contract: 'legacy' };
   if (Buffer.byteLength(JSON.stringify(normalized)) > MAX_CONTENT_BYTES) {
     throw new ValidationError('El contenido de la versión supera el máximo de 1 MB');
   }
-  return normalized;
+  return { used, content: normalized };
 }
 
 function normalizeNote(note) {
@@ -141,13 +150,23 @@ async function resolveParent(userId, strategyId, parentVersionId) {
   return id;
 }
 
+/** Una versión no se puede corregir: se rechaza si le falta un indicador que el código usa o podría usar. */
+async function assertIndicators(userId, content, used) {
+  const available = new Set(content.indicators.map(({ slug }) => slug));
+  const missingFrom = (slugs) => slugs.filter((slug) => !available.has(slug)).join(', ').slice(0, 300);
+  if (used) {
+    const missing = missingFrom(used);
+    if (missing) throw new ValidationError(`El código usa indicadores que no existen: ${missing}`);
+    return;
+  }
+  const missing = missingFrom((await listIndicators(userId)).map(({ slug }) => slug));
+  if (missing) {
+    throw new ValidationError(`No se puede saber qué indicadores usa el código: content.indicators debe incluirlos todos. Faltan: ${missing}`);
+  }
+}
+
 /** Lo ejecuta en el proceso aislado, con los parámetros e indicadores que quedarán fijados. */
 async function validateContent(userId, strategy, content) {
-  const available = new Set(content.indicators.map(({ slug }) => slug));
-  const missing = (findUsedSlugs(content.scriptSource) || []).filter((slug) => !available.has(slug));
-  if (missing.length) {
-    throw new ValidationError(`El código usa indicadores que no existen: ${missing.join(', ').slice(0, 300)}`);
-  }
   const { context } = await strategiesService.buildValidationContext(userId, { ...strategy, defaultParams: content.params });
   await strategyEngine.validateStrategy({
     source: content.scriptSource,
@@ -167,13 +186,14 @@ async function saveVersion(userId, strategyId, options) {
   const strategy = await strategiesService.getStrategy(userId, strategyId);
   const changeNote = normalizeNote(noteInput);
   const parentVersionId = await resolveParent(userId, strategy.id, parentInput);
-  const content = input == null
-    ? await buildContent(userId, strategy, paramOverrides)
-    : await normalizeContent(userId, input, paramOverrides);
+  const { content, used } = input == null
+    ? await analyzeDraft(userId, strategy, paramOverrides)
+    : await analyzeInput(userId, input, paramOverrides);
   const contentHash = hashContent(content);
 
   const existing = await versionsRepository.findByHash(db, strategy.id, contentHash);
   if (existing) return existing;
+  await assertIndicators(userId, content, used === undefined ? await findUsedSlugs(content.scriptSource) : used);
   await validateContent(userId, strategy, content);
 
   return db.transaction(async (client) => {
@@ -204,13 +224,14 @@ async function listVersions(userId, strategyId) {
 /** Qué cambia de la versión `aId` a la `bId`. Cada lista va vacía si esa parte es igual. */
 async function diffVersions(userId, aId, bId) {
   const [a, b] = await Promise.all([getVersion(userId, aId), getVersion(userId, bId)]);
+  const budget = createDiffBudget();
   const params = (version) => new Map(Object.entries(version.params));
   const scripts = (version) => new Map(version.indicators.map((item) => [item.slug, item.scriptSource]));
   return {
-    source: diffLines(a.scriptSource, b.scriptSource),
-    params: diffKeys(params(a), params(b), (x, y) => canonicalJson(x) === canonicalJson(y)),
+    source: diffLines(a.scriptSource, b.scriptSource, budget),
+    params: diffKeys(params(a), params(b), isDeepStrictEqual),
     indicators: diffKeys(scripts(a), scripts(b), (x, y) => x === y)
-      .map(({ key, type, before, after }) => ({ slug: key, type, source: diffLines(before, after) })),
+      .map(({ key, type, before, after }) => ({ slug: key, type, source: diffLines(before, after, budget) })),
   };
 }
 
