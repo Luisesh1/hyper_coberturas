@@ -135,8 +135,23 @@ function buildCases() {
   };
 }
 
+// Campos que el motor anadio despues de guardar los hashes (Task 5): se comparan
+// sin ellos para que el resto del resultado siga siendo byte a byte el mismo.
+const FIELDS_ADDED_AFTER_GOLDEN = ['positionId', 'riskHistory'];
+
+function withoutNewFields(result) {
+  return {
+    ...result,
+    trades: result.trades.map((trade) => {
+      const rest = { ...trade };
+      for (const field of FIELDS_ADDED_AFTER_GOLDEN) delete rest[field];
+      return rest;
+    }),
+  };
+}
+
 function sha256Of(result) {
-  return crypto.createHash('sha256').update(JSON.stringify(result)).digest('hex');
+  return crypto.createHash('sha256').update(JSON.stringify(withoutNewFields(result))).digest('hex');
 }
 
 function summarize(result) {

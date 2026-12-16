@@ -65,6 +65,13 @@ const strict = (shape) => z.strictObject(shape, {
   error: (issue) => (issue.code === 'unrecognized_keys' ? 'tiene campos desconocidos' : 'debe ser un objeto'),
 });
 
+// Un stop y un take profit cambian pocas veces por posicion (break-even tras el
+// parcial): el historial de una operacion es corto aunque haya miles de velas.
+const MAX_RISK_SEGMENTS = 100;
+const riskHistory = list(strict({
+  from: number, to: number, stopPrice: number, takeProfitPrice: number,
+}), MAX_RISK_SEGMENTS);
+
 const points = list(strict({ time: number, value: number }), MAX_CANDLES);
 
 function isMetrics(value) {
@@ -107,6 +114,8 @@ const resultSchemas = {
       equity: number,
       equityAfter: number,
       meta,
+      positionId: text.nullish(),
+      riskHistory: riskHistory.nullish(),
     }), MAX_TRADES),
     signals: list(strict({
       time: number, closeTime: number, type: signalType, meta, action: text.nullish(), price: number,
