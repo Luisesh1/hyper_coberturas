@@ -1078,9 +1078,7 @@ class BotRuntime extends EventEmitter {
     let marker = null;
     if (isProtected) {
       // Solo sirve para reconocer luego la posición; sin él se usa el de la vela.
-      const midPrice = await Promise.resolve()
-        .then(() => trading.getMidPrice({ asset: normalizedAsset }))
-        .catch((err) => { logger.warn('bot mid price unavailable', { botId: this.bot?.id, error: err.message }); return null; });
+      const midPrice = await this._readEntryMidPrice(trading);
       try {
         marker = await this._beginProtectedEntry({
           side: signal.type, referencePrice, requestedSize: size, midPrice, since: entryStartedAt, candleTime: candle.closeTime,

@@ -38,6 +38,10 @@ const ABSENCE_GAP_MS = 10_000;
 // El exchange y el snapshot redondean distinto el precio de entrada.
 const ENTRY_PRICE_TOLERANCE = 1e-4;
 const SIZE_TOLERANCE = 1e-6;
+// Cuánto mejor que el mid puede ser el llenado para seguir dándolo por nuestro.
+const FAVORABLE_FILL_RANGE = 0.03;
+// El mid previo a la entrada solo sirve para reconocerla: no debe retenerla.
+const MID_PRICE_TIMEOUT_MS = 2_000;
 
 const KINDS = ['sl', 'tp'];
 const KIND_LABEL = { sl: 'stop (SL)', tp: 'take-profit (TP)' };
@@ -58,6 +62,8 @@ const protectionMethods = {
     await this._setPendingProtection(null);
     const message = `El control de SL/TP guardado para ${this.bot.asset} no es válido y se descarta: puede haber una posición abierta sin SL/TP`;
     logger.error('bot invalid pendingProtection discarded', { botId: this.bot?.id });
+    // Vuelve a healthy sin `runtime_recovered`: nada se ha recuperado.
+    await this._persistHealthyAfterProtection('protection_dropped');
     await this.appendRun('warning', 'protection_not_needed', null, null, { stage: 'protection', message })
       .catch((err) => logger.warn('bot appendRun failed', { botId: this.bot?.id, error: err.message }));
     this._emitRuntimeEvent('runtime_warning', {
@@ -301,17 +307,37 @@ const protectionMethods = {
 
   /**
    * ¿Pudo abrir esta posición la entrada que envió el bot? No puede ser mayor de
-   * lo pedido (un llenado parcial sí es menor) ni tener un precio que la orden no
-   * admitía: su límite era el mid ± el deslizamiento. Si no se conoce ese mid
-   * exacto (caída del proceso) se usa el leído justo antes, con el doble de margen.
+   * lo pedido (un llenado parcial sí es menor). Una IOC solo tiene un límite, el
+   * mid con su deslizamiento en contra: un largo no se llena más caro ni un corto
+   * más barato. A favor puede llenarse a cualquier precio, y con el mercado
+   * moviéndose pasa; ahí solo se descarta lo que se aleja demasiado. Si no se
+   * conoce el mid exacto (caída del proceso) se usa el leído justo antes, con el
+   * doble de margen en el lado del límite.
    */
   _couldBeOurEntry(marker, entryPrice, size) {
     if (size > marker.requestedSize * (1 + SIZE_TOLERANCE)) return false;
     const slippage = config.trading.marketOrderSlippage;
-    const [center, margin] = marker.orderMidPrice
+    const [mid, limit] = marker.orderMidPrice
       ? [marker.orderMidPrice, slippage]
       : [marker.midPrice || marker.referencePrice, slippage * 2];
-    return Math.abs(entryPrice - center) <= center * (margin + ENTRY_PRICE_TOLERANCE);
+    const against = (marker.side === 'long' ? entryPrice - mid : mid - entryPrice) / mid;
+    return against <= limit + ENTRY_PRICE_TOLERANCE && against >= -(FAVORABLE_FILL_RANGE + ENTRY_PRICE_TOLERANCE);
+  },
+
+  /** Mid justo antes de la entrada, o null si no llega a tiempo. */
+  async _readEntryMidPrice(trading) {
+    let timer;
+    const timeout = new Promise((_resolve, reject) => {
+      timer = setTimeout(() => reject(new Error('tiempo de espera agotado')), MID_PRICE_TIMEOUT_MS);
+    });
+    try {
+      return await Promise.race([trading.getMidPrice({ asset: this.bot.asset }), timeout]);
+    } catch (err) {
+      logger.warn('bot mid price unavailable', { botId: this.bot?.id, error: err.message });
+      return null;
+    } finally {
+      clearTimeout(timer);
+    }
   },
 
   /**

@@ -962,6 +962,7 @@ function setupProtectionScenario(rowOverrides = {}) {
           return ex.orders.map((order) => ({ ...order }));
         },
         getMidPrice: async () => {
+          await ex.midHook?.();
           if (ex.mid === null) throw new Error('Mid down');
           return ex.mid ?? close;
         },
@@ -2064,11 +2065,19 @@ test('D4: con una posicion real visible del otro lado se usa la real', () => wit
 }));
 
 /** Aparece una posicion del mismo lado tras una entrada dudosa; dice si el bot la adopta. */
-async function adoptionCase({ size = 1, factor = 1, mid, errorMid, paused = false }) {
+async function adoptionCase({ side = 'long', size = 1, factor = 1, mid, errorMid, paused = false, crash = false }) {
   const s = setupProtectionScenario();
-  Object.assign(s.ex, { openError: 'timeout', hideSnapshot: true, mid, openErrorProps: errorMid && { orderMidPrice: s.ex.close * errorMid } });
+  Object.assign(s.ex, { signal: side, openError: 'timeout', hideSnapshot: true, mid, openErrorProps: errorMid && { orderMidPrice: s.ex.close * errorMid } });
+  let during;
+  s.ex.openHook = () => { during = { ...s.harness.currentRow }; };
   try {
     await s.evaluate();
+    let { runtime } = s;
+    if (crash) {
+      // El proceso murio con la orden en vuelo: solo queda lo guardado antes de enviarla.
+      Object.assign(s.harness.currentRow, during);
+      runtime = new BotRuntime(1, s.harness.currentRow, { tg: s.runtime.tg });
+    }
     const { requestedSize } = s.marker();
     assert.ok(requestedSize > 0);
     if (paused) {
@@ -2079,11 +2088,11 @@ async function adoptionCase({ size = 1, factor = 1, mid, errorMid, paused = fals
     }
     Object.assign(s.ex, {
       hideSnapshot: false, failSetSLTP: false, signal: 'hold',
-      position: { asset: 'BTC', side: 'long', size: requestedSize * size, entryPrice: s.ex.close * factor },
+      position: { asset: 'BTC', side, size: requestedSize * size * (side === 'long' ? 1 : -1), entryPrice: s.ex.close * factor },
     });
     const warned = s.warnings().length;
-    await s.evaluate();
-    await s.evaluate();
+    await runtime.evaluateLatest({ force: true });
+    await runtime.evaluateLatest({ force: true });
     assert.equal(s.marker(), undefined);
     const adopted = s.ex.orders.length === 2;
     if (!adopted) {
@@ -2099,21 +2108,75 @@ async function adoptionCase({ size = 1, factor = 1, mid, errorMid, paused = fals
 }
 
 test('D1: solo se adopta una posicion que pudo salir de la entrada enviada', async () => {
-  const slip = config.trading.marketOrderSlippage;
   for (const [label, options, expected] of [
     ['igual', {}, true],
     ['llenado parcial', { size: 0.3 }, true],
     ['redondeo de tamano', { size: 1 + 1e-9 }, true],
     ['mayor que lo pedido', { size: 1.05 }, false],
-    ['precio en el limite de la orden', { errorMid: 1, factor: 1 + slip }, true],
-    ['precio fuera por arriba', { errorMid: 1, factor: 1 + (slip * 2.5) }, false],
-    ['precio fuera por abajo', { errorMid: 1, factor: 1 - (slip * 2.5) }, false],
     ['el mid de la orden manda sobre la vela', { errorMid: 1.03, factor: 1.03 }, true],
-    ['el mid de la orden descarta el de la vela', { errorMid: 1.03, factor: 1 }, false],
+    ['el mid de la orden descarta el de la vela', { errorMid: 0.99, factor: 1 }, false],
     ['abierta a mano dias despues', { paused: true, factor: 1.02 }, false],
     ['sin mid se usa la vela', { mid: null }, true],
   ]) {
     assert.equal(await adoptionCase(options), expected, label);
+  }
+});
+
+for (const side of ['long', 'short']) {
+  for (const crash of [false, true]) {
+    test(`P1: una orden IOC solo tiene limite de precio por un lado (${side}, ${crash ? 'tras una caida' : 'timeout'})`, async () => {
+      // Un largo no puede llenarse por encima de su limite; por debajo, a cualquier precio.
+      const against = side === 'long' ? 1 : -1;
+      const limit = config.trading.marketOrderSlippage * (crash ? 2 : 1);
+      const base = crash ? { side, crash } : { side, errorMid: 1 };
+      for (const [label, move, expected] of [
+        ['limite de la orden, dentro', against * (limit + 0.00005), true],
+        ['limite de la orden, fuera', against * (limit + 0.0003), false],
+        ['a favor 0,4 %', -against * 0.004, true],
+        ['a favor, dentro del 3 %', -against * 0.03, true],
+        ['a favor, fuera del 3 %', -against * 0.0303, false],
+      ]) {
+        assert.equal(await adoptionCase({ ...base, factor: 1 + move }), expected, label);
+      }
+    });
+  }
+}
+
+test('descartar una marca invalida en un bot degradado no anuncia recuperacion', async () => {
+  const s = setupProtectionScenario({
+    runtime_state: 'degraded',
+    last_error: 'La posición está abierta sin SL/TP',
+    runtime_context_json: JSON.stringify({ pendingProtection: { attempts: 2 }, degradedStartedAt: Date.now() - 1_000 }),
+  });
+  s.ex.signal = 'hold';
+  try {
+    await s.evaluate();
+    assert.deepEqual(s.events, ['runtime_warning']);
+    assert.equal(runsOf(s, 'runtime_recovered'), 0);
+    assert.equal(s.runtime.bot.runtime.state, 'healthy');
+    assert.equal(s.runtime.bot.lastError, null);
+  } finally {
+    s.release();
+  }
+});
+
+test('un precio mid que no responde no retiene la entrada', { timeout: 6_000 }, async () => {
+  const s = setupProtectionScenario();
+  let atOpen;
+  s.ex.midHook = () => new Promise((resolve) => { setTimeout(resolve, 10_000).unref(); });
+  s.ex.openHook = () => { atOpen = s.marker(); };
+  s.ex.failSetSLTP = false;
+  const started = Date.now();
+  // Mantiene vivo el proceso: el temporizador del mid colgado no lo hace.
+  const keepAlive = setTimeout(() => {}, 5_500);
+  try {
+    await s.evaluate();
+    assert.ok(Date.now() - started < 3_000);
+    assert.equal(atOpen.midPrice, null, 'se reconocera con el precio de la vela');
+    assert.equal(s.ex.orders.length, 2);
+  } finally {
+    clearTimeout(keepAlive);
+    s.release();
   }
 });
 
