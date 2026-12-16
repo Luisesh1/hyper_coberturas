@@ -27,6 +27,7 @@ function deployBlock() {
 }
 
 function runDeploy({ gateRc = 0, gateOut = '', skip }) {
+  // El temporal va a un TMPDIR propio para poder ver si queda algo.
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gate-'));
   const bin = path.join(dir, 'bin');
   const deploy = path.join(dir, 'deploy');
@@ -42,14 +43,17 @@ case "$*" in
   *"exec -T server node -"*) cat > /dev/null; printf '%s' "$GATE_OUT"; exit "$GATE_RC";;
 esac
 exit 0`);
+  const tmp = path.join(dir, 'tmp');
+  fs.mkdirSync(tmp);
   const env = {
-    PATH: `${bin}:${process.env.PATH}`, DEPLOY_PATH: deploy, TARGET_SHA: 'abc123', GATE_RC: String(gateRc), GATE_OUT: gateOut,
+    TMPDIR: tmp, PATH: `${bin}:${process.env.PATH}`, DEPLOY_PATH: deploy, TARGET_SHA: 'abc123', GATE_RC: String(gateRc), GATE_OUT: gateOut,
   };
   if (skip !== undefined) env.SKIP_DB_GATE = skip;
   const result = spawnSync('bash', ['-e', '-c', deployBlock()], { env, encoding: 'utf8' });
   const calls = fs.existsSync(log) ? fs.readFileSync(log, 'utf8').split('\n').filter(Boolean) : [];
+  const leftovers = fs.readdirSync(tmp);
   fs.rmSync(dir, { recursive: true, force: true });
-  return { code: result.status, out: `${result.stdout}${result.stderr}`, calls };
+  return { code: result.status, out: `${result.stdout}${result.stderr}`, calls, leftovers };
 }
 
 const PASS = 'predeploy_db_check=pass\n';
@@ -69,7 +73,7 @@ test('stdin vacio (salida 0 sin marcador) no da luz verde', () => {
   assert.match(r.out, /sin la confirmacion/i);
 });
 
-for (const rc of [1, 2, 137, 255]) {
+for (const rc of [1, 2, 10, 137, 255]) {
   test(`la comprobacion con salida ${rc} aborta sin ningun up, aunque imprima el marcador`, () => {
     const r = runDeploy({ gateRc: rc, gateOut: `salida del script\n${PASS}` });
     assert.notEqual(r.code, 0, r.out);
@@ -87,9 +91,26 @@ test('la base caida no se atribuye al volcado', () => {
   assert.doesNotMatch(message, /pg_dump|volcado/i);
 });
 
-test('con la base ocupada (salida 1) el mensaje habla del volcado o la transaccion larga', () => {
-  const r = runDeploy({ gateRc: 1, gateOut: 'ocupada\n' });
+test('con la base ocupada (salida 10) el mensaje habla del volcado o la transaccion larga', () => {
+  const r = runDeploy({ gateRc: 10, gateOut: 'ocupada\n' });
   assert.match(r.out, /pg_dump|volcado/i);
+});
+
+test('salida 1 (p. ej. docker compose exec con el servicio parado) no se atribuye a la base ocupada', () => {
+  const r = runDeploy({ gateRc: 1, gateOut: 'service "server" is not running\n' });
+  const message = r.out.split('\n').filter((l) => l.startsWith('::error::')).join('\n');
+  assert.match(message, /no se pudo ejecutar la comprobacion/i);
+  assert.match(message, /salida de arriba/i);
+  assert.doesNotMatch(message, /pg_dump|volcado|ocupada/i);
+  assert.match(r.out, /service "server" is not running/, 'la salida sigue visible');
+});
+
+test('el temporal de la salida se borra en todos los caminos y no pisa un trap existente', () => {
+  assert.doesNotMatch(deployBlock(), /\btrap\b/);
+  for (const opts of [{ gateRc: 0, gateOut: PASS }, { gateRc: 0, gateOut: '' }, { gateRc: 10, gateOut: 'x' }, { gateRc: 137, gateOut: 'x' }]) {
+    const r = runDeploy({ ...opts, tmpdir: true });
+    assert.deepEqual(r.leftovers, [], `quedan temporales con ${JSON.stringify(opts)}`);
+  }
 });
 
 test('saltar la puerta solo funciona con el valor exacto true y se avisa en el log', () => {

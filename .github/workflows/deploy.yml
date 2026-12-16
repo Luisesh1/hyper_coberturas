@@ -107,18 +107,18 @@ jobs:
             if [ '$skip_gate' = true ]; then
               echo '::warning::PUERTA DE BASE DE DATOS OMITIDA por skip_db_gate: no se ha comprobado pg_dump ni transacciones largas.'
             else
-              gate_out=\$(mktemp)
+              # Sin archivo temporal: la salida va a una variable, asi no hay nada que borrar.
               gate_rc=0
-              docker compose -f docker-compose.prod.yml exec -T server node - < server/src/scripts/predeploy-db-check.js > \"\$gate_out\" 2>&1 || gate_rc=\$?
-              cat \"\$gate_out\"
-              if [ \"\$gate_rc\" = 1 ]; then
+              gate_text=\$(docker compose -f docker-compose.prod.yml exec -T server node - < server/src/scripts/predeploy-db-check.js 2>&1) || gate_rc=\$?
+              printf '%s\\n' \"\$gate_text\"
+              if [ \"\$gate_rc\" = 10 ]; then
                 stop 'La base esta ocupada (pg_dump o transaccion larga). Despliegue abortado: el servidor anterior no se ha tocado y sigue en marcha. Reintenta cuando termine el volcado.'
               elif [ \"\$gate_rc\" = 2 ]; then
                 stop 'La base de datos no responde (o la consulta fallo). Despliegue abortado: el servidor anterior no se ha tocado y sigue en marcha. Revisa y arranca Postgres a mano como indica DEPLOYMENT.md (seccion 6.2.1) y relanza el despliegue.'
               elif [ \"\$gate_rc\" != 0 ]; then
-                stop \"No se pudo ejecutar la comprobacion previa (codigo \$gate_rc: contenedor del servidor parado o sin acceso). Despliegue abortado: el servidor anterior no se ha tocado y sigue en marcha.\"
+                stop \"No se pudo ejecutar la comprobacion previa (codigo \$gate_rc; mira la salida de arriba: p. ej. el servicio server no esta en marcha). Despliegue abortado: el servidor anterior no se ha tocado y sigue en marcha.\"
               fi
-              grep -qx 'predeploy_db_check=pass' \"\$gate_out\" \
+              printf '%s\\n' \"\$gate_text\" | grep -qx 'predeploy_db_check=pass' \\
                 || stop 'La comprobacion previa no confirmo que la base este libre (sin la confirmacion predeploy_db_check=pass). Despliegue abortado: el servidor anterior no se ha tocado y sigue en marcha.'
             fi
             docker compose -f docker-compose.prod.yml up -d --wait --wait-timeout 150 strategy-runner strategy-runner-live \

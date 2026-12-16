@@ -12,8 +12,10 @@
  *
  *   docker compose -f docker-compose.prod.yml exec -T server node - < server/src/scripts/predeploy-db-check.js
  *
- * Codigos de salida: 0 libre; 1 ocupada tras esperar; 2 no se pudo comprobar
- * (cualquier fallo de la consulta tambien aborta el despliegue). No imprime
+ * Codigos de salida: 0 libre; 10 ocupada tras esperar; 2 no se pudo comprobar
+ * (cualquier fallo de la consulta tambien aborta el despliegue). El 1 no se usa
+ * a proposito: `docker compose exec` lo devuelve cuando el servicio no esta en
+ * marcha y no debe confundirse con "ocupada". No imprime
  * credenciales ni texto de consultas.
  *
  * Entorno opcional:
@@ -22,12 +24,15 @@
  *   PREDEPLOY_POLL_SECONDS   (5)   pausa entre comprobaciones
  *   PREDEPLOY_QUERY_TIMEOUT_MS (10000) limite de cada consulta (una que no responde falla con 2)
  *
- * Sesiones de la propia maquina: una transaccion larga que viene de la misma
- * direccion que esta comprobacion (el contenedor del servidor viejo) acabara al
- * reemplazarlo, y bloquear por ella impediria el despliegue que la arregla;
- * no cuenta. Un pg_dump cuenta venga de donde venga. Si esta conexion usa socket
- * unix (client_addr NULL), las demas sesiones por socket se consideran propias
- * (IS DISTINCT FROM trata NULL = NULL como igual); aqui la conexion es TCP.
+ * Sesiones de la propia maquina: una transaccion ociosa ('idle in transaction')
+ * que viene de la misma direccion que esta comprobacion (el contenedor del
+ * servidor viejo) acaba al reemplazarlo, y bloquear por ella impediria el
+ * despliegue que arregla el problema; no cuenta. Una consulta EN CURSO de esa
+ * misma direccion si cuenta: sobrevive a parar el contenedor (se vio una de 45 s
+ * que mantuvo candados hasta agotar el lock_timeout de la migracion). Un pg_dump
+ * cuenta venga de donde venga. Si esta conexion usa socket unix (client_addr
+ * NULL), las demas sesiones por socket se consideran propias (IS NOT DISTINCT
+ * FROM trata NULL = NULL como igual); aqui la conexion es TCP.
  *
  * Umbral de 30 s: las transacciones de la aplicacion duran milisegundos; una
  * de mas de 30 s ya triplica el lock_timeout de la migracion (10 s) y no
@@ -50,7 +55,8 @@ const BLOCKERS_SQL = `
      AND (application_name ILIKE 'pg\\_dump%'
           OR (xact_start IS NOT NULL
               AND now() - xact_start > make_interval(secs => $1)
-              AND client_addr IS DISTINCT FROM inet_client_addr()))
+              AND NOT (client_addr IS NOT DISTINCT FROM inet_client_addr()
+                       AND state LIKE 'idle in transaction%')))
    ORDER BY xact_start NULLS LAST`;
 
 async function findBlockers(client, maxTxSeconds) {
@@ -100,7 +106,7 @@ async function main() {
       console.error(`::error::Despliegue abortado: la base sigue ocupada (${describe(result.blockers)}). `
         + 'Probablemente es el volcado (pg_dump) o una transaccion larga; la migracion fallaria por lock_timeout. '
         + 'El servidor anterior no se ha tocado y sigue en marcha. Vuelve a lanzar el despliegue cuando termine.');
-      return 1;
+      return 10;
     }
     console.log('predeploy_db_check=pass');
     return 0;

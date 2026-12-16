@@ -497,9 +497,9 @@ configuracion, **antes de reemplazar ejecutores o servidor**. Cuenta como ocupad
 milisegundos; 30 s triplica el `lock_timeout`). Se ignoran la propia sesion y autovacuum.
 
 - Espera hasta 180 s (comprueba cada 5 s). Si sigue ocupada, aborta con "el servidor anterior no se ha tocado y sigue en marcha"; relanza el deploy al terminar el volcado.
-- Una transaccion larga que venga de la **misma direccion** que la comprobacion (el contenedor del servidor en marcha) no cuenta: acaba al reemplazarlo y bloquear por ella impediria el despliegue que la arregla. Si viene de otra direccion o de un socket distinto, si cuenta. Un `pg_dump` cuenta siempre, venga de donde venga.
+- Una transaccion **ociosa** (`idle in transaction`) de la **misma direccion** que la comprobacion (el contenedor del servidor en marcha) no cuenta: acaba al reemplazarlo y bloquear por ella impediria el despliegue que la arregla. Una consulta **en curso** de esa direccion si cuenta (sobrevive a parar el contenedor y mantiene candados). Si viene de otra direccion o de un socket distinto, tambien cuenta. Un `pg_dump` cuenta siempre, venga de donde venga.
 - Cada consulta tiene un limite de 10 s (`PREDEPLOY_QUERY_TIMEOUT_MS`): una base que no responde termina con codigo 2, no se queda colgada.
-- El workflow exige salida 0 **y** la linea `predeploy_db_check=pass` en la salida (con stdin vacio `node -` sale con 0 sin comprobar nada) y muestra la salida en el log. Con codigo 1 dice que la base esta ocupada; con 2, que la base de datos no responde (ver 6.2.1); con cualquier otro (p. ej. 137 o el contenedor parado), que no se pudo ejecutar la comprobacion. En todos los casos aborta sin tocar el servidor.
+- El workflow exige salida 0 **y** la linea `predeploy_db_check=pass` en la salida (con stdin vacio `node -` sale con 0 sin comprobar nada) y muestra la salida en el log. Con codigo 10 dice que la base esta ocupada; con 2, que la base de datos no responde (ver 6.2.1); con cualquier otro, incluido el 1 que devuelve `docker compose exec` si el servicio `server` no esta en marcha, o 137, que no se pudo ejecutar la comprobacion (mensaje neutro: mirar la salida). En todos los casos aborta sin tocar el servidor.
 - Si la base esta ocupada y esa comprobacion impide justo el despliegue que arregla el problema, un lanzamiento **manual** (Run workflow) admite `skip_db_gate` (por defecto apagado). Nunca esta activo en los despliegues automaticos, solo el literal `true` lo activa y deja un `::warning::PUERTA DE BASE DE DATOS OMITIDA` en el log.
 - No imprime credenciales ni consultas; solo pid, `application_name`, estado y edad.
 - Los umbrales (`PREDEPLOY_MAX_TX_SECONDS` 30, `PREDEPLOY_WAIT_SECONDS` 180, `PREDEPLOY_POLL_SECONDS` 5, `PREDEPLOY_QUERY_TIMEOUT_MS` 10000) solo se pueden cambiar en el despliegue manual de la seccion 6.2 (`docker compose ... exec -T -e PREDEPLOY_WAIT_SECONDS=60 server node - < server/src/scripts/predeploy-db-check.js`); el workflow usa los valores por defecto.
@@ -549,7 +549,8 @@ docker compose -f docker-compose.prod.yml run --rm --no-deps -T server \
 
 # 4. Comprobar que ningun pg_dump ni transaccion larga tiene la base (la migracion
 #    fallaria por lock_timeout con el servidor viejo ya parado). Debe terminar
-#    con codigo 0 Y mostrar predeploy_db_check=pass; si no, NO seguir (ver 5.3.1).
+#    con codigo 0 Y mostrar predeploy_db_check=pass (10 = ocupada, 2 = base sin
+#    respuesta, otro = no se pudo ejecutar); si no, NO seguir (ver 5.3.1).
 docker compose -f docker-compose.prod.yml exec -T server node - < server/src/scripts/predeploy-db-check.js
 
 # 5. Arrancar solo los ejecutores de estrategias y esperar a que esten sanos

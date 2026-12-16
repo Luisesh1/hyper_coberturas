@@ -40,6 +40,9 @@ async function withDatabase(t) {
     await admin.query(`DROP DATABASE IF EXISTS ${name} WITH (FORCE)`);
     await admin.end();
   });
+  const cancel = async (client) => {
+    await admin.query('SELECT pg_cancel_backend($1)', [client.processID]);
+  };
   const connect = async (applicationName) => {
     const u = new URL(url);
     if (applicationName) u.searchParams.set('application_name', applicationName);
@@ -49,7 +52,7 @@ async function withDatabase(t) {
     clients.push(client);
     return client;
   };
-  return { url: url.toString(), connect };
+  return { url: url.toString(), connect, cancel };
 }
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -92,7 +95,7 @@ test('una transaccion larga abierta desde otra direccion aborta con el servidor 
     DATABASE_URL: db.url, PGOPTIONS: '-c search_path=fake,pg_catalog',
     PREDEPLOY_MAX_TX_SECONDS: '1', PREDEPLOY_WAIT_SECONDS: '0.3',
   });
-  assert.equal(result.code, 1, result.out);
+  assert.equal(result.code, 10, result.out);
   assert.match(result.out, /Despliegue abortado/);
   assert.match(result.out, /sigue en marcha/);
   assert.doesNotMatch(result.out, /SELECT 1/, 'no vuelca texto de consultas');
@@ -112,7 +115,7 @@ test('una sesion pg_dump aborta aunque aun no lleve una transaccion larga', { sk
   const dump = await db.connect('pg_dump');
   await dump.query('SELECT 1');
   const result = await runCheck({ DATABASE_URL: db.url, PREDEPLOY_MAX_TX_SECONDS: '30', PREDEPLOY_WAIT_SECONDS: '0' });
-  assert.equal(result.code, 1, result.out);
+  assert.equal(result.code, 10, result.out);
   assert.match(result.out, /pg_dump/);
 });
 
@@ -155,7 +158,18 @@ test('las sesiones de la propia máquina no cuentan, las de otra dirección sí,
   };
   await hold('app-local');                 // la misma direccion que la comprobacion
   await sleep(1300);
-  assert.deepEqual(await names(), [], 'transaccion abierta de la propia maquina: no bloquea');
+  assert.deepEqual(await names(), [], 'transaccion ociosa de la propia maquina: no bloquea');
+
+  // La misma direccion, pero con una consulta EN CURSO: sobrevive a parar el contenedor y
+  // tendria candados cuando llegue la migracion, asi que bloquea.
+  const running = await hold('app-running');
+  running.query('SELECT pg_sleep(30)').catch(() => {});
+  await sleep(1300);
+  assert.deepEqual(await names(), ['app-running'], 'transaccion con consulta activa de la propia maquina: bloquea');
+  await db.cancel(running);
+  await running.query('ROLLBACK').catch(() => {});
+  await sleep(200);
+  assert.deepEqual(await names(), [], 'al terminar la consulta vuelve a ser ociosa o desaparece');
 
   await hold('app@remote');
   await hold('app@socket');
