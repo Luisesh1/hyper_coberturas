@@ -55,10 +55,30 @@ servicios ni clientes del exchange, no selecciona claves cifradas ni emails
 docker exec -w /app testbot-server-prod node src/scripts/ops/wallet-purpose-report.js
 ```
 
-Agrupa por dirección (sin distinguir mayúsculas) entre todos los usuarios. Uso de
-cobertura: hedges que no estén `closed`/`cancelled`, protecciones `active`,
-orquestadores no `archived`. Uso de bots: todos los `bot_instances`; los que se
-pausarían son los de estado `active` (los únicos que operan). Las referencias
-cuya cuenta no existe o es NULL salen aparte, como "sin cuenta resoluble". Las
-reglas viven en `src/services/wallet-purpose/usage.js` (`WALLET_USAGE_SQL` y
-`classifyWalletUsage`) y las reutilizará la migración posterior.
+Agrupa por `lower(btrim(address))` entre todos los usuarios. Uso de cobertura:
+hedges que no estén `closed`/`cancelled` (incluye `error`, que se marca en el
+informe como "puede no estar viva"), protecciones `active`, orquestadores no
+`archived` (los `stopped` también se marcan) y creaciones de LP orquestado en
+curso (`position_action_operations`, estados no terminales). Uso de bots: todos
+los `bot_instances`; se pausarían los de estado `active`. Una referencia solo
+cuenta si su usuario es el dueño de la cuenta; las de otro usuario salen aparte.
+
+Si alguna referencia de cobertura no se puede asignar a una wallet (cuenta
+inexistente o NULL, dirección inválida), el informe se declara **INCOMPLETO** y
+lista, por usuario, sus wallets y bots activos como candidatos: no hay que
+migrar hasta resolverlo. El informe sólo ve la base de datos de la app: no ve
+posiciones u órdenes que existan únicamente en Hyperliquid, y pausar un bot no
+cierra su posición abierta.
+
+Las reglas viven en `src/services/wallet-purpose/usage.js` (`WALLET_USAGE_SQL`,
+`classifyWalletUsage`, `summarizeWalletUsage`, `loadWalletUsage(client)`). El
+migrador actual sólo ejecuta `.sql`: la migración de propósito de wallets será
+un `NNN_nombre.js` con `up(client)` dentro de la misma transacción (tarea 10) y
+llamará a `loadWalletUsage(client)` con ese cliente. Los grupos con
+`address: null` (`group` = `unresolved`, `invalid_address`, `other_user`) no son
+wallets y la migración debe tratarlos aparte y negarse a seguir si
+`summarizeWalletUsage(...).complete` es false.
+
+Test SQL opt-in contra Postgres real y todas las migraciones:
+`WALLET_USAGE_TEST_DATABASE_URL=postgres://... node --test test/wallet-usage.sql.test.js`
+(usa un esquema temporal y lo borra; apuntar sólo a una base desechable).

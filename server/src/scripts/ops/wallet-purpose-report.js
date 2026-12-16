@@ -14,7 +14,7 @@
 require('dotenv').config();
 
 const { Client } = require('pg');
-const { WALLET_USAGE_SQL, classifyWalletUsage } = require('../../services/wallet-purpose/usage');
+const { loadWalletUsage, summarizeWalletUsage } = require('../../services/wallet-purpose/usage');
 
 const STATEMENT_TIMEOUT_MS = 15_000;
 
@@ -28,31 +28,60 @@ function plural(n, one, many) {
   return `${n} ${n === 1 ? one : many}`;
 }
 
+const KIND_LABEL = {
+  hedge: 'cobertura',
+  protection: 'protección',
+  orchestrator: 'orquestador',
+  creation: 'creación de LP en curso',
+  bot: 'bot',
+};
+
+// Marcas de elementos que pueden no estar vivos. No cambian la clasificacion.
+function liveMark(it) {
+  if (it.kind === 'hedge' && it.status === 'error') return '  [en error: puede no estar viva]';
+  if (it.kind === 'orchestrator' && it.status === 'stopped') return '  [parado: puede no estar vivo]';
+  return '';
+}
+
+function describeItem(it) {
+  const name = it.name ? ` "${it.name}"` : '';
+  return `${KIND_LABEL[it.kind] || it.kind} #${it.id}${name}, activo ${it.asset ?? '?'}, estado ${it.status} (usuario ${it.userId ?? '?'})${liveMark(it)}`;
+}
+
 function describeUse(w) {
+  const creations = w.creations ? `; creaciones de LP en curso: ${w.creations}` : '';
   return [
-    `coberturas abiertas o pendientes: ${w.hedges}`,
+    `coberturas no cerradas: ${w.hedges}`,
     `protecciones activas: ${w.protections}`,
     `orquestadores no archivados: ${w.orchestrators}`,
-    `bots: ${w.bots} (${w.activeBots} activos)`,
-  ].join('; ');
+  ].join('; ') + `${creations}; bots: ${w.bots} (${w.activeBots} activos)`;
 }
 
 function formatReport(wallets) {
   const lines = [];
-  const resolved = wallets.filter((w) => !w.unresolved);
-  const unresolved = wallets.find((w) => w.unresolved);
-  const mixed = resolved.filter((w) => w.mixed);
+  const summary = summarizeWalletUsage(wallets);
+  const resolved = wallets.filter((w) => w.group === 'wallet');
+  const invalid = wallets.find((w) => w.group === 'invalid_address');
+  const mixed = summary.mixed;
   const hedgeOnly = resolved.filter((w) => w.purpose === 'hedge' && !w.mixed);
   const botsOnly = resolved.filter((w) => w.purpose === 'bots');
   const unused = resolved.filter((w) => w.purpose === null);
+  const pending = summary.unresolvedHedgeRefs.length;
 
   lines.push('INFORME DE CUENTAS MIXTAS (solo lectura; no se ha cambiado nada)');
-  lines.push('Una cuenta es mixta si la usan a la vez coberturas (o su protección u orquestador) y bots.');
-  lines.push('Se agrupa por dirección de wallet, sumando todos los usuarios.');
+  lines.push('Una cuenta es mixta si la usan a la vez coberturas (o su protección, orquestador o creación de LP en curso) y bots.');
+  lines.push('Se agrupa por dirección de wallet, sumando todos los usuarios. Solo cuenta lo que cada usuario puede operar con sus propias cuentas.');
   lines.push('');
+  if (pending > 0) {
+    lines.push(`*** RESULTADO INCOMPLETO: ${plural(pending, 'referencia de cobertura no se pudo asignar', 'referencias de cobertura no se pudieron asignar')} a una wallet. ***`);
+    lines.push('*** Aunque abajo no salgan cuentas mixtas, podría haberlas: no hay que migrar hasta resolver esto. ***');
+    lines.push('');
+  }
 
   if (mixed.length === 0) {
-    lines.push('No hay cuentas mixtas: ningún bot se pausaría.');
+    lines.push(pending > 0
+      ? 'Cuentas mixtas encontradas: ninguna (pero el resultado es incompleto, ver arriba).'
+      : 'No hay cuentas mixtas: ningún bot se pausaría.');
   } else {
     lines.push(`CUENTAS MIXTAS (${mixed.length})`);
     for (const w of mixed) {
@@ -60,8 +89,11 @@ function formatReport(wallets) {
       lines.push(`- Wallet ${shortAddress(w.address)}  usuarios: ${w.userIds.join(', ')}`);
       lines.push(`  Alias: ${w.accounts.map((a) => `"${a.alias}" (cuenta #${a.id}, usuario ${a.userId})`).join(', ')}`);
       lines.push(`  Uso: ${describeUse(w)}`);
+      lines.push('  Lo que la hace mixta:');
+      for (const it of w.items.filter((i) => i.kind !== 'bot')) lines.push(`    - ${describeItem(it)}`);
+      for (const it of w.items.filter((i) => i.kind === 'bot')) lines.push(`    - ${describeItem(it)}`);
       if (w.botsToPause.length === 0) {
-        lines.push('  Bots que se pausarían: ninguno (todos sus bots ya están parados).');
+        lines.push('  Bots que se pausarían: ninguno (ninguno está activo; esto NO significa que no tengan posición abierta).');
       } else {
         lines.push('  Bots que se pausarían (están activos y operan en esta wallet):');
         for (const b of w.botsToPause) {
@@ -74,25 +106,64 @@ function formatReport(wallets) {
   lines.push('');
   lines.push(`Solo coberturas: ${hedgeOnly.length}. Solo bots: ${botsOnly.length}. Sin uso: ${unused.length}.`);
   for (const w of botsOnly) {
-    lines.push(`  bots ${shortAddress(w.address)} (usuarios ${w.userIds.join(', ')}): ${describeUse(w)}`);
+    lines.push(`  bots ${shortAddress(w.address)} (usuarios: ${w.userIds.join(', ')}): ${describeUse(w)}`);
   }
 
-  if (unresolved) {
+  if (pending > 0) {
     lines.push('');
-    lines.push(`REFERENCIAS SIN CUENTA RESOLUBLE (${unresolved.items.length}): usan una cuenta que no existe o no tienen ninguna.`);
-    lines.push('Revisar a mano: no se puede saber de qué wallet son.');
-    for (const it of unresolved.items) {
-      const ref = it.accountRef == null ? 'sin cuenta' : `cuenta #${it.accountRef} inexistente`;
-      lines.push(`  - ${it.kind} #${it.id} "${it.name ?? '?'}" ${it.asset ?? ''} estado ${it.status} (usuario ${it.userId}): ${ref}`);
+    lines.push(`REFERENCIAS DE COBERTURA SIN WALLET RESOLUBLE (${pending}): la cuenta no existe, no está indicada o su dirección no es válida.`);
+    for (const it of summary.unresolvedHedgeRefs) {
+      const why = it.reason === 'invalid_address' ? 'cuenta con dirección inválida'
+        : it.accountRef == null ? 'sin cuenta' : `cuenta #${it.accountRef} inexistente`;
+      lines.push(`  - ${describeItem(it)}: ${why}`);
+    }
+    lines.push('  Candidatos a revisar (wallets y bots activos del mismo usuario; podrían ser la cuenta real):');
+    for (const c of summary.candidates) {
+      lines.push(`    usuario ${c.userId ?? 'desconocido'}: wallets ${c.wallets.map(shortAddress).join(', ') || 'ninguna'}`);
+      for (const b of c.activeBots) {
+        lines.push(`      bot activo #${b.id} "${b.name ?? '?'}" ${b.asset ?? '?'} en ${shortAddress(b.address)}`);
+      }
     }
   }
+
+  if (invalid && invalid.accounts.length > 0) {
+    lines.push('');
+    lines.push(`CUENTAS CON DIRECCIÓN INVÁLIDA (${invalid.accounts.length}): vacía o mal formada; no se pueden agrupar.`);
+    for (const a of invalid.accounts) lines.push(`  - cuenta #${a.id} "${a.alias}" (usuario ${a.userId})`);
+  }
+
+  const crossUser = summary.otherUserRefs;
+  if (crossUser.length > 0) {
+    lines.push('');
+    lines.push(`REFERENCIAS A LA CUENTA DE OTRO USUARIO (${crossUser.length}): no pueden operar ahí y no se tienen en cuenta.`);
+    for (const it of crossUser) {
+      lines.push(`  - ${describeItem(it)}: apunta a la cuenta #${it.accountRef}, que es del usuario ${it.ownerUserId}`);
+    }
+  }
+
+  if (summary.notices.length > 0) {
+    lines.push('');
+    lines.push(`AVISOS (${summary.notices.length}): creaciones de LP ya terminadas, no cuentan como uso.`);
+    for (const it of summary.notices) {
+      const what = it.status === 'compensated'
+        ? 'compensada: puede haber un LP vivo sin orquestador que se reintente'
+        : 'pendiente de conciliación manual';
+      lines.push(`  - operación #${it.id} (usuario ${it.userId}), cuenta ${it.accountRef ?? 'sin indicar'}: ${what}`);
+    }
+  }
+
+  lines.push('');
+  lines.push('LÍMITES DE ESTE INFORME');
+  lines.push('  - Solo ve la base de datos de la app. Posiciones u órdenes que existan únicamente en Hyperliquid no se ven aquí.');
+  lines.push('  - Pausar un bot no cierra su posición abierta: nadie la gestiona después. "Ninguno activo" tampoco quiere decir que no haya posición.');
 
   const pauses = mixed.reduce((n, w) => n + w.botsToPause.length, 0);
   lines.push('');
   lines.push(
-    `RESUMEN: ${plural(resolved.length, 'wallet', 'wallets')}; ${plural(mixed.length, 'cuenta mixta', 'cuentas mixtas')}; `
+    `RESUMEN${pending > 0 ? ' (INCOMPLETO)' : ''}: ${plural(resolved.length, 'wallet', 'wallets')}; ${plural(mixed.length, 'cuenta mixta', 'cuentas mixtas')}; `
     + `${plural(pauses, 'bot se pausaría', 'bots se pausarían')}; `
-    + `${plural(unresolved ? unresolved.items.length : 0, 'referencia sin resolver', 'referencias sin resolver')}.`
+    + `${plural(pending, 'referencia de cobertura sin resolver', 'referencias de cobertura sin resolver')}`
+    + `${pending > 0 ? ' (no migrar hasta revisarlas)' : ''}.`
   );
   return `${lines.join('\n')}\n`;
 }
@@ -121,8 +192,7 @@ async function fetchUsageRows(client) {
     await client.query(`SET LOCAL statement_timeout = ${STATEMENT_TIMEOUT_MS}`);
     await client.query('SET LOCAL lock_timeout = 2000');
     await client.query('SET LOCAL idle_in_transaction_session_timeout = 30000');
-    const { rows } = await client.query(WALLET_USAGE_SQL);
-    return rows;
+    return await loadWalletUsage(client);
   } finally {
     await client.query('ROLLBACK').catch(() => {});
   }
@@ -130,10 +200,12 @@ async function fetchUsageRows(client) {
 
 async function main() {
   const client = new Client(buildClientConfig());
+  // Sin este handler, una conexion perdida a media consulta es un evento
+  // 'error' sin escuchar y tumba el proceso con un volcado en vez del mensaje.
+  client.on('error', () => {});
   try {
     await client.connect();
-    const rows = await fetchUsageRows(client);
-    process.stdout.write(formatReport(classifyWalletUsage(rows)));
+    process.stdout.write(formatReport(await fetchUsageRows(client)));
   } finally {
     await client.end().catch(() => {});
   }
@@ -149,4 +221,4 @@ if (require.main === module) {
   );
 }
 
-module.exports = { formatReport, shortAddress, buildClientConfig };
+module.exports = { formatReport, shortAddress, buildClientConfig, fetchUsageRows };
