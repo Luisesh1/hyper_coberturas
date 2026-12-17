@@ -87,8 +87,7 @@ function estimateCandles(timeframe, { datasource, ...period } = {}) {
 
 /**
  * `turn`: ({ lane, deadline, signal }) para backtests. En Hyperliquid espera su turno y
- * cupo, sin estorbar a coberturas ni bots. No usa la caché: guardaría miles de velas, y
- * las de un periodo antiguo acabarían de respaldo de los bots (getCachedCandles).
+ * cupo, sin estorbar a coberturas ni bots. No usa la caché: guardaría miles de velas.
  */
 async function getCandles(asset, timeframe, {
   datasource,
@@ -122,10 +121,13 @@ async function getCandles(asset, timeframe, {
   const value = Array.isArray(rows) ? rows.slice().sort((a, b) => a.time - b.time) : [];
   if (turn) return value;
   setCached(cacheKey, { createdAt: Date.now(), value });
-  pairCache.set(buildPairKey(normalizedDs, normalizedAsset, normalizedTimeframe), {
-    createdAt: Date.now(),
-    value,
-  });
+  // Es el respaldo de los bots: solo las últimas velas, nunca las de un periodo pedido.
+  if (!Number(startTime) && !Number(endTime)) {
+    pairCache.set(buildPairKey(normalizedDs, normalizedAsset, normalizedTimeframe), {
+      createdAt: Date.now(),
+      value,
+    });
+  }
   return value;
 }
 
