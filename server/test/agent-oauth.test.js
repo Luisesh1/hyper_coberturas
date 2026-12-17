@@ -177,7 +177,8 @@ test('metadatos: dónde está todo, sin anunciar lo que no se ofrece', { skip },
     token_endpoint_auth_methods_supported: ['none'],
     revocation_endpoint_auth_methods_supported: ['none'],
     code_challenge_methods_supported: ['S256'],
-    scopes_supported: ['read', 'research'],
+    // offline_access: ChatGPT y Claude solo renuevan sin volver a pedir permiso si se anuncia.
+    scopes_supported: ['read', 'research', 'offline_access'],
     authorization_response_iss_parameter_supported: true,
   });
 });
@@ -376,7 +377,8 @@ test('permisos: sin pedir ninguno se ofrece leer; investigar incluye leer', { sk
   const ctx = await start(t);
   const { body: { client_id: id } } = await ctx.register();
   const { challenge } = pkce();
-  for (const [scope, expected] of [[undefined, 'read'], ['', 'read'], ['research', 'read research'], ['research read read', 'read research']]) {
+  for (const [scope, expected] of [[undefined, 'read'], ['', 'read'], ['research', 'read research'], ['research read read', 'read research'],
+    ['offline_access', 'read'], ['research offline_access', 'read research']]) {
     const { location } = await ctx.authorize(ctx.request(id, challenge, { scope }));
     assert.equal(ctx.consentRequest(location).scope, expected);
   }
@@ -519,7 +521,7 @@ test('renovar: ni con otra aplicación, ni para otro recurso, ni con más permis
   assert.equal((await ctx.refresh(clientId, refresh)).body.error, 'invalid_grant');
   t.mock.timers.reset();
   // Con menos permisos, el token de acceso sale con esos; la concesión los conserva.
-  const { body } = await ctx.refresh(clientId, refresh, { scope: 'read' });
+  const { body } = await ctx.refresh(clientId, refresh, { scope: 'read offline_access' });
   assert.equal(body.scope, 'read');
   assert.deepEqual((await ctx.mcp(body.access_token)).body.scopes, ['read']);
   assert.equal((await ctx.refresh(clientId, body.refresh_token)).body.scope, 'read research');

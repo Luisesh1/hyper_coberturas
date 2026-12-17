@@ -17,6 +17,9 @@ const SCOPES = ['read', 'research', 'propose'];
 // `propose` no se anuncia ni se concede hasta la fase 5.
 const OFFERED_SCOPES = ['read', 'research'];
 const DEFAULT_SCOPES = ['read'];
+// No es un permiso: pide renovar sin volver a preguntar, y aquí siempre se puede. ChatGPT
+// y Claude solo lo piden, y solo renuevan sin volver a pedir permiso, si se anuncia.
+const OFFLINE_ACCESS = 'offline_access';
 
 const MINUTE_MS = 60_000;
 const DAY_MS = 24 * 60 * MINUTE_MS;
@@ -85,7 +88,7 @@ function authorizationServerMetadata() {
     token_endpoint_auth_methods_supported: ['none'],
     revocation_endpoint_auth_methods_supported: ['none'],
     code_challenge_methods_supported: ['S256'],
-    scopes_supported: OFFERED_SCOPES,
+    scopes_supported: [...OFFERED_SCOPES, OFFLINE_ACCESS],
     authorization_response_iss_parameter_supported: true,
   };
 }
@@ -173,7 +176,7 @@ function buildRedirect(redirectUri, params, state) {
 
 /** Permisos pedidos, en orden y con los que implican, o null si alguno no se ofrece. */
 function parseScopes(raw) {
-  const asked = String(raw ?? '').split(' ').filter(Boolean);
+  const asked = String(raw ?? '').split(' ').filter((scope) => scope && scope !== OFFLINE_ACCESS);
   if (asked.length === 0) return DEFAULT_SCOPES;
   if (!asked.every((scope) => OFFERED_SCOPES.includes(scope))) return null;
   return OFFERED_SCOPES.filter((scope) => asked.includes(scope) || scope === 'read');
