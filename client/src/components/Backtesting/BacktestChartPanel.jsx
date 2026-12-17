@@ -20,6 +20,20 @@ const PANE_DRAWDOWN = 2;
 const PANE_INDICATOR = 3;
 const LAYER_ID = 'backtest';
 const LAYER_COLOR = '#818cf8';
+// La gráfica no lee variables CSS: sus colores se eligen aquí, uno por tema.
+const PALETTES = {
+  dark: { background: '#07111f', text: '#cbd5e1', grid: 'rgba(148, 163, 184, 0.08)', border: 'rgba(148, 163, 184, 0.18)' },
+  light: { background: '#ffffff', text: '#334155', grid: 'rgba(51, 65, 85, 0.1)', border: 'rgba(51, 65, 85, 0.25)' },
+};
+function themeOptions() {
+  const { background, text, grid, border } = PALETTES[document.documentElement.getAttribute('data-theme') === 'light' ? 'light' : 'dark'];
+  return {
+    layout: { background: { type: ColorType.Solid, color: background }, textColor: text },
+    grid: { vertLines: { color: grid }, horzLines: { color: grid } },
+    rightPriceScale: { borderColor: border },
+    timeScale: { borderColor: border },
+  };
+}
 const OVERLAY_COLORS = ['#22c55e', '#38bdf8', '#f59e0b', '#fb7185', '#a78bfa', '#34d399'];
 
 function toChartTime(value) {
@@ -97,26 +111,17 @@ function BacktestChartPanel({ result, focusedTrade, compareEquity }) {
     if (!containerRef.current || !chartPayload) return undefined;
 
     const containerHeight = containerRef.current.clientHeight || 500;
+    const colors = themeOptions();
     const chart = createChart(containerRef.current, {
+      ...colors,
       autoSize: true,
       height: containerHeight,
-      layout: {
-        background: { type: ColorType.Solid, color: '#07111f' },
-        textColor: '#cbd5e1',
-        attributionLogo: false,
-      },
-      grid: {
-        vertLines: { color: 'rgba(148, 163, 184, 0.08)' },
-        horzLines: { color: 'rgba(148, 163, 184, 0.08)' },
-      },
+      layout: { ...colors.layout, attributionLogo: false },
       crosshair: {
         mode: CrosshairMode.Normal,
       },
-      rightPriceScale: {
-        borderColor: 'rgba(148, 163, 184, 0.18)',
-      },
       timeScale: {
-        borderColor: 'rgba(148, 163, 184, 0.18)',
+        ...colors.timeScale,
         timeVisible: true,
         secondsVisible: false,
       },
@@ -158,7 +163,7 @@ function BacktestChartPanel({ result, focusedTrade, compareEquity }) {
       lastValueVisible: true,
     }, PANE_EQUITY);
     equitySeries.setData(chartPayload.equity);
-    legendRefs.current.push({ series: equitySeries, label: 'Equity' });
+    legendRefs.current.push({ series: equitySeries, label: 'Ganancia acumulada' });
 
     if (compareEquity?.length) {
       const compareEquitySeries = chart.addSeries(LineSeries, {
@@ -171,7 +176,7 @@ function BacktestChartPanel({ result, focusedTrade, compareEquity }) {
       compareEquitySeries.setData(
         compareEquity.map((p) => ({ time: toChartTime(p.time), value: Number(p.value) })),
       );
-      legendRefs.current.push({ series: compareEquitySeries, label: 'Equity (comp)' });
+      legendRefs.current.push({ series: compareEquitySeries, label: 'Ganancia acumulada del otro' });
     }
 
     const drawdownSeries = chart.addSeries(AreaSeries, {
@@ -183,7 +188,7 @@ function BacktestChartPanel({ result, focusedTrade, compareEquity }) {
       lastValueVisible: true,
     }, PANE_DRAWDOWN);
     drawdownSeries.setData(chartPayload.drawdown);
-    legendRefs.current.push({ series: drawdownSeries, label: 'Drawdown' });
+    legendRefs.current.push({ series: drawdownSeries, label: 'Caída' });
 
     for (const overlay of chartPayload.indicatorOverlays) {
       const series = chart.addSeries(LineSeries, {
@@ -222,6 +227,9 @@ function BacktestChartPanel({ result, focusedTrade, compareEquity }) {
 
     chart.timeScale().fitContent();
 
+    const themeObserver = new MutationObserver(() => chart.applyOptions(themeOptions()));
+    themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
+
     let cleanupResize = () => {};
     if (typeof ResizeObserver !== 'undefined') {
       const observer = new ResizeObserver((entries) => {
@@ -245,6 +253,7 @@ function BacktestChartPanel({ result, focusedTrade, compareEquity }) {
 
     return () => {
       cleanupResize();
+      themeObserver.disconnect();
       chart.remove();
       chartRef.current = null;
       priceSeriesRef.current = null;
@@ -293,14 +302,14 @@ function BacktestChartPanel({ result, focusedTrade, compareEquity }) {
     <section className={styles.panel}>
       <div className={styles.header}>
         <div>
-          <span className={styles.eyebrow}>Suite de graficas</span>
-          <h2>Velas, equity, drawdown e indicadores en un mismo timeline</h2>
+          <span className={styles.eyebrow}>Gráfica</span>
+          <h2>Precio, ganancia acumulada, caída e indicadores</h2>
         </div>
         <div className={styles.legend}>
           {legend.length ? legend.map((item) => (
             <span key={item.label}>{item.label}: <strong>{formatLegendValue(item.value)}</strong></span>
           )) : (
-            <span>Mueve el cursor para inspeccionar valores</span>
+            <span>Mueve el cursor para ver los valores</span>
           )}
         </div>
         {timeline.length > 0 && (
