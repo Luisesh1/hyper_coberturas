@@ -64,7 +64,10 @@ export function createHttpClient({
 
       if (response.status === 401) {
         onUnauthorized?.();
-        throw new Error('Sesión expirada');
+        const error = new Error('Sesión expirada');
+        error.code = payload?.errorInfo?.code || payload?.code || 'AUTH_ERROR';
+        error.status = 401;
+        throw error;
       }
 
       if (!response.ok || !payload?.success) {

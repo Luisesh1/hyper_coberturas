@@ -13,7 +13,7 @@ const marketData = require('../market-data.service');
 const worker = require('./experiment-worker.service');
 const labEvents = require('./lab-events');
 const { assertListed } = require('./listed-assets');
-const { resolveExecution } = require('../backtest-execution');
+const { resolveRunConfig } = require('./run-config');
 const { AppError, NotFoundError, ValidationError } = require('../../errors/app-error');
 
 const STATUSES = ['pending', 'running', 'completed', 'failed', 'cancelled'];
@@ -111,13 +111,8 @@ async function createExperiment(userId, { versionId, strategyId, hypothesis, kin
   // límite que vale se comprueba después, en la misma transacción que el alta.
   assertRoom(await experimentsRepository.countActive(userId));
   const version = await resolveVersion(userId, { versionId, strategyId });
-  const { asset, timeframe, datasource, from, to } = runConfig;
-  const defined = Object.fromEntries(Object.entries(runConfig).filter(([, value]) => value != null));
-  const resolved = {
-    asset, timeframe, datasource, from, to,
-    ...resolveExecution(defined, { ...version.params, ...ownParams }),
-    ...(repeat && { repeat }),
-  };
+  const { from, to } = runConfig;
+  const resolved = { ...resolveRunConfig(runConfig, version.params, ownParams), ...(repeat && { repeat }) };
 
   const experiment = await db.transaction(async (client) => {
     assertRoom(await experimentsRepository.lockUserQueue(client, userId));

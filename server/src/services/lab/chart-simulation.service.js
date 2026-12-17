@@ -5,7 +5,8 @@
 const candleSets = require('./candle-sets.service');
 const simulation = require('./simulation.service');
 const versionsService = require('./strategy-versions.service');
-const { resolveExecution } = require('../backtest-execution');
+const { assertListed } = require('./listed-assets');
+const { resolveRunConfig } = require('./run-config');
 const { parse, simulateSchema } = require('../../schemas/lab.schema');
 const { AppError, JobAbortedError } = require('../../errors/app-error');
 
@@ -27,9 +28,9 @@ async function simulateForChart(userId, input, { signal, onLease } = {}) {
     const version = await versionsService.getVersion(userId, versionId);
     const ownParams = versionsService.normalizeParams(params ?? {}, 'params');
     const allParams = { ...version.params, ...ownParams };
-    const { asset, timeframe, datasource, from, to } = config;
-    const defined = Object.fromEntries(Object.entries(config).filter(([, value]) => value != null));
-    const runConfig = { asset, timeframe, datasource, from, to, ...resolveExecution(defined, allParams) };
+    const runConfig = resolveRunConfig(config, version.params, ownParams);
+    const { asset, timeframe, datasource, from, to } = runConfig;
+    if (datasource === 'hyperliquid') assertListed(asset);
 
     if (signal?.aborted) throw new JobAbortedError();
     const candleSet = await candleSets.loadCandleSet({
