@@ -3,7 +3,7 @@ const hlWeightBudget = require('../hl-weight-budget.service');
 const { isHyperliquidRetryableError } = require('../external-service-helpers');
 const { collectCandles } = require('./candle-history');
 const { createHistoryQueue } = require('./history-queue');
-const { BacktestBusyError } = require('../../errors/app-error');
+const { BacktestBusyError, JobAbortedError } = require('../../errors/app-error');
 
 const client = new HyperliquidService();
 
@@ -66,8 +66,12 @@ function toCandle(c) {
   };
 }
 
-/** Una sola petición, sin esperas: la usan los bots y las pantallas. */
-async function fetchCandles(request) {
+/**
+ * Una sola petición. Sin esperas para los bots y las gráficas. Con `turn`
+ * ({ lane, deadline, signal }) espera su turno y el cupo, como el historial.
+ */
+async function fetchCandles({ turn, ...request }) {
+  if (turn) return fetchHistoryPage(request, turn);
   const rows = await requestCandles(request);
   return Array.isArray(rows) ? rows.map(toCandle) : [];
 }
@@ -96,12 +100,12 @@ async function prepareRetry(error, { attempt, deadline }) {
 }
 
 /** Los reintentos los hace esto y no el cliente: cada uno vuelve a esperar cupo. */
-async function fetchHistoryPage(request, { timeframeMs, lane, deadline }) {
+async function fetchHistoryPage(request, { timeframeMs, lane, deadline, signal }) {
   const candles = Math.min(PAGE_CANDLES, Math.ceil((request.endTime - request.startTime) / timeframeMs) + 1);
   const weight = hlWeightBudget.getWeight('candleSnapshot') + Math.floor(candles / ITEMS_PER_WEIGHT);
   for (let attempt = 0; ; attempt += 1) {
     try {
-      return await queue.run({ lane, weight, deadline }, async () => {
+      return await queue.run({ lane, weight, deadline, signal }, async () => {
         const rows = await requestCandles({ ...request, maxRetries: 0 }).catch((error) => {
           pauseOnQuota(error, attempt);
           throw error;
@@ -113,7 +117,7 @@ async function fetchHistoryPage(request, { timeframeMs, lane, deadline }) {
         return rows.map(toCandle);
       });
     } catch (error) {
-      if (error instanceof BacktestBusyError) throw error;
+      if (error instanceof BacktestBusyError || error instanceof JobAbortedError) throw error;
       await prepareRetry(error, { attempt, deadline });
     }
   }
@@ -139,6 +143,7 @@ function fetchCandleHistory({
 
 module.exports = {
   name: 'hyperliquid',
+  maxCandles: PAGE_CANDLES,
   supportedIntervals: [...SUPPORTED_INTERVALS],
   fetchCandles,
   fetchCandleHistory,

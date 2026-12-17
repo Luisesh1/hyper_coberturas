@@ -167,6 +167,7 @@ async function buildValidationContext(userId, strategy, overrides = {}) {
     startTime: overrides.startTime || overrides.from,
     endTime: overrides.endTime || overrides.to,
     force: !!overrides.force,
+    turn: overrides.turn,
   });
   const indicators = await indicatorsRepository.listByUser(userId);
   const position = overrides.position && typeof overrides.position === 'object' ? overrides.position : null;

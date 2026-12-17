@@ -1,3 +1,5 @@
+const { JobAbortedError } = require('../../errors/app-error');
+
 // La gráfica va antes que los experimentos.
 const LANES = ['interactive', 'batch'];
 // Tras retener la gráfica todo lo permitido, descansa este número de veces ese tiempo.
@@ -54,28 +56,33 @@ function createHistoryQueue({ hasBudget, pollMs, patienceMs, maxHoldMs, timeoutE
     next.start();
   }
 
-  /** Espera el turno. Pasado `deadline`, lanza timeoutError(). Quien lo recibe lo devuelve con release. */
-  function acquire({ lane, weight, deadline }) {
+  /** Espera el turno. Pasado `deadline`, lanza timeoutError(); al abortar `signal`, JobAbortedError. */
+  function acquire({ lane, weight, deadline, signal }) {
+    if (signal?.aborted) return Promise.reject(new JobAbortedError());
     return new Promise((resolve, reject) => {
       const entry = { lane, weight, since: Date.now() };
       const leave = () => {
         clearTimeout(entry.timer);
+        signal?.removeEventListener('abort', onAbort);
         waiting[lane].splice(waiting[lane].indexOf(entry), 1);
       };
       entry.start = () => { leave(); isBusy = true; resolve(); };
-      entry.timer = setTimeout(() => {
+      const giveUp = (error) => {
         leave();
-        reject(timeoutError());
+        reject(error);
         pump();
-      }, Math.max(0, deadline - Date.now()));
+      };
+      const onAbort = () => giveUp(new JobAbortedError());
+      entry.timer = setTimeout(() => giveUp(timeoutError()), Math.max(0, deadline - Date.now()));
+      signal?.addEventListener('abort', onAbort, { once: true });
       waiting[lane].push(entry);
       pump();
     });
   }
 
-  async function run({ lane = 'batch', weight, deadline }, task) {
+  async function run({ lane = 'batch', weight, deadline, signal }, task) {
     if (!LANES.includes(lane)) throw new Error(`Carril de historial desconocido: ${lane}`);
-    await acquire({ lane, weight, deadline });
+    await acquire({ lane, weight, deadline, signal });
     try {
       return await task();
     } finally {

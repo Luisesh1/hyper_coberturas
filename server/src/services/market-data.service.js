@@ -70,24 +70,43 @@ function buildPairKey(datasource, asset, timeframe) {
   return `${datasource}:${asset}:${timeframe}`;
 }
 
+function resolvePeriod(timeframe, { limit = 200, startTime, endTime = Date.now() } = {}) {
+  const normalizedLimit = Math.max(10, Math.min(1000, Number(limit) || 200));
+  const end = Number(endTime) || Date.now();
+  return { start: Number(startTime) || (end - (normalizedLimit * TIMEFRAME_TO_MS[timeframe])), end };
+}
+
+/** Cuántas velas puede devolver getCandles como mucho. Para reservar sitio antes de pedirlas. */
+function estimateCandles(timeframe, { datasource, ...period } = {}) {
+  const normalizedTimeframe = normalizeTimeframe(timeframe);
+  const { start, end } = resolvePeriod(normalizedTimeframe, period);
+  const { maxCandles = Infinity } = PROVIDERS[normalizeDatasource(datasource)];
+  // Un mes corto dura menos que su valor en la tabla.
+  return Math.min(maxCandles, Math.ceil(Math.max(0, end - start) / (TIMEFRAME_TO_MS[normalizedTimeframe] * 0.9)) + 1);
+}
+
+/**
+ * `turn`: ({ lane, deadline, signal }) para backtests. En Hyperliquid espera su turno y
+ * cupo, sin estorbar a coberturas ni bots. No usa la caché: guardaría miles de velas, y
+ * las de un periodo antiguo acabarían de respaldo de los bots (getCachedCandles).
+ */
 async function getCandles(asset, timeframe, {
   datasource,
-  limit = 200,
+  limit,
   startTime,
-  endTime = Date.now(),
+  endTime,
   force = false,
+  turn,
 } = {}) {
   const normalizedDs = normalizeDatasource(datasource);
   const normalizedAsset = normalizeAsset(asset);
   const normalizedTimeframe = normalizeTimeframe(timeframe);
   const timeframeMs = TIMEFRAME_TO_MS[normalizedTimeframe];
-  const normalizedLimit = Math.max(10, Math.min(1000, Number(limit) || 200));
-  const normalizedEnd = Number(endTime) || Date.now();
-  const normalizedStart = Number(startTime) || (normalizedEnd - (normalizedLimit * timeframeMs));
+  const { start: normalizedStart, end: normalizedEnd } = resolvePeriod(normalizedTimeframe, { limit, startTime, endTime });
   const cacheKey = buildCacheKey(normalizedDs, normalizedAsset, normalizedTimeframe, normalizedStart, normalizedEnd);
   const cached = cache.get(cacheKey);
 
-  if (!force && cached && (Date.now() - cached.createdAt) < CACHE_TTL_MS) {
+  if (!turn && !force && cached && (Date.now() - cached.createdAt) < CACHE_TTL_MS) {
     return cached.value;
   }
 
@@ -97,9 +116,11 @@ async function getCandles(asset, timeframe, {
     timeframe: normalizedTimeframe,
     startTime: normalizedStart,
     endTime: normalizedEnd,
+    ...(turn && { turn: { ...turn, timeframeMs } }),
   });
 
   const value = Array.isArray(rows) ? rows.slice().sort((a, b) => a.time - b.time) : [];
+  if (turn) return value;
   setCached(cacheKey, { createdAt: Date.now(), value });
   pairCache.set(buildPairKey(normalizedDs, normalizedAsset, normalizedTimeframe), {
     createdAt: Date.now(),
@@ -129,6 +150,7 @@ module.exports = {
   TIMEFRAME_TO_MS,
   PROVIDERS,
   DEFAULT_DATASOURCE,
+  estimateCandles,
   getCandles,
   getCachedCandles,
   getLatestClosedCandle,
