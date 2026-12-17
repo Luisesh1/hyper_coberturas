@@ -5,7 +5,7 @@
  * - Autentica la conexión por query param ?token=...
  * - Asocia cada socket con su userId
  * - Retransmite hedge_event solo al usuario propietario
- * - Suscribe userEvents de Hyperliquid por wallet de cada usuario activo
+ * - Suscribe userFills por wallet con coberturas y lleva cada ejecución a su HedgeService
  * - Suscribe userFills por wallet de cada bot vivo, si hay sitio, para registrar sus ejecuciones
  */
 
@@ -24,6 +24,8 @@ const logger        = require('../services/logger.service');
 const devLogSink    = require('../services/dev-log-sink.service');
 const optionsAccountStream = require('../services/options/options-account-stream.service');
 
+const HEDGE_FEED = 'userFills';
+const HL_MAX_USERS = 10;                // direcciones distintas que admite Hyperliquid por IP
 const CLIENT_PING_INTERVAL_MS = 20_000;
 const WS_AUTH_TIMEOUT_MS = 5_000;       // tiempo máximo para autenticar tras conexión
 const WS_MAX_MSG_PER_MIN = 60;          // rate limit por conexión
@@ -53,7 +55,7 @@ function broadcastToUser(wss, userId, payload) {
 
 /** Adjunta los eventos de un HedgeService al WS server */
 function attachHedgeEvents(wss, hedgeSvc, deps = {}) {
-  const { registerAsset } = deps;
+  const { registerAsset, refreshHedgeFeeds } = deps;
   if (attachedHedgeServices.has(hedgeSvc)) return;
   attachedHedgeServices.add(hedgeSvc);
 
@@ -64,6 +66,7 @@ function attachHedgeEvents(wss, hedgeSvc, deps = {}) {
   const userId = hedgeSvc.userId;
   hedgeSvc.on('created',      (h)         => {
     registerAsset?.(hedgeSvc, h?.asset);
+    refreshHedgeFeeds?.();
     broadcastToUser(wss, userId, { type: 'hedge_event', event: 'created', hedge: h });
   });
   hedgeSvc.on('updated',      (h)         => broadcastToUser(wss, userId, { type: 'hedge_event', event: 'updated',      hedge: h }));
@@ -127,18 +130,12 @@ function attachBotEvents(wss, botRuntime) {
 }
 
 async function bootstrapUserRuntime(wss, userId) {
-  const { registerAsset, registerAddress } = wss._routing || {};
+  const { registerAsset } = wss._routing || {};
   const hedgeServices = await hedgeRegistry.getOrCreateAllForUser(userId);
   const botRuntimes = await botRegistry.getOrCreateActiveForUser(userId);
 
   for (const hedgeSvc of hedgeServices) {
     attachHedgeEvents(wss, hedgeSvc, { registerAsset });
-    const hl = hlRegistry.get(userId, hedgeSvc.accountId);
-    if (hl?.address) {
-      registerAddress?.(userId, hedgeSvc.accountId, hl.address);
-      hlWsClient.subscribe({ type: 'userEvents', user: hl.address });
-      logger.info('ws_user_events_subscribed', { userId, accountId: hedgeSvc.accountId, address: hl.address });
-    }
   }
 
   for (const botRuntime of botRuntimes) {
@@ -171,7 +168,7 @@ async function loadActiveUsers(wss) {
 function createWsServer(httpServer) {
   const wss = new WebSocket.Server({ server: httpServer, path: '/ws' });
   const hedgeServicesByAsset = new Map();
-  const runtimeByAddress = new Map();
+  const hedgeFeeds = new Map(); // dirección suscrita -> cuentas con coberturas
   const liveBots = new Map(); // runtime -> { address, userId, accountId }
   let followed = new Set(); // direcciones de bots suscritas
 
@@ -184,14 +181,58 @@ function createWsServer(httpServer) {
     hedgeServicesByAsset.get(normalizedAsset).add(hedgeSvc);
   }
 
-  function registerAddress(userId, accountId, address) {
-    const normalized = normalizeAddress(address);
-    if (!normalized) return;
-    runtimeByAddress.set(normalized, {
-      userId: Number(userId),
-      accountId: Number(accountId),
-      address: normalized,
-    });
+  /**
+   * Sigue las ejecuciones de las cuentas con coberturas (sin ellas no ocupan sitio)
+   * mientras queden direcciones, y suelta las que ya no lo necesitan. Sin
+   * suscripción las recoge el monitor.
+   */
+  function refreshHedgeFeeds() {
+    const wanted = new Map();
+    for (const hedgeSvc of hedgeRegistry.getAll()) {
+      const { userId, accountId } = hedgeSvc;
+      if (!hedgeSvc.getAll().some(({ status }) => status !== 'cancelled')) continue;
+      const user = normalizeAddress(hlRegistry.get(userId, accountId)?.address);
+      if (user) wanted.set(user, [...(wanted.get(user) || []), { userId, accountId }]);
+    }
+    try {
+      const dropped = [...hedgeFeeds.keys()].filter((user) => !wanted.has(user));
+      for (const user of dropped) {
+        hedgeFeeds.delete(user);
+        hlWsClient.unsubscribe({ type: 'userEvents', user });
+        if (!followed.has(user)) hlWsClient.unsubscribe({ type: HEDGE_FEED, user });
+      }
+      if (dropped.length) refreshBotWallets();
+      for (const [user, accounts] of wanted) {
+        if (!hedgeFeeds.has(user)) {
+          const users = new Set(hlWsClient.subscriptions.filter((item) => item.user).map((item) => normalizeAddress(item.user)));
+          if (!users.has(user) && users.size >= HL_MAX_USERS) {
+            logger.warn('ws_hedge_fills_not_subscribed', { accounts, users: users.size });
+            continue;
+          }
+          // `userEvents` no se usa (llega por el canal `user`, sin dirección): reserva
+          // el sitio de la cobertura frente a los bots.
+          hlWsClient.subscribe({ type: 'userEvents', user });
+          hlWsClient.subscribe({ type: HEDGE_FEED, user });
+          logger.info('ws_hedge_fills_subscribed', { accounts, address: user });
+        }
+        hedgeFeeds.set(user, accounts);
+      }
+    } catch (err) {
+      logger.error('ws_hedge_fills_subscribe_failed', { error: err.message });
+    }
+  }
+
+  /** Ejecuciones a los HedgeService de la dirección. La foto inicial es historia: no se usa. */
+  function routeHedgeFills(data) {
+    if (!Array.isArray(data?.fills) || data.isSnapshot) return;
+    for (const { userId, accountId } of hedgeFeeds.get(normalizeAddress(data.user)) || []) {
+      try {
+        const hedgeSvc = hedgeRegistry.get(userId, accountId);
+        if (hedgeSvc) data.fills.forEach((fill) => hedgeSvc.onFill(fill));
+      } catch (err) {
+        logger.error('ws_hedge_fills_failed', { userId, accountId, error: err.message });
+      }
+    }
   }
 
   /**
@@ -214,7 +255,7 @@ function createWsServer(httpServer) {
     const dropped = [...followed].filter((address) => !next.has(address));
     const added = [...next].filter((address) => !followed.has(address));
     followed = next;
-    for (const user of dropped) hlWsClient.unsubscribe({ type: BOT_FEED, user });
+    for (const user of dropped.filter((address) => !hedgeFeeds.has(address))) hlWsClient.unsubscribe({ type: BOT_FEED, user });
     for (const user of added) hlWsClient.subscribe({ type: BOT_FEED, user });
     if (wanted.length > next.size && (dropped.length || added.length)) logger.warn('bot_fills_not_subscribed', { wallets: wanted.length, followed: next.size });
   }
@@ -246,15 +287,11 @@ function createWsServer(httpServer) {
   // Antes de que una cobertura suscriba una wallet nueva, las de bots le dejan sitio.
   hlWsClient.beforeUserSubscribe = refreshBotWallets;
 
-  wss._routing = { registerAsset, registerAddress };
+  wss._routing = { registerAsset };
 
   hedgeRegistry.onCreate(async (hedgeSvc) => {
-    attachHedgeEvents(wss, hedgeSvc, { registerAsset });
-    const hl = hlRegistry.get(hedgeSvc.userId, hedgeSvc.accountId);
-    if (hl?.address) {
-      registerAddress(hedgeSvc.userId, hedgeSvc.accountId, hl.address);
-      hlWsClient.subscribe({ type: 'userEvents', user: hl.address });
-    }
+    attachHedgeEvents(wss, hedgeSvc, { registerAsset, refreshHedgeFeeds });
+    refreshHedgeFeeds();
   });
 
   botRegistry.onCreate((botRuntime) => {
@@ -271,6 +308,8 @@ function createWsServer(httpServer) {
 
   // Distribuir mensajes HL: precios a todos, fills al hedge service correcto
   hlWsClient.addSubscriber((hlMessage) => {
+    if (hlMessage?.channel === 'userFills') routeHedgeFills(hlMessage.data);
+
     // Retransmitir precios a todos los clientes autenticados + reacción en tiempo real
     if (hlMessage?.channel === 'allMids') {
       // Notificar solo a los HedgeService que siguen assets presentes en el tick.
@@ -302,25 +341,6 @@ function createWsServer(httpServer) {
       const accounts = new Map([...liveBots.values()].filter(({ address }) => address === user)
         .map(({ userId, accountId }) => [accountId, { userId, accountId }]));
       for (const account of accounts.values()) void botFills.ingestFills({ ...account, fills });
-      return;
-    }
-
-    // Enrutar fills de userEvents al HedgeService del usuario correspondiente
-    if (hlMessage?.channel === 'userEvents') {
-      const fills = hlMessage?.data?.fills || [];
-      if (fills.length === 0) return;
-
-      const fillUser = runtimeByAddress.get(normalizeAddress(hlMessage?.data?.user));
-
-      if (fillUser) {
-        const hedgeSvc = hedgeRegistry.get(fillUser.userId, fillUser.accountId);
-        if (hedgeSvc) fills.forEach((fill) => hedgeSvc.onFill(fill));
-      } else {
-        // Fallback: notificar a todos los hedge services activos
-        for (const svc of hedgeRegistry.getAll()) {
-          fills.forEach((fill) => svc.onFill(fill));
-        }
-      }
     }
   });
 
