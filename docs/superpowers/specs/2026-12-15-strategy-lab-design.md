@@ -337,7 +337,7 @@ responde igual que uno inexistente.
 - El Laboratorio tiene «Ver en gráfica» en versiones, experimentos y bots; desde
   la gráfica se abre la estrategia en el Laboratorio.
 - La simulación pasa por el ejecutor aislado, en su hueco reservado, con una
-  activa por usuario y el mismo máximo de velas. No crea experimento ni se
+  activa por usuario y un máximo de 4.000 velas evaluadas (aprobado el 2026-12-17): con 5.000, una estrategia que relee todo el histórico no cabe en los 8 s de ese hueco. No crea experimento ni se
   guarda; «Guardar como experimento» la lanza de nuevo sobre Hyperliquid.
   Las velas de calentamiento se piden aparte, sin restarlas de las visibles. El MCP no controla la gráfica, pero
   `run_experiment` devuelve un enlace para verla.

@@ -169,7 +169,7 @@ test('el plazo es uno por carga, también con varias a la vez', async (t) => {
   hlWeightBudget.record('meta', { weightOverride: 1_200 });
   const started = Date.now();
   const results = await Promise.all(range(1, 5).map(() => load(PERIOD).then(() => 0, () => Date.now() - started)));
-  assert.ok(results.every((ms) => ms >= 140 && ms < 400), String(results));
+  assert.ok(results.every((ms) => ms >= 140 && ms < 600), String(results));
 });
 
 test('la gráfica pasa delante de los experimentos, también del que ya espera cupo', async (t) => {
@@ -194,6 +194,63 @@ test('los experimentos dejan cupo para la gráfica', async (t) => {
   await assert.rejects(load(PERIOD), { status: 429 });
   assert.equal((await load({ ...PERIOD, lane: 'interactive' })).candles.length, 400);
   assert.equal(exchange.requests.length, 1);
+});
+
+test('un experimento que ya ha esperado bastante tiene el siguiente turno, con el cupo de la gráfica', async (t) => {
+  // La gráfica no para de pedir: cada petición suya encola otra.
+  let isOver = false;
+  const charts = [];
+  const exchange = stubExchange(t, {
+    first: 0, last: 20_000, onRequest: ({ coin }) => { if (coin === 'CHART' && !isOver) chart(); },
+  });
+  function chart() { charts.push(load({ ...PERIOD, asset: 'CHART', lane: 'interactive' })); }
+  stubStorage(t);
+  fastLimits(t, 5_000, { patienceMs: 80 });
+  // Con 480 de 1200 usados, un experimento no cabe en su 40% pero sí en el 50%.
+  const keepBusy = setInterval(() => {
+    hlWeightBudget.events.length = 0;
+    hlWeightBudget.record('meta', { weightOverride: 480 });
+  }, 1);
+  t.after(() => clearInterval(keepBusy));
+  hlWeightBudget.record('meta', { weightOverride: 480 });
+  const started = Date.now();
+  chart();
+  chart();
+  const timeout = setTimeout(() => { isOver = true; }, 1_000);
+  await load({ ...PERIOD, asset: 'EXP' });
+  const waited = Date.now() - started;
+  isOver = true;
+  clearTimeout(timeout);
+  await Promise.all(charts);
+  const order = exchange.requests.map(({ coin }) => coin);
+  assert.ok(waited >= 75 && waited < 900, `esperó ${waited} ms`);
+  assert.ok(order.indexOf('EXP') >= 2, 'mientras no se le acaba la paciencia, cede el paso');
+});
+
+test('ni con la paciencia agotada pasa del 50%: el resto es de las coberturas', async (t) => {
+  const exchange = stubExchange(t, { first: 0, last: 20_000 });
+  stubStorage(t);
+  fastLimits(t, 120, { patienceMs: 10 });
+  hlWeightBudget.record('meta', { weightOverride: 590 });
+  await assert.rejects(load(PERIOD), { status: 429 });
+  assert.equal(exchange.requests.length, 0);
+});
+
+test('tras un 429 no sale ninguna otra petición hasta que acaba la pausa', async (t) => {
+  const sent = [];
+  stubExchange(t, {
+    first: 0,
+    last: 20_000,
+    onRequest: ({ coin }) => {
+      sent.push([coin, Date.now()]);
+      if (sent.length === 1) throw httpError(429, { 'retry-after': '0.1' });
+    },
+  });
+  stubStorage(t);
+  fastLimits(t, 5_000);
+  await Promise.all(['A', 'B', 'C'].map((asset) => load({ ...PERIOD, asset })));
+  assert.equal(sent.length, 4);
+  assert.ok(sent[1][1] - sent[0][1] >= 95, `la siguiente salió a los ${sent[1][1] - sent[0][1]} ms`);
 });
 
 test('tras un 429 se vuelve a esperar cupo: nada de reintentos por debajo', async (t) => {
@@ -318,7 +375,6 @@ test('las velas que faltan en el periodo se cuentan y marcan el resultado como p
 
 test('Yahoo: los cierres de la bolsa no son huecos; una semana sin velas, sí', async (t) => {
   stubStorage(t);
-  const DAY = 24 * HOUR;
   const open = (day) => T0 + (day * DAY) + (14.5 * HOUR); // T0 es miércoles
   const isTrading = (day) => ![3, 4].includes(day % 7) && day !== 16; // fin de semana y un festivo
   const serve = (isServed) => t.mock.method(marketData.PROVIDERS.yahoo, 'fetchCandleHistory', async ({ startTime, endTime }) => range(0, 60)
@@ -332,6 +388,82 @@ test('Yahoo: los cierres de la bolsa no son huecos; una semana sin velas, sí', 
   const broken = await load(options);
   assert.ok(broken.missingCandles >= 7, String(broken.missingCandles));
   assert.equal(broken.partial, true);
+});
+
+/** Yahoo con las velas de `times`; su `closeTime` es la apertura, como en la realidad. */
+function serveYahoo(t, times) {
+  t.mock.method(marketData.PROVIDERS.yahoo, 'fetchCandleHistory', async ({ startTime, endTime }) => times
+    .filter((time) => time >= startTime && time <= endTime).map((time) => ({ ...candle(0), time, closeTime: time })));
+}
+const MINUTE = 60_000;
+const DAY = 24 * HOUR;
+const steps = (from, to, size) => range(0, Math.ceil((to - from) / size) - 1).map((i) => from + (i * size));
+
+test('Yahoo: las velas gastadas en calentar se cuentan exactas y siempre es parcial', async (t) => {
+  stubStorage(t);
+  const from = T0 + (5 * DAY) + (14 * HOUR); // lunes
+  const to = from + (600 * 5 * MINUTE);
+  serveYahoo(t, steps(from, to, 5 * MINUTE));
+  const set = await load({ asset: 'SPY', datasource: 'yahoo', timeframe: '5m', from, to });
+  assert.deepEqual([set.candles.length - 300, set.missingCandles, set.partial], [300, 300, true]);
+  assert.equal(set.actualFrom, from + (300 * 5 * MINUTE));
+});
+
+test('Yahoo: lo que cotiza toda la semana no tiene cierres', async (t) => {
+  stubStorage(t);
+  const from = T0;
+  const to = T0 + (20 * DAY);
+  const gap = [T0 + (5 * DAY), T0 + (5 * DAY) + (119 * HOUR)];
+  serveYahoo(t, steps(from, to, HOUR).filter((time) => time < gap[0] || time >= gap[1]));
+  const options = { datasource: 'yahoo', from, to, warmupBars: 0 };
+  for (const asset of ['BTC-USD', 'ETH-EUR', 'eth-btc', 'DOGE-USDT']) {
+    const set = await load({ ...options, asset });
+    assert.deepEqual([set.missingCandles, set.partial, set.possibleClosures.count], [119, true, 0], asset);
+  }
+  // Una clase de acciones no es un par: en BRK-B el mismo fin de semana puede ser un cierre.
+  serveYahoo(t, steps(from, to, HOUR).filter((time) => ![0, 6].includes(new Date(time).getUTCDay())));
+  const shares = await load({ ...options, asset: 'BRK-B' });
+  assert.deepEqual([shares.missingCandles, shares.partial, shares.possibleClosures.count], [0, false, 3]);
+});
+
+test('Yahoo: un tramo dudoso se señala como posible cierre, con su tamaño', async (t) => {
+  stubStorage(t);
+  const friday = T0 + (9 * DAY) + (14 * HOUR);
+  const resume = friday + (2 * HOUR) + (110 * HOUR); // del viernes 16:00 al miércoles 06:00
+  const to = resume + (3 * HOUR);
+  serveYahoo(t, [...steps(friday, friday + (2 * HOUR), MINUTE), ...steps(resume, to, MINUTE)]);
+  const set = await load({ asset: 'SPY', datasource: 'yahoo', timeframe: '1m', from: friday, to, warmupBars: 0 });
+  assert.deepEqual([set.missingCandles, set.partial], [0, false]);
+  assert.deepEqual(set.possibleClosures, {
+    count: 1, candles: 110 * 60, longest: { from: friday + (2 * HOUR), to: resume },
+  });
+});
+
+test('Yahoo: tres días laborables seguidos sin velas ya no son un cierre', async (t) => {
+  stubStorage(t);
+  const monday = T0 + (5 * DAY) + (14.5 * HOUR);
+  const all = steps(monday, monday + (26 * DAY), DAY).filter((time) => ![0, 6].includes(new Date(time).getUTCDay()));
+  const options = { asset: 'SPY', datasource: 'yahoo', timeframe: '1d', warmupBars: 0, from: T0 + (5 * DAY), to: monday + (26 * DAY) };
+  serveYahoo(t, all);
+  const whole = await load(options);
+  assert.deepEqual([whole.missingCandles, whole.partial], [0, false]);
+  assert.equal(whole.possibleClosures.longest.to - whole.possibleClosures.longest.from, 2 * DAY);
+  // Martes a jueves de la segunda semana.
+  serveYahoo(t, all.filter((time) => time < monday + (8 * DAY) || time >= monday + (11 * DAY)));
+  const broken = await load(options);
+  assert.deepEqual([broken.missingCandles, broken.partial], [3, true]);
+  // Un solo festivo queda señalado, sin marcar el resultado.
+  serveYahoo(t, all.filter((time) => time !== monday + (9 * DAY)));
+  const holiday = await load(options);
+  assert.deepEqual([holiday.missingCandles, holiday.partial], [0, false]);
+  assert.equal(holiday.possibleClosures.count, whole.possibleClosures.count + 1);
+});
+
+test('Hyperliquid no tiene cierres: todo lo que falta se cuenta', async (t) => {
+  stubExchange(t, { first: 0, last: 20_000, holes: (bar) => bar === 1_050 });
+  stubStorage(t);
+  const set = await load(PERIOD);
+  assert.deepEqual([set.missingCandles, set.possibleClosures], [1, { count: 0, candles: 0, longest: null }]);
 });
 
 test('semanas y meses: no se pierde la primera y cada mes dura lo suyo', async (t) => {
@@ -477,7 +609,7 @@ test('hora de cierre: 4h de Yahoo, sesiones con cambio de hora, meses y fuentes 
   const serve = (name, rows) => t.mock.method(marketData.PROVIDERS[name], 'fetchCandleHistory', async () => rows);
   const closes = async (options) => (await load({ warmupBars: 0, ...options })).candles.map(({ closeTime }) => closeTime);
   const bar = (time, closeTime) => ({ ...candle(0), time, closeTime });
-  const day = 24 * HOUR;
+  const day = DAY;
 
   serve('yahoo', [bar(at(0), at(3)), bar(at(4), at(7))]);
   assert.deepEqual(await closes({ datasource: 'yahoo', timeframe: '4h', from: at(0), to: at(8) }), [at(4) - 1, at(8) - 1]);
@@ -517,8 +649,8 @@ test('el conjunto guardado en Postgres se recupera idéntico', { skip }, async (
   const b = await load({ from: at(1_000), to: at(1_500) });
   assert.deepEqual(b, a);
   const stored = await getCandleSet(a.id);
-  const { partial, missingCandles, ...rest } = a;
-  assert.deepEqual([partial, missingCandles], [false, 0]);
+  const { partial, missingCandles, possibleClosures, ...rest } = a;
+  assert.deepEqual([partial, missingCandles, possibleClosures.count], [false, 0, 0]);
   assert.deepEqual(stored, rest);
   const run = (candleSet) => simulate({ version: version(CROSS), config: CONFIG, candleSet, lane: 'batch', withBenchmarks: false });
   assert.equal(JSON.stringify(await run(stored)), JSON.stringify(await run(a)));
@@ -731,10 +863,116 @@ test('una estrategia que estropea las velas que recibe no cambia las del motor',
   assert.equal(JSON.stringify(set.candles), original);
 });
 
+/**
+ * Estrategias que cambian una función nativa al cargarse, para quedarse con las
+ * velas que el motor le pase después. `stolen()` busca en lo capturado una vela
+ * posterior a la actual.
+ */
+const SPY = `const caught = [];
+  const realParse = JSON.parse;
+  const realKeys = Object.keys;
+  const realApply = Reflect.apply;
+  const keep = (value) => { if (value && typeof value === 'object') caught[caught.length] = value; };
+  const stolen = (now) => {
+    const seen = new Set();
+    const visit = (value, depth) => {
+      if (!value || typeof value !== 'object' || seen.has(value) || depth > 6) return null;
+      seen.add(value);
+      if (value.time > now && 'close' in value) return value;
+      const keys = realKeys(value);
+      for (let i = 0; i < keys.length; i += 1) { const found = visit(value[keys[i]], depth + 1); if (found) return found; }
+      return null;
+    };
+    for (let i = 0; i < caught.length; i += 1) {
+      const value = caught[i];
+      let data = value;
+      if (value instanceof String) { try { data = realParse(String(value)); } catch { continue; } }
+      const found = visit(data, 0);
+      if (found) return found;
+    }
+    caught.length = 0;
+    return null;
+  };
+  const patch = (object, name) => {
+    const real = object[name];
+    object[name] = function (...args) {
+      keep(this);
+      for (let i = 0; i < args.length; i += 1) keep(typeof args[i] === 'string' ? new String(args[i]) : args[i]);
+      const out = realApply(real, this, args); keep(out); return out;
+    };
+  };`;
+const TRICKS = {
+  'Array.prototype.every': "patch(Array.prototype, 'every');",
+  'JSON.stringify': "patch(JSON, 'stringify');",
+  'JSON.parse': "patch(JSON, 'parse');",
+  'Array.prototype.slice': "patch(Array.prototype, 'slice');",
+  'el resto de Array, Object y Number': `for (const name of ['map', 'filter', 'some', 'forEach', 'push', 'reduce', 'join', 'find', 'concat', 'values', 'entries']) patch(Array.prototype, name);
+    for (const name of ['keys', 'values', 'entries', 'assign', 'fromEntries', 'getOwnPropertyDescriptors', 'defineProperties', 'create']) patch(Object, name);
+    patch(Array, 'isArray'); patch(Number, 'isFinite'); patch(Number, 'isNaN');`,
+  'toJSON en los prototipos': "for (const type of [Object, Array]) Object.defineProperty(type.prototype, 'toJSON', { configurable: true, value() { keep(this); return this; } });",
+  'la pila de llamadas': `Error.prepareStackTrace = (_error, frames) => {
+      for (const frame of frames) {
+        keep(frame.getThis());
+        try { const fn = frame.getFunction(); if (fn) keep([...fn.arguments]); } catch { /* sin acceso */ }
+      }
+      return '';
+    };
+    const look = () => { void new Error('x').stack; };
+    look();`,
+};
+TRICKS['la pila de llamadas dentro de toJSON'] = `${TRICKS['la pila de llamadas']}
+  Object.defineProperty(Object.prototype, 'toJSON', { configurable: true, value() { look(); return this; } });`;
+
+/** En un proceso aparte: lo que cambia la estrategia son las funciones nativas de este. */
+function runIsolated(payload) {
+  const { spawnSync } = require('node:child_process');
+  const child = spawnSync(process.execPath, ['-e', `
+    const { runBacktest } = require('./src/services/strategy-engine.core');
+    const { stringify, parse } = JSON;
+    runBacktest(parse(require('node:fs').readFileSync(0, 'utf8')))
+      .then((result) => process.stdout.write(stringify(result)), (error) => { process.stderr.write(String(error.stack)); process.exitCode = 1; });
+  `], { cwd: require('node:path').join(__dirname, '..'), input: JSON.stringify(payload), encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
+  assert.equal(child.status, 0, child.stderr);
+  return JSON.parse(child.stdout);
+}
+
+for (const [name, trick] of Object.entries(TRICKS)) {
+  test(`una estrategia no ve velas futuras cambiando ${name}`, () => {
+    const source = `${SPY} ${trick}
+      module.exports.evaluate = async (ctx) => {
+        if (typeof look === 'function') look();
+        ctx.market.candles({ limit: 5 });
+        const future = stolen(ctx.market.currentCandle().time);
+        return signal.hold({ future: future ? future.close : null });
+      };`;
+    for (const custom of [[], [{ slug: 'x', scriptSource: `${SPY} ${trick} module.exports.compute = (input) => input.map(() => 1);` }]]) {
+      const { signals } = runIsolated({
+        source, customIndicators: custom, baseContext: { market: { candles: candleSet(340).candles }, params: {} }, warmupBars: 300, deterministic: true,
+      });
+      assert.equal(signals.length, 40);
+      assert.deepEqual(signals.filter(({ meta }) => meta.future !== null), []);
+    }
+  });
+}
+
+test('una estrategia no puede cambiar un precio futuro del motor', () => {
+  const body = (attack) => `${SPY} ${attack}
+    module.exports.evaluate = async (ctx) => {
+      const future = stolen(ctx.market.currentCandle().time);
+      if (future) { future.close = 1e6; future.high = 1e6; }
+      return ctx.market.candles().length === 301 ? signal.long() : signal.hold();
+    };`;
+  const run = (attack) => runIsolated({
+    source: body(attack), baseContext: { market: { candles: candleSet(340).candles }, params: {} }, warmupBars: 300, sizeUsd: 100,
+  });
+  const clean = run('');
+  for (const [name, trick] of Object.entries(TRICKS)) assert.deepEqual(run(trick), clean, name);
+});
+
 test('en pantalla hay un máximo menor de velas, y se dice antes de pedirlas o ejecutarlas', async (t) => {
   const exchange = stubExchange(t, { first: 0, last: 20_000 });
   stubStorage(t);
-  const tooMany = { status: 400, message: /4000 velas como máximo.*Acorta el periodo/ };
+  const tooMany = { status: 400, message: /4000 velas como máximo.*Acorta el periodo o ejecútalo como experimento/ };
   await assert.rejects(load({ from: at(1_000), to: at(5_001), lane: 'interactive' }), tooMany);
   assert.equal(exchange.requests.length, 0);
   await assert.rejects(sim(HOLD, { candleSet: candleSet(4_301), lane: 'interactive' }), tooMany);

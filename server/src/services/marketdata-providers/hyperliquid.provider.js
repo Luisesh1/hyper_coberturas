@@ -23,12 +23,15 @@ const ITEMS_PER_WEIGHT = 60;
 // experimentos dejan además sitio a una página de la gráfica.
 const BUDGET_SHARE = { interactive: 0.5, batch: 0.4 };
 const MAX_ATTEMPTS = 4;
-// `quotaPauseMs`: lo que se espera tras un 429 sin Retry-After.
-const limits = { pollMs: 1_000, retryMs: 1_000, quotaPauseMs: 10_000 };
+// `quotaPauseMs`: lo que se espera tras un 429 sin Retry-After. `patienceMs`: lo que
+// cada página de un experimento cede el paso a la gráfica; una carga tiene hasta unas
+// seis páginas y 2 min en total.
+const limits = { pollMs: 1_000, retryMs: 1_000, quotaPauseMs: 10_000, patienceMs: 15_000 };
 
 const queue = createHistoryQueue({
   timeoutError: () => noQuota(),
   pollMs: () => limits.pollMs,
+  patienceMs: () => limits.patienceMs,
   hasBudget(lane, weight) {
     const { used, hardLimit } = hlWeightBudget.getSnapshot();
     return used + weight <= hardLimit * BUDGET_SHARE[lane];
@@ -70,15 +73,19 @@ async function fetchCandles(request) {
 const noQuota = () => new BacktestBusyError('El cupo de consultas a Hyperliquid está ocupado. Vuelve a intentarlo en unos minutos.');
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
+/** El cupo es común: tras un 429 se paran todas las peticiones de historial, no solo esta. */
+function pauseOnQuota(error, attempt) {
+  if (error.hlStatus !== 429) return;
+  const seconds = Number(error.hlRetryAfter);
+  queue.pause(seconds > 0 ? seconds * 1_000 : limits.quotaPauseMs * (2 ** attempt));
+}
+
 /** Espera lo que haga falta para repetir una petición fallida. Si repetirla no sirve, lanza. */
 async function prepareRetry(error, { attempt, deadline }) {
   const isLast = attempt + 1 === MAX_ATTEMPTS;
   if (error.hlStatus === 429) {
-    const seconds = Number(error.hlRetryAfter);
-    // El cupo es común: se paran todas las del historial, no solo esta.
-    queue.pause(seconds > 0 ? seconds * 1_000 : limits.quotaPauseMs * (2 ** attempt));
     if (isLast) throw noQuota();
-    return;
+    return; // la cola ya está en pausa
   }
   const delay = limits.retryMs * (2 ** attempt);
   const isRetryable = error.hlStatus >= 500 || isHyperliquidRetryableError(error);
@@ -93,7 +100,10 @@ async function fetchHistoryPage(request, { timeframeMs, lane, deadline }) {
   for (let attempt = 0; ; attempt += 1) {
     try {
       return await queue.run({ lane, weight, deadline }, async () => {
-        const rows = await requestCandles({ ...request, maxRetries: 0 });
+        const rows = await requestCandles({ ...request, maxRetries: 0 }).catch((error) => {
+          pauseOnQuota(error, attempt);
+          throw error;
+        });
         // Tomarlo por «no hay velas» acortaría la historia en silencio.
         if (!Array.isArray(rows)) throw new Error('hyperliquid: la respuesta no es una lista de velas');
         const extraWeight = Math.floor(rows.length / ITEMS_PER_WEIGHT);

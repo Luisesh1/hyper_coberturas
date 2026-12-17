@@ -1,8 +1,18 @@
+// Estricto también para que una estrategia que mire la pila de llamadas no alcance
+// estas funciones ni sus argumentos.
+'use strict';
+
 const vm = require('node:vm');
 const { BUILTIN_INDICATORS } = require('./indicator-library');
 const { ENGINE_VERSION } = require('../strategy-runner/engine-version');
 
 const DEFAULT_PRECISION = 8;
+
+// Las estrategias comparten los objetos nativos de este proceso y pueden cambiarlos:
+// si el motor pasara velas futuras por una función cambiada, las verían. Por eso se
+// guardan aquí las originales y el histórico se prepara antes de cargar su código.
+const { parse, stringify } = JSON;
+const { max, min, trunc } = Math;
 
 function round(value, digits = DEFAULT_PRECISION) {
   if (value == null || Number.isNaN(Number(value))) return null;
@@ -10,7 +20,7 @@ function round(value, digits = DEFAULT_PRECISION) {
 }
 
 function clone(value) {
-  return value == null ? value : JSON.parse(JSON.stringify(value));
+  return value == null ? value : parse(stringify(value));
 }
 
 function buildSignalHelpers() {
@@ -194,20 +204,24 @@ const isFlat = (candle) => candle !== null && typeof candle === 'object' && !Arr
  * El mercado que ve la estrategia en cada vela de un backtest. Da lo mismo que
  * defaultMarket, sin pasar por JSON en cada llamada: pasa una vez y luego copia
  * objeto a objeto. Cada llamada entrega objetos nuevos, así que cambiarlos no
- * altera los datos del motor ni lo que se vea después.
+ * altera los datos del motor ni lo que se vea después. Hay que llamarla antes de
+ * ejecutar código de la estrategia, y lo que devuelve solo toca velas ya pasadas.
  */
 function createBacktestMarket(candles) {
-  const source = clone(candles);
-  let copy = clone;
-  if (source.every(isFlat)) {
-    copy = source.every((candle) => Object.keys(candle).join() === CANDLE_KEYS) ? copyStandardCandle : copyFlatCandle;
+  let source = clone(candles);
+  let copy = copyFlatCandle;
+  if (!source.every(isFlat)) {
+    source = source.map((candle) => stringify(candle));
+    copy = (text) => parse(text);
+  } else if (source.every((candle) => Object.keys(candle).join() === CANDLE_KEYS)) {
+    copy = copyStandardCandle;
   }
   return (index) => ({
     candles({ limit } = {}) {
       const count = index + 1;
       // El mismo principio que slice(-limit).
-      const offset = limit ? Math.trunc(-Number(limit)) || 0 : 0;
-      const start = offset < 0 ? Math.max(0, count + offset) : Math.min(offset, count);
+      const offset = limit ? trunc(-Number(limit)) || 0 : 0;
+      const start = offset < 0 ? max(0, count + offset) : min(offset, count);
       const result = [];
       for (let i = start; i < count; i += 1) result[i - start] = copy(source[i]);
       return result;
@@ -579,9 +593,12 @@ async function runBacktest(payload) {
   const warmupBars = Math.min(candles.length, Math.max(0, Math.trunc(Number(payload.warmupBars)) || 0));
   const clock = payload.deterministic ? createDeterministicGlobals() : null;
   clock?.setNow(candles[warmupBars]?.closeTime ?? 0);
+  // Nada de lo que siga, hasta acabar el bucle, debe pasar `candles` a otra función.
+  const marketAt = createBacktestMarket(candles);
+  const { market: _market, ...contextWithoutMarket } = payload.baseContext ?? {};
 
   const customIndicators = compileIndicators(payload.customIndicators, payload.timeout, clock?.globals);
-  const { signal } = buildRuntimeContext(payload.baseContext, customIndicators);
+  const signal = buildSignalHelpers();
   const exports = compileModule(payload.source, {
     filename: 'strategy:backtest',
     timeout: payload.timeout,
@@ -816,7 +833,6 @@ async function runBacktest(payload) {
     return trade;
   }
 
-  const marketAt = createBacktestMarket(candles);
   for (let index = warmupBars; index < candles.length; index += 1) {
     const candle = candles[index];
     clock?.setNow(candle.closeTime);
@@ -838,7 +854,7 @@ async function runBacktest(payload) {
       ? { ...position, entryBarsAgo: index - Number(position.entryIndex) }
       : null;
     const runtime = buildRuntimeContext({
-      ...payload.baseContext,
+      ...contextWithoutMarket,
       account: { position: positionForCtx },
       params,
     }, customIndicators, marketAt(index));
