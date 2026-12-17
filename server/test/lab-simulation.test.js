@@ -303,6 +303,43 @@ test('agotada la retención, la gráfica pasa; tras un descanso se puede volver 
   assert.equal(await experiment, 'plazo');
 });
 
+for (const owners of [[1, 1], [1, 2]]) {
+  test(`dos cargas que nunca caben no dejan sin gráficas a los demás (${owners[0] === owners[1] ? 'de un usuario' : 'de dos usuarios'})`, async () => {
+    const queue = createHistoryQueue({
+      hasBudget: (_lane, weight) => weight < 50, pollMs: () => 5, patienceMs: () => 0, maxHoldMs: () => 60, timeoutError: () => new Error('plazo'),
+    });
+    const end = Date.now() + 1_500;
+    let served = 0;
+    let total = 0;
+    const ask = async (userId, weight) => {
+      while (Date.now() < end) {
+        const isServed = await queue.run({ lane: 'interactive', weight, userId, deadline: Date.now() + 100 }, () => true).catch(() => false);
+        if (weight === 1) {
+          total += 1;
+          if (isServed) served += 1;
+          await new Promise((resolve) => setTimeout(resolve, 20));
+        }
+      }
+    };
+    await Promise.all([...owners.map((userId) => ask(userId, 103)), ...[3, 4, 5].map((userId) => ask(userId, 1))]);
+    assert.ok(served > total / 2, `${served} de ${total} gráficas`);
+  });
+}
+
+test('sin nadie esperando no se guarda el turno de nadie, tampoco tras agotarse el plazo', async () => {
+  let isOpen = false;
+  const queue = createHistoryQueue({
+    hasBudget: () => isOpen, pollMs: () => 5, patienceMs: () => 0, maxHoldMs: () => 60, timeoutError: () => new Error('plazo'),
+  });
+  const order = [];
+  const ask = (userId, ms) => queue.run({ lane: 'interactive', weight: 1, userId, deadline: Date.now() + ms }, () => { order.push(userId); });
+  await assert.rejects(ask(1, 10), /plazo/);
+  const jobs = [ask(1, 2_000), ask(2, 2_000)];
+  isOpen = true;
+  await Promise.all(jobs);
+  assert.deepEqual(order, [1, 2]);
+});
+
 test('ni con la paciencia agotada pasa del 50%: el resto es de las coberturas', async (t) => {
   const exchange = stubExchange(t, { first: 0, last: 20_000 });
   stubStorage(t);

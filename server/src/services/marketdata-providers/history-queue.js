@@ -47,6 +47,7 @@ function createHistoryQueue({ hasBudget, pollMs, patienceMs, maxHoldMs, timeoutE
   function pump() {
     clearTimeout(timer);
     timer = null;
+    if (!isBusy && !waiting.interactive.length) lastTurn.clear();
     const chart = nextChart();
     const [experiment] = waiting.batch;
     const now = Date.now();
@@ -83,7 +84,11 @@ function createHistoryQueue({ hasBudget, pollMs, patienceMs, maxHoldMs, timeoutE
         pump();
       };
       const onAbort = () => giveUp(new JobAbortedError());
-      entry.timer = setTimeout(() => giveUp(timeoutError()), Math.max(0, deadline - Date.now()));
+      entry.timer = setTimeout(() => {
+        // Ha tenido su turno aunque no cupiera: si no, lo siguiente que pida pasaría delante de todos.
+        if (lane === 'interactive') lastTurn.set(userId, turns += 1);
+        giveUp(timeoutError());
+      }, Math.max(0, deadline - Date.now()));
       signal?.addEventListener('abort', onAbort, { once: true });
       waiting[lane].push(entry);
       pump();
@@ -97,7 +102,6 @@ function createHistoryQueue({ hasBudget, pollMs, patienceMs, maxHoldMs, timeoutE
       return await task();
     } finally {
       isBusy = false;
-      if (!waiting.interactive.length) lastTurn.clear();
       pump();
     }
   }
