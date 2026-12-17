@@ -27,6 +27,7 @@ const TIMINGS = {
   heartbeatMaxMs: 10_000,
   saveRetryMs: [1_000, 5_000],
   stopTimeoutMs: 5_000,
+  runnerCheckMs: 5_000, // un ejecutor congelado acepta la pregunta y no contesta
   // Con las esperas de arriba, algo más de una hora, sin contar lo que el ejecutor esté caído.
   maxFreeRetries: 20,
   // También puede ser culpa del script, y cada vez lo ejecuta entero: unos 2 minutos y medio.
@@ -101,6 +102,7 @@ function createExperimentWorker({
   const { concurrency, leaseMs, maxAttempts } = config;
   const jobs = new Map(); // reserva -> { run, controller, isStopping, done }
   let started = false;
+  let stopping = new AbortController(); // al parar, deja de preguntar al ejecutor
   let timer = null;
   let polling = null;
   let pollAgain = false;
@@ -291,7 +293,9 @@ function createExperimentWorker({
    */
   async function waitForRunner() {
     if (!isRunnerInDoubt) return true;
-    if (!await isRunnerUp()) {
+    const signal = AbortSignal.any([stopping.signal, AbortSignal.timeout(times.runnerCheckMs)]);
+    if (!await isRunnerUp({ signal })) {
+      if (!started) return false;
       pause('RUNNER_UNAVAILABLE');
       return false;
     }
@@ -361,6 +365,7 @@ function createExperimentWorker({
   function start() {
     if (started) return;
     started = true;
+    stopping = new AbortController();
     idleMs = times.pollMinMs;
     pausedUntil = Date.now() + times.initialDelayMs;
     schedule();
@@ -370,6 +375,7 @@ function createExperimentWorker({
   async function stop() {
     if (!started) return;
     started = false;
+    stopping.abort();
     clearTimeout(timer);
     for (const job of jobs.values()) {
       job.isStopping = !job.controller.signal.aborted;

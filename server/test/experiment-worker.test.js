@@ -4,6 +4,8 @@
  */
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const fs = require('node:fs/promises');
+const os = require('node:os');
 const path = require('node:path');
 const { execFile } = require('node:child_process');
 const { promisify } = require('node:util');
@@ -472,6 +474,65 @@ test('isRunnerUp distingue un ejecutor que atiende de uno caído', async () => {
     cwd: path.join(__dirname, '..'), env: { ...process.env, STRATEGY_RUNNER_MODE: 'socket', STRATEGY_RUNNER_SOCKET: '/no-existe/runner.sock' },
   });
   assert.match(stdout, /up=false/);
+});
+
+test('isRunnerUp deja de esperar al abortar a un ejecutor que no contesta', async (t) => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'lab-mudo-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  await fs.writeFile(path.join(dir, 'token'), 'x');
+  const script = `
+    const { isRunnerUp } = require('./src/services/strategy-engine.service');
+    const mute = require('node:net').createServer(() => setTimeout(() => {
+      const started = Date.now();
+      controller.abort();
+      checking.then((up) => { console.log('up=' + up + ' ms=' + (Date.now() - started)); process.exit(0); });
+    }, 50));
+    const controller = new AbortController();
+    let checking;
+    mute.listen(process.env.STRATEGY_RUNNER_SOCKET, () => { checking = isRunnerUp({ signal: controller.signal }); });`;
+  const { stdout } = await promisify(execFile)(process.execPath, ['-e', script], {
+    cwd: path.join(__dirname, '..'), timeout: 10_000, env: { ...process.env, STRATEGY_RUNNER_MODE: 'socket', STRATEGY_RUNNER_SOCKET: path.join(dir, 'runner.sock') },
+  });
+  assert.ok(Number(stdout.match(/up=false ms=(\d+)/)?.[1]) < 1_000, stdout);
+});
+
+/** Un ejecutor que acepta la pregunta y no contesta: solo acaba al abortarla. */
+function frozenRunner(t, timings) {
+  const asked = [];
+  const { worker, sim } = fakeWorker(t, {
+    timings: { pauseMinMs: 5, pauseMaxMs: 5, ...timings },
+    isRunnerUp: ({ signal }) => new Promise((resolve) => {
+      asked.push(signal);
+      signal.addEventListener('abort', () => resolve(false), { once: true });
+    }),
+  });
+  sim.run = async () => { throw new RunnerUnavailableError(); };
+  return { asked, worker };
+}
+
+test('si el ejecutor no contesta se le deja de esperar, y se le vuelve a preguntar', { skip }, async (t) => {
+  await setup(t, DATABASE_URL);
+  const { asked, worker } = frozenRunner(t, { runnerCheckMs: 30 });
+  await enqueue(1);
+  worker.start();
+  await until(() => asked.length >= 3);
+  assert.ok(asked.slice(0, 2).every(({ aborted }) => aborted));
+  assert.equal(worker.status().waiting?.code ?? 'RUNNER_UNAVAILABLE', 'RUNNER_UNAVAILABLE');
+});
+
+test('parar no espera a un ejecutor que no contesta', { skip }, async (t) => {
+  await setup(t, DATABASE_URL);
+  const { asked, worker } = frozenRunner(t);
+  await enqueue(1);
+  worker.start();
+  await until(() => asked.length);
+  const started = Date.now();
+  await worker.stop();
+  assert.ok(Date.now() - started < 1_000, `tardó ${Date.now() - started} ms`);
+  // Al arrancar de nuevo se le pregunta con una señal sin usar.
+  worker.start();
+  await until(() => asked.length === 2);
+  assert.equal(asked[1].aborted, false);
 });
 
 test('un ejecutor desactualizado se reintenta pocas veces: también puede ser el script', { skip }, async (t) => {
