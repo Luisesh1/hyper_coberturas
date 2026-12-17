@@ -154,7 +154,7 @@ services:
       target: development
     container_name: testbot-server
     # Para acabar las peticiones y las evaluaciones de coberturas, y devolver las pruebas (DEPLOYMENT.md, 3.3).
-    stop_grace_period: 30s
+    stop_grace_period: 60s
     env_file:
       - ./server/.env
     environment:
