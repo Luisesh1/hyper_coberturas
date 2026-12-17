@@ -13,7 +13,7 @@ import { ParamsPanel } from './ParamsPanel';
 import { PresetButtons, RunConfigFields } from './RunConfigFields';
 
 export const DRAFT = 'draft';
-const FORM_FIELDS = new Set(['asset', 'timeframe', 'range', 'from', 'to', 'sizeUsd', 'pctEquity', 'leverage', 'stopLossPct', 'takeProfitPct', 'feeBps', 'slippageBps']);
+const FORM_FIELDS = new Set(['versionId', 'strategyId', 'asset', 'timeframe', 'range', 'from', 'to', 'sizeUsd', 'pctEquity', 'leverage', 'stopLossPct', 'takeProfitPct', 'feeBps', 'slippageBps']);
 
 /**
  * Una prueba nueva. `source`: el id de una versión, o `DRAFT` para guardar antes lo
@@ -58,7 +58,7 @@ export function NewExperimentDialog({ strategy, versions, source: initialSource,
         ...(changed && Object.keys(changed).length > 0 && { params: changed }),
       });
     } catch (err) {
-      setErrors(fieldErrors(err));
+      setErrors(placeErrors(fieldErrors(err), !isDraft && Boolean(version.data)));
       setError(err);
       setIsSending(false);
     }
@@ -79,7 +79,7 @@ export function NewExperimentDialog({ strategy, versions, source: initialSource,
       )}
     >
       <form id="new-experiment" className={ui.stack} onSubmit={handleSubmit} noValidate>
-        <Field label="Qué se prueba" hint={isDraft ? 'Antes se guardará como versión, para saber siempre qué código dio el resultado.' : undefined}>
+        <Field label="Qué se prueba" error={errors.versionId || errors.strategyId} hint={isDraft ? 'Antes se guardará como versión, para saber siempre qué código dio el resultado.' : undefined}>
           <select value={source} onChange={chooseSource}>
             {(canUseDraft || isDraft) && <option value={DRAFT}>Lo que hay ahora en el código</option>}
             {versions.map(({ id, number, changeNote }) => <option key={id} value={id}>v{number}{changeNote ? ` · ${changeNote.slice(0, 60)}` : ''}</option>)}
@@ -109,6 +109,14 @@ export function NewExperimentDialog({ strategy, versions, source: initialSource,
       </form>
     </ModalShell>
   );
+}
+
+/** Los de un parámetro (`params.sizeUsd`) van junto a su editor, si está a la vista. */
+function placeErrors(fields, hasParams) {
+  const own = Object.keys(fields).filter((key) => key.startsWith('params.'));
+  if (!hasParams || !own.length) return Object.fromEntries(Object.entries(fields).map(([key, text]) => [key, own.includes(key) ? `${key.slice(7)}: ${text}` : text]));
+  const rest = Object.fromEntries(Object.entries(fields).filter(([key]) => !own.includes(key)));
+  return { ...rest, params: own.map((key) => `${key.slice(7)}: ${fields[key]}`).join('. ') };
 }
 
 const loader = (source) => (source === DRAFT ? null : () => strategiesApi.getVersion(Number(source)));

@@ -20,7 +20,7 @@ export function RunConfigFields({ form, onChange, errors = {}, assets = [], isTr
     <>
       <div className={ui.fields}>
         <Field label="Activo" error={errors.asset}>
-          <input list="lab-assets" autoCapitalize="characters" autoComplete="off" value={form.asset} onChange={(event) => onChange({ ...form, asset: event.target.value.toUpperCase() })} />
+          <input list="lab-assets" autoCapitalize="characters" autoComplete="off" value={form.asset} onChange={set('asset')} />
         </Field>
         <Field label="Temporalidad" error={errors.timeframe}>
           <select value={form.timeframe} onChange={set('timeframe')}>
@@ -30,7 +30,7 @@ export function RunConfigFields({ form, onChange, errors = {}, assets = [], isTr
       </div>
       <datalist id="lab-assets">{[...new Set([...assets, 'BTC', 'ETH', 'SOL', 'ARB'])].map((asset) => <option key={asset} value={asset} />)}</datalist>
 
-      <Field label="Periodo" error={errors.range} hint={period && form.range !== 'custom' ? `Del ${formatPeriod(period.from, period.to)}, unos ${formatSpan(period.to - period.from)}.` : undefined}>
+      <Field label="Periodo" error={errors.range || (form.range !== 'custom' && (errors.from || errors.to)) || undefined} hint={period && form.range !== 'custom' ? `Del ${formatPeriod(period.from, period.to)}, unos ${formatSpan(period.to - period.from)}.` : undefined}>
         <select value={form.range} onChange={set('range')}>
           {RANGES.map(({ id, label }) => <option key={id} value={id}>{label}</option>)}
         </select>

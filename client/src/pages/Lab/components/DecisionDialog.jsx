@@ -11,6 +11,9 @@ const CHOICES = [
   ['descartar', 'Descartarla', 'No se borra: queda señalada en el árbol de versiones.'],
 ];
 
+// Espacios y caracteres que no se ven no explican nada; el servidor tampoco los cuenta.
+const UNSEEN = /[\s\p{C}\p{Z}\p{M}\p{Default_Ignorable_Code_Point}\u2800]/gu;
+
 /** Deja escrito qué se decidió y por qué. `initial`: `{ versionId, experimentIds }`. */
 export function DecisionDialog({ versions, experiments, initial, onSubmit, onClose }) {
   const [versionId, setVersionId] = useState(Number(initial.versionId));
@@ -26,7 +29,7 @@ export function DecisionDialog({ versions, experiments, initial, onSubmit, onClo
     event.preventDefault();
     const problems = {
       ...(!decision && { decision: 'Elige una de las dos' }),
-      ...(reason.trim().length < 3 && { reason: 'Explica por qué, aunque sea en pocas palabras' }),
+      ...(reason.replace(UNSEEN, '').length < 3 && { reason: 'Explica por qué, aunque sea en pocas palabras' }),
     };
     setErrors(problems);
     if (Object.keys(problems).length) return;
@@ -53,7 +56,7 @@ export function DecisionDialog({ versions, experiments, initial, onSubmit, onClo
     >
       <form id="decision" className={ui.stack} onSubmit={handleSubmit} noValidate>
         <p className={ui.muted}>Queda en el historial y no se puede cambiar después.</p>
-        <Field label="Versión">
+        <Field label="Versión" error={errors.versionId}>
           <select value={versionId} onChange={(event) => setVersionId(Number(event.target.value))}>
             {versions.map(({ id, number, changeNote }) => <option key={id} value={id}>v{number}{changeNote ? ` · ${changeNote.slice(0, 60)}` : ''}</option>)}
           </select>

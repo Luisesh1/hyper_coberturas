@@ -9,6 +9,7 @@ const BY_CODE = {
   RUNNER_UNAVAILABLE: 'El servicio que ejecuta las estrategias no responde. Vuelve a intentarlo en unos minutos.',
   NOT_FOUND: 'Ya no existe o está archivado.',
   INTERNAL_ERROR: 'Ha fallado algo en el servidor. Vuelve a intentarlo.',
+  PAYLOAD_TOO_LARGE: 'Es demasiado grande para enviarlo. Acorta el texto o los parámetros.',
 };
 
 export function describeLabError(error) {

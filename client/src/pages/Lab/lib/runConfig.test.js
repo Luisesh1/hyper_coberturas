@@ -36,6 +36,8 @@ describe('con qué se prueba', () => {
     expect(toTrial({ ...form, range: 'max' }, draft, NOW)).not.toHaveProperty('limit');
   });
   it('al repetir una prueba descarta lo que el alta no acepta', () => {
+    expect(['btc', ' ETH ', 'kPEPE'].map((asset) => toConfig({ ...initialRunForm(strategy), asset }, NOW).asset)).toEqual(['BTC', 'ETH', 'kPEPE']);
+    expect(initialRunForm({ assetUniverse: ['*'] }).asset).toBe('BTC');
     expect(repeatConfig({ asset: 'BTC', repeat: true, stopLossPct: null, from: 1 })).toEqual({ asset: 'BTC', from: 1 });
   });
 });

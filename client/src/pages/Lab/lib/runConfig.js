@@ -41,7 +41,7 @@ export function initialRunForm(strategy) {
     datasource: 'hyperliquid', sizingMode: 'usd', sizeUsd: '100', pctEquity: '10', leverage: '10', marginMode: 'cross',
     stopLossPct: '', takeProfitPct: '', feeBps: '4.5', slippageBps: '2', range: '1000', overlays: [],
     ...readStored(),
-    asset: String(strategy?.assetUniverse?.[0] || 'BTC').toUpperCase(),
+    asset: cleanAsset(strategy?.assetUniverse?.find((asset) => asset !== '*') || 'BTC'), // «*»: vale para cualquiera
     timeframe: TIMEFRAME_VALUES.includes(strategy?.timeframe) ? strategy.timeframe : '15m',
     from: '', to: '',
   };
@@ -94,6 +94,11 @@ export function checkRunForm(form, now = Date.now()) {
   return errors;
 }
 
+/** «btc» es BTC, pero en Hyperliquid «kPEPE» no es «KPEPE»: con mayúsculas escritas, se respetan. */
+export const cleanAsset = (value) => {
+  const text = String(value).trim();
+  return text === text.toLowerCase() ? text.toUpperCase() : text;
+};
 const optional = (value) => (String(value ?? '').trim() === '' ? undefined : Number(value));
 const money = (form) => ({
   sizingMode: form.sizingMode,
@@ -106,7 +111,7 @@ const defined = (object) => Object.fromEntries(Object.entries(object).filter(([,
 /** `config` de una prueba. */
 export function toConfig(form, now = Date.now()) {
   return defined({
-    asset: form.asset.trim(), timeframe: form.timeframe, ...periodOf(form, now), ...money(form),
+    asset: cleanAsset(form.asset), timeframe: form.timeframe, ...periodOf(form, now), ...money(form),
     stopLossPct: optional(form.stopLossPct), takeProfitPct: optional(form.takeProfitPct),
   });
 }
@@ -117,7 +122,7 @@ export function toTrial(form, draftStrategy, now = Date.now()) {
   const period = periodOf(form, now);
   return {
     strategyId: draftStrategy.id || undefined, draftStrategy,
-    datasource: form.datasource, asset: form.asset.trim(), timeframe: form.timeframe, params: draftStrategy.defaultParams,
+    datasource: form.datasource, asset: cleanAsset(form.asset), timeframe: form.timeframe, params: draftStrategy.defaultParams,
     ...money(form), sizeUsd: Number(form.sizeUsd) || 100, pctEquity: Number(form.pctEquity) || 10,
     stopLossPct: optional(form.stopLossPct) ?? null, takeProfitPct: optional(form.takeProfitPct) ?? null,
     ...(candles && candles <= MAX_TRIAL_CANDLES

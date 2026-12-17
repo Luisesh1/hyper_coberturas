@@ -277,6 +277,17 @@ describe('pruebas', () => {
     expect(screen.getByLabelText(/Activo/).getAttribute('aria-invalid')).toBe('true');
   });
 
+  it('un parámetro que no vale se señala en los parámetros de la prueba', async () => {
+    labApi.createExperiment.mockRejectedValue(failure('x', { status: 400, code: 'VALIDATION_ERROR', details: { fields: [{ field: 'params.sizeUsd', message: 'debe ser un número' }, { field: 'config.from', message: 'es demasiado periodo' }] } }));
+    renderLab('/laboratorio/7/experimentos');
+    await click('Nueva prueba');
+    await screen.findByText('Cambiar parámetros solo en esta prueba');
+    await userEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Probar' }));
+    expect(await screen.findByText('sizeUsd: debe ser un número')).toBeTruthy();
+    expect(screen.getByText('es demasiado periodo')).toBeTruthy(); // junto al periodo, aunque no se elijan fechas
+    expect(screen.getByText('Revisa los datos marcados.')).toBeTruthy();
+  });
+
   it('una prueba de otra estrategia no se enseña aquí', async () => {
     labApi.listExperiments.mockResolvedValue(page([experiment(31)]));
     labApi.getExperiment.mockResolvedValue(experiment(99, { strategyId: 8 }));
