@@ -67,20 +67,25 @@ export function updateBlock(bot) {
   if (bot.status === 'active') {
     return bot.managedPosition ? 'Pausa el bot y cierra su posición para poder actualizarlo.' : 'Pausa el bot para poder actualizarlo.';
   }
-  return bot.managedPosition ? 'Tiene una posición abierta. Ciérrala primero.' : null;
+  return null; // la posición registrada puede ser antigua: con el bot parado lo comprueba el servidor
 }
 
 export function archiveBlock(bot) {
-  if (bot.status === 'active') return 'Detén el bot antes de archivarlo.';
-  return bot.managedPosition ? 'Cierra su posición antes de archivarlo.' : null;
+  return bot.status === 'active' ? 'Detén el bot antes de archivarlo.' : null;
 }
 
 /** `isDirty`: hay ajustes en pantalla que el servidor no tiene; activar usaría los guardados. */
 export function activateBlock(bot, account, isDirty = false) {
+  if (bot.activationBlock) return bot.activationBlock.message;
   if (isDirty) return UNSAVED_REASON;
   if (account?.purpose === 'hedge') return 'Su cuenta es para coberturas. Elige una cuenta para bots y guarda los cambios.';
   if (bot.strategy?.archived) return 'Su estrategia está archivada. Elige otra y guarda los cambios.';
   return bot.version ? null : 'Pulsa antes «Actualizar bot» para asignarle una versión.';
+}
+
+/** Aviso junto al SL y el TP, o null. No impide guardar: la posición registrada puede ser antigua. */
+export function protectionHint(bot) {
+  return bot?.managedPosition ? 'Con una posición abierta no se pueden cambiar el stop loss ni el take profit. Ciérrala antes.' : null;
 }
 
 export function saveBlock(bot) {

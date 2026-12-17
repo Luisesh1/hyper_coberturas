@@ -24,7 +24,7 @@ function fromApi(bot) {
 }
 
 const ACTIONS = {
-  activate: (id) => botsApi.activate(id),
+  activate: (id, updatedAt) => botsApi.activate(id, updatedAt),
   pause: (id) => botsApi.pause(id),
   stop: (id) => botsApi.stop(id),
   duplicate: (id) => botsApi.duplicate(id),
@@ -142,8 +142,11 @@ export function useBotForm({ bots, selectedAsset, defaultAccountId, canUseAccoun
     }
   }, [form, validate, onReload, addNotification, select]);
 
-  /** Devuelve si se hizo. Un fallo se queda en la ficha: suele explicar qué hacer antes. */
-  const action = useCallback(async (act) => {
+  /**
+   * Devuelve si se hizo. Un fallo se queda en la ficha: suele explicar qué hacer antes.
+   * `updatedAt`: al activar, el del bot que se enseñó para confirmar.
+   */
+  const action = useCallback(async (act, updatedAt) => {
     if (!selected) return false;
     const { id } = selected;
     const isOpen = () => Number(current.current.selectedId) === Number(id);
@@ -155,7 +158,7 @@ export function useBotForm({ bots, selectedAsset, defaultAccountId, canUseAccoun
     setIsActing(true);
     setActionError('');
     try {
-      const result = await ACTIONS[act](id);
+      const result = await ACTIONS[act](id, updatedAt);
       if (act === 'archive') onArchived(id);
       if (isOpen()) {
         if (act === 'archive') select(null);
@@ -174,14 +177,19 @@ export function useBotForm({ bots, selectedAsset, defaultAccountId, canUseAccoun
     }
   }, [selected, onArchived, onReload, addNotification, select]);
 
-  /** El bot tal como está guardado ahora, o null (el motivo queda en la ficha). */
+  /** El bot tal como está guardado ahora, que pasa al formulario, o null (el motivo queda en la ficha). */
   const readSaved = useCallback(async () => {
     const { id } = selected;
     setIsActing(true);
     setActionError('');
     try {
       const bot = await botsApi.getById(id);
-      return Number(current.current.selectedId) === Number(id) ? bot : null;
+      if (Number(current.current.selectedId) !== Number(id)) return null;
+      if (!current.current.isDirty) {
+        setForm(fromApi(bot));
+        setSaved(fromApi(bot));
+      }
+      return bot;
     } catch (err) {
       if (Number(current.current.selectedId) === Number(id)) setActionError(`No se ha podido comprobar lo guardado: ${err.message}`);
       return null;

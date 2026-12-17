@@ -26,6 +26,8 @@ export function buildBot(overrides = {}) {
     version: { id: 5, number: 2 },
     hasPendingChanges: false,
     pendingStop: null,
+    activationBlock: null,
+    updatedAt: 1710000000000,
     managedPosition: null,
     strategy: { id: 11, name: 'Trend Rider', archived: false },
     runtime: {

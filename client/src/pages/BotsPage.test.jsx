@@ -1,6 +1,6 @@
 import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { MemoryRouter, useLocation } from 'react-router-dom';
+import { Link, MemoryRouter, useLocation } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import BotsPage from './Bots/BotsPage';
 import { buildBot, buildRun } from './Bots/test/fixtures';
@@ -45,7 +45,7 @@ const account = (id, alias, purpose, isDefault = false) => ({
   id, alias, purpose, isDefault, address: `0x${String(id).padStart(40, '0')}`, shortAddress: `0x…${id}`, balanceUsd: 1234,
 });
 function Where() {
-  return <output data-testid="url">{useLocation().search}</output>;
+  return <><output data-testid="url">{useLocation().search}</output><Link to="?bot=99">ir al 99</Link></>;
 }
 const renderPage = (entry = '/bots') => render(
   <MemoryRouter initialEntries={[entry]}><BotsPage selectedAsset="BTC" /><Where /></MemoryRouter>,
@@ -98,7 +98,7 @@ describe('BotsPage', () => {
 
     await userEvent.click(screen.getByRole('button', { name: 'Activar' }));
     await userEvent.click(await screen.findByRole('button', { name: 'Operar con dinero real' }));
-    await waitFor(() => expect(botsApi.activate).toHaveBeenCalledWith(21));
+    await waitFor(() => expect(botsApi.activate).toHaveBeenCalledWith(21, 1710000000000));
     expect(await screen.findByRole('button', { name: 'Pausar' })).toBeTruthy();
   });
 
@@ -247,7 +247,7 @@ describe('BotsPage', () => {
 
   it('reanudar confirma con lo que hay guardado ahora en el servidor', async () => {
     botsApi.list.mockResolvedValue([paused()]);
-    botsApi.getById.mockResolvedValue(paused({ sizeUsd: 1200, asset: 'ETH' }));
+    botsApi.getById.mockResolvedValue(paused({ sizeUsd: 1200, asset: 'ETH', updatedAt: 1710000000999 }));
     botsApi.activate.mockResolvedValue(paused({ status: 'active' }));
     renderPage();
     await openBot();
@@ -256,7 +256,83 @@ describe('BotsPage', () => {
     for (const part of ['ETH', '$1,200', '5x', 'Cuenta Alpha', 'v2', 'dinero real']) expect(dialog.textContent).toContain(part);
     expect(botsApi.activate).not.toHaveBeenCalled();
     await userEvent.click(within(dialog).getByRole('button', { name: 'Operar con dinero real' }));
-    await waitFor(() => expect(botsApi.activate).toHaveBeenCalledWith(21));
+    await waitFor(() => expect(botsApi.activate).toHaveBeenCalledWith(21, 1710000000999));
+  });
+
+  it('si al ir a activarlo ya estaba activo, no lo ofrece: recarga y lo dice', async () => {
+    const active = paused({ status: 'active', sizeUsd: 1200 });
+    botsApi.list.mockResolvedValueOnce([paused()]).mockResolvedValue([active]);
+    botsApi.getById.mockResolvedValue(active);
+    renderPage();
+    await openBot();
+    await userEvent.click(screen.getByRole('button', { name: 'Reanudar' }));
+    expect(await screen.findByRole('button', { name: 'Pausar' })).toBeTruthy();
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(addNotification).toHaveBeenCalledWith('info', 'El bot #21 ya estaba activo.');
+    expect(screen.getByLabelText(/Monto/).value).toBe('1200');
+    expect(botsApi.activate).not.toHaveBeenCalled();
+  });
+
+  it('con la activación desactivada en el servidor, lo dice y no deja pulsar', async () => {
+    const message = 'Activar bots con dinero real está desactivado por ahora en este servidor.';
+    botsApi.list.mockResolvedValue([paused({ activationBlock: { code: 'BOT_LIVE_ACTIVATION_DISABLED', message } })]);
+    renderPage();
+    await openBot();
+    expect(screen.getByRole('button', { name: 'Reanudar' }).disabled).toBe(true);
+    expect(screen.getByText(message)).toBeTruthy();
+  });
+
+  it('con posición, el formulario dice antes de guardar que el SL y el TP no se pueden cambiar', async () => {
+    botsApi.list.mockResolvedValue([paused({ managedPosition: { side: 'long', size: 1, openedAt: 1 } }), buildBot({ id: 22, asset: 'ETH' })]);
+    renderPage();
+    await openBot();
+    const hint = screen.getByText(/no se pueden cambiar el stop loss ni el take profit/i);
+    for (const name of [/Stop loss/, /Take profit/]) expect(screen.getByLabelText(name).getAttribute('aria-describedby')).toBe(hint.id);
+    await userEvent.click(screen.getByRole('button', { name: /#22 · ETH/ }));
+    expect(screen.queryByText(/no se pueden cambiar el stop loss/i)).toBeNull();
+  });
+
+  describe('tras una recarga fallida', () => {
+    const active = (id, asset) => buildBot({ id, asset, status: 'active' });
+    /** Con el #21 abierto, falla la recarga que sigue a una acción. */
+    const failReload = async () => {
+      botsApi.list.mockResolvedValue([active(21, 'BTC'), active(22, 'ETH')]);
+      botsApi.duplicate.mockResolvedValue(active(23, 'BTC'));
+      botsApi.pause.mockResolvedValue(active(22, 'ETH'));
+      renderPage();
+      await openBot();
+      botsApi.list.mockRejectedValue(new Error('sin red'));
+      await userEvent.click(screen.getByRole('button', { name: 'Duplicar' }));
+      await screen.findByText(/No se han podido cargar los bots/);
+      botsApi.duplicate.mockClear();
+    };
+
+    it('abrir otro bot enseña y maneja ese, nunca el anterior', async () => {
+      await failReload();
+      await userEvent.click(screen.getByRole('button', { name: /#22 · ETH/ }));
+      expect(screen.getByTestId('url').textContent).toBe('?bot=22');
+      expect(screen.getByRole('heading', { name: /#22/ })).toBeTruthy();
+      expect(screen.queryByRole('heading', { name: /#21/ })).toBeNull();
+      expect(screen.getByLabelText('Activo').value).toBe('ETH');
+      await userEvent.click(screen.getByRole('button', { name: 'Pausar' }));
+      await waitFor(() => expect(botsApi.pause).toHaveBeenCalledWith(22));
+      expect(botsApi.pause).not.toHaveBeenCalledWith(21);
+    });
+
+    it('si el bot de la URL no está en la lista, no queda a la vista el anterior; al reintentar se abre', async () => {
+      await failReload();
+      await userEvent.click(screen.getByRole('link', { name: 'ir al 99' }));
+      expect(screen.getByTestId('url').textContent).toBe('?bot=99');
+      expect(screen.queryByRole('heading', { name: /#21/ })).toBeNull();
+      for (const name of ['Pausar', 'Detener', 'Duplicar', 'Archivar', 'Guardar cambios', 'Crear bot']) {
+        expect(screen.queryByRole('button', { name })).toBeNull();
+      }
+      expect(screen.queryByText('Funcionamiento')).toBeNull();
+      expect(screen.queryByRole('button', { name: 'Solo errores' })).toBeNull();
+      botsApi.list.mockResolvedValue([active(21, 'BTC'), active(99, 'SOL')]);
+      await userEvent.click(screen.getByRole('button', { name: 'Reintentar' }));
+      expect(await screen.findByRole('heading', { name: /#99/ })).toBeTruthy();
+    });
   });
 
   it('si no se puede leer lo guardado, no ofrece activarlo', async () => {

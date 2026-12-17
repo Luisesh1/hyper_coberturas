@@ -19,11 +19,9 @@ describe('BotNotices', () => {
     expect(onUpdate).toHaveBeenCalled();
   });
 
-  it.each([
-    ['activo', { status: 'active' }, /Pausa el bot/],
-    ['con posición', { status: 'paused', managedPosition: { side: 'long', size: 1 } }, /posición abierta/],
-  ])('%s: «Actualizar bot» está desactivado y el motivo se lee', (_name, bot, reason) => {
-    setup({ ...bot, hasPendingChanges: true });
+  it('activo: «Actualizar bot» está desactivado y el motivo se lee', () => {
+    const reason = /Pausa el bot/;
+    setup({ status: 'active', hasPendingChanges: true });
     const button = screen.getByRole('button', { name: 'Actualizar bot' });
     expect(button.disabled).toBe(true);
     const text = screen.getByText(reason);
