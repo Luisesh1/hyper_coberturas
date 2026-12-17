@@ -79,3 +79,17 @@ test('un fallo al parar el trabajador no corta el apagado', async (t) => {
   await (await bootstrapInfra({})).shutdown();
   assert.ok(calls.includes('bots destroyed'));
 });
+
+test('las pruebas se devuelven antes de esperar al HTTP, y al final solo se aguarda a que acabe', async (t) => {
+  let finish;
+  const { bootstrapInfra, calls } = setup(t, { workerStop: () => new Promise((resolve) => { finish = resolve; }) });
+  const infra = await bootstrapInfra({});
+  assert.equal(infra.beforeDrain(), undefined, 'no hay nada que esperar');
+  assert.deepEqual(calls.filter((call) => call.startsWith('stop')), ['stop lab/experiment-worker'], 'las coberturas siguen');
+  const done = infra.shutdown().then(() => calls.push('shutdown'));
+  await new Promise((resolve) => { setTimeout(resolve, 30); });
+  assert.equal(calls.includes('shutdown'), false);
+  finish();
+  await done;
+  assert.equal(calls.filter((call) => call === 'stop lab/experiment-worker').length, 1);
+});

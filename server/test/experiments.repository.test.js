@@ -91,8 +91,8 @@ test('las consultas de la cola usan sus índices aunque haya mucho historial', {
   await pool.query('ANALYZE experiment_runs');
   const queries = {
     previa: [experiments.SQL.hasWork, [5000], ['experiment_runs_lease_idx', 'experiment_runs_pending_idx']],
-    turnos: [experiments.SQL.usersByTurn, [], ['experiment_runs_pending_idx']],
-    siguiente: [experiments.SQL.nextRun, [1], ['experiment_runs_pending_idx']],
+    turnos: [experiments.SQL.usersByTurn, [5000], ['experiment_runs_pending_idx']],
+    siguiente: [experiments.SQL.nextRun, [1, 5000], ['experiment_runs_pending_idx']],
     vencidas: [experiments.SQL.recoverExpired, [5000, 3], ['experiment_runs_lease_idx', 'experiment_runs_pkey']],
   };
   for (const [name, [sql, params, indexes]] of Object.entries(queries)) {

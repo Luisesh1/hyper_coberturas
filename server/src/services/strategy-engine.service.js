@@ -1,6 +1,6 @@
 const { runJob } = require('../strategy-runner/client');
 const { withBacktestBudget } = require('./backtest-budget');
-const { ValidationError, RunnerUnavailableError } = require('../errors/app-error');
+const { AppError, ValidationError } = require('../errors/app-error');
 
 const DEFAULT_TIMEOUT_MS = 1_500;
 
@@ -11,7 +11,7 @@ const DEFAULT_TIMEOUT_MS = 1_500;
  */
 function runBacktestJob(job, lease) {
   if (lease) return runJob({ ...job, type: 'backtest', lease });
-  return withBacktestBudget(job.payload.baseContext?.market?.candles, { warmupBars: job.payload.warmupBars }, (own) => runBacktestJob(job, own));
+  return withBacktestBudget(job.payload.baseContext?.market?.candles, { warmupBars: job.payload.warmupBars, signal: job.signal }, (own) => runBacktestJob(job, own));
 }
 
 async function validateStrategy({ source, context, customIndicators = [], lane = 'interactive' }) {
@@ -33,11 +33,16 @@ async function backtestStrategy({ source, baseContext, customIndicators = [], tr
 
 /**
  * El ejecutor se despliega aparte: uno anterior ignora `warmupBars` y evaluaría
- * también el calentamiento. Antes que dar ese resultado por bueno, se reintenta.
+ * también el calentamiento. Antes que dar ese resultado por bueno, se reintenta. Con
+ * código propio: un script que altere los arrays del motor acaba pareciendo lo mismo,
+ * y eso no es un fallo del ejecutor.
  */
 function assertWarmupApplied(result, candleCount, warmupBars) {
   if (result.candles.length !== candleCount - warmupBars) {
-    throw new RunnerUnavailableError(undefined, { cause: 'versión anterior' });
+    throw new AppError(
+      'El ejecutor devolvió un número de velas que no es el pedido: está desactualizado, o el script modifica objetos básicos de JavaScript.',
+      { status: 503, code: 'RUNNER_OUTDATED' },
+    );
   }
 }
 

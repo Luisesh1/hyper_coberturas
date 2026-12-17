@@ -3,6 +3,8 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const { createRunnerClient } = require('../src/strategy-runner/client');
+const { withBacktestBudget } = require('../src/services/backtest-budget');
+const strategyEngine = require('../src/services/strategy-engine.service');
 const { JobAbortedError } = require('../src/errors/app-error');
 const { HOLD, backtestJob, job, startRunnerProcess } = require('./helpers/strategy-runner');
 
@@ -99,4 +101,28 @@ test('sin ejecutor, abortar mientras insiste en conectar no pasa por RUNNER_UNAV
   await assert.rejects(runJob(quick()), { code: 'RUNNER_UNAVAILABLE' });
   await assert.rejects(runJob(quick(new AbortController().signal)), { code: 'RUNNER_UNAVAILABLE' });
   await assert.rejects(runJob(quick(AbortSignal.abort())), isAborted);
+});
+
+const bars = (count) => Array.from({ length: count }, () => ({}));
+
+test('quien espera memoria y se cancela deja la cola al momento, y no molesta a los demás', async () => {
+  let free;
+  const holder = withBacktestBudget(bars(20_000), {}, () => new Promise((resolve) => { free = resolve; }));
+  await new Promise(setImmediate);
+  const controller = new AbortController();
+  let ran = 0;
+  const run = async () => { ran += 1; return 'hecho'; };
+  const cancelled = withBacktestBudget(bars(20_000), { waitMs: 5_000, signal: controller.signal }, run);
+  const next = withBacktestBudget(bars(20_000), { waitMs: 5_000 }, run);
+  const viaEngine = strategyEngine.simulateBacktest({ source: HOLD, baseContext: { market: { candles: bars(20_000) } }, signal: controller.signal });
+  const started = Date.now();
+  controller.abort();
+  await assert.rejects(cancelled, isAborted);
+  await assert.rejects(viaEngine, isAborted);
+  await assert.rejects(withBacktestBudget(bars(1), { signal: controller.signal }, run), isAborted);
+  assert.ok(Date.now() - started < 1_000);
+  assert.equal(ran, 0);
+  free();
+  await holder;
+  assert.deepEqual([await next, ran], ['hecho', 1]);
 });

@@ -12,7 +12,8 @@ const versionsService = require('./strategy-versions.service');
 const marketData = require('../market-data.service');
 const worker = require('./experiment-worker.service');
 const labEvents = require('./lab-events');
-const { resolveExecution } = require('../backtest-execution');
+const { assertListed } = require('./listed-assets');
+const { resolveRunConfig } = require('./run-config');
 const { AppError, NotFoundError, ValidationError } = require('../../errors/app-error');
 
 const STATUSES = ['pending', 'running', 'completed', 'failed', 'cancelled'];
@@ -70,8 +71,7 @@ function requireId(value, message) {
   return id;
 }
 
-async function assertRoom(client, userId) {
-  const { pending } = await experimentsRepository.lockUserQueue(client, userId);
+function assertRoom({ pending }) {
   const { maxPendingPerUser } = config.lab;
   if (pending >= maxPendingPerUser) {
     throw new AppError(
@@ -105,21 +105,17 @@ async function createExperiment(userId, { versionId, strategyId, hypothesis, kin
   const runConfig = parseConfig(input);
   const note = parseHypothesis(hypothesis);
   const ownParams = versionsService.normalizeParams(params ?? {}, 'params');
+  assertListed(runConfig.asset);
 
   // Guardar la versión puede tardar segundos: antes se mira si hay sitio, y el
   // límite que vale se comprueba después, en la misma transacción que el alta.
-  await db.transaction((client) => assertRoom(client, userId));
+  assertRoom(await experimentsRepository.countActive(userId));
   const version = await resolveVersion(userId, { versionId, strategyId });
-  const { asset, timeframe, datasource, from, to } = runConfig;
-  const defined = Object.fromEntries(Object.entries(runConfig).filter(([, value]) => value != null));
-  const resolved = {
-    asset, timeframe, datasource, from, to,
-    ...resolveExecution(defined, { ...version.params, ...ownParams }),
-    ...(repeat && { repeat }),
-  };
+  const { from, to } = runConfig;
+  const resolved = { ...resolveRunConfig(runConfig, version.params, ownParams), ...(repeat && { repeat }) };
 
   const experiment = await db.transaction(async (client) => {
-    await assertRoom(client, userId);
+    assertRoom(await experimentsRepository.lockUserQueue(client, userId));
     await strategiesRepository.assertUsable(client, userId, version.strategyId);
     return experimentsRepository.createExperiment(client, {
       userId, versionId: version.id, hypothesis: note, kind, config: resolved, runs: [{ params: ownParams, from, to }],
@@ -199,9 +195,8 @@ async function compareRuns(userId, runIds) {
   }
   const ids = runIds.map((id) => requireId(id, 'Prueba no encontrada'));
   if (new Set(ids).size !== ids.length) throw new ValidationError('Hay pruebas repetidas en la comparación');
-  const found = await experimentsRepository.getRuns(userId, ids);
-  if (found.length !== ids.length) throw new NotFoundError('Prueba no encontrada');
-  const runs = found.map(({ operations: _operations, ...run }) => run);
+  const runs = await experimentsRepository.getRuns(userId, ids);
+  if (runs.length !== ids.length) throw new NotFoundError('Prueba no encontrada');
   const fields = [...new Set(runs.flatMap((run) => Object.keys(run.config)))].filter((key) => !['from', 'to', 'repeat'].includes(key));
   return {
     runs,

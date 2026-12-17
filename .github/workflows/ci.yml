@@ -116,6 +116,7 @@ jobs:
           test/experiment-worker.test.js
           test/lab-retention.test.js
           test/lab.routes.test.js
+          test/lab-limits.test.js
           test/bots.repository.test.js
           test/bot-versions.test.js
           test/bot-ownership.test.js

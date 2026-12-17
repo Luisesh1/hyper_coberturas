@@ -438,19 +438,40 @@ test('comparativas: compra y mantiene desde la primera vela evaluada, y sin cost
   assert.equal(benchmarks.noCosts.metrics.trades, metrics.trades);
 });
 
-test('si una comparativa falla, la prueba vale y lo dice', async (t) => {
+/** Falla solo la segunda ejecución: la primera comparativa. */
+function failSecondRun(t, error) {
   const original = strategyEngine.simulateBacktest;
   let calls = 0;
   t.mock.method(strategyEngine, 'simulateBacktest', async (input) => {
     calls += 1;
-    if (calls === 2) throw new RunnerUnavailableError();
+    if (calls === 2) throw error;
     return original(input);
   });
-  const result = await sim(CROSS, { withBenchmarks: true });
+}
+
+test('si una comparativa falla, la prueba vale y lo dice', async (t) => {
+  for (const error of [new ValidationError('roto'), new RunnerUnavailableError(undefined, null, 'killed')]) {
+    failSecondRun(t, error);
+    const result = await sim(CROSS, { withBenchmarks: true });
+    assert.ok(result.operations.length > 0);
+    assert.deepEqual(result.benchmarks.error, { code: error.code, message: error.message });
+    assert.equal(result.benchmarks.buyHold, undefined);
+    assert.ok(result.benchmarks.noCosts.metrics);
+    t.mock.restoreAll();
+  }
+});
+
+test('si el ejecutor falla durante las comparativas, falla todo para repetirlo', async (t) => {
+  failSecondRun(t, new RunnerUnavailableError());
+  await assert.rejects(sim(CROSS, { withBenchmarks: true }), { code: 'RUNNER_UNAVAILABLE' });
+});
+
+test('con onLease entrega la reserva de memoria en vez de soltarla', async () => {
+  const leases = [];
+  const result = await sim(CROSS, { onLease: (lease) => leases.push(lease) });
   assert.ok(result.operations.length > 0);
-  assert.deepEqual(result.benchmarks.error, { code: 'RUNNER_UNAVAILABLE', message: 'El ejecutor de estrategias no está disponible' });
-  assert.equal(result.benchmarks.buyHold, undefined);
-  assert.ok(result.benchmarks.noCosts.metrics);
+  assert.ok(leases.length === 1 && leases[0].bytes > 0);
+  leases[0].release();
 });
 
 test('usa el código, los parámetros e indicadores de la versión, y las reglas de tamaño de la pantalla', async (t) => {
@@ -498,5 +519,5 @@ test('un fallo de la estrategia sí invalida la prueba', async () => {
 
 test('un ejecutor antiguo que ignora el calentamiento no da un resultado por bueno', async () => {
   const result = await engineCore.runBacktest({ source: HOLD, baseContext: { market: { candles: candleSet(400).candles } } });
-  assert.throws(() => strategyEngine.assertWarmupApplied(result, 400, 300), { code: 'RUNNER_UNAVAILABLE' });
+  assert.throws(() => strategyEngine.assertWarmupApplied(result, 400, 300), { status: 503, code: 'RUNNER_OUTDATED' });
 });

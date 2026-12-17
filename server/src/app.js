@@ -73,6 +73,8 @@ app.use(
   })
 );
 
+// Lo del laboratorio pesa poco y validarlo cuesta: lo grande se rechaza antes de leerlo.
+app.use('/api/lab', express.json({ limit: '256kb' }));
 app.use(express.json({ limit: '1mb' }));
 app.use(express.urlencoded({ extended: true }));
 app.use(requestContext);

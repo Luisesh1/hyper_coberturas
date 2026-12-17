@@ -6,6 +6,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 
 const config = require('../src/config');
+const db = require('../src/db');
 const httpClient = require('../src/shared/platform/http/http-client');
 const hlWeightBudget = require('../src/services/hl-weight-budget.service');
 const marketData = require('../src/services/market-data.service');
@@ -17,7 +18,7 @@ const singleton = require('../src/services/lab/experiment-worker.service');
 const { getCandleSet } = require('../src/services/lab/candle-sets.service');
 const { simulate } = require('../src/services/lab/simulation.service');
 const {
-  BacktestBusyError, ExternalServiceError, RunnerUnavailableError, ValidationError,
+  AppError, BacktestBusyError, ExternalServiceError, RunnerUnavailableError, ValidationError,
 } = require('../src/errors/app-error');
 const {
   CONFIG, FAST, HOUR, LAB, RESULT, at, enqueue, fakeWorker, onlyRun, setup, until, untilStatus, workers,
@@ -208,6 +209,55 @@ test('parar a mitad de una carga de velas, o con la base caída, no se alarga ni
   assert.equal((await onlyRun(1, id)).status, 'running', 'la recogerá otro al vencer la reserva');
 });
 
+test('si las renovaciones fallan más que la reserva, no se quita a sí mismo lo que está en marcha', { skip }, async (t) => {
+  await setup(t, DATABASE_URL);
+  let isDown = false;
+  const { worker, sim } = fakeWorker(t, {
+    config: { leaseMs: 100 },
+    repository: {
+      ...repository,
+      renewLease: async (...args) => {
+        if (isDown) throw new Error('sin base');
+        return repository.renewLease(...args);
+      },
+    },
+  });
+  sim.run = sim.hang;
+  const { id } = await enqueue(1);
+  worker.start();
+  await until(() => sim.calls.length === 1);
+  isDown = true;
+  await pause(400);
+  isDown = false;
+  await pause(200);
+  assert.deepEqual([sim.calls.length, worker.status().running, sim.aborted], [1, 1, 0]);
+  assert.equal((await onlyRun(1, id)).attempts, 1);
+  worker.cancel(id);
+  await until(() => worker.status().running === 0);
+  assert.equal(sim.aborted, 1);
+});
+
+test('si vuelve a reclamar una prueba que perdió, el final del primer intento no borra el segundo', { skip }, async (t) => {
+  const pool = await setup(t, DATABASE_URL);
+  // Sin latido: solo el sondeo puede ver que la ha perdido.
+  const { worker, sim } = fakeWorker(t, { timings: { heartbeatMaxMs: 60_000 } });
+  let endFirst;
+  sim.run = (input, call) => (call === 1 ? new Promise((resolve) => { endFirst = () => resolve(RESULT); }) : sim.hang(input));
+  const { id } = await enqueue(1);
+  worker.start();
+  await until(() => endFirst);
+  await pool.query('UPDATE experiment_runs SET lease_until = 0');
+  await repository.recoverExpiredRuns();
+  await until(() => sim.calls.length === 2);
+  endFirst();
+  await pause(100);
+  assert.equal(worker.status().running, 1);
+  await worker.stop();
+  assert.equal(sim.aborted, 1);
+  const run = await onlyRun(1, id);
+  assert.deepEqual([run.status, run.attempts], ['pending', 1]);
+});
+
 // ── Fallos ───────────────────────────────────────────────────────────────────
 
 test('un error del script acaba en failed, sin reintento y con su mensaje', { skip }, async (t) => {
@@ -292,10 +342,9 @@ test('si el corte llega mientras se reclama otra, esa vuelve a la cola sin ejecu
   }
 });
 
-test('fallos externos, muertes por memoria y errores internos gastan intento y acaban en failed', { skip }, async (t) => {
+test('las muertes por memoria y los errores internos gastan intento y acaban en failed', { skip }, async (t) => {
   await setup(t, DATABASE_URL);
   const cases = [
-    [new ExternalServiceError('No se pudieron obtener las velas'), { code: 'EXTERNAL_SERVICE_ERROR', message: 'No se pudieron obtener las velas' }],
     [new RunnerUnavailableError(undefined, null, 'killed'), { code: 'RUNNER_KILLED', message: /memoria/ }],
     [new TypeError('x.secreto is undefined'), { code: 'INTERNAL_ERROR', message: /error interno/ }],
   ];
@@ -312,6 +361,92 @@ test('fallos externos, muertes por memoria y errores internos gastan intento y a
     assert.doesNotMatch(run.error.message, /secreto/);
     await worker.stop();
   }
+});
+
+const outdated = () => new AppError('desactualizado', { status: 503, code: 'RUNNER_OUTDATED' });
+
+test('lo que solo afecta a una prueba no para a los demás', { skip }, async (t) => {
+  for (const [error, attempts] of [
+    [new ExternalServiceError('No se pudieron obtener las velas'), 0],
+    [outdated(), 0],
+    [new RunnerUnavailableError(undefined, null, 'killed'), 1],
+    [new TypeError('roto'), 1],
+  ]) {
+    await t.test(error.code ?? error.name, async (st) => {
+      await setup(st, DATABASE_URL);
+      const { worker, sim } = fakeWorker(st, { config: { concurrency: 1 }, timings: { pauseMinMs: 60_000, pauseMaxMs: 60_000 } });
+      sim.run = async ({ config: { asset: name } }) => { if (name === 'MALA') throw error; return RESULT; };
+      const bad = await enqueue(1, asset('MALA'));
+      const others = [[1, (await enqueue(1)).id], [2, (await enqueue(2)).id]];
+      worker.start();
+      for (const [userId, id] of others) await untilStatus(userId, id, 'completed');
+      await pause(100);
+      const run = await onlyRun(1, bad.id);
+      assert.deepEqual([run.status, run.attempts, sim.calls.length, worker.status().waiting], ['pending', attempts, 3, null]);
+    });
+  }
+});
+
+test('un corte de Hyperliquid se reintenta esperando cada vez más, sin gastar intentos', { skip }, async (t) => {
+  await setup(t, DATABASE_URL);
+  const { worker, sim } = fakeWorker(t, { timings: { pollMaxMs: 10, pauseMaxMs: 10_000 } });
+  const times = [];
+  sim.load = async () => {
+    times.push(Date.now());
+    if (times.length <= 4) throw new ExternalServiceError('No se pudieron obtener las velas');
+  };
+  const { id } = await enqueue(1);
+  worker.start();
+  await untilStatus(1, id, 'completed');
+  assert.equal((await onlyRun(1, id)).attempts, 1);
+  const gaps = times.slice(1).map((time, i) => time - times[i]);
+  for (const [i, gap] of gaps.entries()) assert.ok(gap >= (30 * (2 ** i)) - 5, `esperas de ${gaps}`);
+});
+
+test('los reintentos gratis tienen un máximo, que sobrevive a un reinicio, y después lo explica', { skip }, async (t) => {
+  for (const error of [new RunnerUnavailableError(), new ExternalServiceError('No se pudieron obtener las velas')]) {
+    await t.test(error.code, async (st) => {
+      await setup(st, DATABASE_URL);
+      let calls = 0;
+      const start = () => {
+        const { worker, sim } = fakeWorker(st, { timings: { maxFreeRetries: 4, pauseMaxMs: 40 } });
+        sim.run = async () => { calls += 1; throw error; };
+        worker.start();
+        return worker;
+      };
+      const { id } = await enqueue(1);
+      const first = start();
+      await until(() => calls === 2);
+      await first.stop();
+      start();
+      await untilStatus(1, id, 'failed');
+      const run = await onlyRun(1, id);
+      assert.deepEqual([calls, run.error.code], [5, error.code]);
+      assert.match(run.error.message, /se reintentó 4 veces/i);
+    });
+  }
+});
+
+test('un ejecutor desactualizado se reintenta pocas veces: también puede ser el script', { skip }, async (t) => {
+  await setup(t, DATABASE_URL);
+  const { worker, sim } = fakeWorker(t, { timings: { pauseMinMs: 1, pauseMaxMs: 1 } });
+  sim.run = async () => { throw outdated(); };
+  const { id } = await enqueue(1);
+  worker.start();
+  await untilStatus(1, id, 'failed');
+  assert.deepEqual([sim.calls.length, (await onlyRun(1, id)).error.code], [6, 'RUNNER_OUTDATED']);
+});
+
+test('parar el servidor no cuenta como reintento ni hace esperar a la prueba', { skip }, async (t) => {
+  const pool = await setup(t, DATABASE_URL);
+  const { worker, sim } = fakeWorker(t);
+  sim.run = sim.hang;
+  await enqueue(1);
+  worker.start();
+  await until(() => sim.calls.length === 1);
+  await worker.stop();
+  const { rows } = await pool.query('SELECT requeues, retry_after::int FROM experiment_runs');
+  assert.deepEqual(rows, [{ requeues: 0, retry_after: 0 }]);
 });
 
 test('un resultado que no cabe no se guarda: failed y lo explica', { skip }, async (t) => {
@@ -391,6 +526,37 @@ test('una prueba idéntica reutiliza el resultado y lo dice; con repeat se repit
   for (const [i, [userId, overrides]] of different.entries()) {
     const result = await run(userId, overrides);
     assert.deepEqual([sim.calls.length, result.metrics.reusedFromRunId], [3 + i, undefined]);
+  }
+});
+
+test('reutilizar copia el detalle dentro de Postgres, sin traerlo al servidor', { skip }, async (t) => {
+  await setup(t, DATABASE_URL);
+  const { worker, sim } = fakeWorker(t);
+  sim.run = async () => ({ ...RESULT, operations: [{ id: 'MARCA' }] });
+  worker.start();
+  const first = await enqueue(1);
+  await untilStatus(1, first.id, 'completed');
+  const seen = [];
+  const { query } = db;
+  t.mock.method(db, 'query', async (...args) => { const result = await query(...args); seen.push(result.rows); return result; });
+  const { id } = await enqueue(1);
+  worker.wake();
+  await untilStatus(1, id, 'completed');
+  assert.doesNotMatch(JSON.stringify(seen), /MARCA/);
+  assert.deepEqual((await onlyRun(1, id)).operations, [{ id: 'MARCA' }]);
+});
+
+test('las velas que faltan van en las métricas, también al reutilizar', { skip }, async (t) => {
+  await setup(t, DATABASE_URL);
+  const { worker, sim } = fakeWorker(t);
+  sim.extra = { missingCandles: 3 };
+  worker.start();
+  for (const reused of [false, true]) {
+    const { id } = await enqueue(1);
+    worker.wake();
+    await untilStatus(1, id, 'completed');
+    const { metrics } = await onlyRun(1, id);
+    assert.deepEqual([metrics.coverage, 'reusedFromRunId' in metrics], [{ warmupBars: 300, missingCandles: 3 }, reused]);
   }
 });
 
