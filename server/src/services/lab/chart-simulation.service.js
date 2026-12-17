@@ -34,7 +34,7 @@ async function simulateForChart(userId, input, { signal, onLease } = {}) {
 
     if (signal?.aborted) throw new JobAbortedError();
     const candleSet = await candleSets.loadCandleSet({
-      asset, timeframe, datasource, from, to, lane: 'interactive', save: false,
+      asset, timeframe, datasource, from, to, lane: 'interactive', userId, save: false,
     });
     if (signal?.aborted) throw new JobAbortedError();
 

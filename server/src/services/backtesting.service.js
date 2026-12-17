@@ -222,7 +222,7 @@ async function simulateBacktest(userId, input = {}, { timeoutMs, waitMs, onLease
       from,
       to,
       // También los de la cola: quien los pidió los está esperando.
-      turn: { lane: 'interactive', deadline: Date.now() + (waitMs ?? LOAD_WAIT_MS), signal },
+      turn: { lane: 'interactive', userId, deadline: Date.now() + (waitMs ?? LOAD_WAIT_MS), signal },
     });
     if (signal?.aborted) throw new JobAbortedError();
     const { candles } = validationContext.context.market;

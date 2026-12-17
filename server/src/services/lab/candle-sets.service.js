@@ -155,11 +155,11 @@ function assertRequest({ from, to, warmupBars, now, lane }) {
  * por gastarse en el calentamiento. `possibleClosures`: ver findMissing; no hace
  * parcial el resultado. `partial`: falta alguna vela o `to` está en el futuro; lo evaluado va de `actualFrom` a `actualTo`. La vela en curso no cuenta.
  * `lane`: el de la simulación que las usará; decide el máximo de velas, la espera
- * y la prioridad. `save: false` no las guarda, y `id` es null.
+ * y la prioridad. `userId`: en pantalla, para repartir el cupo entre usuarios. `save: false` no las guarda, y `id` es null.
  */
 async function loadCandleSet({
   asset: assetInput, timeframe: timeframeInput, datasource: datasourceInput, from, to,
-  warmupBars = WARMUP_BARS, lane = 'batch', save = true, now = Date.now(),
+  warmupBars = WARMUP_BARS, lane = 'batch', userId, save = true, now = Date.now(),
 }) {
   const timeframe = marketData.normalizeTimeframe(timeframeInput);
   const datasource = marketData.normalizeDatasource(datasourceInput);
@@ -178,7 +178,7 @@ async function loadCandleSet({
     let rows;
     try {
       rows = await marketData.PROVIDERS[datasource].fetchCandleHistory({
-        symbol: asset, timeframe, timeframeMs, startTime: Math.max(0, startTime), endTime, lane, deadline,
+        symbol: asset, timeframe, timeframeMs, startTime: Math.max(0, startTime), endTime, lane, userId, deadline,
       });
     } catch (error) {
       if (error instanceof AppError) throw error;

@@ -68,7 +68,7 @@ function toCandle(c) {
 
 /**
  * Una sola petición. Sin esperas para los bots y las gráficas. Con `turn`
- * ({ lane, deadline, signal }) espera su turno y el cupo, como el historial.
+ * ({ lane, userId, deadline, signal }) espera su turno y el cupo, como el historial.
  */
 async function fetchCandles({ turn, ...request }) {
   if (turn) return fetchHistoryPage(request, turn);
@@ -100,12 +100,12 @@ async function prepareRetry(error, { attempt, deadline }) {
 }
 
 /** Los reintentos los hace esto y no el cliente: cada uno vuelve a esperar cupo. */
-async function fetchHistoryPage(request, { timeframeMs, lane, deadline, signal }) {
+async function fetchHistoryPage(request, { timeframeMs, lane, userId, deadline, signal }) {
   const candles = Math.min(PAGE_CANDLES, Math.ceil((request.endTime - request.startTime) / timeframeMs) + 1);
   const weight = hlWeightBudget.getWeight('candleSnapshot') + Math.floor(candles / ITEMS_PER_WEIGHT);
   for (let attempt = 0; ; attempt += 1) {
     try {
-      return await queue.run({ lane, weight, deadline, signal }, async () => {
+      return await queue.run({ lane, weight, userId, deadline, signal }, async () => {
         const rows = await requestCandles({ ...request, maxRetries: 0 }).catch((error) => {
           pauseOnQuota(error, attempt);
           throw error;
@@ -127,17 +127,17 @@ async function fetchHistoryPage(request, { timeframeMs, lane, deadline, signal }
  * Todas las velas que hay entre dos instantes, en las páginas que hagan falta
  * (ver candle-history.js). Para simulaciones: cede el cupo de la API a lo demás y
  * puede tardar hasta `deadline` (ms), que vale para todas sus páginas. Si no le da
- * tiempo, BacktestBusyError. `lane`: 'interactive' pasa delante de 'batch'.
+ * tiempo, BacktestBusyError. `lane`: 'interactive' pasa delante de 'batch' y alterna entre los `userId`.
  */
 function fetchCandleHistory({
-  symbol, timeframe, timeframeMs, startTime, endTime, lane = 'batch', deadline = Date.now() + (2 * 60_000),
+  symbol, timeframe, timeframeMs, startTime, endTime, lane = 'batch', userId, deadline = Date.now() + (2 * 60_000),
 }) {
   return collectCandles({
     startTime,
     endTime,
     timeframeMs,
     pageCandles: PAGE_CANDLES,
-    fetchPage: (page) => fetchHistoryPage({ symbol, timeframe, ...page }, { timeframeMs, lane, deadline }),
+    fetchPage: (page) => fetchHistoryPage({ symbol, timeframe, ...page }, { timeframeMs, lane, userId, deadline }),
   });
 }
 

@@ -7,7 +7,7 @@ const HOLD_REST_FACTOR = 10;
 
 /**
  * Turnos para pedir historial con un cupo de API compartido: una petición a la vez,
- * la gráfica primero, y solo si `hasBudget(lane, weight)`. Quien espera cupo no
+ * la gráfica primero, alternando entre usuarios, y solo si `hasBudget(lane, weight)`. Quien espera cupo no
  * ocupa el turno, así que no retiene a otro más urgente. `pollMs()`: cada cuánto se
  * vuelve a mirar el cupo. `patienceMs()`: lo que un experimento cede el paso; después
  * tiene el siguiente turno, con el cupo de la gráfica.
@@ -25,6 +25,15 @@ function createHistoryQueue({ hasBudget, pollMs, patienceMs, maxHoldMs, timeoutE
   let heldMs = 0; // lo que los experimentos llevan reteniendo a la gráfica
   let holdingSince = null;
   let restUntil = 0;
+  // userId → su último turno en la gráfica. Solo importa mientras alguien espera.
+  const lastTurn = new Map();
+  let turns = 0;
+
+  /** De quien hace más que no le toca, la petición más antigua. */
+  function nextChart() {
+    const turnOf = ({ userId }) => lastTurn.get(userId) ?? 0;
+    return waiting.interactive.reduce((first, entry) => (turnOf(entry) < turnOf(first) ? entry : first), waiting.interactive[0]);
+  }
 
   function updateHold(now) {
     if (holdingSince !== null) {
@@ -38,7 +47,7 @@ function createHistoryQueue({ hasBudget, pollMs, patienceMs, maxHoldMs, timeoutE
   function pump() {
     clearTimeout(timer);
     timer = null;
-    const [chart] = waiting.interactive;
+    const chart = nextChart();
     const [experiment] = waiting.batch;
     const now = Date.now();
     updateHold(now);
@@ -53,14 +62,15 @@ function createHistoryQueue({ hasBudget, pollMs, patienceMs, maxHoldMs, timeoutE
       return;
     }
     if (next === experiment) heldMs = 0;
+    else lastTurn.set(next.userId, turns += 1);
     next.start();
   }
 
   /** Espera el turno. Pasado `deadline`, lanza timeoutError(); al abortar `signal`, JobAbortedError. */
-  function acquire({ lane, weight, deadline, signal }) {
+  function acquire({ lane, weight, userId, deadline, signal }) {
     if (signal?.aborted) return Promise.reject(new JobAbortedError());
     return new Promise((resolve, reject) => {
-      const entry = { lane, weight, since: Date.now() };
+      const entry = { lane, weight, userId, since: Date.now() };
       const leave = () => {
         clearTimeout(entry.timer);
         signal?.removeEventListener('abort', onAbort);
@@ -80,13 +90,14 @@ function createHistoryQueue({ hasBudget, pollMs, patienceMs, maxHoldMs, timeoutE
     });
   }
 
-  async function run({ lane = 'batch', weight, deadline, signal }, task) {
+  async function run({ lane = 'batch', weight, userId, deadline, signal }, task) {
     if (!LANES.includes(lane)) throw new Error(`Carril de historial desconocido: ${lane}`);
-    await acquire({ lane, weight, deadline, signal });
+    await acquire({ lane, weight, userId, deadline, signal });
     try {
       return await task();
     } finally {
       isBusy = false;
+      if (!waiting.interactive.length) lastTurn.clear();
       pump();
     }
   }

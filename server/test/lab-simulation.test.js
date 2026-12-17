@@ -194,6 +194,15 @@ test('la gráfica pasa delante de los experimentos, también del que ya espera c
   assert.deepEqual(exchange.requests.map(({ coin }) => coin), ['CHART', 'EXP1', 'EXP2']);
 });
 
+test('en la gráfica se alterna entre usuarios', async (t) => {
+  const exchange = stubExchange(t, { first: 0, last: 20_000 });
+  stubStorage(t);
+  fastLimits(t, 5_000);
+  const chart = (userId, asset) => load({ ...PERIOD, asset, userId, lane: 'interactive' });
+  await Promise.all([chart(1, '1A'), chart(1, '1B'), chart(1, '1C'), chart(2, '2A')]);
+  assert.deepEqual(exchange.requests.map(({ coin }) => coin), ['1A', '2A', '1B', '1C']);
+});
+
 test('los experimentos dejan cupo para la gráfica', async (t) => {
   const exchange = stubExchange(t, { first: 0, last: 20_000 });
   stubStorage(t);

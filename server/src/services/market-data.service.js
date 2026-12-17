@@ -86,7 +86,7 @@ function estimateCandles(timeframe, { datasource, ...period } = {}) {
 }
 
 /**
- * `turn`: ({ lane, deadline, signal }) para backtests. En Hyperliquid espera su turno y
+ * `turn`: ({ lane, userId, deadline, signal }) para backtests. En Hyperliquid espera su turno y
  * cupo, sin estorbar a coberturas ni bots. No usa la caché: guardaría miles de velas.
  */
 async function getCandles(asset, timeframe, {

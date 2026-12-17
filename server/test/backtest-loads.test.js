@@ -203,6 +203,26 @@ test('una ráfaga no pasa de la mitad del cupo, y bots y coberturas no esperan d
   await assertAllFree();
 });
 
+test('el cupo se reparte entre usuarios: quien pide mucho no deja sin sitio a otro', async (t) => {
+  setup(t);
+  const sent = stubHyperliquid(t);
+  const ask = (userId, asset) => simulate(userId, request(1_000, { datasource: 'hyperliquid', asset }));
+  hlWeightBudget.record('meta', { weightOverride: 1_200 });
+  const jobs = [...['1A', '1B', '1C', '1D'].map((asset) => ask(1, asset)), ask(2, '2A'), ask(2, '2B'), ask(3, '3A')];
+  await sleep(50);
+  hlWeightBudget.events.length = 0;
+  await Promise.all(jobs);
+  assert.deepEqual(sent.map(({ coin }) => coin), ['1A', '2A', '3A', '1B', '2B', '1C', '1D']);
+});
+
+test('también cuenta quien ya tiene una petición en marcha', async (t) => {
+  setup(t);
+  const sent = stubHyperliquid(t);
+  const ask = (userId, asset) => simulate(userId, request(1_000, { datasource: 'hyperliquid', asset }));
+  await Promise.all([ask(1, '1A'), ask(1, '1B'), ask(1, '1C'), ask(2, '2A')]);
+  assert.deepEqual(sent.map(({ coin }) => coin), ['1A', '2A', '1B', '1C']);
+});
+
 // ── Las rutas ────────────────────────────────────────────────────────────────
 
 test('cerrar la conexión para el trabajo en las dos rutas', async (t) => {
