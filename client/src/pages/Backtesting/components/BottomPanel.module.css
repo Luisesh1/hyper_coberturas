@@ -124,6 +124,26 @@
 }
 
 /* ── Tables ── */
+.rowBtn {
+  min-height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: none;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+.rowBtn:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+}
+
+@media (max-width: 768px), (pointer: coarse) {
+  .rowBtn { min-height: 44px; min-width: 44px; text-align: left; }
+}
+
 .tableWrap {
   flex: 1;
   overflow: auto;
