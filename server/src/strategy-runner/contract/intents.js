@@ -106,6 +106,12 @@ function readPartial(value) {
 
 const readNumber = (isValid, code) => (value) => (isValid(value) ? { value } : { code });
 
+/**
+ * Un nivel malo no arrastra al bueno: `protect` aplica el que valga, y `open`
+ * puede abrir sin su take profit. Nunca sin el stop que pidió la estrategia.
+ */
+const isDroppableLevel = (kind, key) => (kind === 'protect' && key === 'stop') || key === 'takeProfit';
+
 const READERS = {
   size: readSize,
   fraction: readNumber((value) => isPositive(value) && value <= 1, 'invalid_fraction'),
@@ -114,8 +120,11 @@ const READERS = {
   partial: readPartial,
 };
 
-/** Copia en `intent` los campos opcionales. Devuelve el código del primer error. */
-function readDetails(intent, fields, isLegacy) {
+/**
+ * Copia en `intent` los campos opcionales. Devuelve el código del primer error
+ * que la invalida. Un nivel que no vale y se puede descartar va a `levelCodes`.
+ */
+function readDetails(intent, fields, isLegacy, levelCodes) {
   const allowed = new Set(['kind', 'reason', ...FIELDS[intent.kind]]);
   const opens = intent.kind === 'open' || intent.kind === 'reverse';
   if (isLegacy && opens) allowed.add('partial');
@@ -124,10 +133,11 @@ function readDetails(intent, fields, isLegacy) {
   for (const [key, read] of Object.entries(READERS)) {
     if (!fields.has(key)) continue;
     const { value, code } = read(fields.get(key), isLegacy);
-    if (code) return code;
-    intent[key] = value;
+    if (!code) intent[key] = value;
+    else if (isDroppableLevel(intent.kind, key)) levelCodes.push(code);
+    else return code;
   }
-  if (intent.kind === 'protect' && intent.stop === undefined && intent.takeProfit === undefined) return 'empty_protection';
+  if (intent.kind === 'protect' && !fields.has('stop') && !fields.has('takeProfit')) return 'empty_protection';
   // Un motivo mal escrito no debe impedir salir ni proteger.
   return opens && !isReason(fields.get('reason')) ? 'invalid_reason' : null;
 }
@@ -144,17 +154,19 @@ function readIntent(value, isLegacy) {
     if (!isSide(fields.get('side'))) return { kind, intent: null, code: 'invalid_side' };
     intent.side = fields.get('side');
   }
-  const problem = readDetails(intent, fields, isLegacy);
+  const levelCodes = [];
+  const problem = readDetails(intent, fields, isLegacy, levelCodes);
   // De una inversión con la apertura mal escrita queda la salida: ver reducer.js.
   if (problem && kind !== 'reverse') return { kind, intent: null, code: problem };
-  return { kind, intent, code: problem };
+  return { kind, intent, code: problem, levelCodes };
 }
 
 /**
  * Lee la lista que devolvió la estrategia. Una entrada por intención:
- * { index, kind, intent, code }. `code` null: es válida. Con `intent` y `code` a
- * la vez es un `reverse` cuya apertura no vale. Si la lista entera no vale hay
- * una sola entrada, con index null.
+ * { index, kind, intent, code, levelCodes }. `code` null: es válida, salvo los
+ * niveles descartados en `levelCodes`. Con `intent` y `code` a la vez es un
+ * `reverse` cuya apertura no vale. Si la lista entera no vale hay una sola
+ * entrada, con index null.
  */
 function readIntents(list, { contract = 'v2' } = {}) {
   const wholeList = (code) => [{ index: null, kind: null, intent: null, code }];
@@ -181,6 +193,7 @@ module.exports = {
   MESSAGES,
   isPositive,
   isSide,
+  isDroppableLevel,
   readFields,
   readIntents,
 };

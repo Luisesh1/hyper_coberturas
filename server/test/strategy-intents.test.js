@@ -156,12 +156,44 @@ test('un SL o TP del lado equivocado del precio se rechaza', () => {
     ['long', { takeProfit: 99 }, 'take_profit_wrong_side'], ['short', { takeProfit: 101 }, 'take_profit_wrong_side'],
   ];
   for (const [side, levels, code] of cases) {
-    for (const result of [reduce(null, [open(side, levels)]), reduce(side === 'long' ? LONG : SHORT, [protect(levels)])]) {
-      assert.deepEqual([result.actions, codes(result)], [[], [code]]);
-    }
+    const opened = reduce(null, [open(side, levels)]);
+    assert.deepEqual([types(opened), codes(opened)], [levels.stop ? [] : ['open'], [code]]);
+    const result = reduce(side === 'long' ? LONG : SHORT, [protect(levels)]);
+    assert.deepEqual([result.actions, codes(result)], [[], [code]]);
   }
   // El límite es el precio actual, no la entrada: un stop en ganancias es válido.
   assert.deepEqual(types(reduce(LONG, [protect({ stop: 99 })])), ['set_protection']);
+});
+
+test('proteger con un nivel malo aplica el bueno y rechaza solo el otro', () => {
+  const cases = [
+    [{ stop: 95, takeProfit: 99 }, { stop: { price: 95 } }, ['take_profit_wrong_side']],
+    [{ stop: 95, takeProfit: Number.NaN }, { stop: { price: 95 } }, ['invalid_take_profit']],
+    [{ stop: 101, takeProfit: 110 }, { takeProfit: { price: 110 } }, ['stop_wrong_side']],
+    [{ stop: null, takeProfit: 110 }, { takeProfit: { price: 110 } }, ['invalid_stop']],
+    [{ stop: 101, takeProfit: 99 }, null, ['stop_wrong_side', 'take_profit_wrong_side']],
+    [{ stop: -1, takeProfit: 99 }, null, ['invalid_stop', 'take_profit_wrong_side']],
+  ];
+  for (const [levels, applied, expected] of cases) {
+    const result = reduce(LONG, [protect(levels)]);
+    assert.deepEqual(result.actions, applied
+      ? [{ type: 'set_protection', side: 'long', ...applied, reason: 'proteger', intentIndex: 0 }]
+      : []);
+    assert.deepEqual(codes(result), expected);
+  }
+});
+
+test('abrir con un stop malo se rechaza entero; con solo el take profit malo, abre con su stop', () => {
+  for (const stop of [101, Number.NaN, null]) {
+    const result = reduce(null, [open('long', { stop, takeProfit: 110 })]);
+    assert.deepEqual([result.actions, codes(result)], [[], [stop === 101 ? 'stop_wrong_side' : 'invalid_stop']]);
+  }
+  for (const takeProfit of [99, Number.NaN, null]) {
+    const result = reduce(null, [open('long', { stop: 95, takeProfit })], { ...SIZING, takeProfitPct: 3 });
+    assert.deepEqual(codes(result), [takeProfit === 99 ? 'take_profit_wrong_side' : 'invalid_take_profit']);
+    // El nivel descartado cuenta como no indicado: vale el de la configuración.
+    assert.deepEqual([result.actions[0].stop, result.actions[0].takeProfit], [{ price: 95 }, { pct: 3 }]);
+  }
 });
 
 // --- Varias intenciones en una vela -----------------------------------------

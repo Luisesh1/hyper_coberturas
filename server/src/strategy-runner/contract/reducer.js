@@ -12,7 +12,7 @@
  * los niveles con resolveLevel y `fraction`, que es de lo que quede abierto en
  * ese momento, con splitQuantity.
  */
-const { MESSAGES, isPositive, isSide, readIntents } = require('./intents');
+const { MESSAGES, isDroppableLevel, isPositive, isSide, readIntents } = require('./intents');
 
 // Un resto menor que esta parte de la posición es error de redondeo.
 const DUST_SHARE = 1e-9;
@@ -62,13 +62,25 @@ function planSize(size = {}, sizing) {
   return sizing.contract === 'legacy' ? { equityPct: pctEquity, multiplier, minUsd: 1 } : { equityPct: pctEquity };
 }
 
-function checkLevels(side, { stop, takeProfit }, price) {
-  if (stop !== undefined && (side === 'long' ? stop >= price : stop <= price)) return 'stop_wrong_side';
-  if (takeProfit !== undefined && (side === 'long' ? takeProfit <= price : takeProfit >= price)) return 'take_profit_wrong_side';
-  return null;
+/**
+ * Niveles del lado correcto del precio: { levels, dropped }, con los códigos de
+ * los descartados; o { code } si el malo impide aplicar la intención.
+ */
+function checkLevels(side, intent, price) {
+  const isBelow = { stop: side === 'long', takeProfit: side === 'short' };
+  const codes = { stop: 'stop_wrong_side', takeProfit: 'take_profit_wrong_side' };
+  const levels = {};
+  const dropped = [];
+  for (const key of ['stop', 'takeProfit']) {
+    if (intent[key] === undefined) continue;
+    if (isBelow[key] ? intent[key] < price : intent[key] > price) levels[key] = { price: intent[key] };
+    else if (isDroppableLevel(intent.kind, key)) dropped.push(codes[key]);
+    else return { code: codes[key] };
+  }
+  return { levels, dropped };
 }
 
-/** { action } o { code } con el motivo por el que no se puede abrir. */
+/** { action, dropped } o { code } con el motivo por el que no se puede abrir. */
 function planOpen(intent, sizing) {
   const { price, equity } = sizing;
   if (!isPositive(price)) return { code: 'invalid_price' };
@@ -78,20 +90,18 @@ function planOpen(intent, sizing) {
     return { code: 'no_equity' };
   }
   if (!resolveOpenSize(size, { price, equity })) return { code: 'invalid_size' };
-  const code = checkLevels(intent.side, intent, price);
+  const { levels, dropped, code } = checkLevels(intent.side, intent, price);
   if (code) return { code };
 
-  const level = (own, pct) => {
-    if (own !== undefined) return { price: own };
-    return isPositive(pct) ? { pct } : null;
-  };
+  const byDefault = (pct) => (isPositive(pct) ? { pct } : null);
   return {
+    dropped,
     action: {
       type: 'open',
       side: intent.side,
       size,
-      stop: level(intent.stop, sizing.stopLossPct),
-      takeProfit: level(intent.takeProfit, sizing.takeProfitPct),
+      stop: levels.stop ?? byDefault(sizing.stopLossPct),
+      takeProfit: levels.takeProfit ?? byDefault(sizing.takeProfitPct),
       ...(intent.partial && { partial: intent.partial }),
       reason: intent.reason,
     },
@@ -116,6 +126,7 @@ function readPosition(position) {
  *   la vela. Si falta algo se rechaza abrir, pero siempre se puede cerrar.
  *
  * Cada intención parte de lo que dejó la anterior; una rechazada no cambia nada.
+ * Una aplicada puede salir también en `rejected`, por un nivel descartado.
  */
 function reduceIntents(position, intents, sizing) {
   const settings = sizing ?? {};
@@ -123,7 +134,7 @@ function reduceIntents(position, intents, sizing) {
   const rejected = [];
   let current = readPosition(position);
 
-  for (const { index, kind, intent, code: readCode } of readIntents(intents, settings)) {
+  for (const { index, kind, intent, code: readCode, levelCodes } of readIntents(intents, settings)) {
     const reject = (code) => rejected.push({ index, kind, code, message: MESSAGES[code] });
     const act = (action) => actions.push({ ...action, intentIndex: index });
     const closeAll = () => {
@@ -141,11 +152,12 @@ function reduceIntents(position, intents, sizing) {
       } else {
         // Invertir es cerrar y abrir: si no se puede abrir, queda sin posición.
         if (current) closeAll();
-        const { action, code } = readCode ? { code: readCode } : planOpen(intent, settings);
+        const { action, dropped, code } = readCode ? { code: readCode } : planOpen(intent, settings);
         if (code) {
           reject(code);
         } else {
           act(action);
+          [...levelCodes, ...dropped].forEach(reject);
           current = { side: intent.side, share: 1 };
         }
       }
@@ -160,18 +172,11 @@ function reduceIntents(position, intents, sizing) {
         current.share = share;
       }
     } else {
-      const code = isPositive(settings.price) ? checkLevels(current.side, intent, settings.price) : 'invalid_price';
-      if (code) {
-        reject(code);
-      } else {
-        act({
-          type: 'set_protection',
-          side: current.side,
-          ...(intent.stop !== undefined && { stop: { price: intent.stop } }),
-          ...(intent.takeProfit !== undefined && { takeProfit: { price: intent.takeProfit } }),
-          reason: intent.reason,
-        });
-      }
+      const { levels = {}, dropped, code } = isPositive(settings.price)
+        ? checkLevels(current.side, intent, settings.price)
+        : { code: 'invalid_price' };
+      if (Object.keys(levels).length) act({ type: 'set_protection', side: current.side, ...levels, reason: intent.reason });
+      [...levelCodes, ...(code ? [code] : dropped)].forEach(reject);
     }
   }
   return { actions, rejected };
