@@ -12,6 +12,7 @@ const versions = require('../src/services/lab/strategy-versions.service');
 const strategyEngine = require('../src/services/strategy-engine.service');
 const worker = require('../src/services/lab/experiment-worker.service');
 const labEvents = require('../src/services/lab/lab-events');
+const hlWsClient = require('../src/websocket/hyperliquidWs');
 const service = require('../src/services/lab/experiments.service');
 const { toCleanJson } = require('../src/utils/pg-text');
 const { CONFIG, HOLD, RESULT, at, enqueue, onlyRun, setup, versionOf } = require('./helpers/experiments-lab');
@@ -63,6 +64,35 @@ test('con la cola llena no se llega a analizar ni a guardar el borrador', { skip
   const save = t.mock.method(versions, 'saveVersion', async () => assert.fail('no debía guardar'));
   await assert.rejects(create(1, { versionId: undefined, strategyId: 1 }), { status: 429 });
   assert.equal(save.mock.callCount(), 0);
+});
+
+test('con la cola llena responde sin esperar a otra alta ni abrir una transacción', { skip }, async (t) => {
+  const pool = await setup(t, DATABASE_URL);
+  for (let i = 0; i < 20; i += 1) await enqueue(1);
+  const other = await pool.connect();
+  try {
+    await other.query('BEGIN');
+    await other.query(repository.SQL.createLock, [1]);
+    const transaction = t.mock.method(db, 'transaction', async () => assert.fail('no hacía falta'));
+    await assert.rejects(create(1), { status: 429, code: 'EXPERIMENT_LIMIT' });
+    assert.equal(transaction.mock.callCount(), 0);
+  } finally {
+    await other.query('ROLLBACK');
+    other.release();
+  }
+});
+
+test('un activo que no está en Hyperliquid se rechaza al crear; sin lista reciente, se admite', { skip }, async (t) => {
+  await setup(t, DATABASE_URL);
+  const withAsset = (asset) => create(1, { config: { ...BASE, asset } });
+  await withAsset('NOEXISTE'); // aún no ha llegado ninguna lista
+  hlWsClient._broadcast({ channel: 'allMids', data: { mids: { BTC: '1', kPEPE: '1', '@107': '1' } } });
+  for (const asset of ['BTC', 'kPEPE', '@107', 'xyz:TSLA']) await withAsset(asset);
+  await assert.rejects(withAsset('NOEXISTE'), { status: 400, message: /NOEXISTE no está en Hyperliquid/ });
+  await assert.rejects(withAsset('KPEPE'), { status: 400, message: /kPEPE/ });
+  await assert.rejects(withAsset('constructor'), { status: 400 });
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() + (3_600_000) });
+  await withAsset('NOEXISTE');
 });
 
 test('desde el borrador se fija a una versión nueva, y el mismo borrador la reutiliza', { skip }, async (t) => {
@@ -202,4 +232,61 @@ test('toCleanJson da lo mismo por el camino rápido que limpiando', () => {
     assert.equal(toCleanJson(value), JSON.stringify(value));
   }
   assert.equal(toCleanJson({ 'a\0': 'b\0\ud800' }), JSON.stringify({ a: 'b�' }));
+});
+
+test('comparar no lee las operaciones', { skip }, async (t) => {
+  await setup(t, DATABASE_URL);
+  const ids = [];
+  for (let i = 0; i < 2; i += 1) {
+    await enqueue(1);
+    const run = await repository.claimNextRun();
+    await repository.finishRun(run.id, run.leaseToken, { status: 'completed', ...RESULT });
+    ids.push(run.id);
+  }
+  const query = t.mock.method(db, 'query');
+  const { runs } = await service.compareRuns(1, ids);
+  assert.deepEqual(runs.map((run) => ['operations' in run, run.equitySeries]), [[false, RESULT.equitySeries], [false, RESULT.equitySeries]]);
+  assert.ok(query.mock.callCount() > 0);
+  for (const { arguments: [sql] } of query.mock.calls) assert.doesNotMatch(sql, /operations_json/);
+});
+
+test('un resultado grande se prepara cediendo el turno a las coberturas', { skip }, async (t) => {
+  const pool = await setup(t, DATABASE_URL);
+  await enqueue(1);
+  const run = await repository.claimNextRun();
+  const operations = Array.from({ length: 20_000 }, (_, i) => ({ id: i, note: i === 777 ? 'a\0b' : 'x'.repeat(300) }));
+  const equitySeries = Array.from({ length: 20_000 }, (_, i) => ({ time: i, value: i }));
+  let turns = 0;
+  let isSaving = true;
+  const count = () => { turns += 1; if (isSaving) setImmediate(count); };
+  t.mock.method(db, 'transaction', async (fn) => { isSaving = false; return pool.connect().then(async (c) => { try { return await fn(c); } finally { c.release(); } }); });
+  setImmediate(count);
+  await repository.finishRun(run.id, run.leaseToken, { status: 'completed', metrics: {}, operations, equitySeries });
+  assert.ok(turns >= 50, `${turns} turnos`);
+  const saved = await repository.getRun(1, run.id);
+  assert.equal(saved.operations[777].note, 'ab');
+  operations[777].note = 'ab';
+  assert.deepEqual([saved.operations, saved.equitySeries], [operations, equitySeries]);
+});
+
+test('leer una prueba trae las operaciones por trozos; null si se podaron y [] si no hubo', { skip }, async (t) => {
+  const pool = await setup(t, DATABASE_URL);
+  const { id } = await enqueue(1);
+  const run = await repository.claimNextRun();
+  const operations = Array.from({ length: 1_201 }, (_, i) => ({ id: i }));
+  await repository.finishRun(run.id, run.leaseToken, { status: 'completed', metrics: {}, operations, equitySeries: [] });
+  const query = db.query;
+  let largest = 0;
+  const spy = t.mock.method(db, 'query', async (...args) => {
+    const result = await query(...args);
+    for (const row of result.rows) largest = Math.max(largest, ...Object.values(row).filter(Array.isArray).map(({ length }) => length));
+    return result;
+  });
+  assert.deepEqual((await service.getRun(1, run.id)).operations, operations);
+  assert.ok(largest > 0 && largest <= 500, `${largest} de una vez`);
+  spy.mock.restore();
+  for (const [value, expected] of [['[]', []], [null, null]]) {
+    await pool.query('UPDATE experiment_runs SET operations_json = $1', [value]);
+    assert.deepEqual((await onlyRun(1, id)).operations, expected);
+  }
 });

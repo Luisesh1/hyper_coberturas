@@ -4,6 +4,7 @@
  * Los servicios vuelven a comprobar lo suyo: también los usarán los agentes.
  */
 const { z } = require('zod');
+const config = require('../config');
 const { PROVIDERS, TIMEFRAME_TO_MS } = require('../services/market-data.service');
 const { ValidationError } = require('../errors/app-error');
 
@@ -13,13 +14,20 @@ const MAX_PARAMS = 200;
 const MAX_PARAM_NAME = 100;
 const MAX_PARAMS_BYTES = 64 * 1024;
 const MAX_PARAMS_DEPTH = 32;
+const MAX_PARAMS_VALUES = 5_000;
+const MAX_ROW_ID = 2_147_483_647; // integer de Postgres
+const MAX_SIMULATED_CANDLES = 4_000; // TAREA 2: CANDLE_LIMITS.interactive
 const MAX_OVERLAYS = 10;
 const MAX_EVIDENCE = 50;
+const MIN_REASON = 3;
 const MAX_SHOWN_ERRORS = 20;
 const MAX_MESSAGE = 1_000;
 // Los que no se ven ni se pueden escribir, y medio emoji suelto.
 const CONTROL = /[\p{Cc}\p{Cs}\p{Zl}\p{Zp}]/u;
 const CONTROL_IN_TEXT = /(?![\n\r\t])[\p{Cc}\p{Cs}]/u;
+
+// Lo que no cuenta como escrito: espacios, marcas sueltas y caracteres en blanco.
+const INVISIBLE = /[\s\p{Cc}\p{Cf}\p{Co}\p{Z}\p{M}\p{Default_Ignorable_Code_Point}\u2800]/gu;
 
 const spanish = z.locales.es().localeError;
 
@@ -49,23 +57,31 @@ const id = z.custom(
   { error: ({ input }) => (input === undefined ? 'es obligatorio' : 'no es un identificador válido') },
 );
 
-const text = (min) => z.string()
+/** Para buscar o seguir una lista: uno mayor que cualquiera que exista no encuentra nada. */
+const position = id.transform((value) => Math.min(Number(value), MAX_ROW_ID));
+
+/** Cuenta antes de mirar cada elemento: una lista enorme no cuesta nada. */
+const listOf = (item, notList, check) => check(z.array(z.unknown(), notList)).pipe(z.array(item));
+
+const text = () => z.string()
   .refine((value) => !CONTROL_IN_TEXT.test(value), 'contiene caracteres no válidos')
   .trim()
-  .min(min, `debe tener ${min} caracteres como mínimo`)
   .max(MAX_TEXT, `debe tener ${MAX_TEXT} caracteres como máximo`);
 
-/** El primer problema de unos parámetros, o null. Recorre todos los niveles. */
+/** El primer problema de unos parámetros, o null. Recorre todos los niveles, hasta un máximo de valores. */
 function findParamsProblem(params) {
   const isObject = params !== null && typeof params === 'object' && !Array.isArray(params);
   if (!isObject) return 'debe ser un objeto';
   if (Object.keys(params).length > MAX_PARAMS) return `admite ${MAX_PARAMS} parámetros como máximo`;
   const pending = [[params, 1]];
+  let visited = 0;
   while (pending.length) {
     const [value, depth] = pending.pop();
     if (typeof value === 'number' && !Number.isFinite(value)) return 'contiene un número demasiado grande';
     if (value === null || typeof value !== 'object') continue;
     if (depth > MAX_PARAMS_DEPTH) return `tiene más de ${MAX_PARAMS_DEPTH} niveles anidados`;
+    visited += Array.isArray(value) ? value.length : Object.keys(value).length;
+    if (visited > MAX_PARAMS_VALUES) return `contiene más de ${MAX_PARAMS_VALUES} valores`;
     for (const [name, item] of Object.entries(value)) {
       if (!Array.isArray(value)) {
         if (!name || name.length > MAX_PARAM_NAME) return `los nombres deben tener entre 1 y ${MAX_PARAM_NAME} caracteres`;
@@ -94,8 +110,20 @@ const upTo = (max) => {
 };
 const oneOf = (values) => z.enum(values, { error: ({ input }) => (input === undefined ? 'es obligatorio' : `debe ser uno de: ${values.join(', ')}`) });
 
+/** Acaba en la dirección de las fuentes de velas: nada que parezca una ruta. */
+const isPath = (asset) => /\.\.|(^|\/)\.?(\/|$)/.test(asset);
+
+/** Lo que depende de varios campos del periodo. */
+function checkPeriod({ from, to, timeframe }, maxCandles, ctx) {
+  const fail = (field, message) => ctx.addIssue({ code: 'custom', path: ['config', field], message });
+  const candles = Math.floor((to - from) / TIMEFRAME_TO_MS[timeframe]);
+  if (from >= to) fail('to', 'debe ser posterior a from');
+  else if (from >= Date.now()) fail('from', 'el periodo pedido aún no ha empezado');
+  else if (candles > maxCandles) fail('from', `se admiten ${maxCandles} velas como máximo y el periodo pedido tiene ${candles}`);
+}
+
 const runConfig = ({ asset, datasource }) => z.strictObject({
-  asset: z.string().trim().regex(asset, 'no es un activo válido'),
+  asset: z.string().trim().regex(asset, 'no es un activo válido').refine((value) => !isPath(value), 'no es un activo válido'),
   timeframe: oneOf(Object.keys(TIMEFRAME_TO_MS)),
   datasource,
   from: instant,
@@ -116,7 +144,7 @@ const runConfig = ({ asset, datasource }) => z.strictObject({
 const createExperimentSchema = z.strictObject({
   versionId: id.nullish(),
   strategyId: id.nullish(),
-  hypothesis: text(0).nullish(),
+  hypothesis: text().nullish(),
   kind: z.literal('single', 'solo admite single por ahora').optional(),
   config: runConfig({
     asset: /^[A-Za-z0-9:@_./-]{1,40}$/,
@@ -124,40 +152,47 @@ const createExperimentSchema = z.strictObject({
   }),
   params,
   repeat: z.boolean('debe ser true o false').optional(),
+}).superRefine((input, ctx) => {
+  if ((input.versionId == null) === (input.strategyId == null)) {
+    ctx.addIssue({ code: 'custom', path: ['versionId'], message: 'indica versionId o strategyId, y solo uno de los dos' });
+  }
+  checkPeriod(input.config, config.lab.maxCandles, ctx);
 });
 
 const listExperimentsSchema = z.strictObject({
-  strategyId: id.optional(),
+  strategyId: position.optional(),
   status: oneOf(['pending', 'running', 'completed', 'failed', 'cancelled']).optional(),
-  cursor: id.optional(),
+  cursor: position.optional(),
 });
 
-const pageSchema = z.strictObject({ cursor: id.optional() });
+const pageSchema = z.strictObject({ cursor: position.optional() });
 
 const compareRunsSchema = z.strictObject({
-  runIds: z.array(id, 'debe ser una lista de 2 a 5 pruebas').min(2, 'elige 2 pruebas como mínimo').max(5, 'elige 5 pruebas como máximo'),
+  runIds: listOf(id, 'debe ser una lista de 2 a 5 pruebas', (list) => list.min(2, 'elige 2 pruebas como mínimo').max(5, 'elige 5 pruebas como máximo')),
 });
 
 const decisionSchema = z.strictObject({
   versionId: id,
   decision: oneOf(['continuar', 'descartar']),
-  reason: text(3),
-  experimentIds: z.array(id, 'debe ser una lista de experimentos').max(MAX_EVIDENCE, `admite ${MAX_EVIDENCE} experimentos como máximo`).default([]),
+  reason: text().refine((value) => [...value.replace(INVISIBLE, '')].length >= MIN_REASON, `debe tener ${MIN_REASON} caracteres visibles como mínimo`),
+  experimentIds: listOf(id, 'debe ser una lista de experimentos', (list) => list.max(MAX_EVIDENCE, `admite ${MAX_EVIDENCE} experimentos como máximo`)).default([]),
 });
 
 /** Solo una versión guardada: simular un borrador obligaría a guardarlo. Yahoo usa ^ y =. */
 const simulateSchema = z.strictObject({
   versionId: id,
-  config: runConfig({ asset: /^[A-Za-z0-9:@_./^=-]{1,40}$/, datasource: oneOf(Object.keys(PROVIDERS)) }),
+  config: runConfig({ asset: /^[A-Za-z0-9:@_./^=-]{1,40}$/, datasource: oneOf(Object.keys(PROVIDERS)) })
+    // Los de Binance van siempre en mayúsculas; en Hyperliquid no (kPEPE).
+    .transform((value) => (value.datasource === 'binance' ? { ...value, asset: value.asset.toUpperCase() } : value)),
   params,
-  overlays: z.array(z.strictObject({
+  overlays: listOf(z.strictObject({
     id: z.string().regex(/^[\w:.-]{1,60}$/, 'debe tener de 1 a 60 letras, números o : . _ -'),
     kind: oneOf(['builtin', 'custom']),
     slug: z.string().regex(/^[A-Za-z0-9_-]{1,120}$/, 'no es un indicador válido'),
     params,
     pane: oneOf(['price', 'separate']).optional(),
-  }), 'debe ser una lista').max(MAX_OVERLAYS, `admite ${MAX_OVERLAYS} líneas como máximo`).default([]),
-});
+  }), 'debe ser una lista', (list) => list.max(MAX_OVERLAYS, `admite ${MAX_OVERLAYS} líneas como máximo`)).default([]),
+}).superRefine((input, ctx) => checkPeriod(input.config, MAX_SIMULATED_CANDLES, ctx));
 
 module.exports = {
   compareRunsSchema,

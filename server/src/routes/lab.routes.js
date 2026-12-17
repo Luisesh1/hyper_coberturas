@@ -7,6 +7,7 @@ const chartSimulation = require('../services/lab/chart-simulation.service');
 const decisionsService = require('../services/lab/decisions.service');
 const experimentsService = require('../services/lab/experiments.service');
 const experimentWorker = require('../services/lab/experiment-worker.service');
+const { respondWithRead } = require('../services/lab/result-reads');
 const { presentComparedRun, presentExperiment, presentRun } = require('../services/lab/run-view');
 const { compareRunsSchema, createExperimentSchema, listExperimentsSchema, parse } = require('../schemas/lab.schema');
 const KeyedLimiter = require('../utils/keyed-limiter');
@@ -26,13 +27,28 @@ const createLimiter = rateLimit({
 // conexiones (10 en total) a las coberturas. Aquí esperan sin ocupar ninguna.
 const creations = new KeyedLimiter({ maxConcurrent: 3 });
 
-const WAITING_CODES = new Set(['RUNNER_UNAVAILABLE', 'BACKTEST_BUSY', 'EXTERNAL_SERVICE_ERROR']);
+const WAITING_CODES = new Set(['RUNNER_UNAVAILABLE', 'RUNNER_REQUEUE', 'BACKTEST_BUSY']);
 
 /** Por qué no avanza la cola en este proceso, o null. Un código interno no se enseña. */
 function describeQueue() {
   const { waiting } = experimentWorker.status();
   return { waiting: waiting && { code: WAITING_CODES.has(waiting.code) ? waiting.code : 'INTERNAL_ERROR', until: waiting.until } };
 }
+
+/**
+ * `run(signal)` responde por su cuenta. La señal se aborta si el cliente se va antes
+ * de tenerlo todo: nadie espera ya la respuesta, y el error de abortar no se envía.
+ */
+const abortable = (run) => asyncHandler(async (req, res) => {
+  const controller = new AbortController();
+  res.on('close', () => { if (!res.writableFinished) controller.abort(); });
+  if (res.destroyed) controller.abort();
+  try {
+    await run(req, res, controller.signal);
+  } catch (error) {
+    if (!controller.signal.aborted) throw error;
+  }
+});
 
 // Se valida antes de contar: una petición mal escrita no gasta el cupo.
 const readExperiment = (req, _res, next) => {
@@ -61,16 +77,19 @@ router.post('/experiments/:id/cancel', asyncHandler(async (req, res) => {
   res.json({ success: true, data: presentExperiment(data) });
 }));
 
-// Puede pesar 16 MB: se envía por trozos y con un máximo de descargas a la vez.
-router.get('/runs/:id', asyncHandler(async (req, res) => {
+// Estas dos leen hasta 16 MB: pasan por los turnos de result-reads.js.
+router.get('/runs/:id', abortable(async (req, res, signal) => {
   const { userId } = req.user;
-  await respondWithBacktest(res, userId, async () => presentRun(await experimentsService.getRun(userId, req.params.id)));
+  await respondWithRead(res, { userId, signal }, async () => presentRun(await experimentsService.getRun(userId, req.params.id)));
 }));
 
-router.post('/runs/compare', asyncHandler(async (req, res) => {
+router.post('/runs/compare', abortable(async (req, res, signal) => {
+  const { userId } = req.user;
   const { runIds } = parse(compareRunsSchema, req.body);
-  const { runs, differences } = await experimentsService.compareRuns(req.user.userId, runIds);
-  res.json({ success: true, data: { runs: runs.map(presentComparedRun), differences } });
+  await respondWithRead(res, { userId, signal }, async () => {
+    const { runs, differences } = await experimentsService.compareRuns(userId, runIds);
+    return { runs: runs.map(presentComparedRun), differences };
+  });
 }));
 
 router.get('/strategies/:id/decisions', asyncHandler(async (req, res) => {
@@ -83,17 +102,9 @@ router.post('/strategies/:id/decisions', asyncHandler(async (req, res) => {
   res.status(201).json({ success: true, data });
 }));
 
-router.post('/simulate', asyncHandler(async (req, res) => {
+router.post('/simulate', abortable(async (req, res, signal) => {
   const { userId } = req.user;
-  const controller = new AbortController();
-  // Nadie espera ya la respuesta: se para el trabajo.
-  res.on('close', () => { if (!res.writableFinished) controller.abort(); });
-  if (res.destroyed) controller.abort();
-  try {
-    await respondWithBacktest(res, userId, () => chartSimulation.simulateForChart(userId, req.body, { signal: controller.signal }));
-  } catch (error) {
-    if (!controller.signal.aborted) throw error;
-  }
+  await respondWithBacktest(res, userId, (onLease) => chartSimulation.simulateForChart(userId, req.body, { signal, onLease }));
 }));
 
 module.exports = router;

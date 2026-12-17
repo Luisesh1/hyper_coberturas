@@ -7,7 +7,7 @@ const strategyEngine = require('../strategy-engine.service');
 const { withBacktestBudget } = require('../backtest-budget');
 const { normalizeOverlayRequests, resolveExecution } = require('../backtest-execution');
 const { operationsFromBacktest } = require('./operations');
-const { ValidationError } = require('../../errors/app-error');
+const { AppError, ValidationError } = require('../../errors/app-error');
 
 // Motor con el que se hizo un resultado. Cambiarla si strategy-engine.core.js o
 // indicator-library.js pasan a dar otros números con las mismas velas.
@@ -51,7 +51,8 @@ function describeMetrics(engineMetrics) {
 
 /**
  * Comparativas, de una en una. Que falle una no invalida la prueba ni la otra:
- * queda en `error`, el primer fallo.
+ * queda en `error`, el primer fallo. Si lo que falla es el ejecutor, lanza: repetir
+ * la prueba dará las dos. Un script que muere a mitad ('killed') no es ese caso.
  */
 async function runBenchmarks(run, { version, params, actualFrom, signal }) {
   const inputs = {
@@ -64,7 +65,8 @@ async function runBenchmarks(run, { version, params, actualFrom, signal }) {
       const { metrics, equitySeries } = await run(input);
       benchmarks[key] = { metrics: describeMetrics(metrics), equitySeries };
     } catch (error) {
-      if (signal?.aborted) throw error;
+      const isOutage = error instanceof AppError && error.status >= 500 && error.reason !== 'killed';
+      if (signal?.aborted || isOutage) throw error;
       benchmarks.error ??= { code: error.code || 'INTERNAL_ERROR', message: error.message };
     }
   }
@@ -78,6 +80,7 @@ async function runBenchmarks(run, { version, params, actualFrom, signal }) {
  * `lane`: 'interactive' o 'batch'. `withBenchmarks: false` ahorra dos ejecuciones.
  *
  * `signal`: al abortarlo, el ejecutor mata la ejecución en marcha (JobAbortedError).
+ * `onLease`: recibe la reserva de memoria al acabar bien (ver withBacktestBudget).
  *
  * `operations` tiene la forma común (ver operations.js).
  *
@@ -86,7 +89,7 @@ async function runBenchmarks(run, { version, params, actualFrom, signal }) {
  * estrategia o de los datos.
  */
 async function simulate({
-  version, config, candleSet, lane, overlayRequests = [], withBenchmarks = true, timeoutMs, signal,
+  version, config, candleSet, lane, overlayRequests = [], withBenchmarks = true, timeoutMs, signal, onLease,
 }) {
   if (!Object.hasOwn(LANES, lane)) throw new ValidationError('Una simulación usa el carril interactive o batch');
   const { onScreen, waitMs, timeoutMs: laneTimeoutMs } = LANES[lane];
@@ -100,7 +103,7 @@ async function simulate({
   const defined = Object.fromEntries(Object.entries(config).filter(([, value]) => value != null));
   const execution = resolveExecution(defined, params);
 
-  return withBacktestBudget(candles, { onScreen, waitMs, warmupBars }, async (lease) => {
+  return withBacktestBudget(candles, { onScreen, waitMs, warmupBars, signal, onLease }, async (lease) => {
     const run = ({ params: runParams, ...input }) => strategyEngine.simulateBacktest({
       customIndicators: version.indicators,
       ...execution,

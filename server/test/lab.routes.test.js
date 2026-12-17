@@ -169,7 +169,7 @@ test('la lista pagina por cursor, filtra y dice por qué espera la cola', { skip
   assert.equal((await api(1, 'GET', '/experiments?strategyId=1&status=completed')).data.items.length, 0);
 
   const worker = require('../src/services/lab/experiment-worker.service');
-  for (const [code, shown] of [['RUNNER_UNAVAILABLE', 'RUNNER_UNAVAILABLE'], ['57P01', 'INTERNAL_ERROR']]) {
+  for (const [code, shown] of [['RUNNER_UNAVAILABLE', 'RUNNER_UNAVAILABLE'], ['RUNNER_REQUEUE', 'RUNNER_REQUEUE'], ['57P01', 'INTERNAL_ERROR']]) {
     const mock = t.mock.method(worker, 'status', () => ({ running: 2, waiting: { code, until: 9 } }));
     assert.deepEqual((await api(1, 'GET', '/experiments?status=pending')).data.queue, { waiting: { code: shown, until: 9 } });
     mock.mock.restore();
@@ -225,6 +225,37 @@ test('comparar dice qué difiere y lleva una curva corta, sin operaciones', { sk
   assert.ok(preview.length <= 200, String(preview.length));
   assert.deepEqual([preview[0], preview.at(-1)], [CURVE[0], CURVE.at(-1)]);
   assert.doesNotMatch(JSON.stringify(data), /operations|equitySeries|userId|candleSetId/);
+});
+
+test('abrir y comparar esperan su turno sin tocar la base, y un fallo o irse lo dejan libre', { skip }, async (t) => {
+  const { api } = await start(t);
+  const ids = [];
+  for (let i = 0; i < 2; i += 1) {
+    await api(1, 'POST', '/experiments', EXPERIMENT);
+    ids.push((await finishNext()).id);
+  }
+  let open;
+  const gate = new Promise((resolve) => { open = resolve; });
+  t.after(open);
+  let reading = 0;
+  for (const name of ['getRun', 'compareRuns']) {
+    const original = experimentsService[name];
+    t.mock.method(experimentsService, name, async (...args) => { reading += 1; await gate; return original(...args); });
+  }
+  const controller = new AbortController();
+  const left = api(1, 'GET', `/runs/${ids[0]}`, undefined, { signal: controller.signal });
+  await until(() => reading === 1);
+  const missing = api(1, 'GET', '/runs/999999');
+  const compared = api(1, 'POST', '/runs/compare', { runIds: ids });
+  const foreign = api(2, 'GET', `/runs/${ids[0]}`);
+  await until(() => reading >= 2);
+  controller.abort();
+  await assert.rejects(left, { name: 'AbortError' });
+  await new Promise((resolve) => { setTimeout(resolve, 50); });
+  assert.equal(reading, 2, 'la abandonada sigue leyendo: su sitio aún no está libre');
+  open();
+  assert.deepEqual((await Promise.all([missing, compared, foreign])).map(({ status }) => status), [404, 200, 404]);
+  assert.equal((await api(1, 'GET', `/runs/${ids[1]}`)).status, 200);
 });
 
 // ── Entrada ──────────────────────────────────────────────────────────────────
@@ -297,6 +328,28 @@ test('lo que no es válido da 400, en español y señalando el campo, sin guarda
   }
   assert.equal((await api(1, 'GET', '/strategies/1/decisions?cursor=x')).status, 400);
   assert.deepEqual(await countRows(pool), before);
+});
+
+test('un tamaño o un coste que no vale en los parámetros es 400 en los dos sitios, también el de la propia versión', { skip }, async (t) => {
+  const { api, pool } = await start(t);
+  t.mock.method(candleSets, 'loadCandleSet', async () => assert.fail('no debía pedir velas'));
+  await pool.query(`INSERT INTO strategy_versions(id,strategy_id,number,script_source,params_json,content_hash,created_by_user_id,created_at)
+    VALUES (1008,1,8,'x','{"feeBps":-5}','m',1,1)`);
+  for (const [path, body] of [['/experiments', EXPERIMENT], ['/simulate', SIMULATION]]) {
+    for (const [extra, field] of [[{ params: { sizeUsd: 'abc' } }, 'params.sizeUsd'], [{ params: { slippageBps: 1e6 } }, 'params.slippageBps'], [{ versionId: 1008 }, 'params.feeBps']]) {
+      const { status, code, details } = await api(1, 'POST', path, { ...body, ...extra });
+      assert.deepEqual([status, code, details?.fields.map((item) => item.field)], [400, 'VALIDATION_ERROR', [field]], `${path} ${field}`);
+    }
+  }
+  assert.equal((await pool.query('SELECT count(*)::int AS n FROM experiments')).rows[0].n, 0);
+});
+
+test('lo que depende de varios campos no gasta el cupo de altas', { skip }, async (t) => {
+  const { api } = await start(t);
+  for (let i = 0; i < 12; i += 1) {
+    assert.equal((await api(1, 'POST', '/experiments', { ...EXPERIMENT, strategyId: 1 })).status, 400);
+  }
+  assert.equal((await api(1, 'POST', '/experiments', EXPERIMENT)).status, 201);
 });
 
 test('un id que no existe, de cualquier tamaño o forma en la ruta, es 404', { skip }, async (t) => {
@@ -409,6 +462,21 @@ test('simular usa el carril de pantalla con cualquier fuente y no guarda nada', 
   const [{ lane, withBenchmarks, overlayRequests, version }] = sim.calls;
   assert.deepEqual([lane, withBenchmarks, overlayRequests, version.params], ['interactive', false, overlays, { period: 14, fast: 3 }]);
   assert.deepEqual(await countRows(pool), before);
+});
+
+test('la memoria de la simulación sigue reservada hasta que el resultado se ha enviado', { skip }, async (t) => {
+  const { api } = await start(t);
+  const sim = fakeSimulation(t);
+  const released = [];
+  let sizeWhenSent = 0;
+  const lease = {
+    resize(bytes) { sizeWhenSent = bytes; assert.equal(released.length, 0); },
+    forbidDiscard() {}, allowDiscard() {}, release() { released.push(true); },
+  };
+  sim.run = async ({ onLease }) => { onLease(lease); return SIMULATED; };
+  assert.equal((await api(1, 'POST', '/simulate', SIMULATION)).status, 200);
+  assert.ok(sizeWhenSent > 100);
+  await until(() => released.length === 1);
 });
 
 test('una a la vez por usuario: la segunda da 409, y la de otro usuario entra', { skip }, async (t) => {
