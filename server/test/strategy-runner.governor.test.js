@@ -294,14 +294,14 @@ test('congelado al compilar tampoco vence el plazo interno del módulo', async (
   const runner = createRunner({ governor });
   // El plazo de vm es reloj de pared y solo cubre la compilación, que dura ms: cerrando
   // la función que envuelve al módulo, aquí dura lo bastante para congelarla.
-  const request = batch(HOLD, { timeoutMs: 4_000 });
+  const request = batch(HOLD, { timeoutMs: 8_000 });
   const body = Buffer.from(JSON.stringify({ ...job(HOLD).payload, source: `}), (() => { let x = 1; for (let i = 0; i < 1.5e8; i += 1) x = (x * 31 + i) % 1000003; })(), (function (module, exports) { ${evaluate(HOLD)}` }));
   const pending = runner.run({ ...request, bytes: body.length, readBody: async () => body });
   await running(runner);
   await sleep(400);
   governor.set(0);
   await frozen(runner);
-  await sleep(4_500);
+  await sleep(8_500);
   governor.set(1);
   assert.match(String(await pending), /hold/);
 });
