@@ -111,15 +111,23 @@ async function bootstrapInfra(httpServer) {
     logger.error('lab_worker_start_failed', { error: err.message });
   }
 
+  let experimentsReturned = null;
+  /** Para el trabajador y devuelve sus pruebas a la cola. Acotado (experiment-worker) y no lanza. */
+  const returnExperiments = () => {
+    experimentsReturned ??= experimentWorker.stop().catch((err) =>
+      logger.warn('lab_worker_stop_failed', { error: err.message })
+    );
+    return experimentsReturned;
+  };
+
   return {
     wss,
+    /** Al empezar el apagado: da tiempo a devolver las pruebas mientras acaban las peticiones. */
+    beforeDrain() { returnExperiments(); },
     async shutdown() {
       // Acotado y a la vez que el resto: una pausa sin guardar dejaría el bot activo al volver.
       const stopsSaved = botRegistry.flushPendingStops();
-      // Igual: devuelve a la cola las pruebas en marcha mientras se para lo demás.
-      const experimentsReturned = experimentWorker.stop().catch((err) =>
-        logger.warn('lab_worker_stop_failed', { error: err.message })
-      );
+      returnExperiments();
       protectedPoolRefreshService.stop();
       protectedPoolDynamicService.stop();
       deltaNeutralIntegrityService.stop();
@@ -147,7 +155,7 @@ async function bootstrapInfra(httpServer) {
       await botRegistry.destroyAll().catch((err) =>
         logger.warn('bot_registry_shutdown_error', { error: err.message })
       );
-      await experimentsReturned;
+      await returnExperiments();
     },
   };
 }

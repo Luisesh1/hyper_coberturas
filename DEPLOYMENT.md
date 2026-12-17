@@ -258,6 +258,10 @@ ignora y queda el valor por defecto.
 | `LAB_MAX_ATTEMPTS` | `3` | Intentos antes de darla por fallida, hasta `10`. |
 | `LAB_RETENTION_DAYS` | `180` | Dias que se guardan velas y operaciones. Metricas y decisiones, siempre. |
 
+Si falla algo ajeno a la prueba (ejecutor, memoria, Hyperliquid), se reintenta hasta 20 veces sin gastar intento, esperando de 5 s a 5 min: algo mas de una hora. Despues queda fallida y lo explica.
+
+Al parar, el servidor tiene 30 s (`stop_grace_period`) antes de que Docker lo mate. Las pruebas en marcha vuelven a la cola en los 5 primeros. El peor caso de lo demas no cabe: hasta 15 s para las peticiones HTTP y despues hasta 30 s para las evaluaciones de coberturas.
+
 En una maquina mas pequena, bajar primero la CPU (`STRATEGY_RUNNER_CPUS=0.5`) y
 despues la memoria (`STRATEGY_RUNNER_MEMORY=512m`), siempre con un solo backtest a la
 vez. Con 512 MB cabe uno de 20.000 velas; dos scripts que apuren su memoria a la vez, no:
