@@ -26,6 +26,7 @@ const {
 const {
   CONFIG, FAST, HOUR, LAB, RESULT, at, enqueue, fakeWorker, onlyRun, setup, until, untilStatus, workers,
 } = require('./helpers/experiments-lab');
+const { jobProcesses } = require('./helpers/strategy-runner');
 
 const DATABASE_URL = process.env.TEST_DATABASE_URL;
 const skip = !DATABASE_URL && 'TEST_DATABASE_URL no definido';
@@ -695,14 +696,11 @@ test('cancelar de verdad: el proceso del script desaparece y el hueco queda libr
     VALUES (1003,1,2,'module.exports.evaluate = async () => { for (;;) {} };','h2',1,1)`);
   const { id } = await enqueue(1, { versionId: 1003 });
   worker.start();
-  const children = () => {
-    const { readdirSync, readFileSync } = require('node:fs');
-    return readdirSync('/proc/self/task').flatMap((task) => readFileSync(`/proc/self/task/${task}/children`, 'utf8').trim().split(' ').filter(Boolean));
-  };
-  await until(() => children().length === 1, 'el hijo no arrancó');
+  const children = () => jobProcesses(process.pid);
+  await until(() => children().length === 2, 'no arrancaron los dos procesos');
   await pause(200);
   await service.cancelExperiment(1, id);
-  await until(() => children().length === 0, 'el hijo sigue vivo', 2_000);
+  await until(() => children().length === 0, 'siguen vivos', 2_000);
   const next = await enqueue(1);
   worker.wake();
   await untilStatus(1, next.id, 'completed');

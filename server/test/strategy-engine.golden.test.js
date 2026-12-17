@@ -4,7 +4,8 @@ const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 
-const { runBacktest } = require('../src/services/strategy-engine.core');
+const { runBacktest } = require('./helpers/strategy-engine');
+const { createRunnerClient } = require('../src/strategy-runner/client');
 const {
   STRATEGY_SOURCE: SQZMOM_EMA55_SOURCE,
   getDefaultParams: getSqzmomEma55Params,
@@ -182,6 +183,12 @@ if (UPDATE_GOLDEN) {
     test(`golden: ${name} reproduce el resultado del motor`, async () => {
       const result = await runBacktest(payload);
       assert.deepEqual(summarize(result), fixture[name].summary);
+      assert.equal(sha256Of(result), fixture[name].sha256);
+    });
+
+    test(`golden: ${name} da lo mismo con el motor y la estrategia en sus procesos`, async () => {
+      const { runJob } = createRunnerClient({ mode: 'embedded' });
+      const result = await runJob({ type: 'backtest', lane: 'batch', timeoutMs: 120_000, payload });
       assert.equal(sha256Of(result), fixture[name].sha256);
     });
   }

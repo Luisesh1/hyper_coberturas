@@ -1,5 +1,7 @@
 const { z } = require('zod');
-const { MAX_CANDLES, MAX_LIST_LENGTH: MAX_TRADES } = require('./run-job');
+const { MAX_RISK_SEGMENTS } = require('../services/strategy-engine.core');
+const { MAX_CANDLES, MAX_LIST_LENGTH: MAX_TRADES } = require('./safe-json');
+const { MAX_PLOTS, readDefinition } = require('./contract/params');
 
 const MAX_METRICS = 100;
 const MAX_OVERLAYS = 50;
@@ -66,10 +68,7 @@ const strict = (shape) => z.strictObject(shape, {
   error: (issue) => (issue.code === 'unrecognized_keys' ? 'tiene campos desconocidos' : 'debe ser un objeto'),
 });
 
-// Un stop y un take profit cambian pocas veces por posicion (hoy el motor emite
-// 2 tramos como mucho: apertura y break-even tras el parcial).
 // Los precios no tienen minimo: un stop o TP de mas del 100% da un precio negativo valido.
-const MAX_RISK_SEGMENTS = 8;
 const instant = z.number({ error: 'debe ser un número' }).finite();
 const level = z.number({ error: 'debe ser un número' }).finite().nullable();
 const riskHistory = list(strict({
@@ -81,6 +80,18 @@ const riskHistory = list(strict({
  * bot.service.js. Se descarta entero: no queda nada más que limitar.
  */
 const toSignal = (value) => (value == null || SIGNAL_TYPES.includes(value.type) ? value : { type: 'hold' });
+
+/** Lo que declara una estrategia: se vuelve a leer con las mismas reglas que en el motor. */
+function isDefinition(value) {
+  if (!value || typeof value !== 'object') return false;
+  const isV2 = value.contract === 'v2';
+  try {
+    const again = readDefinition({ ...value, hasOnBar: isV2, hasEvaluate: !isV2 });
+    return JSON.stringify(again) === JSON.stringify(value);
+  } catch {
+    return false;
+  }
+}
 
 const points = list(strict({ time: number, value: number }), MAX_CANDLES);
 
@@ -96,7 +107,14 @@ const resultSchemas = {
     // Una estrategia que no devuelve nada equivale a hold para quien la llama.
     signal: z.preprocess(toSignal, z.looseObject({ type: signalType }).refine(...freeform(5_000, 200_000)).nullish()),
     diagnostics: strict({ candles: z.number(), positionSide: text.nullish() }),
+    // Solo con el contrato v2. Las intenciones van sin validar: las lee el reductor.
+    contract: z.literal('v2').optional(),
+    intents: z.unknown().refine(...freeform(500, 32_000)).optional(),
+    // El motor ya lo limita a 16 KB. Holgura: aquí cuentan también los índices de las listas.
+    state: z.looseObject({}).refine(...freeform(10_000, 64_000)).optional(),
+    plots: z.record(z.string(), z.number()).optional(),
   }),
+  describe: z.custom(isDefinition, { error: 'definición no válida' }),
   indicator: strict({ sample: z.unknown() }),
   analyze: strict({ slugs: list(z.string(), MAX_TRADES).nullable() }),
   backtest: strict({
@@ -148,6 +166,8 @@ const resultSchemas = {
     assumptions: strict({
       entryMode: text.nullish(), stopTpMode: text.nullish(), sameCandleConflictPolicy: text.nullish(),
     }),
+    contract: z.literal('v2').optional(),
+    plots: list(strict({ name: text, pane: text, color: text.optional(), points }), MAX_PLOTS).optional(),
   }),
 };
 

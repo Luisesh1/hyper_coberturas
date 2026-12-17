@@ -7,7 +7,7 @@ const {
   checkAction, findCrossedLevel, normalizeSizing, planReduction, reduceIntents, resolveOpenSize, resolveLevel, splitQuantity,
 } = require('../src/strategy-runner/contract/reducer');
 const { legacyToIntents } = require('../src/strategy-runner/contract/legacy-adapter');
-const { runBacktest } = require('../src/services/strategy-engine.core');
+const { runBacktest } = require('./helpers/strategy-engine');
 
 const LONG = { side: 'long', qty: 2, entryPrice: 90 };
 const SHORT = { side: 'short', qty: 2, entryPrice: 110 };

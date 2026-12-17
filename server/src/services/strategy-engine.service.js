@@ -14,12 +14,20 @@ function runBacktestJob(job, lease) {
   return withBacktestBudget(job.payload.baseContext?.market?.candles, { warmupBars: job.payload.warmupBars, signal: job.signal }, (own) => runBacktestJob(job, own));
 }
 
-async function validateStrategy({ source, context, customIndicators = [], lane = 'interactive' }) {
+/** `contract: 'v2'`: `context` es el de runV2Validation en strategy-engine.core.js. */
+async function validateStrategy({ source, context, customIndicators = [], contract, lane = 'interactive' }) {
   return runJob({
     type: 'validate',
     lane,
     timeoutMs: DEFAULT_TIMEOUT_MS,
-    payload: { source, context, customIndicators },
+    payload: { source, context, customIndicators, contract },
+  });
+}
+
+/** Contrato de un código y lo que declara: { contract, data, params, plots }. No lo evalúa. */
+async function describeStrategy({ source, customIndicators = [], lane = 'interactive' }) {
+  return runJob({
+    type: 'describe', lane, timeoutMs: DEFAULT_TIMEOUT_MS, payload: { source, customIndicators },
   });
 }
 
@@ -46,7 +54,7 @@ function assertWarmupApplied(result, candleCount, warmupBars) {
   }
 }
 
-/** `warmupBars` y `deterministic`: ver runBacktest en strategy-engine.core.js. `signal`: ver runJob. */
+/** `warmupBars`, `deterministic`, `contract`, `extraSeries` y `market`: ver runBacktest en strategy-engine.core.js. `signal`: ver runJob. */
 async function simulateBacktest({
   source,
   baseContext,
@@ -64,6 +72,9 @@ async function simulateBacktest({
   overlayRequests = [],
   warmupBars = 0,
   deterministic = false,
+  contract,
+  extraSeries,
+  market,
   timeoutMs = 8_000,
   lane = 'batch',
   lease,
@@ -90,6 +101,9 @@ async function simulateBacktest({
       overlayRequests,
       ...(warmupBars ? { warmupBars } : {}),
       ...(deterministic ? { deterministic } : {}),
+      contract,
+      extraSeries,
+      market,
     },
   }, lease);
   if (warmupBars) assertWarmupApplied(result, baseContext.market.candles.length, warmupBars);
@@ -137,6 +151,7 @@ module.exports = {
   analyzeIndicatorUsage,
   assertWarmupApplied,
   backtestStrategy,
+  describeStrategy,
   isRunnerUp,
   simulateBacktest,
   validateIndicator,

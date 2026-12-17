@@ -1,7 +1,23 @@
-const vm = require('node:vm');
+/**
+ * Motor: recorre las velas, simula la posición y calcula el resultado. No ejecuta
+ * código de usuario: se lo pide vela a vela al proceso de la estrategia con `ask`
+ * (strategy-client.js) y trata lo que contesta como dato no fiable.
+ */
 const { BUILTIN_INDICATORS } = require('./indicator-library');
+const { RESULT_LIMITS, tooLarge } = require('../strategy-runner/safe-json');
+const { legacyToIntents } = require('../strategy-runner/contract/legacy-adapter');
+const { readDefinition, resolveParams } = require('../strategy-runner/contract/params');
+const { MESSAGES } = require('../strategy-runner/contract/intents');
+const {
+  checkAction, findCrossedLevel, normalizeSizing, planReduction, reduceIntents, resolveLevel, resolveOpenSize, splitQuantity,
+} = require('../strategy-runner/contract/reducer');
+const { MAX_STATE_BYTES } = require('../strategy-runner/contract/runtime-v2');
+const { createSeriesCursor } = require('../strategy-runner/contract/series-view');
+const { StrategyGoneError } = require('../strategy-runner/strategy-client');
 
 const DEFAULT_PRECISION = 8;
+// Tramos de SL/TP que se guardan por operación: los últimos.
+const MAX_RISK_SEGMENTS = 1_000;
 
 function round(value, digits = DEFAULT_PRECISION) {
   if (value == null || Number.isNaN(Number(value))) return null;
@@ -10,143 +26,6 @@ function round(value, digits = DEFAULT_PRECISION) {
 
 function clone(value) {
   return value == null ? value : JSON.parse(JSON.stringify(value));
-}
-
-function buildSignalHelpers() {
-  return {
-    hold(meta = {}) {
-      return { type: 'hold', ...meta };
-    },
-    long(meta = {}) {
-      return { type: 'long', ...meta };
-    },
-    short(meta = {}) {
-      return { type: 'short', ...meta };
-    },
-    close(meta = {}) {
-      return { type: 'close', ...meta };
-    },
-  };
-}
-
-function createContext(extra = {}) {
-  return vm.createContext({
-    Math,
-    Number,
-    String,
-    Boolean,
-    Array,
-    Object,
-    JSON,
-    Date,
-    console: {
-      log: () => {},
-      warn: () => {},
-      error: () => {},
-    },
-    ...extra,
-  }, {
-    codeGeneration: {
-      strings: false,
-      wasm: false,
-    },
-  });
-}
-
-/**
- * `Date` y `Math` para que un script dé siempre lo mismo con las mismas velas:
- * la hora actual es la que se fije en cada vela, y el azar sale de una semilla.
- */
-function createDeterministicGlobals() {
-  let now = 0;
-  let seed = 0x9e3779b9;
-  const LabDate = new Proxy(Date, {
-    construct: (target, args, newTarget) => Reflect.construct(target, args.length ? args : [now], newTarget),
-    apply: () => new Date(now).toString(),
-    get: (target, key) => (key === 'now' ? () => now : Reflect.get(target, key)),
-  });
-  // mulberry32
-  const random = () => {
-    seed = (seed + 0x6d2b79f5) | 0;
-    let mixed = Math.imul(seed ^ (seed >>> 15), 1 | seed);
-    mixed = (mixed + Math.imul(mixed ^ (mixed >>> 7), 61 | mixed)) ^ mixed;
-    return ((mixed ^ (mixed >>> 14)) >>> 0) / 4294967296;
-  };
-  const LabMath = Object.defineProperties({}, { ...Object.getOwnPropertyDescriptors(Math), random: { value: random } });
-  return { globals: { Date: LabDate, Math: LabMath }, setNow: (time) => { now = time; } };
-}
-
-function compileModule(source, { filename, timeout = 1000, extraContext = {} } = {}) {
-  const module = { exports: {} };
-  const context = createContext({
-    module,
-    exports: module.exports,
-    ...extraContext,
-  });
-  const wrapped = `(function (module, exports) {\n${source}\n})`;
-  const script = new vm.Script(wrapped, { filename });
-  const factory = script.runInContext(context, { timeout });
-  factory(module, module.exports);
-  return module.exports;
-}
-
-function compileIndicators(indicators = [], timeout = 1000, extraContext = {}) {
-  const custom = new Map();
-  for (const indicator of indicators) {
-    const exports = compileModule(indicator.scriptSource, {
-      filename: `indicator:${indicator.slug}`,
-      timeout,
-      extraContext,
-    });
-    if (typeof exports.compute !== 'function') {
-      throw new Error(`El indicador ${indicator.slug} debe exportar compute(input, params)`);
-    }
-    custom.set(indicator.slug, exports.compute);
-  }
-  return custom;
-}
-
-function buildRuntimeContext(baseContext = {}, customIndicators = new Map()) {
-  const signal = buildSignalHelpers();
-  const indicators = {
-    ...BUILTIN_INDICATORS,
-    custom(slug, input, params = {}) {
-      const compute = customIndicators.get(slug);
-      if (!compute) throw new Error(`Indicador custom no encontrado: ${slug}`);
-      return compute(clone(input), clone(params));
-    },
-  };
-
-  // market se sustituye justo abajo: clonar el historico completo en cada vela es coste puro.
-  const { market: _market, ...restContext } = baseContext;
-  return {
-    ctx: {
-      ...clone(restContext),
-      indicators,
-      market: {
-        candles({ limit } = {}) {
-          if (!limit) return clone(baseContext.market.candles);
-          return clone(baseContext.market.candles.slice(-Number(limit)));
-        },
-        currentCandle() {
-          const candles = baseContext.market.candles || [];
-          return clone(candles[candles.length - 1] || null);
-        },
-        lastPrice() {
-          const candles = baseContext.market.candles || [];
-          return candles.length ? Number(candles[candles.length - 1].close) : null;
-        },
-      },
-      account: {
-        ...clone(baseContext.account),
-        currentPosition: clone(baseContext.account?.position || null),
-        position() {
-          return clone(baseContext.account?.position || null);
-        },
-      },
-    },
-    signal,
-  };
 }
 
 function normalizeNumber(value, fallback = null) {
@@ -265,10 +144,6 @@ function readSignal(value) {
   return signal && typeof signal === 'object' && !Array.isArray(signal) ? signal : { type: 'hold' };
 }
 
-function signalToSide(type) {
-  return type === 'long' || type === 'short' ? type : null;
-}
-
 /** Sin los puntos del calentamiento, las primeras `warmupBars` velas. */
 function normalizeOverlayOutput(slug, output, candles, warmupBars) {
   if (!Array.isArray(output)) return [];
@@ -301,10 +176,14 @@ function normalizeOverlayOutput(slug, output, candles, warmupBars) {
   return [];
 }
 
-function buildOverlayResults(candles, overlayRequests, customIndicators, warmupBars) {
+/**
+ * Los propios los calcula el proceso de la estrategia, cuando ya no queda nada que
+ * decidir: reciben la serie entera.
+ */
+async function buildOverlayResults(candles, overlayRequests, { ask, indicators = [] }, warmupBars) {
   if (!Array.isArray(overlayRequests) || !overlayRequests.length) return [];
 
-  return overlayRequests.map((request, index) => {
+  const buildOne = async (request, index) => {
     const kind = request?.kind === 'custom' ? 'custom' : 'builtin';
     const slug = String(request?.slug || '').trim();
     if (!slug) {
@@ -321,9 +200,8 @@ function buildOverlayResults(candles, overlayRequests, customIndicators, warmupB
     try {
       let output;
       if (kind === 'custom') {
-        const compute = customIndicators.get(slug);
-        if (!compute) throw new Error(`Indicador custom no encontrado: ${slug}`);
-        output = compute(clone(candles), clone(request?.params || {}));
+        if (!indicators.some((indicator) => indicator.slug === slug)) throw new Error(`Indicador custom no encontrado: ${slug}`);
+        ({ output } = await ask('compute', { slug, input: candles, params: request?.params || {} }, { limits: 'backtest' }));
       } else {
         const indicator = BUILTIN_INDICATORS[slug];
         if (typeof indicator !== 'function') throw new Error(`Indicador builtin no soportado: ${slug}`);
@@ -339,6 +217,7 @@ function buildOverlayResults(candles, overlayRequests, customIndicators, warmupB
         series: normalizeOverlayOutput(slug, output, candles, warmupBars),
       };
     } catch (error) {
+      if (error instanceof StrategyGoneError) throw error;
       return {
         id: request?.id || `overlay-${index}`,
         kind,
@@ -349,29 +228,11 @@ function buildOverlayResults(candles, overlayRequests, customIndicators, warmupB
         error: String(error.message).slice(0, 500),
       };
     }
-  });
-}
-
-function buildPositionRisk(position, stopLossPct, takeProfitPct) {
-  if (!position) return null;
-  const entry = Number(position.entryPrice);
-  if (!Number.isFinite(entry)) return null;
-
-  const stopPrice = stopLossPct
-    ? position.side === 'long'
-      ? entry * (1 - (stopLossPct / 100))
-      : entry * (1 + (stopLossPct / 100))
-    : null;
-  const takeProfitPrice = takeProfitPct
-    ? position.side === 'long'
-      ? entry * (1 + (takeProfitPct / 100))
-      : entry * (1 - (takeProfitPct / 100))
-    : null;
-
-  return {
-    stopPrice: stopPrice == null ? null : round(stopPrice),
-    takeProfitPrice: takeProfitPrice == null ? null : round(takeProfitPrice),
   };
+
+  const results = [];
+  for (const [index, request] of overlayRequests.entries()) results.push(await buildOne(request, index));
+  return results;
 }
 
 function resolveRiskExit(position, candle) {
@@ -434,79 +295,208 @@ function estimateOpenEquity(realizedPnl, position, candleClose, feeRate, slippag
   return round(realizedPnl + gross - Number(position.entryFee || 0) - estimatedExitFee, 4) || 0;
 }
 
-async function runValidation(payload) {
-  const customIndicators = compileIndicators(payload.customIndicators, payload.timeout);
-  const { ctx, signal } = buildRuntimeContext(payload.context, customIndicators);
-  const exports = compileModule(payload.source, {
-    filename: 'strategy:validate',
-    timeout: payload.timeout,
-    extraContext: { signal },
-  });
-  if (typeof exports.evaluate !== 'function') {
-    throw new Error('La estrategia debe exportar async function evaluate(ctx)');
+/** Lo que necesita el proceso de la estrategia para compilar. Nada más de `payload`. */
+function loadStrategy(ask, payload, extra = {}) {
+  const { source, contract, customIndicators: indicators, timeout, deterministic } = payload;
+  return ask('load', { source, contract, indicators, timeout, deterministic: Boolean(deterministic), ...extra });
+}
+
+/**
+ * Compila la estrategia y comprueba su contrato. `v2` solo se acepta si lo pide
+ * quien llama: un bot que no sepa ejecutarlo lo tomaría por un hold continuo.
+ */
+async function loadDefinition(ask, payload, extra) {
+  const { description } = await loadStrategy(ask, payload, extra);
+  if (payload.contract !== 'v2') {
+    if (description?.hasEvaluate !== true) throw new Error('La estrategia debe exportar async function evaluate(ctx)');
+    return null;
   }
-  const result = await exports.evaluate(ctx);
+  const definition = readDefinition(description);
+  if (definition.contract !== 'v2') throw new Error('La estrategia debe exportar onBar(ctx)');
+  return definition;
+}
+
+async function runDescription(payload, ask) {
+  const { description } = await loadStrategy(ask, { ...payload, deterministic: true }, { now: 0 });
+  return readDefinition(description);
+}
+
+/** Lo que una estrategia legacy ve en `ctx` además de las velas y la posición. */
+function restContext({ market: _market, account: _account, ...rest } = {}) {
+  return rest;
+}
+
+/** Series de `data.extra`, en el mismo orden en que se declaran. */
+function openExtraSeries({ data }, series = []) {
+  return data.extra.map(({ asset, timeframe }, index) => {
+    const found = series[index];
+    if (!Array.isArray(found?.candles) || found.timeframe !== timeframe || (found.asset ?? null) !== (asset ?? null)) {
+      throw new Error(`Faltan las velas de ${asset ? `${asset} ` : ''}${timeframe} que declara data.extra`);
+    }
+    return createSeriesCursor(found.candles);
+  });
+}
+
+/** Pregunta a una estrategia `v2` en cada vela. Valida su estado y sus líneas. */
+function createBarSession(ask, { definition, params, extraSeries, state = {} }) {
+  const cursors = openExtraSeries(definition, extraSeries);
+  let setup = { definition, params: resolveParams(definition.params, params) };
+  let savedState = JSON.stringify(state);
+
+  function readState(text) {
+    if (typeof text !== 'string' || Buffer.byteLength(text) > MAX_STATE_BYTES) throw new Error('La estrategia devolvió un state no válido');
+    const value = JSON.parse(text);
+    if (typeof value !== 'object' || value === null || Array.isArray(value)) throw new Error('La estrategia devolvió un state no válido');
+    return value;
+  }
+
+  function readPlots(plots) {
+    const entries = Object.entries(plots ?? {});
+    const isValid = ([name, value]) => Object.hasOwn(definition.plots, name) && typeof value === 'number';
+    if (!entries.every(isValid)) throw new Error('La estrategia devolvió una línea no válida');
+    return entries;
+  }
+
+  return async function onBar({ candles, position, equity, barsSinceEntry }) {
+    const { closeTime } = candles[candles.length - 1];
+    const reply = await ask('evaluate', {
+      candles,
+      extra: cursors.map((cursor) => cursor.advance(closeTime).slice(-definition.data.warmup)),
+      position,
+      equity,
+      barsSinceEntry,
+      state: savedState,
+      now: closeTime,
+      ...(setup && { setup }),
+    });
+    setup = null;
+    const result = { intents: reply.intents, state: readState(reply.state), plots: readPlots(reply.plots) };
+    savedState = reply.state;
+    return result;
+  };
+}
+
+async function runV2Validation(payload, ask) {
+  const { market, position = null, equity = null, barsSinceEntry = null, params, state, extraSeries } = payload.context ?? {};
+  const candles = market?.candles;
+  if (!Array.isArray(candles) || !candles.length) throw new Error('No hay velas para evaluar la estrategia');
+  const definition = await loadDefinition(ask, payload, { now: candles[candles.length - 1].closeTime });
+  const onBar = createBarSession(ask, { definition, params, extraSeries, state });
+  const result = await onBar({ candles: candles.slice(-definition.data.warmup), position, equity, barsSinceEntry });
   return {
-    signal: clone(result),
+    contract: 'v2',
+    intents: result.intents,
+    state: result.state,
+    plots: Object.fromEntries(result.plots),
+    diagnostics: { candles: candles.length, positionSide: position?.side || null },
+  };
+}
+
+/** Una sola evaluación: la del editor al guardar y la de un bot en cada vela. */
+async function runValidation(payload, ask) {
+  if (payload.contract === 'v2') return runV2Validation(payload, ask);
+  const { context } = payload;
+  await loadDefinition(ask, payload, { now: 0, context: restContext(context) });
+  const candles = context?.market?.candles;
+  const { signal } = await ask('evaluate', { candles: candles ?? [], account: context?.account, now: 0 });
+  return {
+    signal,
     diagnostics: {
-      candles: Array.isArray(payload.context?.market?.candles) ? payload.context.market.candles.length : 0,
-      positionSide: payload.context?.account?.position?.side || null,
+      candles: Array.isArray(candles) ? candles.length : 0,
+      positionSide: context?.account?.position?.side || null,
     },
   };
 }
 
-async function runIndicatorValidation(payload) {
-  const exports = compileModule(payload.source, {
-    filename: `indicator:${payload.slug || 'validate'}`,
-    timeout: payload.timeout,
-  });
-  if (typeof exports.compute !== 'function') {
-    throw new Error('El indicador debe exportar function compute(input, params)');
+async function runIndicatorValidation(payload, ask) {
+  const slug = payload.slug || 'validate';
+  try {
+    await ask('load', { indicators: [{ slug, scriptSource: payload.source }], timeout: payload.timeout, now: 0 });
+  } catch (error) {
+    if (error.message.startsWith(`El indicador ${slug} debe exportar`)) throw new Error('El indicador debe exportar function compute(input, params)');
+    throw error;
   }
-  const output = exports.compute(clone(payload.input), clone(payload.params || {}));
-  return { sample: clone(output) };
+  const { output } = await ask('compute', { slug, input: payload.input, params: payload.params || {} }, { limits: 'indicator' });
+  return { sample: output };
+}
+
+/** Señal de una vela `v2`, para la lista y la gráfica: lo último que cambió la posición. */
+function describeActions(actions, rejected) {
+  const opening = actions.findLastIndex(({ type }) => type === 'open');
+  const closing = actions.findLastIndex(({ type }) => type === 'close');
+  if (closing > opening) return { type: 'close', action: 'close' };
+  if (opening !== -1) {
+    const { side } = actions[opening];
+    return { type: side, action: closing === -1 ? `open_${side}` : 'reverse' };
+  }
+  return { type: 'hold', action: actions.at(-1)?.type ?? (rejected.length ? 'rejected' : 'hold') };
+}
+
+/** Señal de una vela `legacy`, con los nombres de siempre. */
+function describeLegacyAction(actions, rejected) {
+  const [first, second] = actions;
+  if (second) return 'reverse';
+  if (first) return first.type === 'open' ? `open_${first.side}` : 'close';
+  return { no_position: 'close_skip', same_side: 'skip_same_side' }[rejected[0]?.code] ?? (rejected.length ? 'open_skip' : 'hold');
 }
 
 /**
+ * `ask`: canal con el proceso de la estrategia (strategy-client.js).
  * `warmupBars`: las primeras velas que la estrategia ve pero en las que no se
  * evalúa. No salen en el resultado ni en las métricas. `entryIndex` y
  * `candleIndex` cuentan desde la primera vela recibida, también con calentamiento:
  * es la posición que la estrategia ve en ctx.market.candles().
- * `deterministic`: ver createDeterministicGlobals.
+ * `deterministic`: ver createDeterministicGlobals en strategy-host.js.
+ * `contract: 'v2'`: usa `onBar`; `extraSeries` son las series de `data.extra` y
+ * `market`, los límites del activo: { szDecimals, minOrderUsd }.
  */
-async function runBacktest(payload) {
+async function runBacktest(payload, ask) {
   const candles = Array.isArray(payload.baseContext?.market?.candles)
     ? payload.baseContext.market.candles
     : [];
   const warmupBars = Math.min(candles.length, Math.max(0, Math.trunc(Number(payload.warmupBars)) || 0));
-  const clock = payload.deterministic ? createDeterministicGlobals() : null;
-  clock?.setNow(candles[warmupBars]?.closeTime ?? 0);
-
-  const customIndicators = compileIndicators(payload.customIndicators, payload.timeout, clock?.globals);
-  const { signal } = buildRuntimeContext(payload.baseContext, customIndicators);
-  const exports = compileModule(payload.source, {
-    filename: 'strategy:backtest',
-    timeout: payload.timeout,
-    extraContext: { signal, ...clock?.globals },
+  const isV2 = payload.contract === 'v2';
+  const definition = await loadDefinition(ask, payload, {
+    now: candles[warmupBars]?.closeTime ?? 0,
+    ...(!isV2 && { context: { ...restContext(payload.baseContext), params: payload.baseContext?.params || {} } }),
   });
-  if (typeof exports.evaluate !== 'function') {
-    throw new Error('La estrategia debe exportar async function evaluate(ctx)');
-  }
 
   const params = payload.baseContext?.params || {};
+  // En v2 los parámetros son solo de la estrategia: uno llamado `size` no es el tamaño.
+  const { sizeUsd: paramSizeUsd, size: paramSize } = isV2 ? {} : params;
+  const onBar = isV2 && createBarSession(ask, { definition, params, extraSeries: payload.extraSeries });
   const sizingMode = ['usd', 'qty', 'pct_equity'].includes(payload.sizingMode) ? payload.sizingMode : 'usd';
   const leverage = Math.max(1, normalizeNumber(payload.leverage, 1));
   const marginMode = payload.marginMode === 'isolated' ? 'isolated' : 'cross';
-  const sizeUsdBase = Math.max(0, normalizeNumber(payload.sizeUsd, normalizeNumber(params.sizeUsd, normalizeNumber(params.size, 100))));
-  const tradeSizeBase = Math.max(0, normalizeNumber(payload.tradeSize, normalizeNumber(params.size, 1)));
+  const sizeUsdBase = Math.max(0, normalizeNumber(payload.sizeUsd, normalizeNumber(paramSizeUsd, normalizeNumber(paramSize, 100))));
+  const tradeSizeBase = Math.max(0, normalizeNumber(payload.tradeSize, normalizeNumber(paramSize, 1)));
   const pctEquity = Math.max(0.1, Math.min(100, normalizeNumber(payload.pctEquity, 10)));
   const stopLossPct = normalizePercent(payload.stopLossPct);
   const takeProfitPct = normalizePercent(payload.takeProfitPct);
   const feeRate = normalizeRateFromBps(payload.feeBps);
   const slippageRate = normalizeRateFromBps(payload.slippageBps);
 
+  // En v2 la configuración va tal cual: lo que no vale impide abrir, no se corrige.
+  const sizing = normalizeSizing(isV2 ? {
+    contract: 'v2',
+    sizingMode: payload.sizingMode,
+    sizeUsd: sizeUsdBase,
+    tradeSize: tradeSizeBase,
+    pctEquity: payload.pctEquity ?? pctEquity,
+    stopLossPct: payload.stopLossPct,
+    takeProfitPct: payload.takeProfitPct,
+    ...payload.market,
+  } : {
+    contract: 'legacy', sizingMode, sizeUsd: sizeUsdBase, tradeSize: tradeSizeBase, pctEquity, stopLossPct, takeProfitPct,
+  });
+  if (isV2 && (sizing.szDecimals === undefined || sizing.minOrderUsd === undefined)) {
+    throw new Error('Faltan los límites del mercado: decimales del tamaño y orden mínima');
+  }
+
   const trades = [];
   const signals = [];
+  const plotPoints = new Map(Object.keys(definition?.plots ?? {}).map((name) => [name, []]));
+  let signalBytes = 0;
   const positionSegments = [];
   const equitySeries = [];
   const drawdownSeries = [];
@@ -529,6 +519,7 @@ async function runBacktest(payload) {
     if (last) last.to = time;
     if (stopPrice == null && takeProfitPrice == null) return;
     riskLog.push({ from: time, to: null, stopPrice, takeProfitPrice });
+    if (riskLog.length > MAX_RISK_SEGMENTS) riskLog.shift();
   }
 
   function snapshotRisk(exitTime) {
@@ -538,29 +529,19 @@ async function runBacktest(payload) {
     }));
   }
 
-  function openPosition(positionSide, candle, signalMeta = {}) {
+  /** Devuelve el código del motivo si, al precio de ejecución, no se puede abrir. */
+  function openPosition(action, candle, candleIndex) {
     const referencePrice = Number(candle.close);
-    const fillPrice = applySlippage(referencePrice, positionSide, 'open', slippageRate);
-    const sizeMultiplier = Number(signalMeta.sizeMultiplier);
-    const multiplier = Number.isFinite(sizeMultiplier) && sizeMultiplier > 0 ? sizeMultiplier : 1;
-    let effectiveSize;
-    if (sizingMode === 'pct_equity') {
-      const currentEquity = sizeUsdBase + realizedPnl;
-      effectiveSize = Math.max(1, currentEquity * (pctEquity / 100)) * multiplier;
-    } else {
-      effectiveSize = sizeUsdBase * multiplier;
-    }
-    const qty = sizingMode === 'qty'
-      ? tradeSizeBase * multiplier
-      : effectiveSize / fillPrice;
-    const sizeUsd = qty * fillPrice;
+    const fillPrice = applySlippage(referencePrice, action.side, 'open', slippageRate);
+    const { qty, usd: sizeUsd, code } = resolveOpenSize(action.size, { ...sizing, price: fillPrice, equity: sizeUsdBase + realizedPnl });
+    if (code) return code;
     const entryFee = sizeUsd * feeRate;
 
     position = {
-      side: positionSide,
+      side: action.side,
       entryPrice: fillPrice,
       entryTime: candle.closeTime,
-      entryIndex: Number(signalMeta.candleIndex),
+      entryIndex: candleIndex,
       qty: round(qty),
       sizeUsd: round(sizeUsd, 4),
       marginUsed: round(sizeUsd / leverage, 4),
@@ -568,42 +549,34 @@ async function runBacktest(payload) {
       marginMode,
       entryFee: round(entryFee, 6),
       entrySlippage: round(Math.abs(fillPrice - referencePrice) * qty, 6),
-      risk: null,
-      partialPlan: null,
+      risk: {
+        stopPrice: resolveLevel('stop', action.stop, action.side, fillPrice),
+        takeProfitPrice: resolveLevel('takeProfit', action.takeProfit, action.side, fillPrice),
+      },
+      partialPlan: action.partial ? {
+        targetPrice: action.partial.price,
+        qtyPercent: action.partial.percent,
+        breakEvenAfterPartial: action.partial.breakEven,
+        filled: false,
+      } : null,
     };
-    position.risk = buildPositionRisk(position, stopLossPct, takeProfitPct);
     positionCount += 1;
     positionId = `pos-${positionCount}`;
     riskLog = [];
     trackRisk(position.entryTime);
 
-    const innerMeta = signalMeta && typeof signalMeta.meta === 'object' && signalMeta.meta ? signalMeta.meta : {};
-    const partialTargetRaw = signalMeta.partialTarget ?? innerMeta.partialTarget;
-    const partialTarget = Number(partialTargetRaw);
-    if (Number.isFinite(partialTarget) && partialTarget > 0) {
-      const requestedPercent = Number(signalMeta.partialPercent ?? innerMeta.partialPercent);
-      const qtyPercent = Number.isFinite(requestedPercent) && requestedPercent > 0 && requestedPercent < 100
-        ? requestedPercent
-        : 50;
-      const beFlagRaw = signalMeta.breakEvenAfterPartial ?? innerMeta.breakEvenAfterPartial;
-      position.partialPlan = {
-        targetPrice: round(partialTarget, 6),
-        qtyPercent,
-        breakEvenAfterPartial: beFlagRaw !== false,
-        filled: false,
-      };
+    // La ejecución pudo pasar un nivel propio. En legacy salta en la vela siguiente.
+    const crossed = isV2 && findCrossedLevel({ stop: position.risk.stopPrice, takeProfit: position.risk.takeProfitPrice }, action.side, fillPrice);
+    if (crossed) {
+      const reason = crossed === 'stop' ? 'stop_loss' : 'take_profit';
+      closePosition(reason, fillPrice, candle, { meta: { kind: 'risk' }, candleIndex });
     }
+    return null;
   }
 
-  function processPartialFill(fill, candle, candleIndex) {
-    if (!position) return null;
-    const plan = position.partialPlan;
-    if (!plan || plan.filled) return null;
-    const fillPrice = applySlippage(fill.rawPrice, position.side, 'close', slippageRate);
-    if (!Number.isFinite(fillPrice)) return null;
-    const fraction = Math.max(0, Math.min(1, fill.qtyPercent / 100));
-    const partialQty = Number(position.qty) * fraction;
-    const remainQty = Number(position.qty) - partialQty;
+  /** Cierra `partialQty` y deja `remainQty`. `fraction`: qué parte de los costes de entrada le toca. */
+  function reducePosition({ rawPrice, partialQty, remainQty, fraction, reason, meta }, candle, candleIndex) {
+    const fillPrice = applySlippage(rawPrice, position.side, 'close', slippageRate);
     const direction = position.side === 'long' ? 1 : -1;
     const grossPnl = (fillPrice - Number(position.entryPrice)) * direction * partialQty;
     const exitNotional = partialQty * Number(fillPrice);
@@ -612,7 +585,7 @@ async function runBacktest(payload) {
     const fees = entryFeeShare + exitFee;
     const pnl = round(grossPnl - fees, 4) || 0;
     realizedPnl += pnl;
-    const slippageCost = Math.abs(fillPrice - Number(fill.rawPrice)) * partialQty;
+    const slippageCost = Math.abs(fillPrice - Number(rawPrice)) * partialQty;
     const entrySlippageShare = Number(position.entrySlippage || 0) * fraction;
     const trade = {
       side: position.side,
@@ -627,16 +600,17 @@ async function runBacktest(payload) {
       marginUsed: round((partialQty * Number(position.entryPrice)) / leverage, 4),
       leverage,
       marginMode,
-      reason: 'partial_atr',
+      reason,
       fees: round(fees, 6) || 0,
       slippage: round(entrySlippageShare + slippageCost, 6) || 0,
       barsHeld: Math.max(1, candleIndex - Number(position.entryIndex) + 1),
       pnl,
       equity: round(realizedPnl, 4) || 0,
       equityAfter: round(realizedPnl, 4) || 0,
-      meta: { kind: 'partial', partialPercent: fill.qtyPercent },
+      meta,
       positionId,
-      riskHistory: snapshotRisk(candle.closeTime),
+      // En v2 puede haber muchas por operación: el historial va solo en la última salida.
+      riskHistory: isV2 ? [] : snapshotRisk(candle.closeTime),
     };
     trades.push(trade);
     positionSegments.push({
@@ -646,7 +620,7 @@ async function runBacktest(payload) {
       entryPrice: round(position.entryPrice, 6),
       exitPrice: round(fillPrice, 6),
       pnl,
-      reason: 'partial_atr',
+      reason,
     });
 
     position.qty = round(remainQty);
@@ -654,6 +628,21 @@ async function runBacktest(payload) {
     position.marginUsed = round(position.sizeUsd / leverage, 4);
     position.entryFee = round(Number(position.entryFee || 0) - entryFeeShare, 6);
     position.entrySlippage = round(Number(position.entrySlippage || 0) - entrySlippageShare, 6);
+  }
+
+  function processPartialFill(fill, candle, candleIndex) {
+    const plan = position.partialPlan;
+    if (!Number.isFinite(applySlippage(fill.rawPrice, position.side, 'close', slippageRate))) return;
+    const fraction = fill.qtyPercent / 100;
+    const { closed: partialQty, remaining: remainQty } = splitQuantity(position.qty, fraction);
+    reducePosition({
+      rawPrice: fill.rawPrice,
+      partialQty,
+      remainQty,
+      fraction,
+      reason: 'partial_atr',
+      meta: { kind: 'partial', partialPercent: fill.qtyPercent },
+    }, candle, candleIndex);
     plan.filled = true;
 
     if (plan.breakEvenAfterPartial) {
@@ -661,12 +650,9 @@ async function runBacktest(payload) {
       position.risk.stopPrice = round(Number(position.entryPrice));
       trackRisk(candle.closeTime);
     }
-    return trade;
   }
 
   function closePosition(reason, rawPrice, candle, extra = {}) {
-    if (!position) return null;
-
     const fillPrice = applySlippage(rawPrice, position.side, 'close', slippageRate);
     const direction = position.side === 'long' ? 1 : -1;
     const grossPnl = (fillPrice - Number(position.entryPrice)) * direction * Number(position.qty);
@@ -714,12 +700,101 @@ async function runBacktest(payload) {
     position = null;
     positionId = null;
     riskLog = [];
-    return trade;
+  }
+
+  /** Cierre de una parte según los límites del mercado. Devuelve el código si se omite. */
+  function applyReduction({ fraction, reason }, candle, candleIndex, meta) {
+    const plan = planReduction(position.qty, fraction, { ...sizing, price: Number(candle.close) });
+    if (plan.type === 'skip') return plan.code;
+    if (plan.type === 'close') {
+      closePosition(reason, candle.close, candle, { meta, candleIndex });
+      return null;
+    }
+    reducePosition({
+      rawPrice: candle.close, partialQty: plan.qty, remainQty: plan.remaining, fraction: plan.qty / position.qty, reason, meta,
+    }, candle, candleIndex);
+    return null;
+  }
+
+  function setProtection({ stop, takeProfit }, candle) {
+    if (stop) position.risk.stopPrice = round(stop.price);
+    if (takeProfit) position.risk.takeProfitPrice = round(takeProfit.price);
+    trackRisk(candle.closeTime);
+    return null;
+  }
+
+  /**
+   * Aplica en orden lo que decidió el reductor, con las reglas de su cabecera.
+   * Devuelve las que no se pudieron aplicar. `signalMeta`: solo en legacy.
+   */
+  function applyActions(actions, candle, candleIndex, signalMeta) {
+    const failed = [];
+    for (const action of actions) {
+      const { type, reason, intentIndex } = action;
+      const meta = signalMeta ?? { kind: 'intent', intentIndex };
+      let code = checkAction(action, { position, isConfirmed: true });
+      if (code === null) {
+        if (type === 'open') code = openPosition(action, candle, candleIndex);
+        else if (type === 'reduce') code = applyReduction(action, candle, candleIndex, meta);
+        else if (type === 'set_protection') code = setProtection(action, candle);
+        else closePosition(reason, candle.close, candle, { meta, candleIndex });
+      }
+      if (code) failed.push({ index: intentIndex, kind: type, code, message: MESSAGES[code] });
+    }
+    return failed;
+  }
+
+  const reduce = (intents, candle) => reduceIntents(position && { side: position.side }, intents, {
+    ...sizing, price: Number(candle.close), equity: sizeUsdBase + realizedPnl,
+  });
+
+  /** Pregunta a una estrategia legacy y aplica su señal. Devuelve la fila de la vela. */
+  async function evaluateLegacy(visible, candle, index) {
+    const positionForCtx = position
+      ? { ...position, entryBarsAgo: index - Number(position.entryIndex) }
+      : null;
+    const reply = await ask('evaluate', {
+      candles: visible, account: { position: positionForCtx }, now: candle.closeTime,
+    }, {
+      onBytes(bytes) {
+        signalBytes += bytes;
+        if (signalBytes > RESULT_LIMITS.backtest.bytes) throw tooLarge('backtest');
+      },
+    });
+    const currentSignal = readSignal(reply.signal);
+    const { actions, rejected } = reduce(legacyToIntents(currentSignal, position), candle);
+    const meta = { ...currentSignal, candleIndex: index };
+    applyActions(actions, candle, index, meta);
+    return {
+      type: ['long', 'short', 'close'].includes(currentSignal.type) ? currentSignal.type : 'hold',
+      meta,
+      action: describeLegacyAction(actions, rejected),
+    };
+  }
+
+  async function evaluateV2(visible, candle, index) {
+    const { intents, plots } = await onBar({
+      candles: visible.slice(-definition.data.warmup),
+      position: position && {
+        side: position.side,
+        qty: position.qty,
+        entryPrice: position.entryPrice,
+        entryTime: position.entryTime,
+        stop: position.risk.stopPrice,
+        takeProfit: position.risk.takeProfitPrice,
+      },
+      equity: round(sizeUsdBase + estimateOpenEquity(realizedPnl, position, candle.close, feeRate, slippageRate), 4),
+      barsSinceEntry: position ? index - position.entryIndex : null,
+    });
+    for (const [name, value] of plots) plotPoints.get(name).push({ time: candle.closeTime, value });
+    const { actions, rejected } = reduce(intents, candle);
+    const failed = applyActions(actions, candle, index);
+    const { type, action } = describeActions(actions, rejected);
+    return { type, meta: { actions, rejected, ...(failed.length && { failed }), candleIndex: index }, action };
   }
 
   for (let index = warmupBars; index < candles.length; index += 1) {
     const candle = candles[index];
-    clock?.setNow(candle.closeTime);
 
     if (position && index > position.entryIndex) {
       const partialFill = resolvePartialFill(position, candle);
@@ -734,48 +809,17 @@ async function runBacktest(payload) {
       }
     }
 
-    const slice = candles.slice(0, index + 1);
-    const positionForCtx = position
-      ? { ...position, entryBarsAgo: index - Number(position.entryIndex) }
-      : null;
-    const runtime = buildRuntimeContext({
-      ...payload.baseContext,
-      market: { candles: slice },
-      account: { position: positionForCtx },
-      params,
-    }, customIndicators);
-    const currentSignal = readSignal(await exports.evaluate(runtime.ctx));
-    const signalType = signalToSide(currentSignal.type) || (currentSignal.type === 'close' ? 'close' : 'hold');
-    const signalMeta = { ...currentSignal, candleIndex: index };
+    // Nunca antes de tiempo: la estrategia recibe cada vela al cerrarse.
+    const visible = index === warmupBars ? candles.slice(0, index + 1) : [candle];
+    const { type, meta, action } = await (isV2 ? evaluateV2 : evaluateLegacy)(visible, candle, index);
     const signalRow = {
       time: candle.time,
       closeTime: candle.closeTime,
-      type: signalType,
-      meta: signalMeta,
-      action: 'hold',
+      type,
+      meta,
+      action,
       price: Number(candle.close),
     };
-
-    if (signalType === 'close') {
-      if (position) {
-        closePosition('signal_close', candle.close, candle, { meta: signalMeta, candleIndex: index });
-        signalRow.action = 'close';
-      } else {
-        signalRow.action = 'close_skip';
-      }
-    } else if (signalType === 'long' || signalType === 'short') {
-      if (position && position.side === signalType) {
-        signalRow.action = 'skip_same_side';
-      } else {
-        if (position && position.side !== signalType) {
-          closePosition('signal_reverse', candle.close, candle, { meta: signalMeta, candleIndex: index });
-          signalRow.action = 'reverse';
-        } else {
-          signalRow.action = signalType === 'long' ? 'open_long' : 'open_short';
-        }
-        openPosition(signalType, candle, signalMeta);
-      }
-    }
 
     signals.push(signalRow);
 
@@ -797,7 +841,7 @@ async function runBacktest(payload) {
     replacePoint(drawdownSeries, { time: lastCandle.closeTime, value: round(peakEquity - lastEquity, 4) || 0 });
   }
 
-  const overlays = buildOverlayResults(candles, payload.overlayRequests, customIndicators, warmupBars);
+  const overlays = await buildOverlayResults(candles, payload.overlayRequests, { ask, indicators: payload.customIndicators }, warmupBars);
 
   return {
     metrics: buildBacktestMetrics(trades, equitySeries, drawdownSeries, candles.length - warmupBars),
@@ -813,14 +857,19 @@ async function runBacktest(payload) {
       stopTpMode: 'intrabar_next_candle',
       sameCandleConflictPolicy: 'stop_first',
     },
+    ...(isV2 && {
+      contract: 'v2',
+      plots: Object.entries(definition.plots).map(([name, { pane, color }]) => ({
+        name, pane, ...(color && { color }), points: plotPoints.get(name),
+      })),
+    }),
   };
 }
 
 module.exports = {
-  buildRuntimeContext,
-  compileIndicators,
-  compileModule,
+  MAX_RISK_SEGMENTS,
   runBacktest,
+  runDescription,
   runIndicatorValidation,
   runValidation,
 };

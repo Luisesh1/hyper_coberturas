@@ -92,12 +92,11 @@ test('un fallo del script conserva su mensaje, también por el socket', async (t
 });
 
 test('un resultado escrito byte a byte llega entero', async () => {
-  const message = JSON.stringify({
-    ok: true, result: { signal: { type: 'hold', text: 'x'.repeat(20_000) }, diagnostics: { candles: 0, positionSide: null } },
-  });
+  // `load` fue la pregunta 1 y esta es la 2.
+  const message = JSON.stringify({ seq: 2, signal: { type: 'hold', text: 'x'.repeat(20_000) } });
   const result = await embedded.runJob(job(`${PROCESS}
     for (const char of ${JSON.stringify(`${message}\n`)}) {
-      for (;;) { try { req('node:fs').writeSync(1, char); break; } catch (error) { if (error.code !== 'EAGAIN') throw error; } }
+      req('node:fs').writeSync(0, char);
     }`));
   assert.equal(result.signal.text.length, 20_000);
 });
@@ -369,7 +368,7 @@ test('el motor reparte los trabajos por carriles y conserva el resultado del bac
     sizeUsd: 100,
     overlayRequests: [{ kind: 'builtin', slug: 'sma', params: { period: 2 } }, { kind: 'custom', slug: 'nada' }],
   };
-  const { runBacktest } = require('../src/services/strategy-engine.core');
+  const { runBacktest } = require('./helpers/strategy-engine');
   const direct = JSON.parse(JSON.stringify(await runBacktest({ type: 'backtest', timeout: 8_000, ...input })));
   assert.deepEqual(await strategyEngine.simulateBacktest(input), direct);
   assert.deepEqual(await strategyEngine.simulateBacktest({ ...input, lane: 'interactive' }), direct);

@@ -1,37 +1,23 @@
 /**
- * Lanza cada trabajo en un proceso hijo nuevo, con carriles independientes.
+ * Lanza cada trabajo en dos procesos hijos nuevos, con carriles independientes:
+ * el motor (child.js), que tiene los datos y da el resultado, y la estrategia
+ * (strategy-child.js), el único que corre código de usuario y solo habla con el
+ * motor. Los dos llevan el mismo aislamiento y los mismos límites.
  * Lo usan los contenedores del ejecutor (server.js) y el modo `embedded`
  * (client.js). Sin dependencias de npm: el contenedor solo lleva acorn, que usan
  * los hijos `analyze`.
  */
 const path = require('node:path');
-const { isUtf8 } = require('node:buffer');
-const { randomInt } = require('node:crypto');
 const { spawn } = require('node:child_process');
 const { ValidationError, RunnerUnavailableError } = require('../errors/app-error');
+const {
+  MAX_CANDLES, MAX_LIST_LENGTH, RESULT_LIMITS, assertSafeResult, parseResult, tooLarge,
+} = require('./safe-json');
 
 const MB = 1024 * 1024;
 const MAX_REQUEST_BYTES = 32 * MB;
 const MAX_TIMEOUT_MS = 15 * 60_000;
 const BOOT_TIMEOUT_MS = 15_000;
-
-// `bytes`: tamaño del texto. `memory`: lo que ocuparía ya interpretado, según
-// assertSafeResult. Un backtest de 20.000 velas con los 13 indicadores en
-// pantalla mide 27 MB y se estima en 72 MB. `validate` devuelve una señal;
-// `indicator`, una muestra; `analyze`, los slugs que usa un código.
-const RESULT_LIMITS = {
-  validate: { bytes: 1 * MB, memory: 4 * MB },
-  indicator: { bytes: 4 * MB, memory: 16 * MB },
-  analyze: { bytes: 1 * MB, memory: 4 * MB },
-  backtest: { bytes: 32 * MB, memory: 160 * MB },
-};
-const MAX_CANDLES = 20_000;
-// Operaciones: como mucho, una salida parcial y un cierre en cada vela.
-const MAX_LIST_LENGTH = (2 * MAX_CANDLES) + 1;
-const MAX_JSON_DEPTH = 32;
-const MAX_SHAPES = 5_000;
-const MAX_NUMBER_LENGTH = 32; // JSON.stringify no pasa de 25
-const MAX_DISTINCT_STRINGS = 100_000;
 
 // Cuerpos en memoria, en cola o en marcha. El tope por carril deja siempre
 // sitio para una petición máxima de otro.
@@ -53,28 +39,39 @@ function lanesWithBatchSlots(value) {
   return { ...LANES, batch: { ...LANES.batch, slots: Number(value) } };
 }
 
-const CHILD_PATH = path.join(__dirname, 'child.js');
+const ENGINE_PATH = path.join(__dirname, 'child.js');
+const STRATEGY_PATH = path.join(__dirname, 'strategy-child.js');
+// Dentro del contenedor, usuario del motor = el de su estrategia + este número: un
+// script no puede alcanzar al proceso que da su resultado.
+const ENGINE_UID_OFFSET = 1_000;
 // Conexiones y ficheros de cada hijo. Node arranca con unos 17.
 const MAX_CHILD_DESCRIPTORS = 32;
 // `ulimit` baja también el límite duro, que sin privilegios no se puede subir.
 // La prioridad se fija aquí: el padre no puede cambiar la de otro usuario.
 // `env -i`: algunos sh añaden variables. Los `exec` conservan el pid.
 // Subir el propio oom_score_adj no exige privilegios.
-const launcher = (nice, killFirst) => ['-c', `${killFirst ? 'echo 1000 > /proc/self/oom_score_adj; ' : ''}ulimit -n ${MAX_CHILD_DESCRIPTORS} && exec nice -n ${nice} env -i "$@"`, 'sh'];
-const CHILD_ARGV = [
+// `ulimit -t`: segundos de CPU, muy por encima de su plazo. Es lo que acaba con un
+// hijo en bucle si no queda nadie para matarlo (ver guardian).
+const launcher = (nice, killFirst, timeoutMs) => ['-c', `${killFirst ? 'echo 1000 > /proc/self/oom_score_adj; ' : ''}ulimit -n ${MAX_CHILD_DESCRIPTORS} && ulimit -t ${(2 * Math.ceil(timeoutMs / 1000)) + 30} && exec nice -n ${nice} env -i "$@"`, 'sh'];
+const allowRead = (...files) => files.map((file) => `--allow-fs-read=${file}`);
+const COMMON_ARGV = [
   '--permission',
-  `--allow-fs-read=${__dirname}`,
-  `--allow-fs-read=${require.resolve('../services/strategy-engine.core')}`,
-  `--allow-fs-read=${require.resolve('../services/indicator-library')}`,
-  `--allow-fs-read=${require.resolve('../services/lab/indicator-usage')}`,
-  `--allow-fs-read=${path.dirname(require.resolve('acorn/package.json'))}`,
+  ...allowRead(__dirname, require.resolve('../services/indicator-library')),
   '--max-old-space-size=256',
   // node:sqlite abre ficheros sin consultar --permission (Node 22 y 24).
   '--no-experimental-sqlite',
   '--disable-sigusr1',
   // Menos hilos por hijo: pids_limit del contenedor los cuenta todos.
   '--v8-pool-size=1',
-  CHILD_PATH,
+];
+const STRATEGY_ARGV = [...COMMON_ARGV, STRATEGY_PATH];
+const ENGINE_ARGV = [
+  ...COMMON_ARGV,
+  `--allow-fs-read=${require.resolve('../services/strategy-engine.core')}`,
+  `--allow-fs-read=${require.resolve('../services/lab/indicator-usage')}`,
+  `--allow-fs-read=${require.resolve('../errors/app-error')}`,
+  `--allow-fs-read=${path.dirname(require.resolve('acorn/package.json'))}`,
+  ENGINE_PATH,
 ];
 
 const UNSUPPORTED_TYPE = 'Tipo de trabajo no soportado';
@@ -91,204 +88,149 @@ function assertJob({ type, lane, timeoutMs }) {
 const runningChildren = new Set();
 process.on('exit', () => runningChildren.forEach((child) => child.kill('SIGKILL')));
 
-const tooLarge = (type) => new ValidationError(
-  `El resultado del script supera el máximo de ${RESULT_LIMITS[type].bytes / MB} MB`,
-);
-const unreadable = () => new ValidationError('El script devolvió un resultado que no se puede leer');
+// Si este proceso muere de golpe no puede matar a nadie, y un hijo en bucle o
+// congelado no se entera. El guardián tiene la lista de sus pids y una tubería con
+// este proceso: cuando se cierra, los mata. Solo existe mientras hay hijos.
+const GUARDIAN_SCRIPT = 'trap "" HUP INT TERM; pids=; while read -r line; do pids=$line; done; [ -z "$pids" ] || kill -9 $pids';
+let guardian = null;
 
-const tooComplex = (reason) => new ValidationError(`El resultado del script es demasiado complejo: ${reason}`);
-
-// Semilla por proceso: un script no puede preparar cadenas que colisionen.
-const HASH_SEED = randomInt(2 ** 31);
-const HASH_SLOTS = 2 ** 20;
-const mix = (hash, value) => Math.imul(hash ^ value, 0x01000193);
-
-/** Apunta un hash y dice si es la primera vez que aparece. */
-function isNew(seen, hash) {
-  const slot = (hash ^ (hash >>> 15)) & (HASH_SLOTS - 1);
-  if (seen[slot]) return false;
-  seen[slot] = 1;
-  return true;
-}
-
-/**
- * Longitud de la secuencia de escape en `i` si es la que escribe
- * JSON.stringify, o 0. Admitir otras dejaría disfrazar claves: "\\u0039" es "9".
- */
-function canonicalEscape(buffer, i) {
-  const code = buffer[i + 1];
-  if (code !== 0x75) return '"\\bfnrt'.includes(String.fromCharCode(code)) ? 2 : 0;
-  const hex = buffer.toString('latin1', i + 2, i + 6);
-  return /^(00[01][0-9a-f]|d[89a-f][0-9a-f]{2})$/.test(hex) ? 6 : 0;
-}
-
-/**
- * Recorre los bytes de un resultado sin crear objetos y estima la memoria que
- * ocuparía al interpretarlo, con los costes medidos en V8. Solo admite JSON
- * compacto y canónico, como el de JSON.stringify: así cada valor tiene una
- * única escritura y lo que se cuenta aquí es lo que luego se crea.
- * Devuelve la estimación en bytes.
- */
-function assertSafeResult(buffer, type, maxMemory = Infinity) {
-  const limits = RESULT_LIMITS[type];
-  if (buffer.length > limits.bytes) throw tooLarge(type);
-  if (!isUtf8(buffer)) throw unreadable();
-
-  const memoryLimit = Math.min(limits.memory, maxMemory);
-  const seenStrings = new Uint8Array(HASH_SLOTS);
-  const seenShapes = new Uint8Array(HASH_SLOTS);
-  // Por nivel abierto: elementos y, en los objetos, hash de sus claves en orden.
-  const lengths = new Uint32Array(MAX_JSON_DEPTH + 2);
-  const shapes = new Int32Array(MAX_JSON_DEPTH + 2);
-  const keys = Array.from({ length: MAX_JSON_DEPTH + 2 }, () => []);
-  let literal = 0;
-  let memory = 0;
-  let strings = 0;
-  let shapeCount = 0;
-  let depth = 0;
-  for (let i = 0; i < buffer.length; i += 1) {
-    const byte = buffer[i];
-    if (byte === 0x22) {
-      literal = 0;
-      const start = i + 1;
-      let hash = HASH_SEED;
-      let wide = false;
-      for (i = start; i < buffer.length && buffer[i] !== 0x22; i += 1) {
-        hash = mix(hash, buffer[i]);
-        if (buffer[i] >= 0x80) wide = true;
-        else if (buffer[i] === 0x5c) {
-          const length = canonicalEscape(buffer, i);
-          if (!length) throw unreadable();
-          if (length === 6) wide = true;
-          for (let k = 1; k < length; k += 1) hash = mix(hash, buffer[i + k]);
-          i += length - 1;
-        }
-      }
-      const size = 32 + ((i - start) * (wide ? 2 : 1));
-      if (buffer[i + 1] === 0x3a) {
-        // Una clave numérica crea una tabla aparte, de hasta 313 bytes.
-        if (buffer[start] >= 0x30 && buffer[start] <= 0x39) memory += 320;
-        // Cada orden nuevo de claves crea una estructura interna.
-        shapes[depth] = mix(shapes[depth], hash);
-        if (isNew(seenShapes, shapes[depth])) {
-          // Repetir claves es lento de interpretar y JSON.stringify no lo hace.
-          // Basta mirarlo la primera vez que aparece cada secuencia.
-          if (keys[depth].includes(hash)) throw unreadable();
-          shapeCount += 1;
-          memory += 400 + size;
-        }
-        keys[depth].push(hash);
-      } else {
-        memory += size;
-        if (isNew(seenStrings, hash)) strings += 1;
-      }
-    } else if (byte === 0x2c) {
-      literal = 0;
-      lengths[depth] += 1;
-      // Con muchas claves, los objetos pasan a una tabla más cara.
-      memory += lengths[depth] > 64 && shapes[depth] !== 0 ? 96 : 24;
-    } else if (byte === 0x5b || byte === 0x7b) {
-      literal = 0;
-      memory += 88;
-      depth += 1;
-      keys[depth] = [];
-      lengths[depth] = 1;
-      shapes[depth] = byte === 0x7b ? HASH_SEED : 0;
-    } else if (byte === 0x5d || byte === 0x7d) {
-      literal = 0;
-      depth -= 1;
-    } else if (byte !== 0x3a) {
-      // Números y literales.
-      literal += 1;
-      if (byte <= 0x20 || literal > MAX_NUMBER_LENGTH) throw unreadable();
-    }
-    if (depth < 0) throw unreadable();
-    if (depth > MAX_JSON_DEPTH) throw tooComplex(`tiene más de ${MAX_JSON_DEPTH} niveles anidados`);
-    if (lengths[depth] > MAX_LIST_LENGTH) throw tooComplex(`una lista tiene más de ${MAX_LIST_LENGTH} elementos`);
-    if (shapeCount > MAX_SHAPES) throw tooComplex(`usa más de ${MAX_SHAPES} combinaciones de claves distintas`);
-    if (strings > MAX_DISTINCT_STRINGS) throw tooComplex(`tiene más de ${MAX_DISTINCT_STRINGS} textos distintos`);
-    if (memory > memoryLimit) {
-      throw tooComplex(`ocuparía más de ${Math.round(memoryLimit / MB)} MB de memoria, el máximo para este trabajo`);
-    }
+function updateGuardian() {
+  if (!runningChildren.size) {
+    guardian?.kill('SIGKILL');
+    guardian = null;
+    return;
   }
-  return memory;
+  if (!guardian) {
+    const child = spawn('/bin/sh', ['-c', GUARDIAN_SCRIPT], { cwd: '/', env: {}, stdio: ['pipe', 'ignore', 'ignore'] });
+    const forget = () => { if (guardian === child) guardian = null; };
+    child.on('error', forget);
+    child.on('exit', forget);
+    if (child.pid === undefined) return; // sin él queda `ulimit -t`
+    child.stdin.on('error', () => {});
+    child.unref();
+    child.stdin.unref();
+    guardian = child;
+  }
+  guardian.stdin.write(`${[...runningChildren].map(({ pid }) => pid).join(' ')}\n`);
 }
 
-/** Interpreta lo que ya pasó por assertSafeResult. */
-function parseResult(buffer) {
-  try {
-    return JSON.parse(buffer.toString('utf8'));
-  } catch {
-    throw unreadable();
-  }
+function track(child) {
+  runningChildren.add(child);
+  updateGuardian();
+  child.once('exit', () => {
+    runningChildren.delete(child);
+    updateGuardian();
+  });
 }
+
+// Cuánto se espera a que acabe una estrategia que cerró su canal, para saber por qué.
+const STRATEGY_EXIT_GRACE_MS = 1_000;
 
 /**
- * Resuelve con la primera línea que escribe el hijo, sin interpretarla, cuando
- * el proceso ya no existe. Usa tuberías y no el canal IPC de `fork`: Node
- * acumula los mensajes IPC sin límite antes de entregarlos.
+ * Corre un trabajo y resuelve con la línea que escribe el motor, sin interpretarla,
+ * cuando ninguno de los dos procesos existe ya. Usa tuberías y no el canal IPC de
+ * `fork`: Node acumula los mensajes IPC sin límite antes de entregarlos.
+ * `analyze` solo lee código: no lleva proceso de estrategia.
  */
-function runChild({ execPath, type, body, timeoutMs, nice, killFirst, uid, signal }) {
+function runProcesses({ execPath, type, body, timeoutMs, nice, killFirst, uid, signal }) {
   return new Promise((resolve, reject) => {
-    let child;
+    const alive = new Set();
     let outcome = null;
     let started = false;
     let chunks = [];
     let size = 0;
     let timer = null;
 
-    // Un SIGKILL antes de la primera salida del hijo ocurre antes de que corra
+    // Un SIGKILL antes de la primera salida del motor ocurre antes de que corra
     // código del usuario (arranque), así que no se achaca al script: 'unreachable'.
-    // Solo se marca 'killed' al hijo que ya empezó (ver `close` más abajo).
+    // Solo se marca 'killed' al trabajo que ya empezó (ver `onClose`).
     const notStarted = (cause) => new RunnerUnavailableError(
       'No se pudo ejecutar el script', { cause }, cause === 'SIGKILL' ? 'killed' : 'unreachable',
     );
+    const scriptDied = () => new ValidationError('El script terminó sin devolver un resultado (¿memoria agotada?)');
+    /** Los dos a la vez, siempre: uno solo no sirve de nada. */
+    const signalAll = (name) => alive.forEach((child) => child.kill(name));
     const finish = () => {
+      if (!outcome || alive.size) return;
       clearTimeout(timer);
       signal?.removeEventListener('abort', onAbort);
-      runningChildren.delete(child);
       if (outcome.error) reject(outcome.error);
       else resolve(outcome.line);
     };
-    /** Fija el resultado y mata al hijo; `close` lo entrega. */
+    /** Fija el resultado y mata a los dos; se entrega cuando no queda ninguno. */
     const settle = (value) => {
       if (outcome) return;
       outcome = value;
       chunks = [];
       clearTimeout(timer);
-      child.kill('SIGKILL');
-      child.stdout?.destroy();
+      signalAll('SIGKILL');
+      engine?.stdout?.destroy();
     };
-    const onAbort = () => settle({ error: notStarted('cancelado') });
+    const onAbort = () => {
+      settle({ error: notStarted('cancelado') });
+      finish();
+    };
 
-    try {
-      child = spawn('/bin/sh', [...launcher(nice, killFirst), execPath, ...CHILD_ARGV, type, String(timeoutMs)], {
-        cwd: '/', env: {}, stdio: ['pipe', 'pipe', 'ignore'],
+    const onClose = (child, killedBy) => {
+      alive.delete(child);
+      if (!outcome) {
+        if (!started) settle({ error: notStarted('arranque') });
+        // Esa señal no es nuestra: la manda el kernel al faltar memoria.
+        else if (killedBy === 'SIGKILL') settle({ error: notStarted('SIGKILL') });
+        else if (!alive.size) settle({ error: scriptDied() });
+        // El motor se va sin resultado cuando pierde a la estrategia. Se espera a
+        // que acabe, por si la mató el kernel. Al revés, el motor decide.
+        else if (child === engine) {
+          clearTimeout(timer);
+          timer = setTimeout(() => settle({ error: scriptDied() }), STRATEGY_EXIT_GRACE_MS);
+        }
+      }
+      finish();
+    };
+
+    const launch = (argv, stdio, childUid) => {
+      const child = spawn('/bin/sh', [...launcher(nice, killFirst, timeoutMs), execPath, ...argv], {
+        cwd: '/', env: {}, stdio,
         // Al cambiar de usuario, Node vacía también los grupos suplementarios.
-        ...(uid === undefined ? {} : { uid, gid: uid }),
+        ...(childUid === undefined ? {} : { uid: childUid, gid: childUid }),
       });
+      // Sin proceso no habrá `close` (p. ej. EMFILE, que tampoco crea tuberías).
+      child.on('error', (error) => {
+        settle({ error: notStarted(error.code) });
+        finish();
+      });
+      if (child.pid === undefined) return null;
+      alive.add(child);
+      track(child);
+      child.on('close', (_code, killedBy) => onClose(child, killedBy));
+      return child;
+    };
+
+    const hasStrategy = type !== 'analyze';
+    let engine = null;
+    try {
+      engine = launch([...ENGINE_ARGV, type, String(timeoutMs)], ['pipe', 'pipe', 'ignore', hasStrategy ? 'pipe' : 'ignore'], uid === undefined ? undefined : uid + ENGINE_UID_OFFSET);
+      if (!engine) return;
+      if (hasStrategy) {
+        // El otro extremo del canal pasa a la estrategia y aquí se suelta: si uno
+        // de los dos muere, el otro ve el cierre.
+        const channel = engine.stdio[3];
+        channel.on('error', () => {});
+        try {
+          launch(STRATEGY_ARGV, [channel, 'ignore', 'ignore'], uid);
+        } finally {
+          channel.destroy();
+        }
+      }
     } catch (error) {
-      reject(notStarted(error.code));
+      settle({ error: notStarted(error.code) });
+      finish();
       return;
     }
-    runningChildren.add(child);
-    child.on('error', (error) => {
-      settle({ error: notStarted(error.code) });
-      // Sin proceso no habrá `close` (p. ej. EMFILE, que tampoco crea tuberías).
-      if (child.pid === undefined) finish();
-    });
-    if (child.pid === undefined) return;
 
-    child.on('close', (_code, killedBy) => {
-      if (!started) settle({ error: notStarted('arranque') });
-      // Esa señal no es nuestra: la manda el kernel al faltar memoria.
-      else if (killedBy === 'SIGKILL') settle({ error: notStarted('SIGKILL') });
-      else settle({ error: new ValidationError('El script terminó sin devolver un resultado (¿memoria agotada?)') });
-      finish();
-    });
-    child.stdin.on('error', () => {}); // el hijo puede morir sin leer la entrada
-    child.stdout.on('error', () => {}); // le sigue `close`
-    child.stdout.on('data', (chunk) => {
+    engine.stdin.on('error', () => {}); // puede morir sin leer la entrada
+    engine.stdout.on('error', () => {}); // le sigue `close`
+    engine.stdout.on('data', (chunk) => {
       if (outcome) return;
       // El código de usuario no ha llegado aún: lo primero es el aviso de child.js.
       if (!started) {
@@ -297,7 +239,7 @@ function runChild({ execPath, type, body, timeoutMs, nice, killFirst, uid, signa
         timer = setTimeout(() => settle({
           error: new ValidationError('La ejecución del script excedió el timeout permitido'),
         }), timeoutMs);
-        child.stdin.end(body);
+        engine.stdin.end(body);
         return;
       }
       const end = chunk.indexOf(0x0a);
@@ -313,7 +255,7 @@ function runChild({ execPath, type, body, timeoutMs, nice, killFirst, uid, signa
       if (end !== -1) settle({ line: chunks[0] });
     });
 
-    timer = setTimeout(() => settle({ error: notStarted('arranque') }), BOOT_TIMEOUT_MS);
+    if (!outcome) timer = setTimeout(() => settle({ error: notStarted('arranque') }), BOOT_TIMEOUT_MS);
     signal?.addEventListener('abort', onAbort);
     if (signal?.aborted) onAbort();
   });
@@ -392,7 +334,7 @@ function createRunner({ lanes = LANES, execPath = process.execPath, childUid } =
       try {
         const uid = childUid === undefined ? undefined : childUid + slot;
         const { nice, killFirst } = lanes[lane];
-        const line = await runChild({ execPath, type, body, timeoutMs, nice, killFirst, uid, signal });
+        const line = await runProcesses({ execPath, type, body, timeoutMs, nice, killFirst, uid, signal });
         assertSafeResult(line, type);
         await deliver?.(line);
         return line;

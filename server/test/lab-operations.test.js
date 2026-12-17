@@ -1,7 +1,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 
-const { runBacktest } = require('../src/services/strategy-engine.core');
+const { runBacktest } = require('./helpers/strategy-engine');
 const { operationsFromBacktest } = require('../src/services/lab/operations');
 const { resultSchemas } = require('../src/strategy-runner/schemas');
 const { assertSafeResult } = require('../src/strategy-runner/run-job');
@@ -276,7 +276,7 @@ test('dos posiciones en la misma vela (cierre por stop y nueva entrada) son oper
   assert.equal(operations[1].stop[0].from, candles[3].closeTime);
 });
 
-test('el esquema de riskHistory exige tiempos finitos ordenados, precios finitos o nulos y un maximo de 8 tramos', async () => {
+test('el esquema de riskHistory exige tiempos finitos ordenados, precios finitos o nulos y un maximo de tramos', async () => {
   const candles = [flat(0, 100), flat(1, 100), flat(2, 100), flat(3, 101, 103, 100.5), flat(4, 100, 100.5, 99)];
   const result = await run(LONG_WITH_PARTIAL, candles, { stopLossPct: 5, takeProfitPct: 10 });
   const forge = (change) => {
@@ -297,8 +297,8 @@ test('el esquema de riskHistory exige tiempos finitos ordenados, precios finitos
   assert.equal(forge((history) => { history[0].takeProfitPrice = NaN; }), false);
   assert.equal(forge((history) => { history[0].from = Infinity; }), false);
   assert.equal(forge((history) => { history[0].stopPrice = null; }), true);
-  assert.equal(forge((history, trade) => { trade.riskHistory = Array.from({ length: 8 }, () => history[0]); }), true);
-  assert.equal(forge((history, trade) => { trade.riskHistory = Array.from({ length: 9 }, () => history[0]); }), false);
+  assert.equal(forge((history, trade) => { trade.riskHistory = Array.from({ length: 1_000 }, () => history[0]); }), true);
+  assert.equal(forge((history, trade) => { trade.riskHistory = Array.from({ length: 1_001 }, () => history[0]); }), false);
   // Un tramo de ancho cero es valido.
   assert.equal(forge((history) => { history[0].to = history[0].from; }), true);
 });
