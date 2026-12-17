@@ -131,6 +131,10 @@ jobs:
               || stop 'La comprobacion previa no termino bien (sin la confirmacion predeploy_db_check=pass o, al saltar la puerta, predeploy_bots_check). Despliegue abortado: el servidor anterior no se ha tocado y sigue en marcha.'
             docker compose -f docker-compose.prod.yml up -d --wait --wait-timeout 150 strategy-runner strategy-runner-live \
               || stop 'Los ejecutores de estrategias no arrancan. El servidor anterior sigue en marcha; bots y backtests pueden estar sin ejecutor.'
+            # Primero el servidor: al sustituirlo, Docker usa el limite de parada guardado
+            # en el contenedor anterior, que puede ser el de 10 s por defecto. Es un maximo.
+            docker compose -f docker-compose.prod.yml up -d --timeout 60 server \
+              || stop 'No se pudo arrancar el servidor nuevo. REVISAR YA: el servidor y las coberturas pueden estar parados.'
             docker compose -f docker-compose.prod.yml up -d \
               || stop 'No se pudo arrancar la version nueva. REVISAR YA: el servidor y las coberturas pueden estar parados.'
             docker compose -f docker-compose.prod.yml up -d --wait --wait-timeout 180 server \
