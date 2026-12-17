@@ -92,13 +92,17 @@ function createGovernor({
   config = {},
 } = {}) {
   const settings = { ...DEFAULTS, ...config };
+  // Más tiempo sin muestras es un parón de este proceso: no se sabe qué pasó.
+  const maxGapMs = 3 * settings.sampleMs;
   let level = null;
   let reason = 'Sin lecturas todavía';
   let calmSince = null;
-  let waitSince = null; // en espera y sin turno desde entonces
+  let waited = 0; // ms parado desde el último turno o rato largo de margen
+  let ran = 0; // ms seguidos con algún hueco
   let turnUntil = null;
-  let shortSince = null; // en espera por memoria desde entonces
-  let mark = null; // { at, available } con que comparar si la memoria baja
+  let wasShort = false; // faltó memoria en algún momento de `waited`
+  let mark = null; // { at, available, low } con que comparar si la memoria baja
+  let lastTime = null;
   let onChange = () => {};
   let onShed = () => {};
   let timer = null;
@@ -148,38 +152,50 @@ function createGovernor({
     return level === WAIT && Boolean(strict.short);
   }
 
+  /**
+   * Cuánto llevan parados los backtests. Una lectura suelta, buena o mala, no pone
+   * la cuenta a cero: solo un turno entero o el mismo tiempo seguido en marcha.
+   */
+  function updateWaited(elapsed) {
+    if (slots() > 0) {
+      ran += elapsed;
+      if (ran < settings.turnMs) return;
+      waited = 0;
+      wasShort = false;
+    } else {
+      ran = 0;
+      waited += elapsed;
+    }
+  }
+
   function updateTurn(short, time) {
-    if (level !== WAIT || short) {
-      turnUntil = null;
-      waitSince = level === WAIT ? time : null;
-      return;
+    if (level !== WAIT || short || (turnUntil !== null && time >= turnUntil)) turnUntil = null;
+    else if (turnUntil === null && waited >= settings.turnEveryMs) turnUntil = time + settings.turnMs;
+  }
+
+  /** Si la memoria baja: nuevo mínimo tras `fallingMs` sin recuperar lo que había. */
+  function isFalling(available, time) {
+    if (level !== WAIT || available === null) {
+      mark = null;
+      return false;
     }
-    waitSince ??= time;
-    if (turnUntil !== null && time >= turnUntil) {
-      turnUntil = null;
-      waitSince = time;
-    } else if (turnUntil === null && time - waitSince >= settings.turnEveryMs) {
-      turnUntil = time + settings.turnMs;
-    }
+    if (mark === null || available > mark.available) mark = { at: time, available, low: available };
+    const isLow = available < mark.low;
+    mark.low = Math.min(mark.low, available);
+    return isLow && time - mark.at >= settings.fallingMs && mark.available - available >= settings.fallingBytes;
   }
 
   /** Si hay que soltar un backtest para que su memoria vuelva a la máquina. */
   function mustShed(short, available, time) {
-    if (!short) {
-      shortSince = null;
-      mark = null;
-      return false;
+    wasShort ||= short;
+    const falling = isFalling(available, time) && short;
+    const isStuck = level === WAIT && turnUntil === null && wasShort && waited >= settings.memoryGiveUpMs;
+    if (!falling && !isStuck) return false;
+    if (isStuck) {
+      waited = 0;
+      wasShort = short;
     }
-    shortSince ??= time;
-    if (available !== null && (mark === null || available > mark.available)) mark = { at: time, available };
-    let falling = false;
-    if (mark && available !== null && time - mark.at >= settings.fallingMs) {
-      falling = mark.available - available >= settings.fallingBytes;
-      mark = { at: time, available };
-    }
-    if (!falling && time - shortSince < settings.memoryGiveUpMs) return false;
-    shortSince = time;
-    mark = available === null ? null : { at: time, available };
+    mark = available === null ? null : { at: time, available, low: available };
     return true;
   }
 
@@ -193,6 +209,12 @@ function createGovernor({
 
   function sample() {
     const time = now();
+    const elapsed = lastTime === null ? 0 : time - lastTime;
+    lastTime = time;
+    if (elapsed > maxGapMs) {
+      calmSince = null;
+      mark = null;
+    }
     const pressure = attempt(readPressure);
     const reading = {
       available: attempt(readMemory),
@@ -201,6 +223,7 @@ function createGovernor({
       memory: pressure?.memory ?? null,
     };
     const before = { mode: mode(), slots: slots() };
+    updateWaited(Math.min(elapsed, maxGapMs));
     const short = updateLevel(reading, time);
     updateTurn(short, time);
     if (mode() !== before.mode || slots() !== before.slots) onChange({ mode: mode(), reason });

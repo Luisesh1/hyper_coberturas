@@ -79,6 +79,10 @@ async function handle(req, res, { token, runner, governor }) {
       // Los bytes del hijo tal cual: volver a serializarlos puede triplicarlos.
       deliver: (line) => send(res, 200, line),
       signal: abort.signal,
+      // Solo a quien los pide. Son respuestas 1xx, anteriores a la definitiva.
+      onState: params.get('states') !== '1' ? undefined : (state) => {
+        if (!res.headersSent && !res.destroyed) res.writeEarlyHints({ link: '</jobs>; rel=status', 'x-job-state': state });
+      },
     });
   } catch (error) {
     return reject(res, error.code === 'VALIDATION_ERROR' ? 422 : 503, error.message, error.reason);

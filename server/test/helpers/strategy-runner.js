@@ -63,8 +63,12 @@ async function startRunnerProcess(t, { dir = tempDir(t), lanes = 'live,interacti
   });
   t.after(async () => {
     if (child.exitCode != null || child.signalCode != null) return;
-    child.kill('SIGKILL');
-    await once(child, 'exit');
+    // Con SIGTERM mata a sus hijos; con SIGKILL los deja huérfanos.
+    const exited = once(child, 'exit');
+    child.kill('SIGTERM');
+    const force = setTimeout(() => child.kill('SIGKILL'), 2_000);
+    await exited;
+    clearTimeout(force);
   });
   await once(child.stdout, 'data');
   return {

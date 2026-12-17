@@ -4,6 +4,7 @@
  * (client.js). Sin dependencias de npm: el contenedor solo lleva acorn, que usan
  * los hijos `analyze`.
  */
+const fs = require('node:fs');
 const path = require('node:path');
 const { isUtf8 } = require('node:buffer');
 const { randomInt } = require('node:crypto');
@@ -14,8 +15,8 @@ const MB = 1024 * 1024;
 const MAX_REQUEST_BYTES = 32 * MB;
 const MAX_TIMEOUT_MS = 15 * 60_000;
 const BOOT_TIMEOUT_MS = 15_000;
-// El plazo de `vm` corre también con el proceso congelado: si se puede congelar,
-// lo corta solo el de este proceso. Es el máximo que admite.
+// El plazo de `vm` es reloj de pared: si el del trabajo cuenta CPU o se puede
+// congelar, lo corta solo este proceso. Es el máximo que admite.
 const NO_VM_TIMEOUT_MS = 2 ** 31 - 1;
 
 // `bytes`: tamaño del texto. `memory`: lo que ocuparía ya interpretado, según
@@ -44,11 +45,23 @@ const MAX_LANE_PENDING_BYTES = 96 * MB;
 // `killFirst`: si falta memoria, el kernel elige a estos hijos antes que al
 // ejecutor, que puede ocupar más que ellos con los datos y resultados de todos.
 // `governed`: cede el paso al resto de la máquina (governor.js).
+// `maxWallFactor`: el plazo cuenta la CPU recibida y no el reloj, hasta tantas
+// veces más de reloj (y como poco `maxWallMinMs`). Los bots siguen con el reloj:
+// una señal tardía no les sirve.
 const LANES = {
   live: { slots: 2, queueWaitMs: 30_000, nice: 0 },
-  interactive: { slots: 1, queueWaitMs: 30_000, nice: 0, killFirst: true },
-  batch: { slots: 1, queueWaitMs: null, nice: 10, killFirst: true, governed: true },
+  interactive: {
+    slots: 1, queueWaitMs: 30_000, nice: 0, killFirst: true, maxWallFactor: 3, maxWallMinMs: 10_000,
+  },
+  batch: {
+    slots: 1, queueWaitMs: null, nice: 10, killFirst: true, governed: true, maxWallFactor: 10, maxWallMinMs: 10_000,
+  },
 };
+
+/** Tiempo de reloj que puede correr un trabajo, sin contar el congelado. */
+function maxWallMs({ maxWallFactor, maxWallMinMs }, timeoutMs) {
+  return maxWallFactor ? Math.max(timeoutMs * maxWallFactor, maxWallMinMs) : timeoutMs;
+}
 
 /** LANES con los huecos de `batch` que pida STRATEGY_RUNNER_BATCH_SLOTS. */
 function lanesWithBatchSlots(value) {
@@ -64,7 +77,10 @@ const MAX_CHILD_DESCRIPTORS = 32;
 // La prioridad se fija aquí: el padre no puede cambiar la de otro usuario.
 // `env -i`: algunos sh añaden variables. Los `exec` conservan el pid.
 // Subir el propio oom_score_adj no exige privilegios.
-const launcher = (nice, killFirst) => ['-c', `${killFirst ? 'echo 1000 > /proc/self/oom_score_adj; ' : ''}ulimit -n ${MAX_CHILD_DESCRIPTORS} && exec nice -n ${nice} env -i "$@"`, 'sh'];
+// `ulimit -t`: si este proceso muere sin matar al hijo (fuera de Docker), lo hace
+// el kernel. Con holgura: aquí se corta antes, y varios hilos gastan más CPU que reloj.
+const cpuLimitSeconds = (timeoutMs) => Math.ceil((timeoutMs * 3) / 1_000) + 30;
+const launcher = (nice, killFirst, timeoutMs) => ['-c', `${killFirst ? 'echo 1000 > /proc/self/oom_score_adj; ' : ''}ulimit -n ${MAX_CHILD_DESCRIPTORS} && ulimit -t ${cpuLimitSeconds(timeoutMs)} && exec nice -n ${nice} env -i "$@"`, 'sh'];
 const CHILD_ARGV = [
   '--permission',
   `--allow-fs-read=${__dirname}`,
@@ -227,6 +243,34 @@ function parseResult(buffer) {
   }
 }
 
+// El kernel da siempre los tiempos de /proc en centésimas.
+const TICK_MS = 10;
+const IDLE_CHECK_MS = 200;
+const IDLE_CHECKS = 5;
+const MAX_CHECK_MS = 5_000;
+
+/**
+ * CPU que ha gastado un proceso y si alguno de sus hilos quiere más: corriendo,
+ * esperando turno (R) o disco (D). Null si no se puede leer.
+ */
+function readProcessUsage(pid) {
+  // El nombre va entre paréntesis y puede llevar espacios.
+  const fields = (file) => {
+    const text = fs.readFileSync(file, 'latin1');
+    return text.slice(text.lastIndexOf(')') + 2).split(' ');
+  };
+  try {
+    const stat = fields(`/proc/${pid}/stat`);
+    const states = fs.readdirSync(`/proc/${pid}/task`).map((tid) => fields(`/proc/${pid}/task/${tid}/stat`)[0]);
+    return {
+      cpuMs: (Number(stat[11]) + Number(stat[12])) * TICK_MS,
+      isWaiting: states.some((state) => state === 'R' || state === 'D'),
+    };
+  } catch {
+    return null;
+  }
+}
+
 /** Temporizador que se puede parar: el tiempo congelado no cuenta. */
 function createDeadline() {
   let timer = null;
@@ -264,9 +308,12 @@ function createDeadline() {
  * Resuelve con la primera línea que escribe el hijo, sin interpretarla, cuando
  * el proceso ya no existe. Usa tuberías y no el canal IPC de `fork`: Node
  * acumula los mensajes IPC sin límite antes de entregarlos.
- * `onSpawn` recibe el mando para congelar, seguir o soltar al hijo.
+ * `onSpawn` recibe el mando para congelar, seguir o soltar al hijo. `onState`,
+ * lo que le pasa: 'started', 'frozen' o 'resumed'. `wallMs`: ver maxWallMs.
  */
-function runChild({ execPath, type, body, timeoutMs, nice, killFirst, uid, signal, onSpawn }) {
+function runChild({
+  execPath, type, body, timeoutMs, wallMs, busyError, readUsage, nice, killFirst, uid, signal, onSpawn, onState,
+}) {
   return new Promise((resolve, reject) => {
     let child;
     let outcome = null;
@@ -299,9 +346,36 @@ function runChild({ execPath, type, body, timeoutMs, nice, killFirst, uid, signa
       child.stdout?.destroy();
     };
     const onAbort = () => settle({ error: notStarted('cancelado') });
+    const timeOut = () => settle({ error: new ValidationError('La ejecución del script excedió el timeout permitido') });
+
+    /**
+     * Vigila el plazo en CPU. Si el hijo no gasta y ninguno de sus hilos quiere
+     * CPU, duerme porque quiere: se le aplica el reloj. Si la quiere y no se la
+     * dan, sigue hasta `wallMs`, y entonces la culpa es de la máquina.
+     */
+    function watchCpu() {
+      const base = readUsage(child.pid)?.cpuMs ?? 0;
+      let activeMs = 0;
+      let lastCpu = null;
+      let idle = 0;
+      const arm = (ms) => deadline.set(() => {
+        activeMs += ms;
+        const usage = readUsage(child.pid);
+        const used = usage ? usage.cpuMs - base : activeMs;
+        idle = usage && !usage.isWaiting && used === lastCpu ? idle + 1 : 0;
+        lastCpu = used;
+        if (used >= timeoutMs || idle >= IDLE_CHECKS) timeOut();
+        else if (activeMs >= wallMs) settle({ error: busyError() });
+        else {
+          const next = usage.isWaiting ? Math.min(MAX_CHECK_MS, timeoutMs - used) : 0;
+          arm(Math.min(Math.max(next, IDLE_CHECK_MS), wallMs - activeMs));
+        }
+      }, ms);
+      arm(timeoutMs);
+    }
 
     try {
-      child = spawn('/bin/sh', [...launcher(nice, killFirst), execPath, ...CHILD_ARGV, type, String(onSpawn ? NO_VM_TIMEOUT_MS : timeoutMs)], {
+      child = spawn('/bin/sh', [...launcher(nice, killFirst, timeoutMs), execPath, ...CHILD_ARGV, type, String(onSpawn || wallMs > timeoutMs ? NO_VM_TIMEOUT_MS : timeoutMs)], {
         cwd: '/', env: {}, stdio: ['pipe', 'pipe', 'ignore'],
         // Al cambiar de usuario, Node vacía también los grupos suplementarios.
         ...(uid === undefined ? {} : { uid, gid: uid }),
@@ -320,7 +394,7 @@ function runChild({ execPath, type, body, timeoutMs, nice, killFirst, uid, signa
 
     child.on('close', (_code, killedBy) => {
       // Congelado no hace nada: quien lo mata es el kernel, por la memoria.
-      if (frozen) settle({ error: new RunnerRequeueError() });
+      if (frozen && killedBy === 'SIGKILL') settle({ error: new RunnerRequeueError() });
       else if (!started) settle({ error: notStarted('arranque') });
       // Esa señal no es nuestra: la manda el kernel al faltar memoria.
       else if (killedBy === 'SIGKILL') settle({ error: notStarted('SIGKILL') });
@@ -334,9 +408,8 @@ function runChild({ execPath, type, body, timeoutMs, nice, killFirst, uid, signa
       // El código de usuario no ha llegado aún: lo primero es el aviso de child.js.
       if (!started) {
         started = true;
-        deadline.set(() => settle({
-          error: new ValidationError('La ejecución del script excedió el timeout permitido'),
-        }), timeoutMs);
+        if (wallMs > timeoutMs) watchCpu();
+        else deadline.set(timeOut, timeoutMs);
         child.stdin.end(body);
         return;
       }
@@ -356,6 +429,7 @@ function runChild({ execPath, type, body, timeoutMs, nice, killFirst, uid, signa
     deadline.set(() => settle({ error: notStarted('arranque') }), BOOT_TIMEOUT_MS);
     signal?.addEventListener('abort', onAbort);
     if (signal?.aborted) onAbort();
+    if (!outcome) onState?.('started');
     onSpawn?.({
       pid: child.pid,
       pause() {
@@ -363,12 +437,14 @@ function runChild({ execPath, type, body, timeoutMs, nice, killFirst, uid, signa
         frozen = true;
         child.kill('SIGSTOP');
         deadline.pause();
+        onState?.('frozen');
       },
       resume() {
         if (outcome || !frozen) return;
         frozen = false;
         deadline.resume();
         child.kill('SIGCONT');
+        onState?.('resumed');
       },
       // SIGKILL también mata a un proceso congelado.
       requeue: () => settle({ error: new RunnerRequeueError() }),
@@ -384,8 +460,9 @@ function runChild({ execPath, type, body, timeoutMs, nice, killFirst, uid, signa
  * con este proceso y solo los contiene --permission.
  * `governor`: cuántos hijos de los carriles `governed` pueden avanzar a la vez
  * (governor.js). Los que sobran se congelan, empezando por el más reciente.
+ * `readUsage`: de dónde sale la CPU de cada hijo.
  */
-function createRunner({ lanes = LANES, execPath = process.execPath, childUid, governor } = {}) {
+function createRunner({ lanes = LANES, execPath = process.execPath, childUid, governor, readUsage = readProcessUsage } = {}) {
   let slotCount = 0;
   const states = new Map(Object.entries(lanes).map(([name, { slots }]) => {
     const freeSlots = Array.from({ length: slots }, () => slotCount++);
@@ -393,6 +470,11 @@ function createRunner({ lanes = LANES, execPath = process.execPath, childUid, go
   }));
   let pendingBytes = 0;
   const busy = () => new RunnerUnavailableError('El ejecutor de estrategias está ocupado');
+  // Los de la cola vuelven a ella; a quien espera en pantalla se le dice.
+  const starvedError = (lane) => {
+    const message = 'La máquina está muy ocupada y el script no ha podido terminar. Vuelve a lanzarlo más tarde.';
+    return lane === 'batch' ? new RunnerRequeueError(message) : new RunnerUnavailableError(message, null, 'busy');
+  };
   const governed = []; // hijos que se pueden congelar, del más antiguo al más reciente
   const isGoverned = (lane) => Boolean(governor && lanes[lane].governed);
 
@@ -465,9 +547,9 @@ function createRunner({ lanes = LANES, execPath = process.execPath, childUid, go
   /**
    * `readBody` entrega el payload serializado; `bytes`, su tamaño, se reserva
    * antes de leerlo. El hueco no se libera hasta que `deliver` termina, así que
-   * nunca hay más resultados en memoria que huecos.
+   * nunca hay más resultados en memoria que huecos. `onState`: ver runChild.
    */
-  async function run({ type, lane, timeoutMs, bytes, readBody, deliver, signal }) {
+  async function run({ type, lane, timeoutMs, bytes, readBody, deliver, signal, onState }) {
     assertJob({ type, lane, timeoutMs });
     const state = states.get(lane);
     if (!state) throw new RunnerUnavailableError(`Este ejecutor no atiende el carril ${lane}`);
@@ -480,7 +562,10 @@ function createRunner({ lanes = LANES, execPath = process.execPath, childUid, go
       try {
         const uid = childUid === undefined ? undefined : childUid + slot;
         const { nice, killFirst } = lanes[lane];
-        const line = await (isGoverned(lane) ? runGoverned : runChild)({ execPath, type, body, timeoutMs, nice, killFirst, uid, signal });
+        const line = await (isGoverned(lane) ? runGoverned : runChild)({
+          execPath, type, body, timeoutMs, wallMs: maxWallMs(lanes[lane], timeoutMs), busyError: () => starvedError(lane), readUsage,
+          nice, killFirst, uid, signal, onState,
+        });
         assertSafeResult(line, type);
         await deliver?.(line);
         return line;
@@ -499,5 +584,5 @@ function createRunner({ lanes = LANES, execPath = process.execPath, childUid, go
 
 module.exports = {
   LANES, MAX_CANDLES, MAX_LIST_LENGTH, MAX_REQUEST_BYTES, RESULT_LIMITS, UNSUPPORTED_TYPE,
-  assertJob, assertSafeResult, createRunner, lanesWithBatchSlots, parseResult,
+  assertJob, assertSafeResult, createRunner, lanesWithBatchSlots, maxWallMs, parseResult,
 };

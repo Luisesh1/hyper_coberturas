@@ -261,15 +261,19 @@ memoria disponible y la presion de **toda** la maquina, no solo la suya:
   modo en uno.
 - Si la CPU esta llena, el contenedor de los backtests recibe la ultima parte (`cpu_shares: 64`
   frente a 1024). Incluye los del editor, que entonces tambien tardan mas.
-- El tiempo congelado no cuenta para el plazo del backtest, y el resultado es el mismo.
+- El plazo de un backtest cuenta la CPU que recibe, no el reloj: con la maquina ocupada tarda
+  mas, pero no falla por eso. El tope de reloj es 10 veces el plazo, sin contar lo congelado (3 veces en
+  el editor, y 10 s como poco). Si llega a el, vuelve a la cola con `RUNNER_REQUEUE`; en el editor
+  se avisa de que la maquina esta ocupada. Un script que duerme si agota su plazo.
 - Con un solo backtest a la vez (por defecto), `ahorro` no cambia nada: solo avisa.
 - Los bots en real no se regulan nunca. El backtest y las validaciones del editor tampoco:
   hay una persona esperando.
 - **Si la CPU la ocupan otros durante horas**, tras 5 min parado un backtest avanza 1 min de
-  cada 6, con la prioridad mas baja. Uno de 5 min de calculo tarda unos 30.
+  cada 6, con la prioridad mas baja. Ese minuto tambien es compartido: con todos los nucleos
+  llenos recibe en torno a una decima parte, y uno de 1 min de calculo puede tardar una hora.
 - **Si falta memoria** no hay turnos, porque un proceso congelado la sigue ocupando. Si baja
-  durante 30 s, o no vuelve en 10 min, se detiene el mas reciente con el codigo
-  `RUNNER_REQUEUE`: no es un fallo del script ni cuenta como intento.
+  durante 30 s, o tras 10 min parado con falta de memoria en algun momento, se detiene el mas
+  reciente con el codigo `RUNNER_REQUEUE`: no es un fallo del script ni cuenta como intento.
 - La presion es `some avg10` de `/proc/pressure/cpu`: el porcentaje del tiempo en que algo
   espera turno. Este servidor ronda el 20 % sin problemas; por eso los umbrales estan en 40 y
   70. Si lo habitual sube, subirlos: `cat /proc/pressure/cpu`. Con `100`, la CPU casi nunca los para.
