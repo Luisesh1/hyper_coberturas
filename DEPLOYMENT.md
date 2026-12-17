@@ -711,6 +711,30 @@ Respuesta esperada:
 
 Si `status` es `"degraded"`, revisar que componente falla en `checks`.
 
+#### 6.5.1 Coberturas evaluadas hace poco (`hedges_evaluating`)
+
+Cada cinco horas, `options-diagnostics.yml` comprueba en la base, solo leyendo y sin
+llamar al exchange ni a ningun RPC, que lo activo se sigue evaluando. El registro es
+publico: solo imprime un codigo.
+
+| Codigo | Significado | Job |
+|---|---|---|
+| `pass` | todo lo activo se ha evaluado hace poco | verde |
+| `none` | no hay nada activo que evaluar | verde |
+| `stale` | algo lleva demasiado sin evaluarse | rojo |
+| `unavailable` | no se pudo comprobar (SSH, contenedor, base o consulta) | rojo |
+
+- Protecciones `delta_neutral`: ultima fila de `protection_decision_log`, limite **30 min**. El motor deja una cada 30 s aunque no opere, tambien en pausa de riesgo o en espera. `updated_at` no sirve: lo mueve ademas el refresco del pool.
+- Orquestadores con LP: `last_evaluation_at`, limite **60 min**. Se evaluan cada 10 min; el limite cubre los 30 min que puede durar un cierre, mas un ciclo, mas un reinicio. La espera de 1 h tras un fallo se respeta (`next_eligible_attempt_at`).
+- No se miran: protecciones `static` (sin bucle, sus ordenes ya estan en el exchange) y `dynamic` (no guardan cuando se evaluaron), ni orquestadores sin LP.
+- Los limites suponen los intervalos por defecto. Si se alargan `DELTA_NEUTRAL_EVAL_INTERVAL_MS` o `LP_ORCHESTRATOR_EVAL_INTERVAL_MS`, subirlos tambien en el workflow.
+
+Con `stale`, mirar en la web la proteccion y el orquestador, y despues los logs del
+servidor. Un orquestador tambien da `stale` si espera a una persona: proteccion por
+reconciliar (`protection_reconcile_required`) o tokens del LP por cobrar
+(`lp_orchestrator_eval_needs_collect`). `unavailable` durante un despliegue es
+normal: repetirlo al terminar.
+
 ### 6.6 Uso de disco
 
 ```bash

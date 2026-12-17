@@ -202,3 +202,78 @@ jobs:
           if [ "$contract_status" = "unverified" ]; then
             echo "::warning::Sin orden/fills históricos para getOrder y userTrades: diagnóstico completo pero trading NO certificado"
           fi
+
+      # Protecciones: el motor deja una decision en protection_decision_log en cada
+      # evaluacion (cada 30 s, tambien si no opera). No sirve updated_at: lo mueve
+      # ademas el refresco del pool. 30 min = 60 evaluaciones perdidas.
+      # Orquestadores: last_evaluation_at, cada 10 min. 60 min cubre las pausas
+      # normales: hasta 30 min cerrando un tramo, mas un ciclo, mas un reinicio. La
+      # espera de 1 h tras un fallo se respeta con next_eligible_attempt_at.
+      # El script va entero aqui, por stdin: el servidor en marcha puede no tenerlo.
+      - name: Coberturas evaluadas hace poco
+        if: ${{ !cancelled() }}
+        env:
+          SERVER_USER: ${{ secrets.SERVER_USER }}
+          SERVER_HOST: ${{ secrets.SERVER_HOST }}
+          DEPLOY_PATH: ${{ secrets.DEPLOY_PATH }}
+        run: |
+          set -euo pipefail
+          log="$RUNNER_TEMP/hedges-evaluating.log"
+          : > "$log"
+          rc=0
+          if [ -z "${SERVER_USER:-}" ] || [ -z "${SERVER_HOST:-}" ] || [ -z "${DEPLOY_PATH:-}" ]; then
+            rc=1
+          else
+            ssh -o BatchMode=yes -o StrictHostKeyChecking=yes "$SERVER_USER@$SERVER_HOST" \
+              "cd '$DEPLOY_PATH' && docker compose -f docker-compose.prod.yml exec -T server node -" <<'JS' > "$log" 2>/dev/null || rc=$?
+          const { Client } = require('pg');
+          const SQL = `
+            WITH evaluated AS (
+              SELECT GREATEST(p.created_at,
+                              (SELECT MAX(d.created_at) FROM protection_decision_log d
+                                WHERE d.protected_pool_id = p.id)) AS seen_at,
+                     30 AS max_minutes
+                FROM protected_uniswap_pools p
+               WHERE p.status = 'active' AND p.protection_mode = 'delta_neutral'
+              UNION ALL
+              SELECT GREATEST(o.created_at, o.last_evaluation_at, o.next_eligible_attempt_at, s.opened_at), 60
+                FROM lp_orchestrators o
+                LEFT JOIN lp_orchestrator_segments s ON s.id = o.active_segment_id
+               WHERE o.status = 'active' AND o.phase <> 'idle' AND o.active_position_identifier IS NOT NULL
+            )
+            SELECT CASE WHEN COUNT(*) = 0 THEN 'none'
+                        WHEN BOOL_OR(seen_at < EXTRACT(EPOCH FROM now()) * 1000 - max_minutes * 60000) THEN 'stale'
+                        ELSE 'pass' END AS status
+              FROM evaluated`;
+          (async () => {
+            let status = 'unavailable';
+            try {
+              const client = new Client({
+                connectionString: process.env.DATABASE_URL, connectionTimeoutMillis: 5000, query_timeout: 7000,
+              });
+              client.on('error', () => {});
+              await client.connect();
+              await client.query('BEGIN TRANSACTION READ ONLY');
+              await client.query("SET LOCAL statement_timeout = '5s'; SET LOCAL lock_timeout = '2s'");
+              status = (await client.query(SQL)).rows[0].status;
+            } catch { /* unavailable: sin detalles, el registro es publico */ }
+            console.log(`hedges_evaluating=${status}`);
+            process.exit(0); // cierra la conexion: la transaccion no deja nada
+          })();
+          JS
+          fi
+          status=unavailable
+          if [ "$rc" -eq 0 ]; then
+            for value in pass none stale; do
+              if grep -Fxq "hedges_evaluating=$value" "$log"; then status="$value"; fi
+            done
+          fi
+          echo "hedges_evaluating=$status"
+          case "$status" in
+            stale)
+              echo "::error::Alguna cobertura u orquestador activo lleva demasiado sin evaluarse. Ver DEPLOYMENT.md, seccion 6.5.1"
+              exit 1;;
+            unavailable)
+              echo "::error::No se pudo comprobar si las coberturas se evaluan. Ver DEPLOYMENT.md, seccion 6.5.1"
+              exit 1;;
+          esac
