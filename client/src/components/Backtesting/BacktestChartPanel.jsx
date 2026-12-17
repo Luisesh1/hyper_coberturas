@@ -6,15 +6,19 @@ import {
   CrosshairMode,
   LineSeries,
   createChart,
-  createSeriesMarkers,
 } from 'lightweight-charts';
+import TradeCard from '../../features/strategy-trades/TradeCard';
+import { useTradeLayer } from '../../features/strategy-trades/useTradeLayer';
 import { formatNumber } from '../../utils/formatters';
+import { findOperation, operationsFromResult } from './backtest-operations';
 import styles from './BacktestChartPanel.module.css';
 
 const PANE_PRICE = 0;
 const PANE_EQUITY = 1;
 const PANE_DRAWDOWN = 2;
 const PANE_INDICATOR = 3;
+const LAYER_ID = 'backtest';
+const LAYER_COLOR = '#818cf8';
 const OVERLAY_COLORS = ['#22c55e', '#38bdf8', '#f59e0b', '#fb7185', '#a78bfa', '#34d399'];
 
 function toChartTime(value) {
@@ -24,29 +28,6 @@ function toChartTime(value) {
 function formatLegendValue(value) {
   if (value == null || Number.isNaN(Number(value))) return '—';
   return formatNumber(value, 4);
-}
-
-function buildMarkers(trades = []) {
-  return trades.flatMap((trade) => {
-    const entryShape = trade.side === 'long' ? 'arrowUp' : 'arrowDown';
-    const exitShape = trade.pnl >= 0 ? 'circle' : 'square';
-    return [
-      {
-        time: toChartTime(trade.entryTime),
-        position: trade.side === 'long' ? 'belowBar' : 'aboveBar',
-        color: trade.side === 'long' ? '#22c55e' : '#ef4444',
-        shape: entryShape,
-        text: `${trade.side.toUpperCase()} $${formatNumber(trade.sizeUsd, 2)}`,
-      },
-      {
-        time: toChartTime(trade.exitTime),
-        position: trade.side === 'long' ? 'aboveBar' : 'belowBar',
-        color: trade.pnl >= 0 ? '#38bdf8' : '#f97316',
-        shape: exitShape,
-        text: `${trade.reason} ${formatNumber(trade.pnl, 2)}`,
-      },
-    ];
-  });
 }
 
 function getLineValue(value) {
@@ -59,6 +40,7 @@ function getLineValue(value) {
 function BacktestChartPanel({ result, focusedTrade, compareEquity }) {
   const containerRef = useRef(null);
   const chartRef = useRef(null);
+  const priceSeriesRef = useRef(null);
   const legendRefs = useRef([]);
   const [legend, setLegend] = useState([]);
 
@@ -92,16 +74,6 @@ function BacktestChartPanel({ result, focusedTrade, compareEquity }) {
       }
     }
 
-    const positionSegments = (result.positionSegments || []).map((segment, index) => ({
-      id: `segment-${index}`,
-      label: `${segment.side} ${segment.reason}`,
-      color: segment.side === 'long' ? '#16a34a' : '#dc2626',
-      points: [
-        { time: toChartTime(segment.entryTime), value: Number(segment.entryPrice) },
-        { time: toChartTime(segment.exitTime), value: Number(segment.exitPrice) },
-      ],
-    }));
-
     const equity = (result.equitySeries || []).map((point) => ({
       time: toChartTime(point.time),
       value: Number(point.value),
@@ -115,10 +87,8 @@ function BacktestChartPanel({ result, focusedTrade, compareEquity }) {
       candles,
       priceOverlays,
       indicatorOverlays,
-      positionSegments,
       equity,
       drawdown,
-      markers: buildMarkers(result.trades),
     };
   }, [result]);
 
@@ -166,9 +136,8 @@ function BacktestChartPanel({ result, focusedTrade, compareEquity }) {
       lastValueVisible: true,
     }, PANE_PRICE);
     priceSeries.setData(chartPayload.candles);
+    priceSeriesRef.current = priceSeries;
     legendRefs.current.push({ series: priceSeries, label: 'Precio' });
-
-    createSeriesMarkers(priceSeries, chartPayload.markers);
 
     for (const overlay of chartPayload.priceOverlays) {
       const series = chart.addSeries(LineSeries, {
@@ -179,17 +148,6 @@ function BacktestChartPanel({ result, focusedTrade, compareEquity }) {
       }, PANE_PRICE);
       series.setData(overlay.points);
       legendRefs.current.push({ series, label: overlay.label });
-    }
-
-    for (const segment of chartPayload.positionSegments) {
-      const series = chart.addSeries(LineSeries, {
-        color: segment.color,
-        lineWidth: 2,
-        lineStyle: 2,
-        priceLineVisible: false,
-        lastValueVisible: false,
-      }, PANE_PRICE);
-      series.setData(segment.points);
     }
 
     const equitySeries = chart.addSeries(LineSeries, {
@@ -288,6 +246,7 @@ function BacktestChartPanel({ result, focusedTrade, compareEquity }) {
       cleanupResize();
       chart.remove();
       chartRef.current = null;
+      priceSeriesRef.current = null;
       legendRefs.current = [];
     };
   }, [chartPayload, compareEquity]);
@@ -306,6 +265,23 @@ function BacktestChartPanel({ result, focusedTrade, compareEquity }) {
     chart.timeScale().setVisibleRange({ from, to });
   }, [focusedTrade, result]);
 
+  const operations = useMemo(() => operationsFromResult(result), [result]);
+  // Las series del panel usan el cierre de cada vela como hora.
+  const tradeCandles = useMemo(
+    () => (result?.candles || []).map((candle) => ({ ...candle, chartTime: toChartTime(candle.closeTime || candle.time) })),
+    [result],
+  );
+  const focusedOperation = useMemo(() => findOperation(operations, focusedTrade), [operations, focusedTrade]);
+  const { timeline, selected, clear } = useTradeLayer({
+    chartRef,
+    seriesRef: priceSeriesRef,
+    layers: [{ id: LAYER_ID, color: LAYER_COLOR, operations }],
+    candles: tradeCandles,
+    highlight: focusedOperation && { layerId: LAYER_ID, operationId: focusedOperation.id },
+  });
+  // Los ids se repiten entre resultados: la tarjeta no puede pasar de uno a otro.
+  useEffect(() => { clear(); }, [result, focusedTrade, clear]);
+
   return (
     <section className={styles.panel}>
       <div className={styles.header}>
@@ -317,11 +293,17 @@ function BacktestChartPanel({ result, focusedTrade, compareEquity }) {
           {legend.length ? legend.map((item) => (
             <span key={item.label}>{item.label}: <strong>{formatLegendValue(item.value)}</strong></span>
           )) : (
-            <span>Mueve el cursor para inspeccionar valores</span>
+            <>
+              <span>Mueve el cursor para inspeccionar valores</span>
+              {timeline.length > 0 && <span>Toca una operación para ver su detalle</span>}
+            </>
           )}
         </div>
       </div>
-      <div ref={containerRef} className={styles.chart} data-testid="backtest-chart" />
+      <div className={styles.chartArea}>
+        <div ref={containerRef} className={styles.chart} data-testid="backtest-chart" />
+        {selected && <TradeCard {...selected} color={LAYER_COLOR} onClose={clear} />}
+      </div>
     </section>
   );
 }
