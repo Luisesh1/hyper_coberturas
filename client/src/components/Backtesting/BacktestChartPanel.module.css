@@ -74,6 +74,10 @@
   height: 100%;
 }
 
+@media (pointer: coarse) {
+  .tradesButton { min-height: 44px; }
+}
+
 @media (max-width: 900px) {
   .header {
     flex-direction: column;

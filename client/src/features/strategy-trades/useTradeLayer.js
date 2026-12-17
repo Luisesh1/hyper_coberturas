@@ -54,7 +54,7 @@ function attach(chart, series, onClick) {
  */
 function reserveForSheet({ chart, series, primitive }, card) {
   const priceScale = series.priceScale();
-  const original = priceScale.options().scaleMargins;
+  const original = { ...priceScale.options().scaleMargins }; // copia: la librería modifica ese mismo objeto
   let bottom = original.bottom;
   const apply = (value, freeHeight = Infinity) => {
     primitive.setFreeHeight(freeHeight);
@@ -62,7 +62,8 @@ function reserveForSheet({ chart, series, primitive }, card) {
     bottom = value;
     priceScale.applyOptions({ scaleMargins: { top: original.top, bottom } });
   };
-  const measure = () => {
+  // `canScroll` solo al abrir o cambiar de operación: en el teléfono el tamaño cambia al desplazarse.
+  const measure = (canScroll) => {
     const { height } = chart.paneSize(0);
     if (!(height > 0) || getComputedStyle(card).position !== 'fixed') {
       apply(original.bottom);
@@ -70,13 +71,13 @@ function reserveForSheet({ chart, series, primitive }, card) {
     }
     const covered = () =>
       (chart.chartElement().getBoundingClientRect().top + height - card.getBoundingClientRect().top) / height;
-    if (covered() > MAX_COVERED) card.parentElement?.scrollIntoView?.({ block: 'start', behavior: 'instant' });
+    if (canScroll && covered() > MAX_COVERED) card.parentElement?.scrollIntoView?.({ block: 'start', behavior: 'instant' });
     const share = covered();
     if (share <= 0) apply(original.bottom);
     else apply(Math.max(original.bottom, Math.min(share + SHEET_GAP, MAX_MARGIN - original.top)), height * (1 - share));
   };
-  measure();
-  const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(measure);
+  measure(true);
+  const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(() => measure(false));
   observer?.observe(card);
   observer?.observe(chart.chartElement());
   return {
@@ -211,7 +212,7 @@ export function useTradeLayer({
     const { drawn } = attached;
     if (drawn?.shapes === shapes && drawn.reserved === reserved
       && drawn.layerId === layerId && drawn.operationId === operationId) return;
-    if (drawn && drawn.operationId !== operationId) attached.sheet?.measure(); // la página pudo desplazarse
+    if (drawn && (drawn.layerId !== layerId || drawn.operationId !== operationId)) attached.sheet?.measure(true);
     const target = layerId == null ? null : { layerId, operationId };
     attached.primitive.setData({ layers: shapes, selected: target, reserved });
     attached.drawn = { shapes, reserved, layerId, operationId };

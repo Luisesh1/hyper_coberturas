@@ -174,3 +174,48 @@ test('en el teléfono la hoja no tapa la operación elegida', async ({ browser }
   expect(errors).toEqual([]);
   await context.close();
 });
+
+// Márgenes reales de la escala de precios, a través de la ref del gráfico que guarda el componente.
+const priceMargins = (page) => page.getByTestId('backtest-chart').evaluate((element) => {
+  let fiber = element[Object.keys(element).find((key) => key.startsWith('__reactFiber$'))];
+  for (; fiber; fiber = fiber.return) {
+    for (let hook = fiber.memoizedState; hook && typeof hook === 'object' && 'next' in hook; hook = hook.next) {
+      const chart = hook.memoizedState?.current;
+      if (typeof chart?.priceScale === 'function' && typeof chart.timeScale === 'function') {
+        const { top, bottom } = chart.priceScale('right').options().scaleMargins;
+        return { top, bottom };
+      }
+    }
+  }
+  throw new Error('No se encontró el gráfico');
+});
+
+test('en el teléfono, abrir y cerrar la hoja tres veces deja los márgenes como estaban', async ({ browser }) => {
+  // Con las barras del navegador a la vista la hoja tapa parte de los precios aun tras desplazar la página.
+  const { context, page, errors } = await openBacktesting(browser, { viewport: { width: 390, height: 664 }, hasTouch: true, isMobile: true });
+  await simulate(page);
+  const original = await priceMargins(page);
+  const card = page.getByRole('dialog', { name: 'Detalle de la operación' });
+  for (let i = 0; i < 3; i += 1) {
+    await page.getByRole('button', { name: 'Ver operaciones' }).tap();
+    await expect(card).toBeVisible();
+    await expect.poll(async () => (await priceMargins(page)).bottom).toBeGreaterThan(original.bottom);
+    await card.getByRole('button', { name: 'Cerrar' }).tap();
+    await expect(card).toBeHidden();
+    await page.waitForTimeout(200);
+    expect(await priceMargins(page)).toEqual(original);
+  }
+  expect(errors).toEqual([]);
+  await context.close();
+});
+
+test('en una pantalla táctil ancha los botones miden 44 px', async ({ browser }) => {
+  const { context, page } = await openBacktesting(browser, { viewport: { width: 1180, height: 820 }, hasTouch: true, isMobile: true });
+  await simulate(page);
+  expect(await page.evaluate(() => matchMedia('(pointer: coarse)').matches)).toBe(true);
+  for (const button of [
+    page.getByRole('button', { name: 'Ver operaciones' }),
+    page.getByRole('button', { name: /^(long|short), entrada/ }).first(),
+  ]) expect((await button.boundingBox()).height).toBeGreaterThanOrEqual(44);
+  await context.close();
+});

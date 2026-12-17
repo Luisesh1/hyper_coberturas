@@ -15,7 +15,14 @@ const layer = (id, operations, over = {}) => ({ id, color: '#112233', label: id,
 function fakeChart() {
   const margins = { top: 0.2, bottom: 0.1 };
   const scaleOptions = { scaleMargins: margins, autoScale: true };
-  const priceScale = { options: () => scaleOptions, applyOptions: vi.fn((options) => Object.assign(scaleOptions, options)) };
+  // Como la librería: `options()` da el objeto vivo y `applyOptions` lo modifica por dentro.
+  const priceScale = {
+    options: () => scaleOptions,
+    applyOptions: vi.fn(({ scaleMargins, ...rest }) => {
+      Object.assign(scaleOptions, rest);
+      Object.assign(scaleOptions.scaleMargins, scaleMargins);
+    }),
+  };
   const clicks = new Set();
   const ts = {
     timeToIndex: vi.fn((t) => (t - T0 / 1000) / 3600),
@@ -148,6 +155,41 @@ describe('useTradeLayer', () => {
     expect(fake.priceScale.options().scaleMargins).toEqual({ top: 0.2, bottom: 0.1 });
     expect(setFreeHeight).toHaveBeenLastCalledWith(Infinity);
     card.remove();
+  });
+
+  it('solo desplaza la página al abrir o cambiar de operación, no con cada cambio de tamaño', () => {
+    let resized;
+    vi.stubGlobal('ResizeObserver', class {
+      constructor(callback) { resized = callback; }
+      observe() {}
+      disconnect() {}
+    });
+    const card = document.body.appendChild(document.createElement('div'));
+    card.style.position = 'fixed';
+    card.getBoundingClientRect = () => ({ top: 200 });
+    const scroll = vi.fn();
+    document.body.scrollIntoView = scroll;
+    try {
+      const { result, fake } = setup({ layers: [layer('v6', [op('a')]), layer('v7', [op('a'), op('b', 5)])] });
+      act(() => result.current.select('v7', 'a'));
+      result.current.selected.cardRef.current = card;
+      act(() => result.current.select('v7', 'b'));
+      expect(scroll).toHaveBeenCalled();
+      scroll.mockClear();
+      card.getBoundingClientRect = () => ({ top: 180 }); // se esconde la barra de direcciones
+      act(() => resized());
+      expect(scroll).not.toHaveBeenCalled();
+      expect(fake.priceScale.options().scaleMargins.bottom).toBeCloseTo(0.65); // los precios sí se recolocan
+      act(() => result.current.selected.onPrev());
+      expect(scroll).toHaveBeenCalled();
+      scroll.mockClear();
+      act(() => result.current.select('v6', 'a')); // mismo id en otra capa: también es otra operación
+      expect(scroll).toHaveBeenCalled();
+    } finally {
+      delete document.body.scrollIntoView;
+      card.remove();
+      vi.unstubAllGlobals();
+    }
   });
 
   it('al elegir una operación fuera de la escala movida a mano, la escala vuelve a ajustarse sola', () => {

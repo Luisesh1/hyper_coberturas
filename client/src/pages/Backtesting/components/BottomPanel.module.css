@@ -140,7 +140,7 @@
   box-shadow: var(--focus-ring);
 }
 
-@media (max-width: 768px) {
+@media (max-width: 768px), (pointer: coarse) {
   .rowBtn { min-height: 44px; min-width: 44px; text-align: left; }
 }
 
