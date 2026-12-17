@@ -21,6 +21,11 @@ export function createHttpClient({
       }
     }, effectiveTimeoutMs);
 
+    // `options.signal`: quien llama ya no quiere la respuesta. Corta la conexión.
+    const onCallerAbort = () => controller.abort(options.signal.reason);
+    if (options.signal?.aborted) onCallerAbort();
+    else options.signal?.addEventListener('abort', onCallerAbort, { once: true });
+
     const token = getToken?.();
     const headers = {
       'Content-Type': 'application/json',
@@ -98,6 +103,7 @@ export function createHttpClient({
       throw err;
     } finally {
       clearTimeout(timeoutId);
+      options.signal?.removeEventListener('abort', onCallerAbort);
     }
   };
 }
