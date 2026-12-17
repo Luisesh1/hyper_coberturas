@@ -8,6 +8,7 @@ const { spawn, spawnSync } = require('node:child_process');
 const { once } = require('node:events');
 
 const { createRunnerClient, RunnerUnavailableError } = require('../src/strategy-runner/client');
+const { ENGINE_VERSION } = require('../src/strategy-runner/engine-version');
 const { ValidationError } = require('../src/errors/app-error');
 const { createRunner, assertSafeResult } = require('../src/strategy-runner/run-job');
 const strategyEngine = require('../src/services/strategy-engine.service');
@@ -58,6 +59,21 @@ test('el ejecutor ignora SIGUSR1, que abriría un depurador alcanzable por loopb
   const caught = BigInt(`0x${status.match(/SigCgt:\s*(\w+)/)[1]}`);
   // Sin manejador, la señal mata el proceso en vez de abrir el depurador.
   assert.equal((caught >> 9n) & 1n, 0n);
+});
+
+test('el ejecutor dice su versión del motor sin ejecutar nada', async (t) => {
+  const runner = await startRunnerProcess(t);
+  assert.equal(await runner.getEngineVersion(), ENGINE_VERSION);
+  assert.equal(await embedded.getEngineVersion(), ENGINE_VERSION);
+  // Uno anterior no la dice: null. Si no hay ninguno, lo mismo que al pedirle un trabajo.
+  const socketPath = path.join(tempDir(t), 'runner.sock');
+  const client = createRunnerClient({ mode: 'socket', socketPath });
+  await assert.rejects(client.getEngineVersion(), RunnerUnavailableError);
+  fs.writeFileSync(path.join(path.dirname(socketPath), 'token'), 'x');
+  const old = http.createServer((_req, res) => res.end('{"ok":true}')).listen(socketPath);
+  t.after(() => old.close());
+  await once(old, 'listening');
+  assert.equal(await client.getEngineVersion(), null);
 });
 
 test('un trabajo no ve lo que dejó otro', async () => {

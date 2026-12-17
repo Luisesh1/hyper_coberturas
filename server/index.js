@@ -17,6 +17,7 @@ async function start() {
   await startHttpServer({
     server,
     port: config.server.port,
+    beforeDrain: () => infra.beforeDrain(),
     async onShutdown() {
       logger.info('server_shutdown_started');
       hlWsClient.disconnect();

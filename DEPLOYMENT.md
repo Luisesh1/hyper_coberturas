@@ -244,6 +244,24 @@ validaciones del editor. El de los bots en real (`strategy-runner-live`) no camb
   texto no es un numero o un tamano, es `docker compose` quien falla, y en todas sus
   ordenes, hasta corregir el `.env`.
 
+**Experimentos del Laboratorio.** Tambien van en el `.env` de la raiz, pero los lee el
+servidor: para aplicarlos hay que recrear el contenedor `server`. Un valor fuera de rango se
+ignora y queda el valor por defecto.
+
+| Variable | Por defecto | Valores |
+|---|---|---|
+| `LAB_CONCURRENCY` | `STRATEGY_RUNNER_BATCH_SLOTS` | Experimentos a la vez: `1` o `2`. Mas que los huecos del ejecutor no acelera nada y ocupa memoria del servidor. |
+| `LAB_MAX_PENDING_PER_USER` | `20` | Experimentos en cola por usuario. |
+| `LAB_MAX_COMBINATIONS` | `200` | Combinaciones por barrido (aun sin uso). |
+| `LAB_MAX_CANDLES` | `20000` | Velas por prueba, hasta `20000`. |
+| `LAB_LEASE_MS` | `60000` | Tras una caida, lo que tarda en recuperarse una prueba. Desde `15000`. |
+| `LAB_MAX_ATTEMPTS` | `3` | Intentos antes de darla por fallida, hasta `10`. |
+| `LAB_RETENTION_DAYS` | `180` | Dias que se guardan velas y operaciones. Metricas y decisiones, siempre. |
+
+Si falla algo ajeno a la prueba (ejecutor, memoria, Hyperliquid), se reintenta hasta 20 veces sin gastar intento, esperando de 5 s a 5 min: algo mas de una hora. Despues queda fallida y lo explica.
+
+Al parar, el servidor tiene 60 s (`stop_grace_period`) antes de que Docker lo mate. Es solo un maximo: termina en cuanto acaba, asi que una parada normal tarda lo mismo que antes. Cubre el peor caso, unos 48 s: hasta 15 para las peticiones HTTP, 30 para las evaluaciones de coberturas y 3 para guardar las paradas de los bots. Las pruebas en marcha vuelven a la cola en los 5 primeros.
+
 En una maquina mas pequena, bajar primero la CPU (`STRATEGY_RUNNER_CPUS=0.5`) y
 despues la memoria (`STRATEGY_RUNNER_MEMORY=512m`), siempre con un solo backtest a la
 vez. Con 512 MB cabe uno de 20.000 velas; dos scripts que apuren su memoria a la vez, no:

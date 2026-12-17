@@ -8,8 +8,8 @@ const { withBacktestBudget } = require('../backtest-budget');
 const { normalizeOverlayRequests, resolveExecution } = require('../backtest-execution');
 const { operationsFromBacktest } = require('./operations');
 const { assertCandleCount } = require('./candle-sets.service');
-const { ENGINE_VERSION } = require('../../strategy-runner/engine-version');
-const { ValidationError } = require('../../errors/app-error');
+const { getEngineVersion } = require('../../strategy-runner/client');
+const { AppError, ValidationError } = require('../../errors/app-error');
 
 // Como las dos vías de la pantalla de backtesting: alguien espera, o va en cola.
 // Los 8 s no suben: el carril interactive tiene un solo hueco, el de validar código.
@@ -72,9 +72,10 @@ function describeMetrics(engineMetrics) {
 
 /**
  * Comparativas, de una en una. Que falle una no invalida la prueba ni la otra:
- * queda en `error`, el primer fallo.
+ * queda en `error`, el primer fallo. Si lo que falla es el ejecutor, lanza: repetir
+ * la prueba dará las dos. Un script que muere a mitad ('killed') no es ese caso.
  */
-async function runBenchmarks(run, { version, params, actualFrom }) {
+async function runBenchmarks(run, { version, params, actualFrom, signal }) {
   const inputs = {
     buyHold: { source: BUY_AND_HOLD_SOURCE, params: { startTime: actualFrom }, customIndicators: [] },
     noCosts: { source: version.scriptSource, params, feeBps: 0, slippageBps: 0 },
@@ -85,6 +86,8 @@ async function runBenchmarks(run, { version, params, actualFrom }) {
       const { metrics, equitySeries } = await run(input);
       benchmarks[key] = { metrics: describeMetrics(metrics), equitySeries };
     } catch (error) {
+      const isOutage = error instanceof AppError && error.status >= 500 && error.reason !== 'killed';
+      if (signal?.aborted || isOutage) throw error;
       benchmarks.error ??= { code: error.code || 'INTERNAL_ERROR', message: error.message };
     }
   }
@@ -97,6 +100,9 @@ async function runBenchmarks(run, { version, params, actualFrom }) {
  * el periodo no se lee de ahí, lo fija `candleSet` (loadCandleSet o getCandleSet).
  * `lane`: 'interactive' o 'batch'. `withBenchmarks: false` ahorra dos ejecuciones.
  *
+ * `signal`: al abortarlo, el ejecutor mata la ejecución en marcha (JobAbortedError).
+ * `onLease`: recibe la reserva de memoria al acabar bien (ver withBacktestBudget).
+ *
  * `operations` tiene la forma común (ver operations.js).
  *
  * Si no hay memoria, BacktestBusyError; si el ejecutor no responde,
@@ -104,7 +110,7 @@ async function runBenchmarks(run, { version, params, actualFrom }) {
  * estrategia o de los datos.
  */
 async function simulate({
-  version, config, candleSet, lane, overlayRequests = [], withBenchmarks = true, timeoutMs,
+  version, config, candleSet, lane, overlayRequests = [], withBenchmarks = true, timeoutMs, signal, onLease,
 }) {
   if (!Object.hasOwn(LANES, lane)) throw new ValidationError('Una simulación usa el carril interactive o batch');
   const { onScreen, waitMs, timeoutMs: laneTimeoutMs } = LANES[lane];
@@ -119,7 +125,7 @@ async function simulate({
   const defined = Object.fromEntries(Object.entries(config).filter(([, value]) => value != null));
   const execution = resolveExecution(defined, params);
 
-  return withBacktestBudget(candles, { onScreen, waitMs, warmupBars }, async (lease) => {
+  return withBacktestBudget(candles, { onScreen, waitMs, warmupBars, signal, onLease }, async (lease) => {
     const run = ({ params: runParams, ...input }) => strategyEngine.simulateBacktest({
       customIndicators: version.indicators,
       ...execution,
@@ -130,6 +136,7 @@ async function simulate({
       timeoutMs: timeoutMs ?? laneTimeoutMs,
       lane,
       lease,
+      signal,
     });
     const result = await run({
       source: version.scriptSource, params, overlayRequests: normalizeOverlayRequests(overlayRequests),
@@ -142,9 +149,9 @@ async function simulate({
       engineVersion: result.engineVersion,
       actualFrom,
       actualTo,
-      ...(withBenchmarks && { benchmarks: await runBenchmarks(run, { version, params, actualFrom }) }),
+      ...(withBenchmarks && { benchmarks: await runBenchmarks(run, { version, params, actualFrom, signal }) }),
     };
   });
 }
 
-module.exports = { ENGINE_VERSION, simulate };
+module.exports = { getEngineVersion, simulate };

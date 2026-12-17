@@ -1,6 +1,6 @@
 const { runJob } = require('../strategy-runner/client');
 const { withBacktestBudget } = require('./backtest-budget');
-const { ValidationError, RunnerUnavailableError } = require('../errors/app-error');
+const { AppError, ValidationError } = require('../errors/app-error');
 
 const DEFAULT_TIMEOUT_MS = 1_500;
 
@@ -11,7 +11,7 @@ const DEFAULT_TIMEOUT_MS = 1_500;
  */
 function runBacktestJob(job, lease) {
   if (lease) return runJob({ ...job, type: 'backtest', lease });
-  return withBacktestBudget(job.payload.baseContext?.market?.candles, { warmupBars: job.payload.warmupBars }, (own) => runBacktestJob(job, own));
+  return withBacktestBudget(job.payload.baseContext?.market?.candles, { warmupBars: job.payload.warmupBars, signal: job.signal }, (own) => runBacktestJob(job, own));
 }
 
 async function validateStrategy({ source, context, customIndicators = [], lane = 'interactive' }) {
@@ -34,15 +34,19 @@ async function backtestStrategy({ source, baseContext, customIndicators = [], tr
 /**
  * El ejecutor se despliega aparte. Uno que no dice su versión es anterior al
  * calentamiento: lo evaluaría también. Antes que dar ese resultado por bueno, se
- * reintenta.
+ * reintenta. Con código propio: un script que altere los arrays del motor acaba
+ * pareciendo lo mismo, y eso no es un fallo del ejecutor.
  */
 function assertWarmupApplied(result, candleCount, warmupBars) {
   if (!result.engineVersion || result.candles.length !== candleCount - warmupBars) {
-    throw new RunnerUnavailableError(undefined, { cause: 'versión anterior' });
+    throw new AppError(
+      'El ejecutor está desactualizado, o el script modifica objetos básicos de JavaScript.',
+      { status: 503, code: 'RUNNER_OUTDATED' },
+    );
   }
 }
 
-/** `warmupBars` y `deterministic`: ver runBacktest en strategy-engine.core.js. */
+/** `warmupBars` y `deterministic`: ver runBacktest en strategy-engine.core.js. `signal`: ver runJob. */
 async function simulateBacktest({
   source,
   baseContext,
@@ -63,10 +67,12 @@ async function simulateBacktest({
   timeoutMs = 8_000,
   lane = 'batch',
   lease,
+  signal,
 }) {
   const result = await runBacktestJob({
     lane,
     timeoutMs,
+    signal,
     payload: {
       source,
       baseContext,

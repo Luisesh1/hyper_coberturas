@@ -42,13 +42,16 @@ async function create({ userId, versionId, decision, reason, experimentIds = [],
   return mapRow(rows[0]);
 }
 
-/** De la más reciente a la más antigua. */
-async function listByStrategy(userId, strategyId) {
+/** De la más reciente a la más antigua. `cursor` es el `nextCursor` de la página anterior. */
+async function listByStrategy(userId, strategyId, { cursor = null, limit = 20 } = {}) {
   const { rows } = await db.query(
-    `SELECT ${COLUMNS} FROM strategy_decisions WHERE user_id = $1 AND strategy_id = $2 ORDER BY id DESC`,
-    [userId, strategyId]
+    `SELECT ${COLUMNS} FROM strategy_decisions
+      WHERE user_id = $1 AND strategy_id = $2 AND ($3::bigint IS NULL OR id < $3)
+      ORDER BY id DESC LIMIT $4`,
+    [userId, strategyId, cursor, limit + 1]
   );
-  return rows.map(mapRow);
+  const items = rows.slice(0, limit).map(mapRow);
+  return { items, nextCursor: rows.length > limit ? items.at(-1).id : null };
 }
 
 module.exports = { create, listByStrategy };

@@ -153,6 +153,8 @@ services:
       dockerfile: Dockerfile
       target: development
     container_name: testbot-server
+    # Para acabar las peticiones y las evaluaciones de coberturas, y devolver las pruebas (DEPLOYMENT.md, 3.3).
+    stop_grace_period: 60s
     env_file:
       - ./server/.env
     environment:
@@ -162,6 +164,15 @@ services:
       STRATEGY_RUNNER_MODE: socket
       STRATEGY_RUNNER_SOCKET: /run/strategy/runner.sock
       STRATEGY_RUNNER_LIVE_SOCKET: /run/strategy-live/runner.sock
+      # Cola de experimentos: se ajusta en el .env de la raiz; anula lo que diga server/.env.
+      # Pruebas a la vez: por defecto, los huecos que tiene el ejecutor para ellas.
+      LAB_CONCURRENCY: ${LAB_CONCURRENCY:-${STRATEGY_RUNNER_BATCH_SLOTS:-1}}
+      LAB_MAX_PENDING_PER_USER: ${LAB_MAX_PENDING_PER_USER:-20}
+      LAB_MAX_COMBINATIONS: ${LAB_MAX_COMBINATIONS:-200}
+      LAB_MAX_CANDLES: ${LAB_MAX_CANDLES:-20000}
+      LAB_LEASE_MS: ${LAB_LEASE_MS:-60000}
+      LAB_MAX_ATTEMPTS: ${LAB_MAX_ATTEMPTS:-3}
+      LAB_RETENTION_DAYS: ${LAB_RETENTION_DAYS:-180}
       CLIENT_URL: "https://hypercover.luisesh1.duckdns.org"
       PGHOST: postgres
       PGPORT: "5432"

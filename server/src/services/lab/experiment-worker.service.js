@@ -1,0 +1,385 @@
+/**
+ * Trabajador de la cola de experimentos. Reclama ejecuciones de Postgres, las
+ * simula en el carril `batch` del ejecutor y guarda el resultado. Puede haber
+ * varios procesos a la vez (durante un despliegue): manda la reserva de cada
+ * ejecución, y quien la pierde descarta su trabajo.
+ *
+ * Corre en el proceso de las coberturas: nunca lanza hacia fuera y carga velas de
+ * una en una. Tras un fallo, esa prueba espera cada vez más antes de repetirse; la
+ * cola entera solo se para si el corte es de todos (SHARED_CODES).
+ */
+const defaultConfig = require('../../config');
+const defaultLogger = require('../logger.service');
+const defaultRepository = require('../../repositories/experiments.repository');
+const defaultVersions = require('./strategy-versions.service');
+const defaultCandleSets = require('./candle-sets.service');
+const defaultSimulation = require('./simulation.service');
+const defaultEvents = require('./lab-events');
+const { AppError, JobAbortedError } = require('../../errors/app-error');
+
+const TIMINGS = {
+  initialDelayMs: 15_000, // las coberturas usan primero la base y el cupo de la API
+  pollMinMs: 1_000,
+  pollMaxMs: 15_000,
+  pauseMinMs: 5_000,
+  pauseMaxMs: 5 * 60_000,
+  heartbeatMaxMs: 10_000,
+  saveRetryMs: [1_000, 5_000],
+  stopTimeoutMs: 5_000,
+  // Con las esperas de arriba, algo más de una hora.
+  maxFreeRetries: 20,
+  // También puede ser culpa del script, y cada vez lo ejecuta entero: unos 2 minutos y medio.
+  maxOutdatedRetries: 5,
+};
+const BENCHMARK_POINTS = 200;
+const MAX_MESSAGE = 1_000;
+
+/**
+ * Cortes que afectan a todas las pruebas: el ejecutor no responde, o falta memoria o
+ * cupo de la API. Para añadir otro, basta su código aquí (o que el error lleve
+ * `requeue: true`).
+ */
+const SHARED_CODES = new Set(['RUNNER_UNAVAILABLE', 'RUNNER_REQUEUE', 'BACKTEST_BUSY']);
+/** No gastan intento, pero pueden ser solo de esa prueba: no paran a los demás. */
+const OWN_FREE_CODES = new Set(['EXTERNAL_SERVICE_ERROR', 'RUNNER_OUTDATED']);
+
+/**
+ * 'shared' y 'free': reintentar sin gastar intento, hasta un máximo; 'shared' para
+ * además la cola. 'paid': reintentar gastando intento. 'final': no reintentar.
+ */
+function retryPolicy(error) {
+  // Murió ya en marcha, quizá por memoria: repetirlo mataría al ejecutor una y otra vez.
+  if (error.code === 'RUNNER_UNAVAILABLE' && error.reason === 'killed') return 'paid';
+  if (SHARED_CODES.has(error.code) || error.requeue === true) return 'shared';
+  if (OWN_FREE_CODES.has(error.code)) return 'free';
+  return error instanceof AppError && error.status < 500 ? 'final' : 'paid';
+}
+
+/** Lo que ve el usuario. De un fallo interno no se cuenta nada: va al log. */
+function publicError(error) {
+  if (error.reason === 'killed') {
+    return { code: 'RUNNER_KILLED', message: 'El script se interrumpió antes de terminar, quizá por usar demasiada memoria. Simplifícalo o prueba con menos velas.' };
+  }
+  if (!(error instanceof AppError)) return { code: 'INTERNAL_ERROR', message: 'La prueba no se pudo completar por un error interno.' };
+  return { code: error.code, message: String(error.message).slice(0, MAX_MESSAGE) };
+}
+
+/** Las comparativas van dentro de las métricas, que no se podan: su curva, resumida. */
+function summarizeBenchmarks(benchmarks) {
+  const thin = (points) => {
+    const step = Math.max(1, Math.ceil((points.length - 1) / (BENCHMARK_POINTS - 1)));
+    return points.filter((_, i) => i % step === 0 || i === points.length - 1);
+  };
+  return Object.fromEntries(Object.entries(benchmarks).map(([key, item]) => [
+    key, item.equitySeries ? { ...item, equitySeries: thin(item.equitySeries) } : item,
+  ]));
+}
+
+/** Como `promise`, pero se rechaza en cuanto se aborta, aunque ella siga. */
+function untilAborted(promise, signal) {
+  return new Promise((resolve, reject) => {
+    const onAbort = () => reject(new JobAbortedError());
+    signal.addEventListener('abort', onAbort, { once: true });
+    if (signal.aborted) onAbort();
+    promise.then(resolve, reject).finally(() => signal.removeEventListener('abort', onAbort));
+  });
+}
+
+function createExperimentWorker({
+  repository = defaultRepository,
+  versions = defaultVersions,
+  candleSets = defaultCandleSets,
+  simulation = defaultSimulation,
+  events = defaultEvents,
+  config = defaultConfig.lab,
+  logger = defaultLogger,
+  timings,
+} = {}) {
+  const times = { ...TIMINGS, ...timings };
+  const { concurrency, leaseMs, maxAttempts } = config;
+  const jobs = new Map(); // reserva -> { run, controller, isStopping, done }
+  let started = false;
+  let timer = null;
+  let polling = null;
+  let pollAgain = false;
+  let idleMs = times.pollMinMs;
+  let pausedUntil = 0;
+  let pauseCode = null;
+  let pauses = 0;
+  let loading = Promise.resolve();
+
+  const sleep = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });
+
+  async function publish({ userId, experimentId, id }, run) {
+    try {
+      const experiment = await repository.getExperiment(userId, experimentId);
+      events.publish('updated', experiment, { id, ...run });
+    } catch (error) {
+      logger.warn('lab_event_failed', { experimentId, error: error.message });
+    }
+  }
+
+  /** Insiste si la base falla un momento. Si el dato es el problema, no. */
+  async function save(write) {
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        return await write();
+      } catch (error) {
+        const delay = times.saveRetryMs[attempt];
+        if (delay === undefined || error instanceof AppError || /^(22|23|54)/.test(error.code)) throw error;
+        await sleep(delay);
+      }
+    }
+  }
+
+  // ── Una ejecución ──────────────────────────────────────────────────────────
+
+  /** Comparten el cupo de Hyperliquid con las coberturas: una carga a la vez. */
+  function loadInTurn(request, signal) {
+    const result = loading.then(() => {
+      if (signal.aborted) throw new JobAbortedError();
+      return candleSets.loadCandleSet(request);
+    });
+    loading = result.catch(() => {});
+    return result;
+  }
+
+  /**
+   * Devuelve lo que guarda finishRun. `metrics.coverage` lleva lo demás que diga
+   * loadCandleSet sobre las velas (calentamiento y lo que añada), y lo que añada
+   * simulate() va también con las métricas. El motor es el que
+   * declara el ejecutor: solo se reutiliza un resultado hecho con el que tiene ahora.
+   */
+  async function execute(run, signal) {
+    const version = await versions.getVersion(run.userId, run.versionId);
+    const { asset, timeframe, datasource } = run.config;
+    const candleSet = await untilAborted(loadInTurn({
+      asset, timeframe, datasource, from: run.from, to: run.to, lane: 'batch',
+    }, signal), signal);
+    const {
+      id: candleSetId, candles: _candles, fingerprint: _fingerprint, actualFrom, actualTo, partial, ...coverage
+    } = candleSet;
+    const data = { candleSetId, actualFrom, actualTo, partial };
+    const engineVersion = run.config.repeat ? null : await untilAborted(simulation.getEngineVersion(), signal);
+    const previous = engineVersion && await repository.findReusableRun(run, { candleSetId, engineVersion });
+    if (previous) {
+      return {
+        ...data,
+        engineVersion: previous.engineVersion,
+        metrics: { ...previous.metrics, coverage, reusedFromRunId: previous.metrics.reusedFromRunId ?? previous.id },
+        copyDetailFrom: previous.id,
+      };
+    }
+    const {
+      metrics, operations, equitySeries, benchmarks, overlays: _overlays, actualFrom: _from, actualTo: _to, engineVersion: usedEngine, ...extra
+    } = await untilAborted(simulation.simulate({
+      version: { ...version, params: { ...version.params, ...run.params } }, config: run.config, candleSet, lane: 'batch', signal,
+    }), signal);
+    return {
+      ...data,
+      engineVersion: usedEngine,
+      metrics: { ...extra, ...metrics, coverage, benchmarks: summarizeBenchmarks(benchmarks ?? {}) },
+      operations,
+      equitySeries,
+    };
+  }
+
+  const backoff = (retries) => Math.min(times.pauseMinMs * (2 ** retries), times.pauseMaxMs);
+
+  function pause(code) {
+    if (Date.now() < pausedUntil) return; // otro trabajo ya ha visto el mismo corte
+    pausedUntil = Date.now() + backoff(pauses);
+    pauseCode = code;
+    pauses += 1;
+    logger.warn('lab_queue_paused', { code, ms: pausedUntil - Date.now() });
+  }
+
+  async function giveBack(run, { refund = true, retryAfter, waiting }) {
+    const isReleased = await save(() => repository.releaseRun(run.id, run.leaseToken, { refund, retryAfter }));
+    if (isReleased) await publish(run, { status: 'pending', waiting });
+  }
+
+  async function settleFailure(job, error) {
+    const { run } = job;
+    if (job.controller.signal.aborted) {
+      if (job.isStopping) await giveBack(run, { waiting: null });
+      else logger.info('lab_run_dropped', { runId: run.id });
+      return;
+    }
+    const policy = retryPolicy(error);
+    const isFree = policy === 'shared' || policy === 'free';
+    logger.warn('lab_run_error', {
+      runId: run.id, attempt: run.attempts, requeues: run.requeues, policy, code: error.code, error: error.message,
+    });
+    const maxFree = error.code === 'RUNNER_OUTDATED' ? times.maxOutdatedRetries : times.maxFreeRetries;
+    const isExhausted = isFree ? run.requeues >= maxFree : run.attempts >= maxAttempts;
+    const failure = publicError(error);
+    if (policy === 'final' || isExhausted) {
+      if (isFree) failure.message += ` Se reintentó ${run.requeues} veces. Vuelve a lanzarla más tarde.`;
+      const isSaved = await save(() => repository.finishRun(run.id, run.leaseToken, { status: 'failed', error: failure }));
+      if (isSaved) await publish(run, { status: 'failed', errorCode: failure.code });
+      return;
+    }
+    // Antes de devolverla: si no, se reclamaría otra al instante.
+    if (policy === 'shared') pause(error.code);
+    const retries = isFree ? run.requeues : run.attempts - 1;
+    await giveBack(run, { refund: isFree, retryAfter: Date.now() + backoff(retries), waiting: failure.code });
+  }
+
+  /** Si ya no es suya (la cancelaron desde otro proceso o la recuperó otro intento), la para. */
+  async function renew({ run, controller }) {
+    if (!await repository.renewLease(run.id, run.leaseToken, { leaseMs })) controller.abort();
+  }
+
+  function startHeartbeat(job) {
+    let isBusy = false;
+    const heartbeat = setInterval(async () => {
+      if (isBusy) return;
+      isBusy = true;
+      try {
+        await renew(job);
+      } catch (error) {
+        logger.warn('lab_lease_renew_failed', { runId: job.run.id, error: error.message });
+      } finally {
+        isBusy = false;
+      }
+    }, Math.min(leaseMs / 3, times.heartbeatMaxMs));
+    heartbeat.unref();
+    return () => clearInterval(heartbeat);
+  }
+
+  async function work(job) {
+    const { run, controller } = job;
+    const stopHeartbeat = startHeartbeat(job);
+    try {
+      await publish(run, { status: 'running' });
+      try {
+        const result = await execute(run, controller.signal);
+        const isSaved = await save(() => repository.finishRun(run.id, run.leaseToken, { status: 'completed', ...result }));
+        pauses = 0;
+        if (isSaved) await publish(run, { status: 'completed' });
+        else logger.info('lab_run_dropped', { runId: run.id });
+      } catch (error) {
+        await settleFailure(job, error);
+      }
+    } catch (error) {
+      // Sin base no se puede anotar nada: la reserva vence y otro intento la recoge.
+      logger.error('lab_run_unsettled', { runId: run.id, error: error.message });
+    } finally {
+      stopHeartbeat();
+      jobs.delete(run.leaseToken);
+      wake();
+    }
+  }
+
+  // ── Sondeo ─────────────────────────────────────────────────────────────────
+
+  async function recover() {
+    if (!await repository.hasExpiredRuns()) return;
+    for (const { runId, experimentId, userId, status } of await repository.recoverExpiredRuns({ maxAttempts })) {
+      await publish({ id: runId, experimentId, userId }, { status, errorCode: status === 'failed' ? 'LEASE_EXPIRED' : null });
+    }
+  }
+
+  /** Reclama hasta llenar los huecos. */
+  async function fill() {
+    while (started && jobs.size < concurrency && Date.now() >= pausedUntil) {
+      // Antes que nada: si sus latidos han fallado un rato, recuperaría lo que él mismo
+      // tiene en marcha. Si tampoco puede ahora, lanza y no recupera nada.
+      await Promise.all([...jobs.values()].map(renew));
+      await recover();
+      if (!started) return;
+      // null también puede ser «todo está bloqueado ahora»: se vuelve a mirar.
+      const run = await repository.claimNextRun({ leaseMs, maxAttempts });
+      if (!run) return;
+      // Mientras se reclamaba pudo empezar el apagado o la pausa de un corte.
+      if (!started || Date.now() < pausedUntil) {
+        await giveBack(run, { waiting: started ? pauseCode : null });
+        return;
+      }
+      idleMs = times.pollMinMs;
+      pauseCode = null;
+      const job = { run, controller: new AbortController(), isStopping: false };
+      jobs.set(run.leaseToken, job);
+      job.done = work(job);
+    }
+  }
+
+  function schedule() {
+    clearTimeout(timer);
+    if (!started) return;
+    const pausedMs = pausedUntil - Date.now();
+    timer = setTimeout(poll, pausedMs > 0 ? pausedMs : idleMs);
+    timer.unref();
+    if (pausedMs <= 0) idleMs = Math.min(idleMs * 2, times.pollMaxMs);
+  }
+
+  function poll() {
+    if (!started) return;
+    pollAgain = true;
+    polling ??= (async () => {
+      try {
+        while (started && pollAgain) {
+          pollAgain = false;
+          await fill();
+        }
+      } catch (error) {
+        logger.warn('lab_queue_poll_failed', { error: error.message });
+      } finally {
+        polling = null;
+        schedule();
+      }
+    })();
+  }
+
+  /** Hay trabajo nuevo o un hueco libre: mira ya la cola. No salta una pausa. */
+  function wake() {
+    if (!started) return;
+    idleMs = times.pollMinMs;
+    poll();
+  }
+
+  function start() {
+    if (started) return;
+    started = true;
+    idleMs = times.pollMinMs;
+    pausedUntil = Date.now() + times.initialDelayMs;
+    schedule();
+  }
+
+  /** Devuelve a la cola lo que esté en marcha. Acotado y no lanza: no frena el apagado. */
+  async function stop() {
+    if (!started) return;
+    started = false;
+    clearTimeout(timer);
+    for (const job of jobs.values()) {
+      job.isStopping = !job.controller.signal.aborted;
+      job.controller.abort();
+    }
+    let deadline;
+    await Promise.race([
+      Promise.allSettled([polling, ...[...jobs.values()].map(({ done }) => done)]),
+      new Promise((resolve) => { deadline = setTimeout(resolve, times.stopTimeoutMs); }),
+    ]);
+    clearTimeout(deadline);
+  }
+
+  /** Para lo que este proceso tenga en marcha de un experimento ya cancelado en la base. */
+  function cancel(experimentId) {
+    for (const { run, controller } of jobs.values()) {
+      if (run.experimentId === experimentId) controller.abort();
+    }
+  }
+
+  /** `waiting`: por qué no se reclama nada ahora mismo y hasta cuándo, o null. */
+  function status() {
+    const isWaiting = pauseCode !== null && Date.now() < pausedUntil;
+    return { running: jobs.size, waiting: isWaiting ? { code: pauseCode, until: pausedUntil } : null };
+  }
+
+  return { cancel, start, status, stop, wake };
+}
+
+module.exports = createExperimentWorker();
+module.exports.createExperimentWorker = createExperimentWorker;
+module.exports.retryPolicy = retryPolicy;
