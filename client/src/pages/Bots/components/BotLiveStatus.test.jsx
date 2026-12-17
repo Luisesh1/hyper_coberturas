@@ -28,6 +28,11 @@ describe('BotLiveStatus', () => {
     expect(screen.getByText('Motivo de la pausa')).toBeTruthy();
   });
 
+  it('sin cierres por señal no dice «$0»: pudo cerrar por SL', () => {
+    render(<BotLiveStatus bot={buildBot()} runs={[buildRun()]} />);
+    for (const label of ['Resultado por señal', 'Media por operación']) expect(screen.getByText(label).nextSibling.textContent).toBe('—');
+  });
+
   it('cuenta los cierres por señal, y dice que faltan los de SL, TP y a mano', () => {
     render(
       <BotLiveStatus

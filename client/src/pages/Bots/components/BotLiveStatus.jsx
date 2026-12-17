@@ -31,7 +31,7 @@ function computePerformance(runs = []) {
 }
 
 function formatSignedUsd(value) {
-  const numeric = Number(value);
+  const numeric = value == null ? NaN : Number(value);
   if (!Number.isFinite(numeric)) return '—';
   const sign = numeric > 0 ? '+' : numeric < 0 ? '-' : '';
   return `${sign}$${formatNumber(Math.abs(numeric), 2)}`;
