@@ -136,11 +136,13 @@ test('una respuesta que no es una lista es un fallo, no el final de la historia'
   await assert.rejects(load({ from: at(400), to: at(500) }), { code: 'EXTERNAL_SERVICE_ERROR' });
 });
 
+// Antes de que nadie los cambie: un caso puede llamar dos veces a fastLimits.
+const ORIGINAL_LIMITS = [[hyperliquid._limits, { ...hyperliquid._limits }], [loadLimits, { ...loadLimits }]];
+
 /** Esperas cortas durante un caso. `wait`: lo que puede durar una carga. */
 function fastLimits(t, wait, provider = {}) {
-  const saved = [[hyperliquid._limits, { ...hyperliquid._limits }], [loadLimits, { ...loadLimits }]];
   t.after(() => {
-    saved.forEach(([target, original]) => Object.assign(target, original));
+    ORIGINAL_LIMITS.forEach(([target, original]) => Object.assign(target, original));
     hlWeightBudget.events.length = 0;
     hyperliquid._resetQueue();
   });
@@ -161,6 +163,11 @@ test('cede el cupo de la API a las coberturas: espera, y si no baja, lo dice', a
   const pending = load(PERIOD);
   setTimeout(() => { hlWeightBudget.events.length = 0; }, 30);
   assert.equal((await pending).candles.length, 400);
+});
+
+test('acortar las esperas dos veces en un caso no deja nada cambiado', async (t) => {
+  await t.test('dos veces', (inner) => { fastLimits(inner, 60); fastLimits(inner, 5_000); });
+  assert.deepEqual([loadLimits.batch, hyperliquid._limits.pollMs], [120_000, 1_000]);
 });
 
 test('el plazo es uno por carga, también con varias a la vez', async (t) => {
