@@ -3,6 +3,7 @@ const { assertUsable } = require('./strategies.repository');
 const { assertAssignable } = require('./strategy-versions.repository');
 const walletPurpose = require('../services/wallet-purpose/wallet-purpose.service');
 const { AppError, ValidationError } = require('../errors/app-error');
+const { cleanText, toCleanJson } = require('../utils/pg-text');
 
 // Al activar: un candado ajeno no debe retener la fila del bot, que es lo que
 // necesita una pausa. Con margen: son consultas por clave primaria.
@@ -14,15 +15,6 @@ const ASSET_TAKEN = 'Ya existe otro bot activo para esa cuenta y asset';
 const SETTINGS = ['timeframe', 'params_json', 'leverage', 'margin_mode', 'size', 'stop_loss_pct', 'take_profit_pct'];
 /** Deshace la transacción en curso sin ser un fallo. */
 const SUPERSEDED = new Error('La activación ya no procede');
-
-/** Postgres no admite \0 en un texto, ni tampoco medio emoji (surrogate suelto) en un jsonb. */
-function cleanText(value) {
-  return typeof value === 'string' ? value.toWellFormed().replaceAll('\0', '') : value;
-}
-
-function toCleanJson(value) {
-  return JSON.stringify(value, (_key, item) => cleanText(item));
-}
 
 // Contexto guardado, como jsonb. La versión anterior no limpiaba los textos: se
 // quitan aquí sus \u0000 y \ud8xx sueltos (`\\` salta las barras escapadas).

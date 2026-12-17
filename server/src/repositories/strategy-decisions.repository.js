@@ -1,0 +1,54 @@
+const db = require('../db');
+const { NotFoundError } = require('../errors/app-error');
+const { cleanText } = require('../utils/pg-text');
+
+/** Decisiones sobre versiones de estrategia. La tabla solo admite altas. */
+
+const COLUMNS = `id, user_id, strategy_id, strategy_version_id, decision, reason, experiment_ids, created_at`;
+
+function mapRow(row) {
+  return {
+    id: row.id,
+    strategyId: row.strategy_id,
+    versionId: row.strategy_version_id,
+    decision: row.decision,
+    reason: row.reason,
+    experimentIds: row.experiment_ids,
+    createdAt: Number(row.created_at),
+    createdBy: row.user_id,
+  };
+}
+
+/**
+ * La versión ha de ser del usuario, y los experimentos suyos y de la misma
+ * estrategia; si no, NotFoundError, igual que si no existieran.
+ */
+async function create({ userId, versionId, decision, reason, experimentIds = [], now = Date.now() }) {
+  const ids = [...new Set(experimentIds)];
+  const { rows } = await db.query(
+    `INSERT INTO strategy_decisions (
+       user_id, strategy_id, strategy_version_id, decision, reason, experiment_ids, created_at
+     )
+     SELECT s.user_id, s.id, v.id, $3, $4, $5::int[], $6
+       FROM strategy_versions v
+       JOIN strategies s ON s.id = v.strategy_id
+      WHERE v.id = $2 AND s.user_id = $1
+        AND (SELECT count(*) FROM experiments e
+              WHERE e.id = ANY($5::int[]) AND e.user_id = $1 AND e.strategy_id = s.id) = cardinality($5::int[])
+     RETURNING ${COLUMNS}`,
+    [userId, versionId, decision, cleanText(reason), ids, now]
+  );
+  if (!rows[0]) throw new NotFoundError('Versión o experimento no encontrado');
+  return mapRow(rows[0]);
+}
+
+/** De la más reciente a la más antigua. */
+async function listByStrategy(userId, strategyId) {
+  const { rows } = await db.query(
+    `SELECT ${COLUMNS} FROM strategy_decisions WHERE user_id = $1 AND strategy_id = $2 ORDER BY id DESC`,
+    [userId, strategyId]
+  );
+  return rows.map(mapRow);
+}
+
+module.exports = { create, listByStrategy };
