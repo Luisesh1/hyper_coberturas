@@ -621,8 +621,13 @@ class HedgeService extends EventEmitter {
     const isBuy = hedge.direction !== 'long';
     const sizeEpsilon = Math.pow(10, -(hedge.szDecimals ?? 4));
     const trackedSize = getTrackedPositionSize(hedge);
+    // El SL que cerró el último ciclo puede seguir en una lectura atrasada. Sin hora
+    // de ejecución no consta que se ejecutara: puede seguir puesto y sí vale.
+    const lastCycle = hedge.cycles?.at(-1);
+    const executedOid = lastCycle?.exitFillTime ? Number(lastCycle.exitFillOid) : null;
 
     return openOrders.find((order) => {
+      if (executedOid && Number(order.oid) === executedOid) return false;
       if (getOrderCoin(order) !== hedge.asset) return false;
       if (!isReduceOnlyOrder(order)) return false;
 
@@ -1003,6 +1008,7 @@ class HedgeService extends EventEmitter {
         }
         hedge.unrealizedPnl = parseFloat(pos.unrealizedPnl || hedge.unrealizedPnl || 0);
         hedge.error = null;
+        hedge._triggerRejectedNotified = false;
         await this._emitUpdated(hedge);
         return { placed: false, reason: 'position_open' };
       }
@@ -1013,6 +1019,7 @@ class HedgeService extends EventEmitter {
           hedge.entryOid = Number(matchingEntry.oid);
           hedge.status = 'entry_pending';
           hedge.error = null;
+          hedge._triggerRejectedNotified = false;
           hedge.entryPlacedAt = hedge.entryPlacedAt || Date.now();
           await this._emitUpdated(hedge);
           return { placed: false, reason: 'existing_order' };
@@ -1057,6 +1064,7 @@ class HedgeService extends EventEmitter {
 
       hedge.status = 'entry_pending';
       hedge.error  = null;
+      hedge._triggerRejectedNotified = false;
       await this._emitUpdated(hedge);
       return { placed: true, reason: 'new_order' };
     } finally {

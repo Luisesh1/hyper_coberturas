@@ -704,7 +704,12 @@ class HyperliquidService {
     const result = await this._sendAction(action);
     const statuses = result?.response?.data?.statuses || [];
     const status = statuses[0] || {};
-    if (status.error) throw new Error(`Trigger entry rechazada: ${status.error}`);
+    if (status.error) {
+      const err = new Error(`Trigger entry rechazada: ${status.error}`);
+      // `BadTriggerPx`: el precio ya está al otro lado del disparo.
+      if (/^Invalid TP\/SL price\b/.test(status.error)) err.code = 'INVALID_TRIGGER_PRICE';
+      throw err;
+    }
     const oid = status.resting?.oid ?? null;
     if (!oid) throw new Error('Trigger entry no generó oid resting');
     return oid;

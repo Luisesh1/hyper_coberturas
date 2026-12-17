@@ -824,3 +824,91 @@ test('una IOC de rescate sin ejecutar se repone en el siguiente ciclo, como siem
     assert.equal(exchange.count('entry'), 1);
   });
 });
+
+test('un SL ya ejecutado que las órdenes aún muestran no se reutiliza para la posición nueva', async () => {
+  await withRealtime(async ({ exchange, service, hedge }) => {
+    hedge.cycles.push({ cycleId: 1, exitFillOid: 150, exitFillTime: Date.now() });
+    const fill = exchange.fill(ENTRY_OID);
+    exchange.stale.orders = [{ oid: 150, coin: 'BTC', side: 'B', sz: '1', reduceOnly: true }];
+    service.onFill(fill);
+    await until(() => hedge.status === 'open_protected', 'SL colocado');
+    assert.equal(exchange.count('sl'), 1);
+    assert.equal(hedge.slOid, 200);
+  });
+});
+
+test('un SL que sigue puesto tras un cierre sin ejecución conocida se reutiliza: no quedan dos', async () => {
+  await withRealtime(async ({ exchange, service, hedge }) => {
+    hedge.cycles.push({ cycleId: 1, exitFillOid: 150, exitFillTime: null });
+    exchange.orders.set(150, { oid: 150, coin: 'BTC', side: 'B', sz: '1', reduceOnly: true });
+    service.onFill(exchange.fill(ENTRY_OID));
+    await until(() => hedge.status === 'open_protected', 'protegida');
+    assert.equal(hedge.slOid, 150);
+    assert.equal(exchange.count('sl'), 0);
+  });
+});
+
+// --- Entrada rechazada porque el precio ya cruzó su nivel ---
+
+function rejectEntries(service, getError) {
+  const { placeTriggerEntry } = service.hl;
+  service.hl.placeTriggerEntry = async (order) => {
+    const err = getError();
+    if (err) throw err;
+    return placeTriggerEntry(order);
+  };
+}
+const crossed = () => Object.assign(new Error('Trigger entry rechazada: Invalid TP/SL price. asset=0'), { code: 'INVALID_TRIGGER_PRICE' });
+
+for (const status of ['waiting', 'entry_pending']) {
+  test(`con el precio al otro lado de la entrada (${status}) se reintenta sin pasar a error, se avisa una vez y entra al volver`, async () => {
+    await withRealtime(async ({ exchange, service, hedge }) => {
+      Object.assign(hedge, { status, entryOid: null });
+      exchange.orders.clear();
+      const notified = [];
+      service.on('error', (_hedge, err) => notified.push(err.message));
+      let err = crossed;
+      rejectEntries(service, () => err());
+      for (let i = 0; i < 12; i += 1) await service._monitorPositions();
+      assert.equal(hedge.status, status);
+      assert.match(hedge.error, /precio ya cruzó.*70000/);
+      assert.equal(notified.length, 1);
+      assert.equal(exchange.sent.length, 0, 'sin órdenes a mercado');
+
+      err = () => new Error('HTTP 502'); // un fallo suelto en medio no abre otro episodio
+      await service._monitorPositions();
+      err = crossed;
+      await service._monitorPositions();
+      assert.equal(notified.length, 1);
+
+      err = () => null;
+      await service._monitorPositions();
+      assert.equal(hedge.status, 'entry_pending');
+      assert.equal(hedge.error, null);
+      assert.deepEqual(exchange.sent.map(({ kind }) => kind), ['entry']);
+
+      Object.assign(hedge, { status, entryOid: null }); // otro episodio
+      exchange.orders.clear();
+      err = crossed;
+      await service._monitorPositions();
+      assert.equal(notified.length, 2);
+    });
+  });
+}
+
+test('los demás rechazos de la entrada siguen contando, y el del precio no suma ni reinicia', async () => {
+  await withRealtime(async ({ exchange, service, hedge }) => {
+    Object.assign(hedge, { status: 'waiting', entryOid: null });
+    exchange.orders.clear();
+    const other = () => new Error('Trigger entry rechazada: Insufficient margin to place order.');
+    let err = other;
+    rejectEntries(service, () => err());
+    for (let i = 0; i < 7; i += 1) await service._monitorPositions();
+    err = crossed;
+    for (let i = 0; i < 3; i += 1) await service._monitorPositions();
+    assert.equal(hedge.status, 'waiting');
+    err = other;
+    await service._monitorPositions();
+    assert.equal(hedge.status, 'error');
+  });
+});
