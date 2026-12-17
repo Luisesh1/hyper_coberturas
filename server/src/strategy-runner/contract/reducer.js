@@ -15,9 +15,16 @@
  *   quede abierto, con planReduction. Las dos reciben los límites del mercado.
  * - Fallos. La lista supone que cada acción se cumplió. Antes de cada una se
  *   comprueba la posición real con checkAction; si no pasa, se registra y se sigue
- *   con la siguiente: un fallo nunca impide una salida posterior. Tras un cierre
- *   parcial, la apertura de un `reverse` no pasa: lo que quede conserva su
- *   protección.
+ *   con la siguiente. Tras un cierre parcial, la apertura de un `reverse` no pasa:
+ *   lo que quede conserva su protección. Una salida posterior solo vale para su
+ *   `side`: con [reverse short, close] sobre un long, si falla el primer cierre el
+ *   último tampoco pasa y el long sigue abierto. Por eso quien opera reintenta el
+ *   cierre fallido.
+ * - Cierre rechazado. Un cierre total se manda siempre, pero la bolsa puede no
+ *   aceptarlo: si el precio baja, lo que hay abierto puede no llegar a la orden
+ *   mínima. Se registra con el código `close_rejected`, la posición sigue abierta
+ *   con su protección y se reintenta. SIN VERIFICAR: si Hyperliquid exime del
+ *   mínimo a las órdenes reduce-only. Su documentación no lo dice.
  * - Niveles. Se resuelven con resolveLevel desde el precio medio de entrada. Si al
  *   ponerlos el precio ya los pasó (findCrossedLevel), cuentan como tocados y se
  *   cierra en el momento.
@@ -32,6 +39,22 @@ const MAX_DECIMALS = 8;
 const DECIMAL = /^[+-]?\d+(\.\d+)?(e[+-]?\d+)?$/i;
 
 const round = (value) => Number(value.toFixed(8));
+
+/** Un valor de configuración: número o texto numérico. `undefined` si no hay; NaN si no vale. */
+function toNumber(value) {
+  if (value == null) return undefined;
+  if (typeof value === 'string' && DECIMAL.test(value.trim())) return Number(value);
+  return typeof value === 'number' ? value : Number.NaN;
+}
+
+/** Límites del mercado como números, o null si alguno no vale. Los que falten, undefined. */
+function readLimits(limits) {
+  const szDecimals = toNumber(limits.szDecimals);
+  const minOrderUsd = toNumber(limits.minOrderUsd);
+  const isStep = szDecimals === undefined || (Number.isInteger(szDecimals) && szDecimals >= 0 && szDecimals <= MAX_DECIMALS);
+  const isMinimum = minOrderUsd === undefined || (Number.isFinite(minOrderUsd) && minOrderUsd >= 0);
+  return isStep && isMinimum ? { szDecimals, minOrderUsd } : null;
+}
 
 /** Pasos enteros que caben en `qty`, sin perder uno por el error de coma flotante. */
 function toSteps(qty, szDecimals) {
@@ -48,8 +71,11 @@ const isBelowMinimum = (usd, minOrderUsd) => minOrderUsd != null && usd < minOrd
  * Con `szDecimals`, `qty` se trunca al paso del activo. Con `minOrderUsd` se
  * rechaza la que no llegue. Sin ellos (contrato legacy) no se redondea.
  */
-function resolveOpenSize(size, { price, equity, szDecimals, minOrderUsd }) {
+function resolveOpenSize(size, { price, equity, ...market }) {
   if (!isPositive(price)) return { code: 'invalid_price' };
+  const limits = readLimits(market);
+  if (!limits) return { code: 'invalid_market_limits' };
+  const { szDecimals, minOrderUsd } = limits;
   let qty;
   if (size.qty !== undefined) {
     qty = size.qty;
@@ -61,34 +87,49 @@ function resolveOpenSize(size, { price, equity, szDecimals, minOrderUsd }) {
     qty = (Math.max(minUsd, equity * (equityPct / 100)) * multiplier) / price;
   }
   if (!isPositive(qty) || !isPositive(qty * price)) return { code: 'invalid_size' };
-  if (szDecimals != null) qty = fromSteps(toSteps(qty, szDecimals), szDecimals);
+  if (szDecimals !== undefined) qty = fromSteps(toSteps(qty, szDecimals), szDecimals);
   const usd = qty * price;
   return qty === 0 || isBelowMinimum(usd, minOrderUsd) ? { code: 'size_below_minimum' } : { qty, usd };
+}
+
+/** Parte la cantidad sin límites ni redondeo. */
+function splitQuantity(qty, fraction) {
+  const closed = Math.min(qty, qty * fraction);
+  return { closed, remaining: Math.max(0, qty - closed) };
+}
+
+/** Como splitQuantity, en pasos del activo. */
+function splitInSteps(qty, fraction, szDecimals) {
+  const held = toSteps(qty, szDecimals);
+  const closed = Math.min(held, toSteps(qty * fraction, szDecimals));
+  return { closed: fromSteps(closed, szDecimals), remaining: fromSteps(held - closed, szDecimals) };
 }
 
 /**
  * Qué orden sale de cerrar `fraction` de `qty`, lo que hay abierto de verdad:
  *   { type: 'reduce', qty, remaining }  cantidades exactas, en pasos del activo
- *   { type: 'close', qty, remaining: 0 }  no quedaría nada que se pueda operar
- *   { type: 'skip', qty: 0, remaining, code }  la orden no llegaría al mínimo
- * Cerrar todo no tiene mínimo: nunca se omite.
+ *   { type: 'close', qty, remaining: 0 }  no quedaría nada, o no llegaría a la orden mínima
+ *   { type: 'skip', qty: 0, remaining, code }  la orden no llegaría al mínimo o no se puede calcular
+ * Cerrar todo nunca se omite. Sin `szDecimals` no se redondea.
  */
-function planReduction(qty, fraction, { szDecimals, minOrderUsd, price }) {
-  if (!isPositive(qty)) return { type: 'skip', qty: 0, remaining: 0, code: 'no_position' };
-  const held = toSteps(qty, szDecimals);
-  const closed = Math.min(held, toSteps(qty * fraction, szDecimals));
-  if (fraction >= 1 || (held > 0 && closed === held)) return { type: 'close', qty, remaining: 0 };
-  const exact = fromSteps(closed, szDecimals);
-  if (closed === 0 || (isPositive(price) && isBelowMinimum(exact * price, minOrderUsd))) {
-    return { type: 'skip', qty: 0, remaining: qty, code: 'size_below_minimum' };
-  }
-  return { type: 'reduce', qty: exact, remaining: fromSteps(held - closed, szDecimals) };
-}
+function planReduction(qty, fraction, { price: rawPrice, ...market } = {}) {
+  const skip = (code) => ({ type: 'skip', qty: 0, remaining: isPositive(qty) ? qty : 0, code });
+  const closeAll = { type: 'close', qty, remaining: 0 };
+  if (!isPositive(qty)) return skip('no_position');
+  if (fraction >= 1) return closeAll;
+  if (!isPositive(fraction)) return skip('invalid_fraction');
+  const limits = readLimits(market);
+  if (!limits) return skip('invalid_market_limits');
+  const { szDecimals, minOrderUsd } = limits;
+  const price = toNumber(rawPrice);
+  if (minOrderUsd && !isPositive(price)) return skip('invalid_price');
 
-/** Parte la cantidad sin límites ni redondeo. Solo para el parcial del contrato legacy. */
-function splitQuantity(qty, fraction) {
-  const closed = Math.min(qty, qty * fraction);
-  return { closed, remaining: Math.max(0, qty - closed) };
+  const { closed, remaining } = szDecimals === undefined ? splitQuantity(qty, fraction) : splitInSteps(qty, fraction, szDecimals);
+  const isTooSmall = (amount) => Boolean(minOrderUsd) && isBelowMinimum(amount * price, minOrderUsd);
+  // La parte no llega a un paso, y lo que queda se podrá cerrar después.
+  if (closed === 0 && !isTooSmall(remaining)) return skip('size_below_minimum');
+  if (remaining === 0 || isTooSmall(remaining)) return closeAll;
+  return isTooSmall(closed) ? skip('size_below_minimum') : { type: 'reduce', qty: closed, remaining };
 }
 
 /**
@@ -119,13 +160,6 @@ function findCrossedLevel({ stop, takeProfit }, side, price) {
   if (stop != null && (isLong ? price <= stop : price >= stop)) return 'stop';
   if (takeProfit != null && (isLong ? price >= takeProfit : price <= takeProfit)) return 'takeProfit';
   return null;
-}
-
-/** Un valor de configuración: número o texto numérico. `undefined` si no hay; NaN si no vale. */
-function toNumber(value) {
-  if (value == null) return undefined;
-  if (typeof value === 'string' && DECIMAL.test(value.trim())) return Number(value);
-  return typeof value === 'number' ? value : Number.NaN;
 }
 
 /**
@@ -192,10 +226,9 @@ function planDefaultLevel(key, side, sizing) {
 
 /** { action, dropped } o { code } con el motivo por el que no se puede abrir. */
 function planOpen(intent, sizing) {
-  const { price, szDecimals, minOrderUsd } = sizing;
+  const { price } = sizing;
   if (!isPositive(price)) return { code: 'invalid_price' };
-  const isLimit = szDecimals === undefined || (Number.isInteger(szDecimals) && szDecimals >= 0 && szDecimals <= MAX_DECIMALS);
-  if (!isLimit || !(minOrderUsd === undefined || minOrderUsd >= 0)) return { code: 'invalid_market_limits' };
+  if (!readLimits(sizing)) return { code: 'invalid_market_limits' };
   const size = planSize(intent.size, sizing);
   if (!size) return { code: 'invalid_size' };
   const { code: sizeCode } = resolveOpenSize(size, sizing);

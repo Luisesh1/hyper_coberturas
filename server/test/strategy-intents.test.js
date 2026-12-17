@@ -7,6 +7,7 @@ const {
   checkAction, findCrossedLevel, normalizeSizing, planReduction, reduceIntents, resolveOpenSize, resolveLevel, splitQuantity,
 } = require('../src/strategy-runner/contract/reducer');
 const { legacyToIntents } = require('../src/strategy-runner/contract/legacy-adapter');
+const { resolveExecution } = require('../src/services/backtest-execution');
 const { runBacktest } = require('./helpers/strategy-engine');
 
 const LONG = { side: 'long', qty: 2, entryPrice: 90 };
@@ -400,6 +401,52 @@ test('las cantidades salen en pasos del activo y respetan el mínimo', () => {
   }
 });
 
+test('sin paso la reducción no se redondea, y un límite que no vale nunca da NaN ni quita el mínimo', () => {
+  for (const limits of [{}, { szDecimals: null, minOrderUsd: null }, { price: 100 }, undefined]) {
+    assert.deepEqual(planReduction(1, 0.25, limits), { type: 'reduce', qty: 0.25, remaining: 0.75 });
+  }
+  // De la base de datos o de JSON pueden llegar como texto.
+  assert.deepEqual(planReduction(1, 0.337, { szDecimals: '2', minOrderUsd: '10', price: '100' }), { type: 'reduce', qty: 0.33, remaining: 0.67 });
+  const skipped = (code) => ({ type: 'skip', qty: 0, remaining: 1, code });
+  for (const bad of [{ szDecimals: Number.NaN }, { szDecimals: 1.5 }, { szDecimals: -1 }, { szDecimals: 9 }, { minOrderUsd: Number.NaN }, { minOrderUsd: -1 }, { minOrderUsd: 'x' }]) {
+    assert.deepEqual(planReduction(1, 0.5, { price: 100, ...bad }), skipped('invalid_market_limits'));
+    assert.deepEqual(resolveOpenSize({ usd: 50 }, { price: 100, equity: 1_000, ...bad }), { code: 'invalid_market_limits' });
+    // Salir del todo no depende de los límites.
+    assert.deepEqual(planReduction(1, 1, { price: 100, ...bad }), { type: 'close', qty: 1, remaining: 0 });
+  }
+  for (const price of [undefined, 0, Number.NaN]) assert.deepEqual(planReduction(1, 0.5, { minOrderUsd: 10, price }), skipped('invalid_price'));
+  for (const fraction of [Number.NaN, 0, -1]) assert.deepEqual(planReduction(1, fraction, {}), skipped('invalid_fraction'));
+});
+
+test('si lo que quedara no llegase a la orden mínima, se cierra todo', () => {
+  const limits = { szDecimals: 2, minOrderUsd: 10, price: 100 };
+  assert.deepEqual(planReduction(0.12, 0.9, limits), { type: 'close', qty: 0.12, remaining: 0 });
+  // Ni la parte ni el resto llegan: tampoco se deja algo que no se pueda cerrar.
+  assert.deepEqual(planReduction(0.15, 0.5, limits), { type: 'close', qty: 0.15, remaining: 0 });
+  assert.deepEqual(planReduction(0.2, 0.5, limits), { type: 'reduce', qty: 0.1, remaining: 0.1 });
+  assert.deepEqual(planReduction(0.12, 0.9, { ...limits, szDecimals: undefined }), { type: 'close', qty: 0.12, remaining: 0 });
+  assert.equal(typeof MESSAGES.close_rejected, 'string');
+});
+
+// La pantalla manda null si el campo está vacío.
+test('de resolveExecution al reductor: sin stop ni take profit configurados se puede abrir', () => {
+  for (const contract of ['legacy', 'v2']) {
+    for (const empty of [null, undefined, '', '  ', 0, '0']) {
+      const { stopLossPct, takeProfitPct, ...execution } = resolveExecution({ stopLossPct: empty, takeProfitPct: empty }, {});
+      assert.deepEqual([stopLossPct, takeProfitPct], [null, null]);
+      const { actions, rejected } = reduce(null, [open('long')], { ...SIZING, ...execution, contract, stopLossPct, takeProfitPct });
+      assert.deepEqual(rejected, []);
+      assert.deepEqual([actions[0].stop, actions[0].takeProfit], [null, null]);
+    }
+    const execution = resolveExecution({ stopLossPct: '2', takeProfitPct: 4 }, {});
+    const [action] = reduce(null, [open('long')], { ...SIZING, ...execution, contract }).actions;
+    assert.deepEqual([action.stop, action.takeProfit], [{ pct: 2 }, { pct: 4 }]);
+    // Uno negativo no es «sin stop»: impide abrir.
+    const negative = resolveExecution({ stopLossPct: -2 }, {});
+    assert.deepEqual(codes(reduce(null, [open('long')], { ...SIZING, ...negative, contract })), ['invalid_stop_config']);
+  }
+});
+
 test('propiedad: con límites, las reducciones conservan la cantidad y nunca la aumentan', () => {
   const random = seededRandom(11);
   for (let run = 0; run < 20_000; run += 1) {
@@ -412,6 +459,7 @@ test('propiedad: con límites, las reducciones conservan la cantidad y nunca la 
       assert.ok(plan.remaining >= 0 && plan.remaining <= qty);
       assert.equal(steps(plan.qty) + steps(plan.remaining), steps(qty));
       assert.equal(Number(plan.remaining.toFixed(szDecimals)), plan.remaining);
+      assert.ok(plan.type !== 'reduce' || plan.remaining * limits.price >= limits.minOrderUsd * (1 - 1e-9));
       qty = plan.remaining;
     }
   }
