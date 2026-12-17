@@ -1,0 +1,157 @@
+const db = require('../db');
+
+/**
+ * Aplicaciones, códigos, concesiones y tokens de los agentes. Las funciones con
+ * `client` van dentro de la transacción de quien llama. Orden de candados: primero
+ * el código o el token, después la concesión.
+ */
+
+async function insertClient({ id, name, redirectUris, now }) {
+  await db.query('INSERT INTO oauth_clients (id, name, redirect_uris, created_at) VALUES ($1, $2, $3, $4)', [id, name, redirectUris, now]);
+}
+
+async function getClient(id) {
+  const { rows } = await db.query('SELECT id, name, redirect_uris FROM oauth_clients WHERE id = $1', [id]);
+  return rows[0] ? { id: rows[0].id, name: rows[0].name, redirectUris: rows[0].redirect_uris } : null;
+}
+
+async function insertCode(code) {
+  await db.query(
+    `INSERT INTO oauth_codes (code_hash, consent_hash, client_id, user_id, redirect_uri, code_challenge, scopes, resource, created_at, expires_at)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
+    [code.codeHash, code.consentHash, code.clientId, code.userId, code.redirectUri, code.codeChallenge, code.scopes, code.resource, code.now, code.expiresAt]
+  );
+}
+
+/** El código, bloqueado: dos canjes a la vez se turnan y el segundo ve la concesión del primero. */
+async function lockCode(client, codeHash) {
+  const { rows } = await client.query(
+    `SELECT c.*, u.active AS user_active, a.name AS client_name
+       FROM oauth_codes c JOIN users u ON u.id = c.user_id JOIN oauth_clients a ON a.id = c.client_id
+      WHERE c.code_hash = $1 FOR UPDATE OF c`,
+    [codeHash]
+  );
+  const row = rows[0];
+  return row ? {
+    clientId: row.client_id,
+    clientName: row.client_name,
+    userId: row.user_id,
+    userActive: row.user_active,
+    redirectUri: row.redirect_uri,
+    codeChallenge: row.code_challenge,
+    scopes: row.scopes,
+    resource: row.resource,
+    expiresAt: Number(row.expires_at),
+    grantId: row.grant_id,
+  } : null;
+}
+
+/** Crea la concesión de un código y lo deja usado. */
+async function createGrantFromCode(client, codeHash, code, now) {
+  const { rows } = await client.query(
+    `INSERT INTO agent_grants (user_id, client_id, client_name, redirect_uri, scopes, resource, created_at)
+     VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id`,
+    [code.userId, code.clientId, code.clientName, code.redirectUri, code.scopes, code.resource, now]
+  );
+  await client.query('UPDATE oauth_codes SET grant_id = $2 WHERE code_hash = $1', [codeHash, rows[0].id]);
+  return rows[0].id;
+}
+
+async function insertToken(client, { hash, grantId, kind, scopes, now, expiresAt }) {
+  await client.query(
+    'INSERT INTO agent_tokens (token_hash, grant_id, kind, scopes, created_at, expires_at) VALUES ($1, $2, $3, $4, $5, $6)',
+    [hash, grantId, kind, scopes, now, expiresAt]
+  );
+}
+
+const SELECT_TOKEN = `
+  SELECT t.kind, t.scopes, t.expires_at, t.used_at, g.id AS grant_id, g.user_id, g.client_id, g.client_name,
+         g.resource, g.last_used_at, (g.revoked_at IS NULL AND u.active) AS alive
+    FROM agent_tokens t JOIN agent_grants g ON g.id = t.grant_id JOIN users u ON u.id = g.user_id
+   WHERE t.token_hash = $1`;
+
+function mapToken(row) {
+  return row ? {
+    kind: row.kind,
+    scopes: row.scopes,
+    expiresAt: Number(row.expires_at),
+    used: row.used_at !== null,
+    grantId: row.grant_id,
+    userId: row.user_id,
+    clientId: row.client_id,
+    clientName: row.client_name,
+    resource: row.resource,
+    lastUsedAt: row.last_used_at === null ? null : Number(row.last_used_at),
+    // Concesión sin revocar y persona activa, leído ahora.
+    alive: row.alive === true,
+  } : null;
+}
+
+async function getToken(hash) {
+  return mapToken((await db.query(SELECT_TOKEN, [hash])).rows[0]);
+}
+
+/** Como getToken, bloqueado: dos renovaciones a la vez se turnan. */
+async function lockToken(client, hash) {
+  return mapToken((await client.query(`${SELECT_TOKEN} FOR UPDATE OF t`, [hash])).rows[0]);
+}
+
+async function markTokenUsed(client, hash, now) {
+  await client.query('UPDATE agent_tokens SET used_at = $2 WHERE token_hash = $1', [hash, now]);
+}
+
+async function touchGrant(grantId, now) {
+  await db.query('UPDATE agent_grants SET last_used_at = GREATEST(last_used_at, $2) WHERE id = $1', [grantId, now]);
+}
+
+async function revokeGrant(client, grantId, reason, now) {
+  await client.query(
+    'UPDATE agent_grants SET revoked_at = $3, revoked_reason = $2 WHERE id = $1 AND revoked_at IS NULL',
+    [grantId, reason, now]
+  );
+}
+
+/** false si no es suya, no existe o ya estaba revocada. */
+async function revokeOwnGrant(userId, grantId, now) {
+  const { rowCount } = await db.query(
+    "UPDATE agent_grants SET revoked_at = $3, revoked_reason = 'user' WHERE user_id = $1 AND id = $2 AND revoked_at IS NULL",
+    [userId, grantId, now]
+  );
+  return rowCount > 0;
+}
+
+/** Las que todavía pueden entrar: sin revocar y con una renovación por usar. */
+async function listGrants(userId, now) {
+  const { rows } = await db.query(
+    `SELECT id, client_name, redirect_uri, scopes, created_at, last_used_at FROM agent_grants g
+      WHERE user_id = $1 AND revoked_at IS NULL AND EXISTS (
+        SELECT 1 FROM agent_tokens t WHERE t.grant_id = g.id AND t.kind = 'refresh' AND t.used_at IS NULL AND t.expires_at > $2)
+      ORDER BY id DESC`,
+    [userId, now]
+  );
+  return rows.map((row) => ({
+    id: row.id,
+    clientName: row.client_name,
+    redirectUri: row.redirect_uri,
+    scopes: row.scopes,
+    createdAt: Number(row.created_at),
+    lastUsedAt: row.last_used_at === null ? null : Number(row.last_used_at),
+  }));
+}
+
+/** Borra códigos y tokens caducados antes de `expiredBefore` y aplicaciones sin usar creadas antes de `unusedBefore`. */
+async function purge({ expiredBefore, unusedBefore }) {
+  await db.query('DELETE FROM oauth_codes WHERE expires_at < $1', [expiredBefore]);
+  await db.query('DELETE FROM agent_tokens WHERE expires_at < $1', [expiredBefore]);
+  await db.query(
+    `DELETE FROM oauth_clients c WHERE created_at < $1
+        AND NOT EXISTS (SELECT 1 FROM agent_grants g WHERE g.client_id = c.id)
+        AND NOT EXISTS (SELECT 1 FROM oauth_codes o WHERE o.client_id = c.id)`,
+    [unusedBefore]
+  );
+}
+
+module.exports = {
+  createGrantFromCode, getClient, getToken, insertClient, insertCode, insertToken, listGrants,
+  lockCode, lockToken, markTokenUsed, purge, revokeGrant, revokeOwnGrant, touchGrant,
+};

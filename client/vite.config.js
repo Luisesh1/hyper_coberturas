@@ -33,7 +33,8 @@ export default defineConfig({
       workbox: {
         globPatterns: ['**/*.{js,css,html,svg,woff2}'],
         navigateFallback: '/index.html',
-        navigateFallbackDenylist: [/^\/api/, /^\/ws/],
+        // /oauth/authorize es una página del servidor: con la PWA instalada no debe servirse la aplicación.
+        navigateFallbackDenylist: [/^\/api/, /^\/ws/, /^\/oauth\//, /^\/mcp/, /^\/\.well-known\//],
         cleanupOutdatedCaches: true,
         clientsClaim: true,
         skipWaiting: false,

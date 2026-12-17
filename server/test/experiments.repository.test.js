@@ -64,7 +64,7 @@ test('055 se puede repetir, solo añade tablas y no usa CASCADE', { skip }, asyn
   const { rows } = await pool.query(
     `SELECT conrelid::regclass::text AS t, conname, confdeltype AS d FROM pg_constraint
       WHERE contype = 'f' AND conrelid::regclass::text = ANY($1)`, [NEW_TABLES]);
-  assert.equal(rows.length, 7);
+  assert.equal(rows.length, 8); // siete de 055 y la autoría de 057
   assert.deepEqual(rows.filter((r) => r.d !== 'r'), [], 'todas RESTRICT');
   // La versión anterior no conoce estas tablas: ninguna de las suyas puede depender de ellas.
   const { rows: inbound } = await pool.query(

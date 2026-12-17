@@ -6,6 +6,8 @@ const { rateLimit, ipKeyGenerator } = require('express-rate-limit');
 const config = require('./config');
 const { IS_PROD } = require('./config');
 const routes = require('./routes');
+const { oauthRouter } = require('./routes/agent-oauth.routes');
+const logger = require('./services/logger.service');
 const { errorHandler, notFound } = require('./middleware/errorHandler');
 const { requestContext } = require('./middleware/request-context.middleware');
 const { requestLogger } = require('./middleware/request-logger.middleware');
@@ -72,6 +74,10 @@ app.use(
     allowedHeaders: ['Content-Type', 'Authorization'],
   })
 );
+
+// OAuth de los agentes. Sin dirección pública configurada las rutas no existen.
+if (config.agentOauth.enabled) app.use(oauthRouter);
+else logger.warn('agent_oauth_disabled', { reason: config.agentOauth.problem });
 
 // Lo del laboratorio pesa poco y validarlo cuesta: lo grande se rechaza antes de leerlo.
 app.use('/api/lab', express.json({ limit: '256kb' }));

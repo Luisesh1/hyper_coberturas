@@ -52,6 +52,14 @@ export const authApi = {
 };
 
 // ------------------------------------------------------------------
+// Permiso a un agente (pantalla de consentimiento)
+// ------------------------------------------------------------------
+export const agentConsentApi = {
+  preview: (authRequest, options)            => request('POST', '/agent-access/consent', { request: authRequest }, options),
+  decide:  (authRequest, ticket, decision)   => request('POST', '/agent-access/consent/decision', { request: authRequest, ticket, decision }),
+};
+
+// ------------------------------------------------------------------
 // Usuarios (gestión por superuser)
 // ------------------------------------------------------------------
 export const usersApi = {
