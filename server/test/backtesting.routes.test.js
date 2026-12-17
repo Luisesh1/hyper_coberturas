@@ -164,10 +164,11 @@ test('las rutas de la cola retirada piden recargar la página', async () => {
   const server = http.createServer(app);
   const baseUrl = await listen(server);
   try {
-    for (const [method, path] of [['POST', 'run'], ['POST', 'queue'], ['GET', 'jobs'], ['GET', 'jobs/bt-1']]) {
+    // La página de antes solo deja de preguntar por su backtest con un 404.
+    for (const [method, path, status] of [['POST', 'run', 410], ['POST', 'queue', 410], ['GET', 'jobs', 410], ['GET', 'jobs/bt-1', 404]]) {
       const res = await fetch(`${baseUrl}/api/backtesting/${path}`, { method, headers: { Authorization: `Bearer ${buildToken()}` } });
-      assert.equal(res.status, 410, path);
-      assert.match((await res.json()).error, /Laboratorio\. Recarga/);
+      assert.equal(res.status, status, path);
+      assert.match((await res.json()).error, /Recarga la página/);
     }
   } finally {
     authService.validateSessionToken = originalValidateSessionToken;

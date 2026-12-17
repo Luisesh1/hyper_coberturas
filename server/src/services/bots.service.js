@@ -212,6 +212,24 @@ async function pinDraft(userId, strategy, bot, parentVersionId = null) {
   return versionsService.saveVersion(userId, strategy.id, { paramOverrides: bot.params, parentVersionId });
 }
 
+/** La versión que eligió el usuario, sin mirar el borrador. El mensaje no revela si existe y es de otro. */
+async function getChosenVersion(userId, strategyId, versionId) {
+  const id = ['number', 'string'].includes(typeof versionId) ? parseId(versionId) : null;
+  const version = id && await versionsService.getVersion(userId, id).catch((error) => {
+    if (error instanceof NotFoundError) return null;
+    throw error;
+  });
+  if (version?.strategyId !== strategyId) throw new ValidationError('La versión elegida no es de esta estrategia');
+  return version;
+}
+
+/** Fija esa versión para el bot. Con parámetros propios, una derivada de ella con el mismo código. */
+async function pinVersion(userId, bot, version) {
+  const params = { ...version.params, ...bot.params };
+  await validateOnBot(bot, { ...version, params });
+  return isDeepStrictEqual(params, version.params) ? version : versionsService.deriveVersion(userId, version.id, params);
+}
+
 /**
  * El código que ya tenía fijado con otros ajustes. La versión no distingue los
  * valores por defecto de los ajustes: al quitar uno, vuelve el valor por defecto
@@ -263,11 +281,13 @@ async function getBot(userId, botId) {
   return mapBot(row, pending.get(row.id) ?? null);
 }
 
+/** Con `strategyVersionId`, el bot queda en esa versión; sin ella, en una del borrador actual. */
 async function createBot(userId, input) {
   const { strategy, ...bot } = await normalizeInput(userId, input);
+  const chosen = input.strategyVersionId == null ? null : await getChosenVersion(userId, strategy.id, input.strategyVersionId);
   const emptyWallet = await checkWallet(userId, bot.accountId);
   // Si algo falla después, queda una versión sin bot, nunca un bot a medias.
-  const version = await pinDraft(userId, strategy, bot);
+  const version = chosen ? await pinVersion(userId, bot, chosen) : await pinDraft(userId, strategy, bot);
   const row = await botsRepository.create(userId, toRow(bot, {
     strategyVersionId: version.id,
     emptyWallet,
@@ -315,16 +335,17 @@ async function updateBot(userId, botId, input) {
   return getBot(userId, row.id);
 }
 
-/** «Actualizar bot»: guarda el borrador actual como versión y se la asigna. */
-async function updateBotVersion(userId, botId) {
+/** Le asigna `strategyVersionId`; sin ella («Actualizar bot»), guarda antes el borrador actual como versión. */
+async function updateBotVersion(userId, botId, { strategyVersionId } = {}) {
   const row = await getBotRow(userId, botId);
   const bot = mapBot(row);
   if (bot.status === 'active') {
     throw new ValidationError('No se puede actualizar un bot activo. Paúsalo primero.');
   }
   const strategy = await ensureStrategy(userId, bot.strategyId);
+  const chosen = strategyVersionId == null ? null : await getChosenVersion(userId, strategy.id, strategyVersionId);
   await assertNoPosition(userId, row, 'actualizar el bot');
-  const version = await pinDraft(userId, strategy, bot, bot.version?.id);
+  const version = chosen ? await pinVersion(userId, bot, chosen) : await pinDraft(userId, strategy, bot, bot.version?.id);
   const saved = await botsRepository.update(userId, row.id, toRow(bot, {
     strategyVersionId: version.id, withoutPosition: true, expectedUpdatedAt: row.updated_at,
   }));
