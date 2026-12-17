@@ -1,5 +1,6 @@
 import { isPageActive } from '../../lib/pageActivity';
-import { useEffect, useRef, useState, useCallback } from 'react';
+import { useEffect, useMemo, useRef, useState, useCallback } from 'react';
+import { flushSync } from 'react-dom';
 import { Link, useSearchParams } from 'react-router-dom';
 import { createChart, CandlestickSeries, CrosshairMode, PriceScaleMode } from 'lightweight-charts';
 import { marketApi, settingsApi } from '../../services/api';
@@ -15,7 +16,7 @@ import MobileDrawingBar, { MobileDrawingBanner } from './components/MobileDrawin
 import MobileSettingsSheet from './components/MobileSettingsSheet';
 import {
   BellIcon, ChevronDownIcon, CollapseIcon, ExpandIcon, EyeIcon, EyeOffIcon,
-  GridIcon, IndicatorsIcon, MoreIcon, PlusIcon, RefreshIcon, ReplayIcon, SlidersIcon, StarIcon,
+  GridIcon, IndicatorsIcon, MoreIcon, PlusIcon, RefreshIcon, ReplayIcon, SlidersIcon, StarIcon, StrategyIcon,
 } from './components/icons';
 import BottomSheet from './components/BottomSheet';
 import mobileStyles from './components/MobileChrome.module.css';
@@ -26,6 +27,19 @@ import { buildIndicatorLegend, toggleIndicatorVisible } from './indicators/legen
 import { MOBILE_QUERY, useMediaQuery } from './useMediaQuery';
 import { useFullscreen } from './useFullscreen';
 import { useReplayController } from './replay/useReplayController';
+import { useReplayCutoff } from './replay/useReplayCutoff';
+import { NO_CUTOFF } from '../../features/strategy-trades/tradeModel';
+import { parseChartLink } from '../../features/strategy-trades/chartLinks';
+import { useTradeLayer } from '../../features/strategy-trades/useTradeLayer';
+import { useStrategyLayers } from './strategyLayers/useStrategyLayers';
+import { useLayerFocus } from './strategyLayers/useLayerFocus';
+import { useLinkedLayers } from './strategyLayers/useLinkedLayers';
+import { useStableMarkers } from './strategyLayers/useStableMarkers';
+import { assetKeyOf, layerMismatch, MAX_LAYERS, simulationRange, tradeLayers } from './strategyLayers/layerModel';
+import StrategyChips from './strategyLayers/StrategyChips';
+import StrategyDialogs from './strategyLayers/StrategyDialogs';
+import LayerTradeCard from './strategyLayers/LayerTradeCard';
+import layerStyles from './strategyLayers/strategyLayers.module.css';
 import { useDrawings } from './drawings/use-drawings';
 import { TOOLS } from './drawings/catalog';
 import { getInitialChartViewport } from './chartViewport';
@@ -257,10 +271,12 @@ const THEME = {
 
 export default function TradingViewPage() {
   const { selectedAsset, addNotification } = useTradingContext();
-  const [searchParams] = useSearchParams();
-  const urlSymbol = searchParams.get('symbol');
+  const [searchParams, setSearchParams] = useSearchParams();
+  const chartLink = useMemo(() => parseChartLink(searchParams), [searchParams]);
+  const urlSymbol = chartLink.isAssetValid ? searchParams.get('symbol') : null;
   const urlTf = searchParams.get('tf');
-  const urlDatasource = searchParams.get('datasource');
+  // Las estrategias operan en Hyperliquid: un enlace con capas lo usa si no dice otra cosa.
+  const urlDatasource = searchParams.get('datasource') || (searchParams.has('layer') ? 'hyperliquid' : null);
   const [asset, setAsset] = useState(() => {
     if (urlSymbol) {
       return {
@@ -296,6 +312,8 @@ export default function TradingViewPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
   const [candleCount, setCandleCount] = useState(0);
+  // De qué son las velas pintadas: al cambiar de activo siguen las anteriores hasta que llegan las nuevas.
+  const [loadedCandles, setLoadedCandles] = useState({ id: 0, assetKey: null, timeframe: null });
 
   const [indicators, setIndicators] = useState(() => getDefaultChartIndicators().indicators);
   const [modalOpen, setModalOpen] = useState(false);
@@ -561,6 +579,7 @@ export default function TradingViewPage() {
         });
       }
       setCandleCount(candles.length);
+      setLoadedCandles(({ id }) => ({ id: id + 1, assetKey: assetKeyOf(asset), timeframe }));
       setLastPrice(candles[candles.length - 1]?.close ?? null);
     } catch (err) {
       if (seq !== loadSeqRef.current) return;
@@ -588,7 +607,10 @@ export default function TradingViewPage() {
     // Durante replay el polling live se suspende. Al salir recargamos el
     // dataset completo para incluir todas las velas nacidas durante la sesión,
     // no solo la última que recuperaría el siguiente tick.
-    onStopped: () => { void loadData(); },
+    onStopped: ({ isRestored } = {}) => {
+      if (isRestored) setLoadedCandles((prev) => ({ ...prev, id: prev.id + 1 }));
+      void loadData();
+    },
     // Cada tick del replay actualiza lastPrice para forzar un re-render
     // del overlay OHLC (que lee la última vela in-progress).
     onTick: (htf) => setLastPrice(htf.close),
@@ -611,9 +633,64 @@ export default function TradingViewPage() {
     asset, timeframe, candlesRef, candleSeriesRef, candleCount, replay, notify: addNotification,
   });
   const alertSel = alertMarks.selection;
-  const alertCard = useAlertMarkerCard({
-    chartRef, mobile: isMobile, timeline: alertMarks.timeline, disabled: drawMode || !!activeTool,
+
+  // --- Estrategias: simulaciones y pruebas del Laboratorio sobre estas velas ---
+  const strategies = useStrategyLayers({ asset, notify: addNotification });
+  const cutoffMs = useReplayCutoff(replay, loadedCandles.id);
+  const assetKey = assetKeyOf(asset);
+  const hasOwnCandles = loadedCandles.assetKey === assetKey;
+  const shownLayers = useMemo(
+    () => (hasOwnCandles ? tradeLayers(strategies.layers, asset) : []),
+    [hasOwnCandles, strategies.layers, asset],
+  );
+  const trade = useTradeLayer({
+    chartRef, seriesRef: candleSeriesRef, layers: shownLayers, candles: candlesRef.current, cutoffMs,
+    timeframe: loadedCandles.timeframe ?? timeframe, reserved: useStableMarkers(alertMarks.markers), disabled: drawMode || !!activeTool,
   });
+  const [strategyDialog, setStrategyDialog] = useState(null); // ver StrategyDialogs
+  const loaded = useMemo(() => ({ ...loadedCandles, isLoading: loading }), [loadedCandles, loading]);
+  const canSimulate = hasOwnCandles && loadedCandles.timeframe === timeframe;
+  const isReplaying = cutoffMs !== NO_CUTOFF;
+  const simulationRangeOf = useCallback((tf) => {
+    const candles = candlesRef.current;
+    if (!canSimulate || !candles.length) return null;
+    const tfMs = OVERLAY_TF_MS[tf];
+    return simulationRange({ from: candles[0].time, to: candles[candles.length - 1].time + tfMs, timeframe: tf, isReplay: isReplaying });
+  }, [canSimulate, isReplaying]);
+  // Una prueba abierta por enlace trae su activo y, si la dirección no dice otra, su temporalidad.
+  const openLayer = useCallback((layer) => {
+    const mismatch = layerMismatch(layer, asset);
+    if (mismatch) { setAsset(mismatch.asset); storeAsset(mismatch.asset); }
+    if (!TIMEFRAME_VALUES.includes(urlTf) && TIMEFRAME_VALUES.includes(layer.timeframe)) setTimeframe(layer.timeframe);
+  }, [asset, urlTf]);
+  const focusOnLayer = useLayerFocus({
+    layers: strategies.layers, asset, timeframe, loaded, candlesRef, isReplay: isReplaying,
+    timeline: trade.timeline, select: trade.select, loadData, openLayer,
+  });
+  const unlinkLayer = useLinkedLayers({
+    link: chartLink, searchParams, setSearchParams, asset, timeframe, loaded, rangeOf: simulationRangeOf,
+    strategies, focusOn: focusOnLayer, notify: addNotification,
+  });
+  const removeLayer = (id) => {
+    const layer = strategies.layers.find((item) => item.id === id);
+    strategies.remove(id);
+    if (layer) unlinkLayer(layer);
+  };
+  const showTrades = (layerId) => {
+    const last = trade.timeline.filter((item) => item.layerId === layerId).at(-1);
+    // Primero se cierra el diálogo: al cerrar la tarjeta, el foco vuelve a la leyenda.
+    flushSync(() => setStrategyDialog(null));
+    if (last) trade.select(layerId, last.operation.id);
+  };
+  const extendable = !isReplaying && !drawMode && !trade.selected && hasOwnCandles
+    ? strategies.layers.find((layer) => layer.origin === 'simulation' && layer.visible && layer.status === 'ready' && !layerMismatch(layer, asset))
+    : null;
+
+  // La tarjeta de una operación y la de una alerta nunca a la vez.
+  const alertCard = useAlertMarkerCard({
+    chartRef, mobile: isMobile, timeline: alertMarks.timeline, disabled: drawMode || !!activeTool || !!trade.selected,
+  });
+  const shownAlertCard = trade.selected ? null : alertCard.card;
   const closeAlertPicker = useCallback(() => setAlertPickerOpen(false), []);
 
   // --- 4) Polling en tiempo real del último candle ---
@@ -1149,6 +1226,17 @@ export default function TradingViewPage() {
         </button>
         <button
           type="button"
+          className={`${styles.refreshBtn} ${styles.overlayBtn}`}
+          onClick={() => setStrategyDialog({ type: 'picker' })}
+          title="Ver en el gráfico las operaciones de tus estrategias"
+          aria-haspopup="dialog"
+        >
+          <span className={styles.btnIcon}><StrategyIcon size={14} /></span>
+          <span>Estrategias</span>
+          {strategies.layers.length > 0 && <span className={styles.overlayCount}>{strategies.layers.length}/{MAX_LAYERS}</span>}
+        </button>
+        <button
+          type="button"
           className={`${styles.refreshBtn} ${replayActive || replayPanelOpen ? styles.replayBtnActive : ''}`}
           onClick={() => setReplayPanelOpen((v) => !v)}
           title={replayActive ? 'Replay activo — abrir panel' : 'Modo Replay (simular formación de vela)'}
@@ -1314,6 +1402,18 @@ export default function TradingViewPage() {
           onRetry={alertMarks.retry}
         />
       )}
+
+      <StrategyChips
+        mobile={isMobile}
+        layers={strategies.layers}
+        asset={asset}
+        timeframe={timeframe}
+        cutoffMs={cutoffMs}
+        onOpen={(id) => setStrategyDialog({ type: 'settings', id })}
+        onToggle={strategies.toggleVisible}
+        onRemove={removeLayer}
+        onAdd={() => setStrategyDialog({ type: 'picker' })}
+      />
 
       <div ref={widgetContainerRef} className={styles.widgetContainer}>
         {error && <div className={styles.error}>{error}</div>}
@@ -1529,18 +1629,33 @@ export default function TradingViewPage() {
           </div>
         )}
 
-        {!isMobile && alertCard.card && (
+        {!isMobile && shownAlertCard && (
           <div ref={alertCard.cardRef} style={alertCard.pinned ? undefined : { pointerEvents: 'none' }}>
             <AlertMarkerCard
-              {...alertCard.card}
+              {...shownAlertCard}
               alertsById={alertSel.alertsById}
               colorsById={alertMarks.colorsById}
             />
           </div>
         )}
 
+        {extendable && (
+          <button type="button" className={layerStyles.extend} onClick={() => setStrategyDialog({ type: 'range', id: extendable.id })}>
+            Ampliar rango
+          </button>
+        )}
+
+        {/* En escritorio el panel del replay ocupa la derecha. */}
+        <LayerTradeCard
+          trade={trade}
+          layers={strategies.layers}
+          side={replayPanelOpen ? 'left' : undefined}
+          lastPrice={isReplaying || historicalView ? undefined : lastPrice}
+        />
+
+        {/* En el teléfono la tarjeta de una operación ocupa su sitio. */}
         <ReplayPanel
-          open={replayPanelOpen}
+          open={replayPanelOpen && !(isMobile && trade.selected)}
           onClose={() => setReplayPanelOpen(false)}
           htfTimeframe={timeframe}
           controller={replay}
@@ -1589,6 +1704,8 @@ export default function TradingViewPage() {
           onOverlays={() => setOverlayPickerOpen(true)}
           alertsCount={alertSel.items.length}
           onAlerts={() => setAlertPickerOpen(true)}
+          strategiesCount={strategies.layers.length}
+          onStrategies={() => setStrategyDialog({ type: 'picker' })}
           onReplay={() => setReplayPanelOpen((v) => !v)}
           onSettings={() => setSettingsSheetOpen(true)}
         />
@@ -1683,14 +1800,34 @@ export default function TradingViewPage() {
         onClose={closeAlertPicker}
       />
 
-      {isMobile && alertCard.card && (
+      {isMobile && shownAlertCard && (
         <AlertMarkerCard
           mobile
-          {...alertCard.card}
+          {...shownAlertCard}
           alertsById={alertSel.alertsById}
           colorsById={alertMarks.colorsById}
         />
       )}
+
+      <StrategyDialogs
+        dialog={strategyDialog}
+        onDialog={setStrategyDialog}
+        strategies={strategies}
+        asset={asset}
+        timeframes={[timeframe]}
+        rangeOf={simulationRangeOf}
+        cutoffMs={cutoffMs}
+        mobile={isMobile}
+        countShown={(id) => trade.timeline.filter((item) => item.layerId === id).length}
+        rangeStart={() => {
+          const from = chartRef.current?.timeScale().getVisibleRange()?.from;
+          return typeof from === 'number' ? { label: 'Desde lo que ves ahora', from: from * 1000 } : null;
+        }}
+        onAdded={(layer) => focusOnLayer({ layerId: layer.id })}
+        onRemove={removeLayer}
+        onOpenAsset={handleSelectAsset}
+        onShowTrades={showTrades}
+      />
 
       <AssetPickerModal
         open={assetPickerOpen}
