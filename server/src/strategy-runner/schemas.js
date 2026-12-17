@@ -166,6 +166,7 @@ const resultSchemas = {
     assumptions: strict({
       entryMode: text.nullish(), stopTpMode: text.nullish(), sameCandleConflictPolicy: text.nullish(),
     }),
+    engineVersion: text.min(1).optional(),
     contract: z.literal('v2').optional(),
     plots: list(strict({ name: text, pane: text, color: text.optional(), points }), MAX_PLOTS).optional(),
   }),

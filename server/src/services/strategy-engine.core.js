@@ -3,6 +3,7 @@
  * código de usuario: se lo pide vela a vela al proceso de la estrategia con `ask`
  * (strategy-client.js) y trata lo que contesta como dato no fiable.
  */
+const { ENGINE_VERSION } = require('../strategy-runner/engine-version');
 const { BUILTIN_INDICATORS } = require('./indicator-library');
 const { RESULT_LIMITS, tooLarge } = require('../strategy-runner/safe-json');
 const { legacyToIntents } = require('../strategy-runner/contract/legacy-adapter');
@@ -446,7 +447,8 @@ function describeLegacyAction(actions, rejected) {
  * evalúa. No salen en el resultado ni en las métricas. `entryIndex` y
  * `candleIndex` cuentan desde la primera vela recibida, también con calentamiento:
  * es la posición que la estrategia ve en ctx.market.candles().
- * `deterministic`: ver createDeterministicGlobals en strategy-host.js.
+ * `deterministic`: ver createDeterministicGlobals en strategy-host.js. El resultado
+ * dice además qué motor lo hizo.
  * `contract: 'v2'`: usa `onBar`; `extraSeries` son las series de `data.extra` y
  * `market`, los límites del activo: { szDecimals, minOrderUsd }.
  */
@@ -857,6 +859,7 @@ async function runBacktest(payload, ask) {
       stopTpMode: 'intrabar_next_candle',
       sameCandleConflictPolicy: 'stop_first',
     },
+    ...(payload.deterministic && { engineVersion: ENGINE_VERSION }),
     ...(isV2 && {
       contract: 'v2',
       plots: Object.entries(definition.plots).map(([name, { pane, color }]) => ({

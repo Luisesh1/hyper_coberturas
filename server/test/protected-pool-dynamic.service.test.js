@@ -419,3 +419,21 @@ test('dynamic service pausa cuando no puede inferir el régimen actual', async (
   assert.equal(savedStates.at(-1).payload.dynamicState.phase, 'paused');
   assert.equal(savedStates.at(-1).payload.dynamicState.recoveryStatus, 'regime_inference_failed');
 });
+
+test('dynamic service: si la cobertura se abre mientras espera el retarget, la reancla en vez de pausar', async () => {
+  const savedStates = [];
+  const calls = [];
+  const protection = buildProtection({ liveHedges: { downside: { entryPrice: 89, dynamicAnchorPrice: 90 } } });
+  const service = buildService(protection, calls, savedStates);
+  const hedgeSvc = await service.hedgeRegistry.getOrCreate();
+  hedgeSvc.retargetPendingHedge = async () => {
+    Object.assign(protection._liveHedges.downside, { status: 'open_protected', slOid: 7 });
+    throw Object.assign(new Error('La cobertura #201 ya esta abierta'), { code: 'HEDGE_ALREADY_OPEN' });
+  };
+  service.hedgeRegistry = { getOrCreate: async () => hedgeSvc };
+
+  await service.evaluateProtection(protection);
+
+  assert.notEqual(savedStates.at(-1)?.payload?.dynamicState?.phase, 'paused');
+  assert.equal(JSON.stringify(savedStates).includes('paused'), false);
+});

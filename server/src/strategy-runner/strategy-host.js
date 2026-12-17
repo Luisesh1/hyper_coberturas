@@ -10,14 +10,19 @@
  *             { intents, state, plots } (v2)
  *   compute   un indicador propio sobre la serie que se le pasa; { output }
  */
+'use strict';
+
 const vm = require('node:vm');
 const { BUILTIN_INDICATORS } = require('../services/indicator-library');
 const { createV2Runtime, describeModule } = require('./contract/runtime-v2');
 
 const MAX_ERROR_LENGTH = 2_000;
 
+// Las originales: un script puede cambiar las de este proceso.
+const { parse, stringify } = JSON;
+
 function clone(value) {
-  return value == null ? value : JSON.parse(JSON.stringify(value));
+  return value == null ? value : parse(stringify(value));
 }
 
 function buildSignalHelpers() {
@@ -61,18 +66,68 @@ function createContext(extra = {}) {
   });
 }
 
+/** Descriptores de propiedades como las nativas: no salen al enumerar. */
+const hidden = (values) => Object.fromEntries(Object.entries(values)
+  .map(([key, value]) => [key, { value, writable: true, configurable: true, enumerable: false }]));
+
 /**
- * `Date` y `Math` para que un script dé siempre lo mismo con las mismas velas:
- * la hora actual es la que se fije en cada vela, y el azar sale de una semilla.
+ * Copia de una clase con su propio prototipo: desde ella no se llega a la original.
+ * `construct(args, newTarget)` crea la instancia; `members` sustituye métodos.
+ */
+function isolateClass(Original, { construct, call, statics = {}, members = {} }) {
+  function Copy(...args) {
+    return new.target ? construct(args, new.target) : call(args, Copy);
+  }
+  const { prototype: _prototype, ...originalStatics } = Object.getOwnPropertyDescriptors(Original);
+  Object.defineProperties(Copy, { ...originalStatics, ...hidden(statics) });
+  Copy.prototype = Object.create(Object.prototype, Object.getOwnPropertyDescriptors(Original.prototype));
+  Object.defineProperties(Copy.prototype, { ...hidden({ constructor: Copy }), ...members });
+  return Copy;
+}
+
+/**
+ * `Date`, `Math` e `Intl` para que un script dé siempre lo mismo con las mismas
+ * velas: la hora actual es la que se fije en cada vela, y el azar sale de una
+ * semilla. Solo para simulaciones: los bots y la pantalla de backtesting usan los
+ * de siempre.
  */
 function createDeterministicGlobals() {
   let now = 0;
   let seed = 0x9e3779b9;
-  const LabDate = new Proxy(Date, {
-    construct: (target, args, newTarget) => Reflect.construct(target, args.length ? args : [now], newTarget),
-    apply: () => new Date(now).toString(),
-    get: (target, key) => (key === 'now' ? () => now : Reflect.get(target, key)),
+  const LabDate = isolateClass(Date, {
+    construct: (args, newTarget) => Reflect.construct(Date, args.length ? args : [now], newTarget),
+    call: () => new Date(now).toString(),
+    statics: { now: () => now },
   });
+
+  const RealFormat = Intl.DateTimeFormat;
+  const { get: getFormat } = Object.getOwnPropertyDescriptor(RealFormat.prototype, 'format');
+  const formats = new WeakMap();
+  const LabFormat = isolateClass(RealFormat, {
+    construct: (args, newTarget) => Reflect.construct(RealFormat, args, newTarget),
+    call: (args, Copy) => new Copy(...args),
+    members: {
+      // Como el original: la misma función en cada lectura, ligada a su formato.
+      format: {
+        configurable: true,
+        get() {
+          if (!formats.has(this)) {
+            const format = getFormat.call(this);
+            formats.set(this, (date) => format(date === undefined ? now : date));
+          }
+          return formats.get(this);
+        },
+      },
+      formatToParts: {
+        configurable: true,
+        writable: true,
+        value: function formatToParts(date) {
+          return RealFormat.prototype.formatToParts.call(this, date === undefined ? now : date);
+        },
+      },
+    },
+  });
+
   // mulberry32
   const random = () => {
     seed = (seed + 0x6d2b79f5) | 0;
@@ -80,17 +135,25 @@ function createDeterministicGlobals() {
     mixed = (mixed + Math.imul(mixed ^ (mixed >>> 7), 61 | mixed)) ^ mixed;
     return ((mixed ^ (mixed >>> 14)) >>> 0) / 4294967296;
   };
-  const LabMath = Object.defineProperties({}, { ...Object.getOwnPropertyDescriptors(Math), random: { value: random } });
-  return { globals: { Date: LabDate, Math: LabMath }, setNow: (time) => { now = time; } };
+  const copyWith = (original, changes) => Object.defineProperties({}, {
+    ...Object.getOwnPropertyDescriptors(original), ...hidden(changes),
+  });
+  return {
+    globals: { Date: LabDate, Math: copyWith(Math, { random }), Intl: copyWith(Intl, { DateTimeFormat: LabFormat }) },
+    setNow: (time) => { now = time; },
+  };
 }
 
-function compileModule(source, { filename, timeout = 1000, extraContext = {} } = {}) {
+function compileModule(source, { filename, timeout = 1000, extraContext = {}, lockedGlobals = {} } = {}) {
   const module = { exports: {} };
   const context = createContext({
     module,
     exports: module.exports,
     ...extraContext,
+    ...lockedGlobals,
   });
+  // Borrar una global del sandbox dejaría ver la original del contexto.
+  for (const name of Object.keys(lockedGlobals)) Object.defineProperty(context, name, { configurable: false });
   const wrapped = `(function (module, exports) {\n${source}\n})`;
   const script = new vm.Script(wrapped, { filename });
   const factory = script.runInContext(context, { timeout });
@@ -98,13 +161,13 @@ function compileModule(source, { filename, timeout = 1000, extraContext = {} } =
   return module.exports;
 }
 
-function compileIndicators(indicators = [], timeout = 1000, extraContext = {}) {
+function compileIndicators(indicators = [], timeout = 1000, lockedGlobals = {}) {
   const custom = new Map();
   for (const indicator of indicators) {
     const exports = compileModule(indicator.scriptSource, {
       filename: `indicator:${indicator.slug}`,
       timeout,
-      extraContext,
+      lockedGlobals,
     });
     if (typeof exports.compute !== 'function') {
       throw new Error(`El indicador ${indicator.slug} debe exportar compute(input, params)`);
@@ -125,41 +188,55 @@ function buildIndicators(customIndicators) {
   };
 }
 
-/** `ctx` de una estrategia `evaluate(ctx)`. */
-function buildLegacyContext(baseContext, customIndicators) {
-  const indicators = buildIndicators(customIndicators);
+const CANDLE_KEYS = 'time,closeTime,open,high,low,close,volume,trades';
+const copyStandardCandle = (c) => ({
+  time: c.time, closeTime: c.closeTime, open: c.open, high: c.high, low: c.low, close: c.close, volume: c.volume, trades: c.trades,
+});
+const copyFlatCandle = (c) => ({ ...c });
+const isFlat = (candle) => candle !== null && typeof candle === 'object' && !Array.isArray(candle)
+  && Object.values(candle).every((value) => value === null || typeof value !== 'object');
 
-  // market se sustituye justo abajo: clonar el historico completo en cada vela es coste puro.
-  const { market: _market, ...restContext } = baseContext;
+/**
+ * Velas recibidas hasta ahora por una estrategia legacy. Cada llamada entrega
+ * objetos nuevos: cambiarlos no altera lo que se vea después. Se copian uno a uno
+ * porque pasar el histórico por JSON en cada vela es casi todo el coste.
+ */
+function createMarket() {
+  const history = [];
+  let copy = copyStandardCandle;
+  const last = () => history[history.length - 1];
   return {
-    ...clone(restContext),
-    indicators,
-    market: {
-      candles({ limit } = {}) {
-        if (!limit) return clone(baseContext.market.candles);
-        return clone(baseContext.market.candles.slice(-Number(limit)));
-      },
-      currentCandle() {
-        const candles = baseContext.market.candles || [];
-        return clone(candles[candles.length - 1] || null);
-      },
-      lastPrice() {
-        const candles = baseContext.market.candles || [];
-        return candles.length ? Number(candles[candles.length - 1].close) : null;
-      },
+    push(candles) {
+      for (const candle of candles) {
+        history.push(candle);
+        if (copy === copyStandardCandle && Object.keys(candle ?? {}).join() !== CANDLE_KEYS) copy = copyFlatCandle;
+        if (copy !== clone && !isFlat(candle)) copy = clone;
+      }
     },
+    view: {
+      candles: ({ limit } = {}) => (limit ? history.slice(-Number(limit)) : history).map((candle) => copy(candle)),
+      currentCandle: () => (history.length ? copy(last()) : null),
+      lastPrice: () => (history.length ? Number(last().close) : null),
+    },
+  };
+}
+
+/** `ctx` de una estrategia `evaluate(ctx)`. */
+function buildLegacyContext({ context, market, account, customIndicators }) {
+  return {
+    ...clone(context),
+    indicators: buildIndicators(customIndicators),
+    market: { ...market },
     account: {
-      ...clone(baseContext.account),
-      currentPosition: clone(baseContext.account?.position || null),
-      position() {
-        return clone(baseContext.account?.position || null);
-      },
+      ...clone(account),
+      currentPosition: clone(account?.position || null),
+      position: () => clone(account?.position || null),
     },
   };
 }
 
 function createStrategyHost() {
-  let legacy = null; // { exports, context, history }
+  let legacy = null; // { exports, context, market }
   let v2 = null;
   let customIndicators = new Map();
   let clock = null;
@@ -172,13 +249,13 @@ function createStrategyHost() {
       customIndicators = compileIndicators(indicators, timeout, clock?.globals);
       if (source === undefined) return {};
       const exports = compileModule(source, {
-        filename: 'strategy', timeout, extraContext: { signal: buildSignalHelpers(), ...clock?.globals },
+        filename: 'strategy', timeout, extraContext: { signal: buildSignalHelpers() }, lockedGlobals: clock?.globals,
       });
       const description = describeModule(exports);
       if (contract === 'v2') {
         v2 = createV2Runtime({ exports, indicators: buildIndicators(customIndicators) });
       } else {
-        legacy = { exports, context, history: [] };
+        legacy = { exports, context, market: createMarket() };
       }
       return { description };
     },
@@ -186,12 +263,10 @@ function createStrategyHost() {
     async evaluate(message) {
       clock?.setNow(message.now);
       if (v2) return v2.evaluate(message);
-      for (const candle of message.candles) legacy.history.push(candle);
+      legacy.market.push(message.candles);
       const ctx = buildLegacyContext({
-        ...legacy.context,
-        market: { candles: legacy.history },
-        account: message.account,
-      }, customIndicators);
+        context: legacy.context, market: legacy.market.view, account: message.account, customIndicators,
+      });
       return { signal: clone(await legacy.exports.evaluate(ctx)) };
     },
 
@@ -213,4 +288,4 @@ function createStrategyHost() {
   };
 }
 
-module.exports = { createStrategyHost };
+module.exports = { compileModule, createMarket, createStrategyHost };

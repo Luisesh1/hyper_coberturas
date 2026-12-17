@@ -5,7 +5,8 @@
  */
 const { isUtf8 } = require('node:buffer');
 const { randomInt } = require('node:crypto');
-const { ValidationError } = require('../errors/app-error');
+const { setImmediate: yieldLoop } = require('node:timers/promises');
+const { JobAbortedError, ValidationError } = require('../errors/app-error');
 
 const MB = 1024 * 1024;
 
@@ -38,6 +39,8 @@ const tooComplex = (reason) => new ValidationError(`El resultado del script es d
 // Semilla por proceso: un script no puede preparar cadenas que colisionen.
 const HASH_SEED = randomInt(2 ** 31);
 const HASH_SLOTS = 2 ** 20;
+// Cuánto revisa assertSafeResult antes de ceder el turno.
+const SCAN_SLICE = 256 * 1024;
 const mix = (hash, value) => Math.imul(hash ^ value, 0x01000193);
 
 /** Apunta un hash y dice si es la primera vez que aparece. */
@@ -65,8 +68,12 @@ function canonicalEscape(buffer, i) {
  * compacto y canónico, como el de JSON.stringify: así cada valor tiene una
  * única escritura y lo que se cuenta aquí es lo que luego se crea.
  * Devuelve la estimación en bytes.
+ *
+ * Cede el turno cada SCAN_SLICE: en el servidor, las coberturas corren en este mismo
+ * proceso. Hasta que termina, el resultado no se puede usar. Al abortar `signal`,
+ * JobAbortedError.
  */
-function assertSafeResult(buffer, type, maxMemory = Infinity) {
+async function assertSafeResult(buffer, type, { maxMemory = Infinity, signal } = {}) {
   const limits = RESULT_LIMITS[type];
   if (buffer.length > limits.bytes) throw tooLarge(type);
   if (!isUtf8(buffer)) throw unreadable();
@@ -83,7 +90,14 @@ function assertSafeResult(buffer, type, maxMemory = Infinity) {
   let strings = 0;
   let shapeCount = 0;
   let depth = 0;
+  let sliceEnd = SCAN_SLICE;
+  const pause = async (i) => {
+    sliceEnd = i + SCAN_SLICE;
+    await yieldLoop();
+    if (signal?.aborted) throw new JobAbortedError();
+  };
   for (let i = 0; i < buffer.length; i += 1) {
+    if (i >= sliceEnd) await pause(i);
     const byte = buffer[i];
     if (byte === 0x22) {
       literal = 0;
@@ -91,6 +105,7 @@ function assertSafeResult(buffer, type, maxMemory = Infinity) {
       let hash = HASH_SEED;
       let wide = false;
       for (i = start; i < buffer.length && buffer[i] !== 0x22; i += 1) {
+        if (i >= sliceEnd) await pause(i);
         hash = mix(hash, buffer[i]);
         if (buffer[i] >= 0x80) wide = true;
         else if (buffer[i] === 0x5c) {

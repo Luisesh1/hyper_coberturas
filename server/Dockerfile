@@ -34,7 +34,7 @@ RUN npm ci --omit=dev
 # en docker-compose. Los limites van alli.
 FROM node:22-alpine@sha256:8ea2348b068a9544dae7317b4f3aafcdc032df1647bb7d768a05a5cad1a7683f AS runner
 WORKDIR /app
-COPY src/strategy-runner/run-job.js src/strategy-runner/child.js src/strategy-runner/server.js src/strategy-runner/
+COPY src/strategy-runner/engine-version.js src/strategy-runner/run-job.js src/strategy-runner/child.js src/strategy-runner/server.js src/strategy-runner/
 COPY src/strategy-runner/strategy-child.js src/strategy-runner/strategy-host.js src/strategy-runner/strategy-client.js src/strategy-runner/
 COPY src/strategy-runner/channel.js src/strategy-runner/safe-json.js src/strategy-runner/
 COPY src/strategy-runner/contract src/strategy-runner/contract/

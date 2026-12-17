@@ -335,7 +335,7 @@ function createRunner({ lanes = LANES, execPath = process.execPath, childUid } =
         const uid = childUid === undefined ? undefined : childUid + slot;
         const { nice, killFirst } = lanes[lane];
         const line = await runProcesses({ execPath, type, body, timeoutMs, nice, killFirst, uid, signal });
-        assertSafeResult(line, type);
+        await assertSafeResult(line, type, { signal });
         await deliver?.(line);
         return line;
       } finally {

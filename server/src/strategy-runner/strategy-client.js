@@ -25,7 +25,7 @@ function createStrategyClient(exchange) {
     });
     if (line === null) throw new StrategyGoneError();
     onBytes?.(line.length);
-    if (line.length > SMALL_REPLY_BYTES) assertSafeResult(line, limits);
+    if (line.length > SMALL_REPLY_BYTES) await assertSafeResult(line, limits);
     const reply = parseResult(line);
     if (typeof reply !== 'object' || reply === null || reply.seq !== seq) throw unreadable();
     if (Object.hasOwn(reply, 'error')) throw new Error(typeof reply.error === 'string' && reply.error ? reply.error : 'Error al ejecutar script');

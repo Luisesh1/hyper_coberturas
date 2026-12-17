@@ -327,7 +327,7 @@ test('un backtest real con parcial y riesgo pasa la validacion estricta del runn
   const wire = JSON.parse(JSON.stringify(result));
   const parsed = resultSchemas.backtest.safeParse(wire);
   assert.equal(parsed.success, true, parsed.success ? '' : JSON.stringify(parsed.error.issues[0]));
-  assertSafeResult(Buffer.from(JSON.stringify(wire)), 'backtest');
+  await assertSafeResult(Buffer.from(JSON.stringify(wire)), 'backtest');
 
   // Los campos nuevos siguen acotados.
   const hostile = JSON.parse(JSON.stringify(result));

@@ -97,14 +97,6 @@ export function alertRanges(chartCandles, chartTf) {
   return [{ fromMs: chartCandles[0].time, toMs: chartCandles[chartCandles.length - 1].time + tfMs }];
 }
 
-// Instante actual del replay (fin de la sub-vela en curso); Infinity fuera de replay.
-export function replayCutoffMs(replay) {
-  if (!replay?.active) return Infinity;
-  const ltf = replay.progress?.ltfTime;
-  if (ltf == null) return replay.anchor ?? Infinity;
-  return ltf + (OVERLAY_TF_MS[replay.subTf] || 0);
-}
-
 // Eventos dibujables (items visibles, ≤ cutoff, dentro de alguna vela) con su vela, en orden temporal.
 export function markerTimeline(eventsByAlert, items, chartTf, chartCandles, cutoffMs = Infinity) {
   const out = [];

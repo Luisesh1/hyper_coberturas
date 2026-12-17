@@ -12,6 +12,12 @@ const INSECURE_VALUES = new Set([
   'dev-settings-encryption-key-change-me',
 ]);
 
+/** Entero >= 0 (el 0 vale); cualquier otra cosa, el valor por defecto. */
+function parseNonNegativeInt(value, fallback) {
+  const parsed = parseInt(value, 10);
+  return parsed >= 0 ? parsed : fallback;
+}
+
 function getDefaultDevEncryptionKey() {
   return 'dev-settings-encryption-key-change-me';
 }
@@ -207,6 +213,9 @@ const config = {
   },
   intervals: {
     hedgeMonitorMs: parseInt(process.env.HEDGE_MONITOR_INTERVAL_MS, 10) || 10_000,
+    // Tiempo mínimo entre una entrada de una cobertura y la del ciclo siguiente: 20 s
+    // son unos 3 ciclos por minuto. Solo retrasa entradas; con 0 no hay espera.
+    hedgeMinCycleMs: parseNonNegativeInt(process.env.HEDGE_MIN_CYCLE_MS, 20_000),
     hedgeClosingTimeoutMs: parseInt(process.env.HEDGE_CLOSING_TIMEOUT_MS, 10) || 90_000,
     hedgeCancelTimeoutMs: parseInt(process.env.HEDGE_CANCEL_TIMEOUT_MS, 10) || 300_000,
     protectedPoolRefreshMs: parseInt(process.env.PROTECTED_POOL_REFRESH_INTERVAL_MS, 10) || 600_000,
