@@ -1,0 +1,257 @@
+/* ── Leyenda sobre la gráfica: siempre oscura, como el resto de TradingView ── */
+.chips {
+  display: flex;
+  align-items: center;
+  flex-shrink: 0;
+  gap: 8px;
+  padding: 7px 16px;
+  overflow-x: auto;
+  scrollbar-width: thin;
+  border-bottom: 1px solid rgba(120, 130, 145, 0.12);
+}
+.chip {
+  display: flex;
+  align-items: center;
+  flex: none;
+  border: 1px solid #2a2d35;
+  border-radius: 8px;
+  background: #13161e;
+  color: #e2e8f0;
+  font-size: 13px;
+}
+.chipBody {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 34px;
+  padding: 3px 8px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.chipBody:hover { background: #1a1d23; }
+.chipName { font-weight: 600; }
+.chipHidden { border-style: dashed; background: none; }
+.chipHidden .chipName { color: #94a3b8; text-decoration: line-through; }
+.chipIcon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 32px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: #94a3b8;
+  cursor: pointer;
+}
+.chipIcon:hover { background: #2a2d35; color: #fff; }
+.dot { flex: none; width: 10px; height: 10px; border-radius: 50%; background: var(--c); }
+.chipHidden .dot { background: none; border: 2px solid var(--c); }
+.note { color: #9aa3b0; font-size: 12px; }
+.noteWarn { color: #fde68a; font-size: 12px; }
+.tag {
+  padding: 1px 7px;
+  border-radius: 99px;
+  background: color-mix(in srgb, currentColor 14%, transparent);
+  font-size: 11px;
+  font-weight: 600;
+}
+.addChip {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  gap: 6px;
+  min-height: 36px;
+  padding: 0 11px;
+  border: 1px dashed #3a3d45;
+  border-radius: 8px;
+  background: transparent;
+  color: #b3b8c2;
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+.addChip:disabled { opacity: 0.6; cursor: not-allowed; }
+
+.chipsMobile { gap: 6px; padding: 4px 8px; scrollbar-width: none; }
+.chipsMobile .chip { border-radius: 99px; }
+.chipsMobile .chipBody { min-height: 44px; padding: 0 13px; border-radius: 99px; }
+.chipsMobile .addChip { width: 44px; height: 44px; padding: 0; border-radius: 99px; }
+
+.spinner { display: inline-block; animation: spin 1s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .spinner { animation: none; } }
+
+.extend {
+  position: absolute;
+  bottom: 36px;
+  left: 50px; /* deja a la vista el logo de TradingView */
+  z-index: 13;
+  min-height: 34px;
+  padding: 5px 11px;
+  border: 1px solid rgba(120, 130, 145, 0.25);
+  border-radius: 6px;
+  background: rgba(26, 29, 35, 0.94);
+  color: #e2e8f0;
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+.extend:hover { background: #22262d; }
+
+/* ── Diálogos. En escritorio siguen el tema; la hoja del teléfono es siempre oscura ── */
+.backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: var(--z-modal-stacked);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(5, 7, 10, 0.72);
+}
+.dialog {
+  display: flex;
+  flex-direction: column;
+  width: 520px;
+  max-width: calc(100% - var(--sp-6));
+  max-height: calc(100vh - var(--sp-6));
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-xl);
+  background: var(--bg-surface);
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.6);
+}
+.header { display: flex; align-items: center; gap: var(--sp-3); padding: var(--sp-3) var(--sp-3) var(--sp-3) 20px; border-bottom: 1px solid var(--border-subtle); }
+.title { flex: 1; margin: 0; color: var(--text-bright); font-size: 17px; font-weight: var(--fw-medium); overflow-wrap: anywhere; }
+.close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 44px;
+  height: 44px;
+  border: 0;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+.close:hover { background: var(--bg-card); color: var(--text-bright); }
+.body, .mobile {
+  --ink: var(--text-primary);
+  --ink-soft: var(--text-secondary);
+  --line: var(--border-strong);
+  --field: var(--bg-card);
+  --warn-ink: var(--status-warn, #b45309);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  color: var(--ink);
+  font-size: 14px;
+  line-height: 1.45;
+}
+.body { padding: 16px 20px 20px; overflow-y: auto; }
+.mobile {
+  --ink: #e6e8ec;
+  --ink-soft: #9aa3b0;
+  --line: rgba(120, 130, 145, 0.4);
+  --field: #1a1e24;
+}
+.body p, .mobile p { margin: 0; }
+.body a:not([class]), .mobile a:not([class]) { display: inline-block; color: #6366f1; text-decoration: underline; }
+.mobile a:not([class]) { padding: 11px 0; color: #8cc2ff; }
+.muted { color: var(--ink-soft); }
+.body .noteWarn, .mobile .noteWarn { color: inherit; font-weight: 600; }
+.warning {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 1px solid rgba(245, 158, 11, 0.45);
+  border-radius: 8px;
+  background: rgba(245, 158, 11, 0.1);
+}
+.win { color: var(--status-ok); }
+.loss { color: var(--status-error); }
+.mobile .win { color: #86efac; }
+.mobile .loss { color: #fda4af; }
+
+.segment { display: flex; gap: 3px; padding: 3px; border: 1px solid var(--line); border-radius: 10px; }
+.segment button {
+  flex: 1;
+  min-height: 38px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--ink-soft);
+  font: inherit;
+  cursor: pointer;
+}
+.segment button[aria-pressed='true'] { background: rgba(99, 102, 241, 0.22); color: var(--ink); font-weight: 600; }
+.field { display: flex; flex-direction: column; gap: 5px; }
+.field label { color: var(--ink-soft); font-size: 13px; }
+.field select {
+  width: 100%;
+  min-height: 40px;
+  padding: 0 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--field);
+  color: var(--ink);
+  font: inherit;
+}
+.list { display: flex; flex-direction: column; gap: 8px; margin: 0; padding: 0; list-style: none; }
+.option { display: flex; align-items: center; gap: 12px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; }
+label.option { cursor: pointer; }
+.option input { flex: none; width: 20px; height: 20px; margin: 0; accent-color: #6366f1; }
+.optionText { display: flex; flex: 1; flex-direction: column; gap: 2px; min-width: 0; overflow-wrap: anywhere; }
+.optionText span { color: var(--ink-soft); font-size: 13px; }
+.actions { display: flex; flex-wrap: wrap; gap: 8px; }
+
+.button, .primary, .danger {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  min-height: 36px;
+  padding: 0 14px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+  font-weight: 500;
+  text-decoration: none;
+  cursor: pointer;
+}
+.button:hover:not(:disabled) { background: var(--overlay-strong); }
+.primary { border-color: #4f46e5; background: #4f46e5; color: #fff; }
+.primary:hover:not(:disabled) { background: #4338ca; }
+.danger { border-color: currentColor; color: var(--status-error); }
+.mobile .danger { color: #fda4af; }
+.button:disabled, .primary:disabled { opacity: 0.55; cursor: not-allowed; }
+
+.srOnly { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+
+.focusable:focus { outline: none; }
+.chipBody:focus-visible, .chipIcon:focus-visible, .addChip:focus-visible, .extend:focus-visible, .close:focus-visible,
+.segment button:focus-visible, .field select:focus-visible, .option input:focus-visible,
+.button:focus-visible, .primary:focus-visible, .danger:focus-visible { outline: 2px solid #818cf8; outline-offset: 1px; }
+
+/* 16 px evita el zoom automático de iOS al enfocar un campo. */
+.mobile .field select { min-height: 48px; font-size: 16px; }
+.mobile .segment button, .mobile .button, .mobile .primary, .mobile .danger { min-height: 46px; }
+.mobile .actions > * { flex: 1 1 auto; }
+@media (max-width: 768px) {
+  .extend { min-height: 44px; border-radius: 10px; }
+}
+@media (pointer: coarse) {
+  .chipBody, .addChip, .button, .primary, .danger, .segment button, .field select, .extend { min-height: 44px; }
+  .chipIcon { width: 44px; height: 44px; }
+}

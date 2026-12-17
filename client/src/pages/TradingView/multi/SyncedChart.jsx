@@ -30,6 +30,10 @@ import { alertRanges } from '../alertMarkers/markerModel';
 import { useAlertMarkerLayer } from '../alertMarkers/useAlertMarkerLayer';
 import { useAlertMarkerCard } from '../alertMarkers/useAlertMarkerCard';
 import AlertMarkerCard from '../alertMarkers/AlertMarkerCard';
+import { NO_CUTOFF } from '../../../features/strategy-trades/tradeModel';
+import { useTradeLayer } from '../../../features/strategy-trades/useTradeLayer';
+import LayerTradeCard from '../strategyLayers/LayerTradeCard';
+import { useStableMarkers } from '../strategyLayers/useStableMarkers';
 import { useDrawings } from '../drawings/use-drawings';
 import { TOOLS } from '../drawings/catalog';
 import DrawingToolbar from '../components/DrawingToolbar';
@@ -99,6 +103,10 @@ export default function SyncedChart({
   compact = false,
   // Marcas de backtest de alertas (solo Multi‑TF): { eventsByAlert, items, alertsById, cutoffMs? }.
   alertMarkers = null,
+  // Estrategias (solo Multi‑TF): { layers, shown, isTradeOpen, onTimeline, onTradeOpen, cardHost, cardSide }.
+  // `shown`: lo de `tradeLayers`. `cardHost`: dónde poner la tarjeta, porque en un panel pequeño no cabe.
+  // onTimeline(index, { timeline, select } | null) y onTradeOpen(index, clear | null) informan a la página.
+  strategies = null,
   // (index, { fromMs, toMs, timeframe, assetKey }) tras cada carga de velas:
   // rango a evaluar, con el par («datasource:symbol») y la temporalidad de esa carga.
   onLoadedRange,
@@ -502,7 +510,7 @@ export default function SyncedChart({
     : 'none';
 
   // --- 5) Marcas de alertas: cada panel las coloca con su temporalidad ---
-  const { timeline: alertTimeline } = useAlertMarkerLayer({
+  const { markers: alertMarks, timeline: alertTimeline } = useAlertMarkerLayer({
     seriesRef: alertMarkers ? seriesRef : NO_SERIES,
     eventsByAlert: alertMarkers?.eventsByAlert,
     items: alertMarkers?.items ?? NO_ITEMS,
@@ -511,11 +519,36 @@ export default function SyncedChart({
     chartCandles: candles,
     cutoffMs: alertMarkers?.cutoffMs ?? Infinity,
   });
+  // --- 6) Operaciones de estrategias. Sin capas no se engancha nada al gráfico. ---
+  const tradeLayers = strategies?.shown ?? NO_ITEMS;
+  const trade = useTradeLayer({
+    chartRef, seriesRef: tradeLayers.length ? seriesRef : NO_SERIES, layers: tradeLayers, candles,
+    cutoffMs: NO_CUTOFF, timeframe, reserved: useStableMarkers(alertMarks), disabled: activeTool !== null,
+  });
+  const { timeline: tradeTimeline, clear: clearTrade } = trade;
+  const selectTradeRef = useRef(null);
+  selectTradeRef.current = trade.select;
+  const { onTimeline, onTradeOpen } = strategies ?? {};
+  useEffect(() => {
+    if (!tradeTimeline.length) return undefined;
+    onTimeline?.(index, { timeline: tradeTimeline, select: (...args) => selectTradeRef.current(...args) });
+    return () => onTimeline?.(index, null);
+  }, [onTimeline, index, tradeTimeline]);
+  const hasTrade = trade.selected != null;
+  useEffect(() => {
+    if (!hasTrade) return undefined;
+    onTradeOpen?.(index, clearTrade);
+    return () => onTradeOpen?.(index, null);
+  }, [onTradeOpen, index, hasTrade, clearTrade]);
+  const isTradeOpen = hasTrade || !!strategies?.isTradeOpen;
+
   // El puntero sincronizado (setCrosshairPosition) no abre tarjetas en los
   // paneles destino: solo los movimientos reales del usuario.
   const alertCard = useAlertMarkerCard({
-    chartRef, mobile: compact, timeline: alertTimeline, disabled: !alertMarkers, ignoreSynthetic: true,
+    chartRef, mobile: compact, timeline: alertTimeline, disabled: !alertMarkers || isTradeOpen, ignoreSynthetic: true,
   });
+  // La tarjeta de una operación y la de una alerta nunca a la vez.
+  const shownAlertCard = isTradeOpen ? null : alertCard.card;
   const alertItems = alertMarkers?.items;
   const alertColors = useMemo(
     () => Object.fromEntries((alertItems || []).map((i) => [i.alertId, i.color])),
@@ -652,14 +685,21 @@ export default function SyncedChart({
           </div>
         )}
 
-        {!compact && alertCard.card && (
+        {!compact && shownAlertCard && (
           <div ref={alertCard.cardRef} style={alertCard.pinned ? undefined : { pointerEvents: 'none' }}>
             <AlertMarkerCard
-              {...alertCard.card}
+              {...shownAlertCard}
               alertsById={alertMarkers?.alertsById}
               colorsById={alertColors}
             />
           </div>
+        )}
+
+        {strategies && (
+          <LayerTradeCard
+            trade={trade} layers={strategies.layers} lastPrice={candles[candles.length - 1]?.close}
+            host={compact ? null : strategies.cardHost} side={compact ? undefined : strategies.cardSide}
+          />
         )}
 
         {loadingHistory && (
@@ -681,10 +721,10 @@ export default function SyncedChart({
         )}
       </div>
 
-      {compact && alertCard.card && (
+      {compact && shownAlertCard && (
         <AlertMarkerCard
           mobile
-          {...alertCard.card}
+          {...shownAlertCard}
           alertsById={alertMarkers?.alertsById}
           colorsById={alertColors}
         />
