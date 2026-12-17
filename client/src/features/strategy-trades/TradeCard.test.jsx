@@ -63,12 +63,49 @@ describe('TradeCard', () => {
     const onNext = vi.fn();
     const onClose = vi.fn();
     render(<TradeCard operation={operation} onNext={onNext} onClose={onClose} index={0} total={4} />);
-    expect(screen.getByRole('button', { name: 'Anterior' }).disabled).toBe(true);
+    expect(screen.getByRole('button', { name: 'Anterior' }).getAttribute('aria-disabled')).toBe('true');
     expect(screen.getByText('1 de 4')).toBeTruthy();
     await userEvent.click(screen.getByRole('button', { name: 'Siguiente' }));
     expect(onNext).toHaveBeenCalledOnce();
     await userEvent.keyboard('{Escape}');
     expect(onClose).toHaveBeenCalledOnce();
+  });
+
+  it('al abrirse desde un botón toma el foco y lo devuelve al cerrarse', () => {
+    const opener = document.body.appendChild(document.createElement('button'));
+    opener.focus();
+    const card = (props) => <TradeCard operation={operation} onNext={() => {}} index={0} total={2} {...props} />;
+    const { rerender } = render(card({ focusRequest: 1 }));
+    expect(document.activeElement).toBe(screen.getByRole('dialog'));
+    screen.getByRole('button', { name: 'Siguiente' }).focus();
+    rerender(card({ focusRequest: 0, index: 1, onNext: undefined }));
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Siguiente' })); // en el extremo no se pierde
+    rerender(null);
+    expect(document.activeElement).toBe(opener);
+    opener.remove();
+  });
+
+  it('al abrirse con un toque no mueve el foco', () => {
+    const opener = document.body.appendChild(document.createElement('button'));
+    opener.focus();
+    const { rerender } = render(<TradeCard operation={operation} />);
+    expect(document.activeElement).toBe(opener);
+    screen.getByRole('dialog');
+    rerender(<TradeCard operation={operation} focusRequest={1} />); // ya abierta, pedida desde el botón
+    expect(document.activeElement).toBe(screen.getByRole('dialog'));
+    opener.remove();
+  });
+
+  it('anuncia lado, resultado y posición, sin repetir cada cambio de precio', () => {
+    const { rerender } = render(<TradeCard operation={operation} title="SQZMOM v7" index={1} total={4} />);
+    const status = screen.getByRole('status');
+    expect(status.textContent).toBe('SQZMOM v7 · Corto. Perdió −$12.00 (−6%). 2 de 4');
+    const open = { ...operation, status: 'open', exits: [] };
+    rerender(<TradeCard operation={open} index={2} total={4} lastPrice={95} />);
+    const text = status.textContent;
+    expect(text).toBe('Corto. Abierta en este momento. 3 de 4');
+    rerender(<TradeCard operation={open} index={2} total={4} lastPrice={96} />);
+    expect(status.textContent).toBe(text);
   });
 
   it('no se rompe con datos que faltan', () => {

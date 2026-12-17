@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { buildTradeShapes, operationAt } from './tradeModel';
+import { NO_CUTOFF, buildTradeShapes, createShapesBuilder, operationAt } from './tradeModel';
 
 const MIN = 60_000;
 const HOUR = 60 * MIN;
@@ -26,7 +26,7 @@ const op = (over = {}) => ({
 });
 
 const build = (operations, over = {}) =>
-  buildTradeShapes({ operations, candles: hourly(10), timeframe: '1h', ...over });
+  buildTradeShapes({ operations, candles: hourly(10), timeframe: '1h', cutoffMs: NO_CUTOFF, ...over });
 
 const EMPTY = { markers: [], links: [], riskLines: [], timeline: [] };
 
@@ -75,6 +75,11 @@ describe('marcas', () => {
     expect(markers[0].time).toBe(sec(T0 + 2 * HOUR) - 1);
   });
 
+  it('deja el enlace sin ganancia punteado, para no confundirlo con uno que gana', () => {
+    const exits = [{ time: T0 + 5 * HOUR, price: 100, qty: 2, reason: 'x', pnl: 0 }];
+    expect(build([op({ exits, pnl: 0 })]).links[0]).toMatchObject({ outcome: 'flat', lineStyle: 'dotted' });
+  });
+
   it('da signo y texto a ganar, perder y quedar igual', () => {
     const text = (pnl) => build([op({ pnl })]).markers.at(-1).text;
     expect(text(312.456)).toBe('Ganó +$312.46');
@@ -86,6 +91,13 @@ describe('marcas', () => {
 });
 
 describe('corte de replay', () => {
+  it('sin un corte explícito no enseña nada', () => {
+    for (const cutoffMs of [undefined, null, NaN]) {
+      expect(build([op()], { cutoffMs })).toEqual(EMPTY);
+      expect(operationAt(op(), cutoffMs)).toBeNull();
+    }
+  });
+
   it('con el corte antes del cierre no deja rastro de la salida, el resultado ni el motivo', () => {
     const cutoffMs = T0 + 3 * HOUR;
     const shapes = build([op({ exitNote: 'secreto' })], { cutoffMs });
@@ -135,6 +147,63 @@ describe('corte de replay', () => {
   it('no usa velas posteriores al corte si quien llama no las recortó', () => {
     const { links } = build([op()], { cutoffMs: T0 + 2 * HOUR + 10 * MIN });
     expect(links[0].to.time).toBe(sec(T0 + 2 * HOUR));
+  });
+});
+
+describe('cálculo incremental', () => {
+  // Determinista: dos series iguales de operaciones y velas en cada prueba.
+  const many = () => Array.from({ length: 60 }, (_, i) => op({
+    id: `o${i}`,
+    side: i % 2 ? 'long' : 'short',
+    entry: { time: T0 + i * HOUR + 5 * MIN, price: 100 },
+    exits: [
+      { time: T0 + (i + 1) * HOUR, price: 101, qty: 1, reason: 'partial_atr', pnl: 1 },
+      { time: T0 + (i + 1 + (i % 7)) * HOUR + 30 * MIN, price: 99, qty: 1, reason: 'x', pnl: i % 3 - 1 },
+    ],
+    stop: [{ from: T0 + i * HOUR + 5 * MIN, to: T0 + (i + 1 + (i % 7)) * HOUR + 30 * MIN, price: 95 }],
+    pnl: i % 3 - 1,
+    ...(i % 11 === 0 && { incomplete: true }),
+    ...(i % 13 === 0 && { status: 'open', exits: [] }),
+  }));
+
+  it('da lo mismo que calcular de cero al avanzar, retroceder, cambiar velas o capas', () => {
+    const operations = many();
+    const all = hourly(70);
+    const live = all.slice(0, 5);
+    const builder = createShapesBuilder();
+    const check = (candles, cutoffMs, list = operations, timeframe = '1h') => {
+      const args = { candles, timeframe, cutoffMs };
+      expect(builder({ layers: [{ id: 'a', operations: list }], ...args })[0])
+        .toEqual(buildTradeShapes({ operations: list, ...args }));
+    };
+    for (let i = 5; i < 50; i += 1) { // replay: velas mutadas en sitio, en cuartos de hora
+      for (let quarter = 1; quarter <= 4; quarter += 1) {
+        live[i] = { ...all[i], close: 100 + quarter };
+        check(live, all[i].time + quarter * 15 * MIN);
+      }
+    }
+    check(live, T0 + 20 * HOUR); // atrás sin recortar las velas
+    live.length = 12;
+    check(live, T0 + 12 * HOUR);
+    check(all, NO_CUTOFF);
+    check(all.map((c) => ({ ...c, low: 1 })), NO_CUTOFF);
+    check([...hourly(6, T0 - 6 * HOUR), ...all], NO_CUTOFF); // histórico hacia atrás
+    check(all.slice().reverse(), NO_CUTOFF);
+    check(all, T0 + 30 * HOUR, operations, '15m');
+    check(all, T0 + 30 * HOUR, operations.slice(5));
+    check([], NO_CUTOFF);
+    check(all, undefined);
+  });
+
+  it('no rehace lo terminado y devuelve lo mismo si nada cambió', () => {
+    const operations = [op(), op({ id: 'b', entry: { time: T0 + 30 * HOUR, price: 1 }, exits: [{ time: T0 + 31 * HOUR, price: 1 }] })];
+    const builder = createShapesBuilder();
+    const candles = hourly(8);
+    const at = (cutoffMs) => builder({ layers: [{ id: 'a', operations }], candles, timeframe: '1h', cutoffMs })[0];
+    const first = at(T0 + 7 * HOUR);
+    candles[7] = { ...candles[7], close: 3 };
+    expect(at(T0 + 7 * HOUR + 1)).toBe(first);
+    expect(at(T0 + 3 * HOUR)).not.toBe(first);
   });
 });
 
@@ -188,7 +257,7 @@ describe('datos fuera de rango o incorrectos', () => {
   it('un mes de 31 días contiene su último día', () => {
     const candles = [0, 1].map((m) => ({ time: Date.UTC(2026, m, 1), open: 1, high: 2, low: 1, close: 1 }));
     const entry = { time: Date.UTC(2026, 0, 31, 12), price: 1 };
-    const { markers } = buildTradeShapes({ operations: [op({ entry, exits: [] })], candles, timeframe: '1M' });
+    const { markers } = buildTradeShapes({ operations: [op({ entry, exits: [] })], candles, timeframe: '1M', cutoffMs: NO_CUTOFF });
     expect(markers[0].time).toBe(sec(Date.UTC(2026, 0, 1)));
   });
 

@@ -8,6 +8,7 @@ import {
   createChart,
 } from 'lightweight-charts';
 import TradeCard from '../../features/strategy-trades/TradeCard';
+import { NO_CUTOFF } from '../../features/strategy-trades/tradeModel';
 import { useTradeLayer } from '../../features/strategy-trades/useTradeLayer';
 import { formatNumber } from '../../utils/formatters';
 import { findOperation, operationsFromResult } from './backtest-operations';
@@ -272,15 +273,21 @@ function BacktestChartPanel({ result, focusedTrade, compareEquity }) {
     [result],
   );
   const focusedOperation = useMemo(() => findOperation(operations, focusedTrade), [operations, focusedTrade]);
-  const { timeline, selected, clear } = useTradeLayer({
+  const { timeline, selected, select, clear } = useTradeLayer({
     chartRef,
     seriesRef: priceSeriesRef,
     layers: [{ id: LAYER_ID, color: LAYER_COLOR, operations }],
     candles: tradeCandles,
+    cutoffMs: NO_CUTOFF,
     highlight: focusedOperation && { layerId: LAYER_ID, operationId: focusedOperation.id },
   });
   // Los ids se repiten entre resultados: la tarjeta no puede pasar de uno a otro.
   useEffect(() => { clear(); }, [result, focusedTrade, clear]);
+
+  const openTrades = () => {
+    const target = timeline.find(({ operation }) => operation.id === focusedOperation?.id) ?? timeline[0];
+    select(LAYER_ID, target.operation.id);
+  };
 
   return (
     <section className={styles.panel}>
@@ -293,12 +300,12 @@ function BacktestChartPanel({ result, focusedTrade, compareEquity }) {
           {legend.length ? legend.map((item) => (
             <span key={item.label}>{item.label}: <strong>{formatLegendValue(item.value)}</strong></span>
           )) : (
-            <>
-              <span>Mueve el cursor para inspeccionar valores</span>
-              {timeline.length > 0 && <span>Toca una operación para ver su detalle</span>}
-            </>
+            <span>Mueve el cursor para inspeccionar valores</span>
           )}
         </div>
+        {timeline.length > 0 && (
+          <button type="button" className={styles.tradesButton} onClick={openTrades}>Ver operaciones</button>
+        )}
       </div>
       <div className={styles.chartArea}>
         <div ref={containerRef} className={styles.chart} data-testid="backtest-chart" />

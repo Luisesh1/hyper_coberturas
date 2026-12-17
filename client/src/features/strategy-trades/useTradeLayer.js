@@ -1,14 +1,16 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { createSeriesMarkers } from 'lightweight-charts';
-import { buildTradeShapes } from './tradeModel';
-import { TradesPrimitive, entryMarkers } from './TradesPrimitive';
+import { createShapesBuilder } from './tradeModel';
+import { TradesPrimitive } from './TradesPrimitive';
 
 const TOUCH_QUERY = '(pointer: coarse), (max-width: 768px)';
 const TOUCH_RADIUS = 22; // objetivo táctil de 44 px
 const MOUSE_RADIUS = 12;
 const MIN_BARS = 26;
 const MAX_BARS = 90;
-const NO_LAYERS = [];
+const SHEET_GAP = 0.06;
+const MAX_COVERED = 0.3; // parte del panel de precios que la hoja puede tapar sin desplazar la página
+const MAX_MARGIN = 0.85; // los precios conservan al menos el 15 % del alto
+const NO_LIST = [];
 
 const isTouch = () => window.matchMedia?.(TOUCH_QUERY)?.matches ?? false;
 
@@ -29,36 +31,62 @@ function candleSignature(candles) {
   return [candles?.length, first?.time, last?.time, last?.high, last?.low, last?.close];
 }
 
-const withAlpha = (color, isDimmed) => (isDimmed && /^#[0-9a-f]{6}$/i.test(color) ? `${color}59` : color);
-
-function arrowsOf(layers, selected) {
-  return entryMarkers(layers).map(({ layer, marker }) => ({
-    id: `${layer.id}:${marker.id}`,
-    time: marker.time,
-    position: marker.position,
-    shape: marker.shape,
-    color: withAlpha(
-      layer.color,
-      selected && (selected.layerId !== layer.id || selected.operationId !== marker.operationId),
-    ),
-    text: '', // las etiquetas las coloca TradesPrimitive, que evita que se encimen
-  }));
-}
-
 function attach(chart, series, onClick) {
   const primitive = new TradesPrimitive();
-  const arrows = createSeriesMarkers(series, []);
   series.attachPrimitive(primitive);
   chart.subscribeClick(onClick);
-  const detach = () => {
-    // Si el gráfico ya se destruyó, sus métodos pueden lanzar; hay que intentar los tres.
-    for (const undo of [
-      () => chart.unsubscribeClick(onClick), () => series.detachPrimitive(primitive), () => arrows.detach(),
-    ]) {
-      try { undo(); } catch { /* gráfico ya destruido */ }
-    }
+  // Un gráfico ya destruido no se toca: soltar sus piezas programa un repintado que falla fuera de aquí.
+  const detach = (isAlive) => {
+    attached.sheet?.release(isAlive);
+    primitive.detached();
+    if (!isAlive) return;
+    chart.unsubscribeClick(onClick);
+    series.detachPrimitive(primitive);
   };
-  return { chart, series, primitive, arrows, detach, drawn: null };
+  const attached = { chart, series, primitive, detach, drawn: null, sheet: null };
+  return attached;
+}
+
+/**
+ * Mientras la tarjeta es una hoja inferior, deja los precios a la vista: si tapa
+ * mucho, desplaza la página hasta el contenedor de la tarjeta (su `scroll-margin-top`
+ * reserva la cabecera fija), y sube los precios a la parte que queda libre.
+ */
+function reserveForSheet({ chart, series, primitive }, card) {
+  const priceScale = series.priceScale();
+  const original = priceScale.options().scaleMargins;
+  let bottom = original.bottom;
+  const apply = (value, freeHeight = Infinity) => {
+    primitive.setFreeHeight(freeHeight);
+    if (Math.abs(value - bottom) < 0.005) return;
+    bottom = value;
+    priceScale.applyOptions({ scaleMargins: { top: original.top, bottom } });
+  };
+  const measure = () => {
+    const { height } = chart.paneSize(0);
+    if (!(height > 0) || getComputedStyle(card).position !== 'fixed') {
+      apply(original.bottom);
+      return;
+    }
+    const covered = () =>
+      (chart.chartElement().getBoundingClientRect().top + height - card.getBoundingClientRect().top) / height;
+    if (covered() > MAX_COVERED) card.parentElement?.scrollIntoView?.({ block: 'start', behavior: 'instant' });
+    const share = covered();
+    if (share <= 0) apply(original.bottom);
+    else apply(Math.max(original.bottom, Math.min(share + SHEET_GAP, MAX_MARGIN - original.top)), height * (1 - share));
+  };
+  measure();
+  const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(measure);
+  observer?.observe(card);
+  observer?.observe(chart.chartElement());
+  return {
+    card,
+    measure,
+    release: (isAlive) => {
+      observer?.disconnect();
+      if (isAlive) apply(original.bottom);
+    },
+  };
 }
 
 /**
@@ -70,37 +98,45 @@ function attach(chart, series, onClick) {
  * - `layers`: `[{ id, color, label?, operations, hidden?, showLinks?, showLevels? }]`. `color` en `#rrggbb`.
  *   Se recalcula al cambiar `operations` (por identidad), no la lista.
  * - `candles`: velas con `time` en ms; pueden cambiar en sitio. `chartTime` (s) si la serie no usa la apertura.
- * - `cutoffMs`: instante del replay; nada posterior se dibuja ni se devuelve.
+ * - `cutoffMs`: instante del replay; nada posterior se dibuja ni se devuelve. Sin replay hay que
+ *   pasar NO_CUTOFF (tradeModel): si falta, no se dibuja nada.
+ * - `reserved`: `[{ time (s), position, text? }]` de marcas ajenas (p. ej. alertas); las flechas
+ *   propias de esa vela y lado se ponen detrás. Se compara por identidad.
  * - `timeframe`: temporalidad del gráfico. Sin ella se deduce de las velas.
  * - `highlight`: `{ layerId, operationId }` resaltada mientras no haya otra elegida; no abre tarjeta.
  * - `disabled`: no responde a los toques (p. ej. mientras se dibuja encima).
  *
  * Devuelve `{ timeline, selected, select, clear }`. `timeline` es
  * `[{ layerId, operation, from, to }]` por orden de entrada, y `selected` es null o
- * `{ layerId, operation, index, total, side, onPrev, onNext }`, listo para TradeCard:
- * `side` es el lado del gráfico que deja libre y los botones recorren solo su capa.
+ * `{ layerId, operation, index, total, side, focusRequest, cardRef, onPrev, onNext }`, listo para TradeCard:
+ * `side` es el lado del gráfico que deja libre y los botones recorren solo su capa. Con `cardRef`,
+ * la gráfica sabe cuánto tapa la hoja del móvil. `select(layerId, operationId)` es para botones y
+ * listas: la tarjeta toma el foco, cosa que no hace al tocar el gráfico.
  */
 export function useTradeLayer({
-  chartRef, seriesRef, layers, candles, cutoffMs = Infinity, timeframe, highlight = null, disabled = false,
+  chartRef, seriesRef, layers, candles, cutoffMs, timeframe, highlight = null, reserved = NO_LIST, disabled = false,
 }) {
-  const [selection, setSelection] = useState(null); // { layerId, operationId, side }
+  const [selection, setSelection] = useState(null); // { layerId, operationId, side, focusRequest }
   const attachedRef = useRef(null);
-  const visible = (layers ?? NO_LAYERS).filter((layer) => !layer.hidden);
+  const cardRef = useRef(null);
+  const focusRequests = useRef(0);
+  const builderRef = useRef(null);
+  builderRef.current ??= createShapesBuilder();
+  const visible = (layers ?? NO_LIST).filter((layer) => layer && !layer.hidden);
 
-  const drawing = useMemoList(
-    [...candleSignature(candles), candles, cutoffMs, timeframe,
-      ...visible.flatMap((l) => [l.id, l.operations, l.color, l.label, l.showLinks, l.showLevels])],
-    () => {
-      const shapes = visible.map(({ id, color, label, showLinks, showLevels, operations }) => ({
-        id, color, label, showLinks, showLevels, ...buildTradeShapes({ operations, candles, timeframe, cutoffMs }),
-      }));
-      const timeline = shapes
-        .flatMap((layer) => layer.timeline.map((item) => ({ layerId: layer.id, ...item })))
-        .sort((a, b) => a.operation.entry.time - b.operation.entry.time);
-      return { shapes, timeline };
-    },
+  const built = useMemoList(
+    [...candleSignature(candles), candles, cutoffMs, timeframe, ...visible.flatMap((layer) => [layer.id, layer.operations])],
+    () => builderRef.current({ layers: visible, candles, timeframe, cutoffMs }),
   );
-  const { shapes, timeline } = drawing;
+  const { shapes, timeline } = useMemoList(
+    [...built, ...visible.flatMap((l) => [l.id, l.color, l.label, l.showLinks, l.showLevels])],
+    () => ({
+      shapes: visible.map(({ id, color, label, showLinks, showLevels }, i) => ({ id, color, label, showLinks, showLevels, ...built[i] })),
+      timeline: visible
+        .flatMap(({ id }, i) => built[i].timeline.map((item) => ({ layerId: id, ...item })))
+        .sort((a, b) => a.operation.entry.time - b.operation.entry.time),
+    }),
+  );
 
   const isItem = (item, target) =>
     item.layerId === target?.layerId && item.operation.id === target?.operationId;
@@ -124,16 +160,23 @@ export function useTradeLayer({
       const bars = Math.max((to - from) * 2.4, Math.min(range.to - range.from, MAX_BARS), MIN_BARS);
       const middle = (from + to) / 2;
       timeScale.setVisibleLogicalRange({ from: middle - bars / 2, to: middle + bars / 2 });
+      // Con la escala de precios movida a mano, la operación puede haber quedado fuera.
+      const y = seriesRef.current.priceToCoordinate(item.operation.entry.price);
+      if (y == null || y < 0 || y > chartRef.current.paneSize(0).height) {
+        seriesRef.current.priceScale().applyOptions({ autoScale: true });
+      }
     } catch { /* gráfico sin datos o destruido */ }
   };
 
-  const open = (item, { centered = true, side = 'right' } = {}) => {
+  const open = (item, { centered = true, side = 'right', focusRequest = 0 } = {}) => {
     if (centered) reveal(item);
-    setSelection({ layerId: item.layerId, operationId: item.operation.id, side });
+    setSelection({ layerId: item.layerId, operationId: item.operation.id, side, focusRequest });
   };
   const select = (targetLayer, targetOperation) => {
     const item = timeline.find((entry) => isItem(entry, { layerId: targetLayer, operationId: targetOperation }));
-    if (item) open(item);
+    if (!item) return;
+    focusRequests.current += 1;
+    open(item, { focusRequest: focusRequests.current });
   };
 
   const onClickRef = useRef(null);
@@ -154,20 +197,30 @@ export function useTradeLayer({
     const series = seriesRef?.current ?? null;
     let attached = attachedRef.current;
     if (attached && (attached.series !== series || attached.chart !== chart)) {
-      attached.detach();
+      attached.detach(attached.chart === chart);
       attached = null;
     }
     if (!attached && chart && series) attached = attach(chart, series, (param) => onClickRef.current(param));
     attachedRef.current = attached;
     if (!attached) return;
+    const card = current ? cardRef.current : null;
+    if ((attached.sheet?.card ?? null) !== card) {
+      attached.sheet?.release(true);
+      attached.sheet = card && reserveForSheet(attached, card);
+    }
     const { drawn } = attached;
-    if (drawn?.shapes === shapes && drawn.layerId === layerId && drawn.operationId === operationId) return;
+    if (drawn?.shapes === shapes && drawn.reserved === reserved
+      && drawn.layerId === layerId && drawn.operationId === operationId) return;
+    if (drawn && drawn.operationId !== operationId) attached.sheet?.measure(); // la página pudo desplazarse
     const target = layerId == null ? null : { layerId, operationId };
-    attached.arrows.setMarkers(arrowsOf(shapes, target));
-    attached.primitive.setData({ layers: shapes, selected: target });
-    attached.drawn = { shapes, layerId, operationId };
+    attached.primitive.setData({ layers: shapes, selected: target, reserved });
+    attached.drawn = { shapes, reserved, layerId, operationId };
   });
-  useEffect(() => () => { attachedRef.current?.detach(); attachedRef.current = null; }, []);
+  useEffect(() => () => {
+    // El componente suele destruir su gráfico antes, y entonces ya no está en la ref.
+    attachedRef.current?.detach(attachedRef.current.chart === chartRef?.current);
+    attachedRef.current = null;
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Si la elegida deja de estar (replay, capa oculta, otras velas), se olvida: no debe reabrirse sola.
   const isLost = selection != null && !current;
@@ -180,6 +233,8 @@ export function useTradeLayer({
     index,
     total: siblings.length,
     side: selection.side,
+    focusRequest: selection.focusRequest,
+    cardRef,
     onPrev: index > 0 ? () => open(siblings[index - 1]) : undefined,
     onNext: index < siblings.length - 1 ? () => open(siblings[index + 1]) : undefined,
   };

@@ -74,10 +74,13 @@
   font-weight: var(--fw-medium);
   cursor: pointer;
 }
-.nav button:hover:not(:disabled) { background: var(--overlay-strong); }
-.nav button:disabled { color: var(--text-hint); cursor: default; }
+.nav button:hover:not([aria-disabled='true']) { background: var(--overlay-strong); }
+.nav button[aria-disabled='true'] { color: var(--text-hint); cursor: default; }
+.card:focus { outline: none; }
+.card:focus-visible { box-shadow: var(--focus-ring); }
 .nav button:focus-visible, .close:focus-visible { outline: none; box-shadow: var(--focus-ring); }
 .position { color: var(--text-secondary); font-size: var(--fs-xs); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.srOnly { position: absolute; width: 1px; height: 1px; margin: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 
 @media (max-width: 768px) {
   .card {

@@ -1,4 +1,4 @@
-import { useEffect } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { describeExits } from './tradeModel';
 import {
   formatSignedPct, formatSignedUsd, formatTradeDuration, formatTradePrice, formatTradeTime, outcomeOf, reasonText, resultText,
@@ -43,18 +43,51 @@ function PriceAt({ price, time }) {
 }
 
 /**
+ * Con cada `focusRequest` distinto de 0 la tarjeta toma el foco. Al cerrarse, si
+ * lo tenía, lo devuelve al control que la abrió. Devuelve la ref de la tarjeta.
+ */
+function useCardFocus(cardRef, focusRequest) {
+  const nodeRef = useRef(null);
+  const openerRef = useRef(null);
+  const setNode = useCallback((node) => {
+    nodeRef.current = node;
+    if (cardRef) cardRef.current = node;
+  }, [cardRef]);
+  useLayoutEffect(() => {
+    const card = nodeRef.current;
+    if (!card || !focusRequest) return;
+    if (!card.contains(document.activeElement)) openerRef.current = document.activeElement;
+    card.focus({ preventScroll: true });
+  }, [focusRequest]);
+  useLayoutEffect(() => {
+    const card = nodeRef.current;
+    return () => { if (card?.contains(document.activeElement)) openerRef.current?.focus?.({ preventScroll: true }); };
+  }, []);
+  return setNode;
+}
+
+/** Texto para lectores de pantalla. Se rellena después de montar: solo se anuncian los cambios. */
+function Announcement({ text }) {
+  const [announced, setAnnounced] = useState('');
+  useEffect(() => { setAnnounced(text); }, [text]);
+  return <p role="status" className={styles.srOnly}>{announced}</p>;
+}
+
+/**
  * Detalle de una operación. Escritorio: flota a un lado del gráfico, dentro de
  * un contenedor con `position: relative`. Móvil: hoja inferior, sin velo para
- * que se siga viendo la gráfica.
+ * que se siga viendo la gráfica; si el contenedor lleva `scroll-margin-top`, se respeta al desplazarse hasta él.
  *
  * `operation` debe venir ya recortada al corte de replay (`useTradeLayer` lo
- * hace). Sin `onPrev` u `onNext`, ese botón queda desactivado. `lastPrice`
+ * hace). Sin `onPrev` u `onNext`, ese botón queda desactivado pero conserva el foco. `lastPrice`
  * (opcional) calcula lo que gana o pierde una abierta; no pasarlo en replay.
- * `children`: acciones al final de la tarjeta.
+ * `children`: acciones al final de la tarjeta. `focusRequest` y `cardRef` los da `useTradeLayer`.
  */
 export default function TradeCard({
-  operation, onPrev, onNext, onClose, index, total, title, badge, color, side = 'right', lastPrice, children,
+  operation, onPrev, onNext, onClose, index, total, title, badge, color, side = 'right', lastPrice,
+  focusRequest = 0, cardRef, children,
 }) {
+  const setCard = useCardFocus(cardRef, focusRequest);
   useEffect(() => {
     if (!onClose) return undefined;
     const onKey = (event) => { if (event.key === 'Escape') onClose(); };
@@ -74,17 +107,24 @@ export default function TradeCard({
   const duration = final ? toFinite(final.time) - toFinite(operation.entry?.time) : NaN;
   const fees = toFinite(operation.fees);
   const funding = toFinite(operation.funding);
+  const heading = [title, sideText(operation.side)].filter(Boolean).join(' · ');
+  const position = total > 0 ? `${index + 1} de ${total}` : null;
+  // Sin `lastPrice`: en vivo anunciaría cada cambio de precio.
+  const announcement = [heading, resultOf(operation, exits).text, position].filter(Boolean).join('. ');
 
   return (
     <section
+      ref={setCard}
+      tabIndex={-1}
       className={`${styles.card} ${side === 'left' ? styles.left : styles.right}`}
       role="dialog"
       aria-label="Detalle de la operación"
     >
+      <Announcement text={announcement} />
       <div className={styles.scroll}>
         <header className={styles.head}>
           {color && <span className={styles.dot} style={{ background: color }} aria-hidden="true" />}
-          <h3 className={styles.title}>{[title, sideText(operation.side)].filter(Boolean).join(' · ')}</h3>
+          <h3 className={styles.title}>{heading}</h3>
           {badge}
           {onClose && <button type="button" className={styles.close} aria-label="Cerrar" onClick={onClose}>✕</button>}
         </header>
@@ -113,9 +153,9 @@ export default function TradeCard({
         {children}
       </div>
       <nav className={styles.nav} aria-label="Recorrer operaciones">
-        <button type="button" onClick={onPrev} disabled={!onPrev}><span aria-hidden="true">‹ </span>Anterior</button>
-        {total > 0 && <span className={styles.position} aria-live="polite">{`${index + 1} de ${total}`}</span>}
-        <button type="button" onClick={onNext} disabled={!onNext}>Siguiente<span aria-hidden="true"> ›</span></button>
+        <button type="button" onClick={onPrev} aria-disabled={!onPrev}><span aria-hidden="true">‹ </span>Anterior</button>
+        {position && <span className={styles.position}>{position}</span>}
+        <button type="button" onClick={onNext} aria-disabled={!onNext}>Siguiente<span aria-hidden="true"> ›</span></button>
       </nav>
     </section>
   );
