@@ -1,0 +1,340 @@
+import { act, screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { answerDefaults, experiment, failure, page, renderLab, run, strategy, version } from './test/mocks';
+
+const api = vi.hoisted(() => {
+  const fns = (...names) => Object.fromEntries(names.map((name) => [name, vi.fn()]));
+  return {
+    strategiesApi: fns('list', 'getById', 'create', 'update', 'remove', 'validateDraft', 'listVersions', 'saveVersion', 'getVersion', 'diffVersions'),
+    indicatorsApi: fns('list', 'create', 'update', 'remove'),
+    botsApi: fns('list', 'getById', 'getRuns'),
+    labApi: fns('listExperiments', 'getExperiment', 'createExperiment', 'cancelExperiment', 'getRun', 'compareRuns', 'listDecisions', 'recordDecision'),
+    backtestingApi: fns('simulate'),
+    marketApi: fns('getCandles'),
+  };
+});
+const trading = vi.hoisted(() => ({ listeners: new Set(), addNotification: vi.fn(), accounts: [] }));
+vi.mock('../../services/api', () => api);
+vi.mock('../../context/TradingContext', () => ({
+  useTradingContext: () => ({
+    ...trading, wsReady: true, isLoadingAccounts: false, accountsError: '', refreshAccounts: vi.fn(), lastBotEvent: null, defaultAccountId: null,
+    addWsListener: trading.add,
+  }),
+}));
+trading.add = (fn) => { trading.listeners.add(fn); return () => trading.listeners.delete(fn); };
+vi.mock('../../components/shared/CodeEditor', () => ({
+  CodeEditor: ({ label, value, onChange, readOnly }) => <textarea aria-label={label} value={value} readOnly={readOnly} onChange={(event) => onChange?.(event.target.value)} />,
+}));
+vi.mock('../../components/Backtesting/BacktestChartPanel', () => ({ default: ({ result }) => <div data-testid="chart">{result.candles.length} velas</div> }));
+
+const { strategiesApi, labApi, botsApi, backtestingApi } = api;
+const click = async (name, role = 'button') => userEvent.click(await screen.findByRole(role, { name }));
+const editCode = (text) => userEvent.type(screen.getByLabelText('Código de la estrategia'), text);
+const url = (router) => router.state.location.pathname + router.state.location.search;
+const send = (message) => act(async () => trading.listeners.forEach((fn) => fn({ type: 'lab_event', event: 'updated', ...message })));
+
+beforeEach(() => {
+  Object.values(api).forEach((group) => Object.values(group).forEach((fn) => fn.mockReset()));
+  trading.addNotification.mockClear();
+  localStorage.clear();
+  trading.accounts = [];
+  answerDefaults(api);
+});
+
+describe('Laboratorio', () => {
+  it('crear, guardar versión, probar y decidir sin salir de aquí', async () => {
+    strategiesApi.list.mockResolvedValue([]);
+    strategiesApi.listVersions.mockResolvedValue([]);
+    strategiesApi.create.mockResolvedValue(strategy());
+    const router = renderLab('/laboratorio');
+    await click('+ Nueva estrategia');
+    await userEvent.type(screen.getByLabelText('Nombre'), 'Cruce de medias');
+    await click('Crear y abrir el código');
+    expect(strategiesApi.create).toHaveBeenCalledWith(expect.objectContaining({ name: 'Cruce de medias', assetUniverse: ['BTC'] }));
+    await screen.findByRole('heading', { name: 'Cruce de medias' });
+    expect(url(router)).toBe('/laboratorio/7/codigo');
+
+    await editCode('// uno');
+    strategiesApi.saveVersion.mockResolvedValue(version(1, null));
+    strategiesApi.listVersions.mockResolvedValue([version(1, null)]);
+    labApi.createExperiment.mockResolvedValue(experiment(31, { status: 'pending', versionId: 41, runs: undefined }));
+    labApi.getExperiment.mockResolvedValue(experiment(31, { status: 'pending', versionId: 41, runs: [run(331, { status: 'pending', metrics: null })] }));
+    await click('Probar');
+    await userEvent.type(screen.getByLabelText(/Qué quieres comprobar/), 'Gana');
+    await userEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Probar' }));
+    await waitFor(() => expect(labApi.createExperiment).toHaveBeenCalled());
+    // El borrador se guarda antes como versión, y se prueba esa versión.
+    expect(strategiesApi.update.mock.invocationCallOrder[0]).toBeLessThan(strategiesApi.saveVersion.mock.invocationCallOrder[0]);
+    expect(labApi.createExperiment).toHaveBeenCalledWith(expect.objectContaining({ versionId: 41, hypothesis: 'Gana', config: expect.objectContaining({ asset: 'BTC', timeframe: '1h' }) }));
+    await waitFor(() => expect(url(router)).toBe('/laboratorio/7/experimentos?prueba=31'));
+    expect(await screen.findByText(/Está en la cola/)).toBeTruthy();
+
+    labApi.getExperiment.mockResolvedValue(experiment(31, { versionId: 41 }));
+    await send({ experiment: { id: 31, strategyId: 7, status: 'completed' }, run: { id: 331, status: 'completed' } });
+    expect((await screen.findAllByText('+$943.20')).length).toBeGreaterThan(0);
+
+    labApi.recordDecision.mockResolvedValue({ id: 1, strategyId: 7, versionId: 41, decision: 'descartar', reason: 'Cae mucho', experimentIds: [31], createdAt: 1 });
+    await click('Anotar decisión');
+    await userEvent.click(screen.getByRole('radio', { name: /Descartarla/ }));
+    await userEvent.type(screen.getByLabelText('¿Por qué?'), 'Cae mucho');
+    await click('Guardar decisión');
+    expect(labApi.recordDecision).toHaveBeenCalledWith(7, { versionId: 41, decision: 'descartar', reason: 'Cae mucho', experimentIds: [31] });
+    expect(await screen.findByText(/Cae mucho/)).toBeTruthy();
+  }, 20_000); // Recorrido completo: con la máquina cargada no cabe en los 5 s de los demás.
+
+  it('un fallo al cargar nunca dice que no tienes ninguna', async () => {
+    strategiesApi.list.mockRejectedValue(failure('sin red'));
+    renderLab('/laboratorio');
+    expect((await screen.findByRole('alert')).textContent).toMatch(/No se han podido cargar las estrategias/);
+    expect(screen.queryByText(/Aún no tienes/)).toBeNull();
+  });
+
+  it('si fallan las pruebas o los bots, la tarjeta no dice que no hay', async () => {
+    labApi.listExperiments.mockRejectedValue(failure('sin red'));
+    botsApi.list.mockRejectedValue(failure('sin red'));
+    renderLab('/laboratorio');
+    expect(await screen.findByText('No se han podido cargar sus pruebas.')).toBeTruthy();
+    expect(screen.queryByText(/sin pruebas/)).toBeNull();
+    expect(screen.getAllByRole('alert')).toHaveLength(2);
+  });
+
+  it('con más pruebas sin cargar, tampoco asegura que una estrategia no tenga', async () => {
+    labApi.listExperiments.mockResolvedValue(page([experiment(31, { strategyId: 99 })], { nextCursor: 31 }));
+    renderLab('/laboratorio');
+    expect(await screen.findByText(/entre las más recientes/)).toBeTruthy();
+  });
+
+  it('una estrategia archivada o que no existe lo dice', async () => {
+    strategiesApi.getById.mockRejectedValue(failure('x', { status: 404, code: 'NOT_FOUND' }));
+    renderLab('/laboratorio/7/codigo');
+    expect((await screen.findByRole('alert')).textContent).toMatch(/archivada/);
+  });
+});
+
+describe('borrador sin guardar', () => {
+  it('al salir avisa, también con «atrás», y entre vistas no se pierde', async () => {
+    const router = renderLab('/laboratorio/7/codigo');
+    await screen.findByLabelText('Código de la estrategia');
+    await editCode('// mío');
+    await click(/Versiones/, 'link');
+    expect(screen.queryByRole('dialog')).toBeNull();
+    await click('Código', 'link');
+    expect(screen.getByLabelText('Código de la estrategia').value).toMatch(/mío/);
+
+    await click('Volver a las estrategias', 'link');
+    expect(screen.getByRole('dialog', { name: 'Hay cambios sin guardar' })).toBeTruthy();
+    await click('Seguir aquí');
+    expect(url(router)).toBe('/laboratorio/7/codigo');
+    await act(() => router.navigate(-3));
+    await click('Descartar');
+    expect(screen.getByText('otra pantalla')).toBeTruthy();
+  });
+
+  it('si el guardado falla, el motivo se queda y el texto también', async () => {
+    strategiesApi.update.mockRejectedValue(failure('signal is not defined', { code: 'VALIDATION_ERROR', status: 400 }));
+    renderLab('/laboratorio/7/codigo');
+    await screen.findByLabelText('Código de la estrategia');
+    await editCode('// mío');
+    await click('Guardar borrador');
+    expect((await screen.findByRole('alert')).textContent).toMatch(/signal is not defined/);
+    expect(screen.getByLabelText('Código de la estrategia').value).toMatch(/mío/);
+  });
+
+  it('dice de qué versión parte y si hay cambios', async () => {
+    renderLab('/laboratorio/7/codigo');
+    expect(await screen.findByText('Igual que la v2')).toBeTruthy();
+    await editCode('x');
+    expect(screen.getByText('A partir de la v2, con cambios sin guardar')).toBeTruthy();
+  });
+
+  it('editar a partir de una versión pregunta antes de sustituir lo escrito, y la siguiente sale de ella', async () => {
+    strategiesApi.getVersion.mockImplementation(async (id) => ({ id, number: id - 40, scriptSource: `module.exports = ${id}`, params: { fast: 5 }, indicators: [] }));
+    renderLab('/laboratorio/7/versiones?version=41');
+    await click('Editar a partir de esta');
+    await click('Sustituir el borrador');
+    expect((await screen.findByLabelText('Código de la estrategia')).value).toBe('module.exports = 41');
+    strategiesApi.saveVersion.mockResolvedValue(version(3, 1));
+    await click('Guardar versión');
+    await userEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Guardar versión' }));
+    await waitFor(() => expect(strategiesApi.saveVersion).toHaveBeenCalledWith(7, expect.objectContaining({ parentVersionId: 41 })));
+  });
+
+  it('el ensayo usa lo escrito sin guardarlo', async () => {
+    backtestingApi.simulate.mockResolvedValue({ config: { asset: 'BTC', timeframe: '1h' }, metrics: { trades: 3, netPnl: -4 }, trades: [], signals: [], candles: [], overlays: [{ id: 'o', slug: 'ema', series: [], error: 'sin datos' }] });
+    renderLab('/laboratorio/7/codigo');
+    await screen.findByLabelText('Código de la estrategia');
+    await editCode('// mío');
+    await click('Ensayar');
+    expect(await screen.findByText('−$4.00')).toBeTruthy();
+    expect(screen.getByText(/No se ha podido dibujar ema: sin datos/)).toBeTruthy();
+    expect(backtestingApi.simulate.mock.calls[0][0].draftStrategy.scriptSource).toMatch(/mío/);
+    expect(strategiesApi.update).not.toHaveBeenCalled();
+    await editCode('x');
+    expect(screen.getByText(/Has cambiado el código/)).toBeTruthy();
+  });
+});
+
+describe('versiones', () => {
+  it('el árbol se coloca en la versión de la dirección', async () => {
+    strategiesApi.listVersions.mockResolvedValue(Array.from({ length: 30 }, (_, i) => version(30 - i, 29 - i || null)));
+    renderLab('/laboratorio/7/versiones?version=45');
+    const tree = await screen.findByTestId('version-tree');
+    expect(within(tree).getByRole('button', { name: /^v5/ }).getAttribute('aria-current')).toBe('true');
+    expect(screen.getByRole('heading', { name: 'Versión 5' })).toBeTruthy();
+    expect(tree.scrollTop).toBeGreaterThan(20 * 72);
+  });
+
+  it('señala la que opera con dinero real y las descartadas', async () => {
+    botsApi.list.mockResolvedValue([{ id: 12, strategyId: 7, status: 'active', version: { id: 42, number: 2 }, account: {} }]);
+    labApi.listDecisions.mockResolvedValue(page([{ id: 1, versionId: 41, decision: 'descartar', reason: 'mala', experimentIds: [], createdAt: 1 }]));
+    renderLab('/laboratorio/7/versiones');
+    const tree = await screen.findByTestId('version-tree');
+    expect(within(tree).getByRole('button', { name: /^v2/ }).textContent).toMatch(/Real/);
+    await waitFor(() => expect(within(tree).getByRole('button', { name: /^v1/ }).textContent).toMatch(/Descartada/));
+    expect(screen.getByText(/La usa el bot #12/)).toBeTruthy();
+  });
+
+  it('una lista que no carga no es una estrategia sin versiones', async () => {
+    strategiesApi.listVersions.mockRejectedValue(failure('sin red'));
+    renderLab('/laboratorio/7/versiones');
+    expect((await screen.findByRole('alert')).textContent).toMatch(/versiones/);
+    expect(screen.queryByText('Aún no hay versiones')).toBeNull();
+  });
+});
+
+describe('pruebas', () => {
+  it('recargar conserva la vista, la prueba abierta y la cola', async () => {
+    labApi.listExperiments.mockResolvedValue(page([
+      experiment(33, { status: 'running', runs: [run(333, { status: 'running', metrics: null })] }), experiment(32), experiment(31),
+    ]));
+    renderLab('/laboratorio/7/experimentos?prueba=31');
+    expect(await screen.findByRole('heading', { name: 'Prueba 31 · v2' })).toBeTruthy();
+    expect(within(screen.getByRole('region', { name: 'Cola' })).getByText('En marcha')).toBeTruthy();
+  });
+
+  it('cuenta el periodo real, lo que falta, por qué falta una cifra y si se reutilizó', async () => {
+    const full = run(331);
+    const partial = { ...full, partial: true, actualFrom: full.from + 400 * 3_600_000, coverage: { warmupBars: 300, missingCandles: 4 }, reusedFromRunId: 300, metrics: { ...full.metrics, profitFactor: null, undefinedMetrics: { profitFactor: 'no_losses' } } };
+    labApi.listExperiments.mockResolvedValue(page([experiment(31, { runs: [partial] })]));
+    labApi.createExperiment.mockResolvedValue(experiment(32, { status: 'pending' }));
+    renderLab('/laboratorio/7/experimentos');
+    expect(await screen.findByText(/no cubre todo el periodo/)).toBeTruthy();
+    expect(screen.getByText(/Faltan 4 velas/)).toBeTruthy();
+    expect(screen.getByText('No hubo pérdidas con las que comparar')).toBeTruthy();
+    expect(screen.getByText(/no incluye el funding/)).toBeTruthy();
+    expect(screen.getByText('Resultado reutilizado.')).toBeTruthy();
+    await click('Calcular de nuevo');
+    expect(labApi.createExperiment).toHaveBeenCalledWith(expect.objectContaining({ versionId: 42, repeat: true, config: expect.not.objectContaining({ repeat: expect.anything() }) }));
+  });
+
+  it('operaciones: ganar y perder se dicen con palabras, y se filtran', async () => {
+    labApi.listExperiments.mockResolvedValue(page([experiment(31)]));
+    renderLab('/laboratorio/7/experimentos');
+    expect(await screen.findByText('Ganó +$20.00')).toBeTruthy();
+    expect(screen.getByText('Perdió −$5.00')).toBeTruthy();
+    await click('Perdidas');
+    expect(screen.queryByText('Ganó +$20.00')).toBeNull();
+  });
+
+  it('comparar dice si el periodo o los precios difieren, y entonces no señala la mejor', async () => {
+    labApi.listExperiments.mockResolvedValue(page([experiment(32), experiment(31)]));
+    const runs = [run(331), run(332, { metrics: { ...run(332).metrics, netPnl: 5 } })].map((item) => ({ ...item, versionId: 42, equityPreview: [] }));
+    const differences = { version: false, params: true, period: true, data: true, engine: false, config: ['feeBps'] };
+    labApi.compareRuns.mockResolvedValue({ runs, differences });
+    const router = renderLab('/laboratorio/7/experimentos');
+    await click('Comparar la prueba 31', 'checkbox');
+    await click('Comparar la prueba 32', 'checkbox');
+    await click('Comparar');
+    expect(labApi.compareRuns).toHaveBeenCalledWith([331, 332]);
+    expect(await screen.findByText(/No cubren el mismo periodo\. No usan los mismos precios\./)).toBeTruthy();
+    expect(screen.getByText(/Cambia los parámetros, comisión/)).toBeTruthy();
+    expect(screen.queryByText('Mejor')).toBeNull();
+    expect(url(router)).toMatch(/comparar=331%2C332/);
+
+    labApi.compareRuns.mockResolvedValue({ runs, differences: { ...differences, period: false, data: false } });
+    await click('Cerrar comparación');
+    await click('Comparar la prueba 31', 'checkbox');
+    await click('Comparar la prueba 32', 'checkbox');
+    await click('Comparar');
+    expect((await screen.findAllByText('Mejor')).length).toBeGreaterThan(0);
+  });
+
+  it('al fallar dice por qué y deja volver a probar', async () => {
+    labApi.listExperiments.mockResolvedValue(page([experiment(31, { status: 'failed', runs: [run(331, { status: 'failed', metrics: null, error: { code: 'VALIDATION_ERROR', message: 'x is not defined' } })] })]));
+    renderLab('/laboratorio/7/experimentos');
+    expect((await screen.findByRole('alert')).textContent).toMatch(/x is not defined/);
+    expect(screen.getByRole('button', { name: 'Volver a probar' })).toBeTruthy();
+    expect(labApi.getRun).not.toHaveBeenCalled();
+  });
+
+  it('los errores del servidor se señalan en su campo', async () => {
+    labApi.createExperiment.mockRejectedValue(failure('Datos no válidos', { status: 400, code: 'VALIDATION_ERROR', details: { fields: [{ field: 'config.asset', message: 'Ese activo no existe' }] } }));
+    renderLab('/laboratorio/7/experimentos');
+    await click('Nueva prueba');
+    await userEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Probar' }));
+    expect(await screen.findByText('Ese activo no existe')).toBeTruthy();
+    expect(screen.getByLabelText(/Activo/).getAttribute('aria-invalid')).toBe('true');
+  });
+
+  it('una prueba de otra estrategia no se enseña aquí', async () => {
+    labApi.listExperiments.mockResolvedValue(page([experiment(31)]));
+    labApi.getExperiment.mockResolvedValue(experiment(99, { strategyId: 8 }));
+    renderLab('/laboratorio/7/experimentos?prueba=99');
+    expect((await screen.findByRole('alert')).textContent).toMatch(/prueba 99/);
+    expect(screen.queryByText('Idea 99')).toBeNull();
+  });
+
+  it('una lista tardía no aparece en otra estrategia', async () => {
+    let finish;
+    labApi.listExperiments.mockImplementation(({ strategyId }) => (strategyId === 7 ? new Promise((resolve) => { finish = resolve; }) : Promise.resolve(page([]))));
+    const router = renderLab('/laboratorio/7/experimentos');
+    await waitFor(() => expect(finish).toBeTruthy());
+    await act(() => router.navigate('/laboratorio/8/experimentos'));
+    await screen.findByText('Todavía sin pruebas');
+    await act(async () => finish(page([experiment(31)])));
+    expect(screen.queryByText('Idea 31')).toBeNull();
+  });
+
+  it('los backtests de antes siguen en el navegador y solo se borran si se pide', async () => {
+    const key = 'hl_backtesting_runs_v2:7';
+    localStorage.setItem(key, JSON.stringify([{ id: 1, asset: 'BTC', timeframe: '1h', timestamp: 1, result: { metrics: { netPnl: 12, trades: 2 }, trades: [] } }]));
+    renderLab('/laboratorio/7/experimentos');
+    await userEvent.click(await screen.findByText(/Backtests anteriores, guardados en este navegador \(1\)/));
+    expect(screen.getByText(/no guardaron el código/)).toBeTruthy();
+    expect(localStorage.getItem(key)).toBeTruthy();
+    await click('Borrar');
+    await userEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Borrar' }));
+    expect(localStorage.getItem(key)).toBeNull();
+  });
+});
+
+describe('despliegue', () => {
+  it('carga la versión elegida: si el borrador es otro, lo guarda antes y lo iguala', async () => {
+    strategiesApi.getVersion.mockImplementation(async (id) => ({ id, number: id - 40, scriptSource: `module.exports = ${id}`, params: {}, indicators: [] }));
+    strategiesApi.saveVersion.mockResolvedValue(version(3, 2));
+    const router = renderLab('/laboratorio/7/despliegue?version=41');
+    await click('Cargar la v1 en una cuenta');
+    await click('Seguir');
+    await waitFor(() => expect(url(router)).toBe('/laboratorio/bots?bot=nuevo&estrategia=7'));
+    expect(strategiesApi.saveVersion.mock.invocationCallOrder[0]).toBeLessThan(strategiesApi.update.mock.invocationCallOrder[0]);
+    expect(strategiesApi.update).toHaveBeenCalledWith(7, expect.objectContaining({ scriptSource: 'module.exports = 41' }));
+  });
+
+  it('no carga una versión cuyos indicadores han cambiado: el bot usaría otros', async () => {
+    strategiesApi.getVersion.mockResolvedValue({ id: 42, number: 2, scriptSource: strategy().scriptSource, params: { fast: 9 }, indicators: [{ slug: 'mio', scriptSource: 'viejo' }] });
+    const router = renderLab('/laboratorio/7/despliegue');
+    await click('Cargar la v2 en una cuenta');
+    expect((await screen.findByRole('alert')).textContent).toMatch(/@mio/);
+    expect(url(router)).toBe('/laboratorio/7/despliegue');
+  });
+
+  it('con un bot activo no se puede archivar y dice cuál es', async () => {
+    botsApi.list.mockResolvedValue([{ id: 12, strategyId: 7, status: 'active', version: { id: 42, number: 2 }, account: { alias: 'Bots' }, asset: 'BTC', timeframe: '1h', leverage: 3, sizeUsd: 10 }]);
+    renderLab('/laboratorio/7/despliegue');
+    expect((await screen.findByRole('link', { name: 'Abrir el bot #12' })).getAttribute('href')).toBe('/laboratorio/bots?bot=12');
+    await click('Más acciones');
+    expect(screen.getByRole('button', { name: 'Archivar estrategia' }).disabled).toBe(true);
+    expect(screen.getByText(/La usa un bot activo \(#12\)/)).toBeTruthy();
+  });
+});

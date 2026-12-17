@@ -112,6 +112,15 @@ export function useBotForm({ bots, selectedAsset, defaultAccountId, canUseAccoun
     setErrors((prev) => { if (!prev[field]) return prev; const n = { ...prev }; delete n[field]; return n; });
   }, []);
 
+  /** Un bot nuevo para `strategy`: se puede cambiar, y por sí solo no cuenta como un cambio sin guardar. */
+  const prefill = useCallback((strategy) => {
+    const fill = (prev) => (prev.id || prev.strategyId ? prev : {
+      ...prev, strategyId: String(strategy.id), asset: strategy.assetUniverse?.[0] || prev.asset, timeframe: strategy.timeframe || prev.timeframe,
+    });
+    setForm(fill);
+    setSaved(fill);
+  }, []);
+
   /** Devuelve el id guardado, o null. */
   const save = useCallback(async () => {
     if (!validate()) return null;
@@ -213,6 +222,6 @@ export function useBotForm({ bots, selectedAsset, defaultAccountId, canUseAccoun
 
   return {
     form, errors, selected, selectedId, runs, isDirty, isSaving, isActing, actionError,
-    select, update, discard, save, action, readSaved, refreshRuns,
+    select, prefill, update, discard, save, action, readSaved, refreshRuns,
   };
 }

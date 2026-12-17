@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useRef } from 'react';
 import { useBlocker } from 'react-router-dom';
 
+const ALLOW_MS = 1_000;
+
 /**
  * Pregunta antes de salir con cambios sin guardar: enlaces, menú, botón «atrás»
  * y cierre de la pestaña. Solo puede haber uno montado a la vez (lo pide el router).
@@ -15,9 +17,13 @@ export function useLeaveGuard({ when, message, isInside, onLeave }) {
   const latest = useRef({});
   latest.current = { when, isInside, onLeave };
 
-  const blocker = useBlocker(useCallback(({ nextLocation }) => (
-    latest.current.when && !isAllowed.current && !latest.current.isInside?.(nextLocation)
-  ), []));
+  const blocker = useBlocker(useCallback(({ nextLocation }) => {
+    if (isAllowed.current) {
+      isAllowed.current = false;
+      return false;
+    }
+    return latest.current.when && !latest.current.isInside?.(nextLocation);
+  }, []));
 
   useEffect(() => {
     if (!when) return undefined;
@@ -27,8 +33,10 @@ export function useLeaveGuard({ when, message, isInside, onLeave }) {
   }, [when]);
 
   const allow = useCallback((navigate) => {
+    // Volver atrás no es inmediato: el permiso dura hasta la siguiente navegación.
     isAllowed.current = true;
-    try { navigate(); } finally { isAllowed.current = false; }
+    setTimeout(() => { isAllowed.current = false; }, ALLOW_MS);
+    navigate();
   }, []);
 
   const dialog = {

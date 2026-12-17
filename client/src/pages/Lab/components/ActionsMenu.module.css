@@ -1,0 +1,8 @@
+.wrapper { position: relative; flex: none; }
+.trigger { width: 44px; height: 44px; background: none; border: 1px solid var(--border); border-radius: var(--radius-sm); color: var(--text-secondary); font-size: 1.1rem; cursor: pointer; }
+.trigger:hover { background: var(--overlay-strong); color: var(--text-bright); }
+.menu { position: absolute; top: calc(100% + 6px); right: 0; z-index: 20; width: min(290px, calc(100vw - 32px)); padding: 6px; box-sizing: border-box; background: var(--bg-card); border: 1px solid var(--border-strong); border-radius: var(--radius-md); box-shadow: var(--shadow-dropdown); }
+.menu button { width: 100%; min-height: 44px; padding: 0 12px; background: none; border: 0; border-radius: var(--radius-sm); color: var(--text-primary); font: inherit; font-weight: 600; text-align: left; cursor: pointer; }
+.menu button:hover:not(:disabled) { background: var(--overlay-strong); }
+.menu button:disabled { color: var(--text-secondary); cursor: not-allowed; }
+.menu p { padding: 0 12px 10px; color: var(--text-secondary); font-size: 0.78rem; }

@@ -1,0 +1,6 @@
+.grid { display: grid; grid-template-columns: 300px minmax(0, 1fr); gap: 16px; align-items: start; }
+.list button { display: flex; flex-direction: column; justify-content: center; gap: 2px; width: 100%; min-height: 52px; padding: 8px 12px; background: none; border: 0; border-radius: var(--radius-md); color: var(--text-primary); font: inherit; text-align: left; cursor: pointer; }
+.list button:hover, .list [aria-current] { background: var(--bg-hover); }
+.list [aria-current] { box-shadow: inset 3px 0 var(--uni-cyan); }
+.back { align-self: flex-start; }
+@media (max-width: 1000px) { .grid { grid-template-columns: minmax(0, 1fr); } }

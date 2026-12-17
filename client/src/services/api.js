@@ -486,7 +486,8 @@ export const backtestingApi = {
   run: (payload) => request('POST', '/backtesting/run', payload),
   // Solo: 10 s de espera por memoria, las velas y 3 simulaciones de 8 s. El resto
   // del plazo es para esperar a otros tres que también estén en pantalla.
-  simulate: (payload) => request('POST', '/backtesting/simulate', payload, {
+  simulate: (payload, { signal } = {}) => request('POST', '/backtesting/simulate', payload, {
+    signal,
     timeoutMs: 120_000,
     timeoutMessage: 'Sin respuesta en 2 minutos. El resultado no se guarda: vuelve a ejecutarlo en un momento.',
   }),

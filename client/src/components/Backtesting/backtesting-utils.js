@@ -127,9 +127,9 @@ export const INDICATOR_PARAM_SCHEMAS = {
   ema: [{ key: 'period', label: 'Periodo', type: 'number', default: 9 }],
   rsi: [{ key: 'period', label: 'Periodo', type: 'number', default: 14 }],
   macd: [
-    { key: 'fastPeriod', label: 'Fast', type: 'number', default: 12 },
-    { key: 'slowPeriod', label: 'Slow', type: 'number', default: 26 },
-    { key: 'signalPeriod', label: 'Signal', type: 'number', default: 9 },
+    { key: 'fastPeriod', label: 'Rápido', type: 'number', default: 12 },
+    { key: 'slowPeriod', label: 'Lento', type: 'number', default: 26 },
+    { key: 'signalPeriod', label: 'Señal', type: 'number', default: 9 },
   ],
   atr: [{ key: 'period', label: 'Periodo', type: 'number', default: 14 }],
   bollinger: [

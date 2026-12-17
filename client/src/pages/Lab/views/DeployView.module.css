@@ -1,0 +1,7 @@
+.grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; align-items: start; }
+.facts li { display: flex; gap: 12px; padding: 12px 0; border-bottom: 1px solid var(--border-subtle); overflow-wrap: anywhere; }
+.facts li > div { min-width: 0; }
+.ok, .todo { display: flex; flex: none; align-items: center; justify-content: center; width: 24px; height: 24px; border-radius: 50%; font-size: 0.8rem; font-weight: 700; }
+.ok { background: var(--status-ok-bg); color: var(--status-ok); }
+.todo { background: var(--status-warn-bg); color: var(--status-warn); }
+@media (max-width: 1000px) { .grid { grid-template-columns: minmax(0, 1fr); gap: 12px; } }

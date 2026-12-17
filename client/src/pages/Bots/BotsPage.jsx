@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import { botsApi, strategiesApi } from '../../services/api';
 import { useTradingContext } from '../../context/TradingContext';
 import { useConfirmAction } from '../../hooks/useConfirmAction';
+import { useLeaveGuard } from '../../hooks/useLeaveGuard';
 import { sameId, useDetailParam } from '../../hooks/useDetailParam';
 import { HEDGE_ACCOUNT_REASON, isUsableByBots } from '../../utils/accountPurpose';
 import { formatAccountIdentity, formatUsd } from '../../utils/hyperliquidAccounts';
@@ -11,7 +12,10 @@ import { AccountAutocomplete } from '../../components/shared/AccountAutocomplete
 import { Skeleton } from '../../components/shared/Skeleton';
 import { Notice } from '../../components/shared/Notice';
 import { ReasonedAction } from '../../components/shared/ReasonedAction';
+import { LabHome } from '../Lab/components/LabHome';
+import { LAB_BOTS } from '../Lab/labRoutes';
 import { useBotForm } from './hooks/useBotForm';
+import { LastExperimentHint } from './components/LastExperimentHint';
 import { BotSidebar } from './components/BotSidebar';
 import { BotNotices } from './components/BotNotices';
 import { BotActionBar } from './components/BotActionBar';
@@ -63,6 +67,9 @@ function BotsPage({ selectedAsset }) {
   // Donde no caben lista y ficha, abrir la ficha añade una entrada al historial.
   const isNarrow = window.matchMedia('(max-width: 1100px)').matches;
   const route = useDetailParam('bot', { push: isNarrow });
+  // Para un bot nuevo: la estrategia desde la que se ha llegado.
+  const [searchParams] = useSearchParams();
+  const wantedStrategyId = route.value === NEW_BOT ? searchParams.get('estrategia') : null;
 
   const loadData = useCallback(async () => {
     try {
@@ -86,9 +93,10 @@ function BotsPage({ selectedAsset }) {
   const currentRoute = useRef(route);
   currentRoute.current = route;
   const archivedIds = useRef(new Set());
+  const allowLeave = useRef((leave) => leave());
   const handleArchived = useCallback((id) => {
     archivedIds.current.add(Number(id));
-    if (sameId(id, currentRoute.current.value)) currentRoute.current.close();
+    if (sameId(id, currentRoute.current.value)) allowLeave.current(currentRoute.current.close);
   }, []);
 
   const botForm = useBotForm({
@@ -102,6 +110,15 @@ function BotsPage({ selectedAsset }) {
   });
   const { selected, selectedId, select } = botForm;
 
+  // Abrir otro bot, volver a la lista o salir con ajustes escritos pregunta antes.
+  const guard = useLeaveGuard({
+    when: botForm.isDirty,
+    message: 'Si sigues, perderás los ajustes que has escrito.',
+    isInside: (next) => next.pathname === LAB_BOTS && (new URLSearchParams(next.search).get('bot') ?? null) === route.value,
+    onLeave: () => select(null),
+  });
+  allowLeave.current = guard.allow;
+
   // La ficha abierta la manda la URL: así funcionan recargar y «atrás». Si la última
   // recarga falló, se abre de la lista que hay: nunca se queda la ficha de otro bot.
   useEffect(() => {
@@ -114,9 +131,16 @@ function BotsPage({ selectedAsset }) {
     const bot = bots.find((b) => sameId(b.id, route.value));
     if (bot && archivedIds.current.has(Number(bot.id))) return; // la lista aún no lo sabe
     if (bot) select(bot);
-    else if (!loadError) route.clear();
+    else if (!loadError) guard.allow(route.clear);
     else if (selectedId !== null) select(null); // puede existir: se abrirá al reintentar
-  }, [isLoading, loadError, bots, route, selectedId, select]);
+  }, [isLoading, loadError, bots, route, selectedId, select]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const { prefill } = botForm;
+  useEffect(() => {
+    if (selectedId !== null || !wantedStrategyId) return;
+    const strategy = strategies.find(({ id }) => sameId(id, wantedStrategyId));
+    if (strategy) prefill(strategy);
+  }, [wantedStrategyId, strategies, selectedId, prefill]);
 
   // En el teléfono la ficha sustituye a la lista: se empieza a leer por arriba.
   const detailRef = useRef(null);
@@ -133,20 +157,6 @@ function BotsPage({ selectedAsset }) {
     loadData();
     botForm.refreshRuns();
   }, [lastBotEvent]); // eslint-disable-line react-hooks/exhaustive-deps
-
-  const handleOpen = async (id) => {
-    const isOpen = id === NEW_BOT ? selectedId === null && route.value === NEW_BOT : sameId(selectedId, id);
-    if (!isOpen && botForm.isDirty) {
-      const ok = await confirm({
-        title: 'Hay cambios sin guardar',
-        message: 'Si sigues, perderás los ajustes que has escrito.',
-        confirmLabel: 'Descartar',
-      });
-      if (!ok) return;
-      select(null);
-    }
-    route.open(id);
-  };
 
   const handleAction = async (act) => {
     let question = CONFIRM[act]?.(selected);
@@ -169,7 +179,7 @@ function BotsPage({ selectedAsset }) {
   const handleSave = async (e) => {
     e.preventDefault();
     const id = await botForm.save();
-    if (id) route.open(id);
+    if (id) guard.allow(() => route.open(id));
   };
 
   const { form, errors, update } = botForm;
@@ -187,20 +197,14 @@ function BotsPage({ selectedAsset }) {
   const openAccounts = () => navigate('/config?section=accounts');
 
   return (
+    <LabHome
+      isDetail={route.value !== null}
+      stats={loadError && !bots.length ? [] : [
+        { label: 'Bots', value: bots.length }, { label: 'Activos', value: activeBots },
+        ...(recoveringBots > 0 ? [{ label: 'Con problemas', value: recoveringBots }] : []),
+      ]}
+    >
     <div className={`${styles.page} ${route.value === null ? '' : styles.detailOpen}`}>
-      <div className={styles.hero}>
-        <div>
-          <span className={styles.eyebrow}>Bots</span>
-          <h1 className={styles.title}>Bots automatizados</h1>
-          <p className={styles.lead}>Cada bot opera con una versión fija de su estrategia.</p>
-        </div>
-        <div className={styles.stats}>
-          <div className={styles.stat}><strong>{bots.length}</strong><span>total</span></div>
-          <div className={`${styles.stat} ${styles.statGreen}`}><strong>{activeBots}</strong><span>activos</span></div>
-          {recoveringBots > 0 && <div className={`${styles.stat} ${styles.statRed}`}><strong>{recoveringBots}</strong><span>con problemas</span></div>}
-        </div>
-      </div>
-
       {loadError && (
         <Notice tone="error" role="alert" actions={<button type="button" className="btn btn-secondary" onClick={loadData}>Reintentar</button>}>
           No se han podido cargar los bots: {loadError}
@@ -214,8 +218,8 @@ function BotsPage({ selectedAsset }) {
             accounts={accounts}
             isLoading={isLoading}
             selectedBotId={selectedId}
-            onSelectBot={(b) => handleOpen(b.id)}
-            onNewBot={() => handleOpen(NEW_BOT)}
+            onSelectBot={(b) => route.open(b.id)}
+            onNewBot={() => route.open(NEW_BOT)}
           />
         </div>
 
@@ -261,11 +265,7 @@ function BotsPage({ selectedAsset }) {
                   {strategies.map((s) => <option key={s.id} value={s.id}>{s.name} · {s.timeframe}</option>)}
                 </select>
                 {errors.strategyId && <span className={styles.fieldError}>{errors.strategyId}</span>}
-                {selectedStrategy?.latestBacktest?.summary && (
-                  <small className={styles.hint}>
-                    Último backtest: {selectedStrategy.latestBacktest.summary.trades ?? 0} operaciones, {selectedStrategy.latestBacktest.summary.winRate ?? '—'}% ganadas
-                  </small>
-                )}
+                {selectedStrategy && <LastExperimentHint key={selectedStrategy.id} strategyId={selectedStrategy.id} />}
               </label>
               <label className={styles.field}>
                 <span>Activo</span>
@@ -367,8 +367,9 @@ function BotsPage({ selectedAsset }) {
         </div>
       </div>
 
-      <ConfirmDialog {...dialog} />
+      <ConfirmDialog {...(guard.dialog.open ? guard.dialog : dialog)} />
     </div>
+    </LabHome>
   );
 }
 
