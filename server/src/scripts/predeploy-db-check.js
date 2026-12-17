@@ -6,13 +6,20 @@
  * nocturno tiene la base, el servidor viejo ya esta parado y el nuevo se
  * reinicia en bucle sin coberturas vigiladas. Mejor no empezar.
  *
+ * Antes, y solo mientras no exista la tabla wallet_purposes (migracion 053, que
+ * asigna un uso a cada wallet y puede pausar bots), aborta si hay algun bot: un
+ * administrador debe revisarlos primero. Con la tabla creada ya no se mira mas.
+ * Imprime predeploy_bots_check=pass o =skipped; predeploy_db_check=pass solo sale
+ * si todo ha pasado.
+ *
  * Se ejecuta DENTRO del contenedor del servidor en marcha (que ya tiene
  * DATABASE_URL y node_modules), enviando el archivo por stdin desde el repo
  * recien descargado, porque la imagen en marcha aun no lo lleva:
  *
  *   docker compose -f docker-compose.prod.yml exec -T server node - < server/src/scripts/predeploy-db-check.js
  *
- * Codigos de salida: 0 libre; 10 ocupada tras esperar; 2 no se pudo comprobar
+ * Codigos de salida: 0 libre; 10 ocupada tras esperar; 11 hay bots y falta
+ * revisarlos; 2 no se pudo comprobar
  * (cualquier fallo de la consulta tambien aborta el despliegue). El 1 no se usa
  * a proposito: `docker compose exec` lo devuelve cuando el servicio no esta en
  * marcha y no debe confundirse con "ocupada". No imprime
@@ -23,6 +30,7 @@
  *   PREDEPLOY_WAIT_SECONDS   (180) espera maxima a que se libere
  *   PREDEPLOY_POLL_SECONDS   (5)   pausa entre comprobaciones
  *   PREDEPLOY_QUERY_TIMEOUT_MS (10000) limite de cada consulta (una que no responde falla con 2)
+ *   PREDEPLOY_ONLY_BOTS (false) con 'true' solo comprueba los bots (skip_db_gate del despliegue)
  *
  * Sesiones de la propia maquina: una transaccion ociosa ('idle in transaction')
  * que viene de la misma direccion que esta comprobacion (el contenedor del
@@ -58,6 +66,14 @@ const BLOCKERS_SQL = `
               AND NOT (client_addr IS NOT DISTINCT FROM inet_client_addr()
                        AND state LIKE 'idle in transaction%')))
    ORDER BY xact_start NULLS LAST`;
+
+/** 'pass' sin bots, 'blocked' con alguno (activo o no), 'skipped' si la 053 ya se aplico. */
+async function checkBots(client) {
+  const purposes = await client.query("SELECT to_regclass('public.wallet_purposes') IS NOT NULL AS done");
+  if (purposes.rows[0].done) return 'skipped';
+  const bots = await client.query('SELECT EXISTS (SELECT 1 FROM public.bot_instances) AS found');
+  return bots.rows[0].found ? 'blocked' : 'pass';
+}
 
 async function findBlockers(client, maxTxSeconds) {
   const { rows } = await client.query(BLOCKERS_SQL, [maxTxSeconds]);
@@ -97,6 +113,14 @@ async function main() {
     query_timeout: num('PREDEPLOY_QUERY_TIMEOUT_MS', 10_000) });
   pool.on('error', () => {});
   try {
+    const bots = await checkBots(pool);
+    if (bots === 'blocked') {
+      console.error('::error::Despliegue abortado: hay bots y esta version asigna un uso a cada wallet. '
+        + 'Un administrador debe revisarlos antes. El servidor anterior no se ha tocado y sigue en marcha.');
+      return 11;
+    }
+    console.log(`predeploy_bots_check=${bots}`);
+    if (process.env.PREDEPLOY_ONLY_BOTS === 'true') return 0;
     const result = await waitUntilFree(pool, {
       maxTxSeconds: num('PREDEPLOY_MAX_TX_SECONDS', 30),
       waitSeconds: num('PREDEPLOY_WAIT_SECONDS', 180),

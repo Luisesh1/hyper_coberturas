@@ -28,7 +28,8 @@ function runCheck(env, onOutput = () => {}) {
   });
 }
 
-async function withDatabase(t) {
+/** `botTable: false` deja la base sin `bot_instances`: la consulta de bots falla. */
+async function withDatabase(t, { botTable = true } = {}) {
   const { Pool, Client } = require('pg');
   const name = `predeploy_test_${process.pid}_${Date.now()}`;
   const admin = new Pool({ connectionString: DATABASE_URL, max: 1 });
@@ -41,6 +42,12 @@ async function withDatabase(t) {
     await admin.query(`DROP DATABASE IF EXISTS ${name} WITH (FORCE)`);
     await admin.end();
   });
+  if (botTable) {
+    const setup = new Client({ connectionString: url.toString() });
+    await setup.connect();
+    await setup.query('CREATE TABLE bot_instances (id SERIAL PRIMARY KEY, status VARCHAR(20) NOT NULL)');
+    await setup.end();
+  }
   const cancel = async (client) => {
     await admin.query('SELECT pg_cancel_backend($1)', [client.processID]);
   };
@@ -209,4 +216,52 @@ test('una consulta que no responde termina dentro del limite con el codigo de fa
 
 test('el limite por consulta de la comprobacion es de 10 s por defecto', () => {
   assert.match(fs.readFileSync(SCRIPT, 'utf8'), /query_timeout: num\('PREDEPLOY_QUERY_TIMEOUT_MS', 10_000\)/);
+});
+
+const onlyBots = { PREDEPLOY_ONLY_BOTS: 'true' };
+
+test('bots: sin wallet_purposes y sin bots, pasa', { skip }, async (t) => {
+  const db = await withDatabase(t);
+  const result = await runCheck({ DATABASE_URL: db.url, PREDEPLOY_WAIT_SECONDS: '0' });
+  assert.equal(result.code, 0, result.out);
+  assert.equal(result.out, 'predeploy_bots_check=pass\npredeploy_db_check=pass\n');
+});
+
+test('bots: sin wallet_purposes, un solo bot en pausa aborta con codigo 11 y sin datos', { skip }, async (t) => {
+  const db = await withDatabase(t);
+  const client = await db.connect('app');
+  await client.query("INSERT INTO bot_instances (id, status) VALUES (987654, 'paused')");
+  for (const env of [{}, onlyBots]) {
+    const result = await runCheck({ DATABASE_URL: db.url, PREDEPLOY_WAIT_SECONDS: '0', ...env });
+    assert.equal(result.code, 11, result.out);
+    assert.doesNotMatch(result.out, /predeploy_(bots|db)_check=/);
+    assert.doesNotMatch(result.out, /\d/, 'ni ids ni cantidades');
+  }
+});
+
+test('bots: con wallet_purposes la comprobacion se salta aunque haya bots', { skip }, async (t) => {
+  const db = await withDatabase(t);
+  const client = await db.connect('app');
+  await client.query("CREATE TABLE wallet_purposes (address TEXT); INSERT INTO bot_instances (status) VALUES ('active')");
+  const result = await runCheck({ DATABASE_URL: db.url, PREDEPLOY_WAIT_SECONDS: '0' });
+  assert.equal(result.code, 0, result.out);
+  assert.equal(result.out, 'predeploy_bots_check=skipped\npredeploy_db_check=pass\n');
+});
+
+test('bots: si la consulta falla aborta con codigo 2, nunca supone cero', { skip }, async (t) => {
+  const db = await withDatabase(t, { botTable: false });
+  for (const env of [{}, onlyBots]) {
+    const result = await runCheck({ DATABASE_URL: db.url, PREDEPLOY_WAIT_SECONDS: '0', ...env });
+    assert.equal(result.code, 2, result.out);
+    assert.doesNotMatch(result.out, /predeploy_(bots|db)_check=/);
+  }
+});
+
+test('bots: con PREDEPLOY_ONLY_BOTS no mira los volcados ni da por buena la base', { skip }, async (t) => {
+  const db = await withDatabase(t);
+  const dump = await db.connect('pg_dump');
+  await dump.query('SELECT 1');
+  const result = await runCheck({ DATABASE_URL: db.url, PREDEPLOY_WAIT_SECONDS: '0', ...onlyBots });
+  assert.equal(result.code, 0, result.out);
+  assert.equal(result.out, 'predeploy_bots_check=pass\n');
 });

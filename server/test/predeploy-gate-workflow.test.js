@@ -40,7 +40,7 @@ function runDeploy({ gateRc = 0, gateOut = '', skip }) {
   write('git', 'exit 0');
   write('docker', `echo "$*" >> "${log}"
 case "$*" in
-  *"exec -T server node -"*) cat > /dev/null; printf '%s' "$GATE_OUT"; exit "$GATE_RC";;
+  *"exec -T server node -"|*"-e PREDEPLOY_ONLY_BOTS=true server node -") cat > /dev/null; printf '%s' "$GATE_OUT"; exit "$GATE_RC";;
 esac
 exit 0`);
   const tmp = path.join(dir, 'tmp');
@@ -56,7 +56,8 @@ exit 0`);
   return { code: result.status, out: `${result.stdout}${result.stderr}`, calls, leftovers };
 }
 
-const PASS = 'predeploy_db_check=pass\n';
+const PASS = 'predeploy_bots_check=pass\npredeploy_db_check=pass\n';
+const BOTS_PASS = 'predeploy_bots_check=pass\n';
 const ups = (calls) => calls.filter((c) => / up /.test(` ${c} `));
 
 test('con la puerta libre el despliegue sigue y la salida de la comprobacion queda en el log', () => {
@@ -73,7 +74,7 @@ test('stdin vacio (salida 0 sin marcador) no da luz verde', () => {
   assert.match(r.out, /sin la confirmacion/i);
 });
 
-for (const rc of [1, 2, 10, 137, 255]) {
+for (const rc of [1, 2, 10, 11, 137, 255]) {
   test(`la comprobacion con salida ${rc} aborta sin ningun up, aunque imprima el marcador`, () => {
     const r = runDeploy({ gateRc: rc, gateOut: `salida del script\n${PASS}` });
     assert.notEqual(r.code, 0, r.out);
@@ -114,15 +115,41 @@ test('el temporal de la salida se borra en todos los caminos y no pisa un trap e
 });
 
 test('saltar la puerta solo funciona con el valor exacto true y se avisa en el log', () => {
-  const skipped = runDeploy({ gateRc: 1, gateOut: '', skip: 'true' });
+  const skipped = runDeploy({ gateRc: 0, gateOut: BOTS_PASS, skip: 'true' });
   assert.equal(skipped.code, 0, skipped.out);
   assert.match(skipped.out, /::warning::.*OMITIDA/);
-  assert.ok(!skipped.calls.some((c) => c.includes('exec -T server node -')), 'no ejecuta la comprobacion');
+  assert.ok(!skipped.calls.some((c) => c.includes('exec -T server node -')), 'no ejecuta la comprobacion de la base');
   assert.ok(ups(skipped.calls).length > 0);
   for (const value of ['false', '', 'TRUE', '1', "true'; exit 0; '", undefined]) {
-    const r = runDeploy({ gateRc: 1, gateOut: '', skip: value });
+    const r = runDeploy({ gateRc: 0, gateOut: BOTS_PASS, skip: value });
     assert.notEqual(r.code, 0, `skip=${JSON.stringify(value)}: ${r.out}`);
     assert.deepEqual(ups(r.calls), []);
+  }
+});
+
+test('al saltar la puerta la comprobacion de bots corre igual, con la imagen nueva', () => {
+  const r = runDeploy({ gateRc: 0, gateOut: 'predeploy_bots_check=skipped\n', skip: 'true' });
+  assert.equal(r.code, 0, r.out);
+  // `run`, no `exec`: el salto existe para cuando el servidor en marcha no sirve.
+  const check = r.calls.findIndex((c) => c.includes('run --rm --no-deps -T -e PREDEPLOY_ONLY_BOTS=true server node -'));
+  assert.ok(check >= 0 && check < r.calls.findIndex((c) => / up /.test(c)), r.calls.join('\n'));
+  for (const [gateRc, gateOut] of [[0, ''], [0, 'predeploy_bots_check=pas\n'], [1, BOTS_PASS], [2, ''], [11, '']]) {
+    const bad = runDeploy({ gateRc, gateOut, skip: 'true' });
+    assert.notEqual(bad.code, 0, `${gateRc} ${gateOut}: ${bad.out}`);
+    assert.deepEqual(ups(bad.calls), []);
+    assert.match(bad.out, /sigue en marcha/);
+  }
+});
+
+test('con bots (salida 11) el mensaje manda revisar los bots y el informe, con o sin salto', () => {
+  for (const skip of [undefined, 'true']) {
+    const r = runDeploy({ gateRc: 11, gateOut: 'hay bots\n', skip });
+    assert.notEqual(r.code, 0);
+    assert.deepEqual(ups(r.calls), []);
+    const message = r.out.split('\n').filter((l) => l.startsWith('::error::')).join('\n');
+    assert.match(message, /administrador.*bots.*informe de cuentas mixtas.*DEPLOYMENT\.md/);
+    assert.match(message, /no se ha tocado y sigue en marcha/);
+    assert.doesNotMatch(message, /pg_dump|volcado|codigo/i);
   }
 });
 

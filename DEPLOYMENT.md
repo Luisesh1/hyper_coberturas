@@ -373,6 +373,26 @@ reescriben migraciones ya aplicadas), asi que es seguro correrlas sin
 intervencion manual. Si una migracion fuera destructiva, sacarla del flujo
 automatico y aplicarla a mano siguiendo la regla de backup de la seccion 5.
 
+#### Primera vez con la 053: si hay bots, revisarlos antes
+
+La migracion 053 asigna un uso a cada wallet y puede pausar bots. Por eso, mientras
+no exista la tabla `wallet_purposes`, el despliegue aborta si hay algun bot, activo
+o no (codigo 11; el servidor anterior no se toca). Un administrador debe:
+
+1. Sacar el informe de cuentas mixtas con la imagen nueva, que el despliegue abortado
+   ya ha construido. Solo lee; no pegarlo en sitios publicos, lleva datos de cuentas:
+
+   ```bash
+   docker compose -f docker-compose.prod.yml run --rm --no-deps -T server \
+     node src/scripts/ops/wallet-purpose-report.js
+   ```
+2. Revisar los bots que se pausarian y sus posiciones: pausar un bot no cierra nada.
+   Resolver el informe si sale INCOMPLETO (`server/src/scripts/ops/README.md`).
+3. Desplegar a mano desde el paso 4 de la seccion 6.2, aceptando solo alli el codigo
+   11. El workflow seguira abortando mientras haya bots; `skip_db_gate` no lo evita.
+
+Con la tabla creada, la comprobacion se salta sola en todos los despliegues.
+
 #### Uso de las wallets: volver a una version anterior y actualizar otra vez
 
 Desde la migracion 053 cada wallet de Hyperliquid es para coberturas o para
@@ -544,11 +564,12 @@ configuracion, **antes de reemplazar ejecutores o servidor**. Cuenta como ocupad
 `application_name` `pg_dump*` o cualquier transaccion de mas de 30 s (la app usa transacciones de
 milisegundos; 30 s triplica el `lock_timeout`). Se ignoran la propia sesion y autovacuum.
 
+- Antes mira los bots, solo mientras no exista `wallet_purposes` (seccion 3.8.5): `predeploy_bots_check=pass` si no hay ninguno, `=skipped` si la tabla ya existe, codigo 11 si hay alguno. Si la consulta falla, codigo 2. `predeploy_db_check=pass` solo sale si todo ha pasado.
 - Espera hasta 180 s (comprueba cada 5 s). Si sigue ocupada, aborta con "el servidor anterior no se ha tocado y sigue en marcha"; relanza el deploy al terminar el volcado.
 - Una transaccion **ociosa** (`idle in transaction`) de la **misma direccion** que la comprobacion (el contenedor del servidor en marcha) no cuenta: acaba al reemplazarlo y bloquear por ella impediria el despliegue que la arregla. Una consulta **en curso** de esa direccion si cuenta (sobrevive a parar el contenedor y mantiene candados). Si viene de otra direccion o de un socket distinto, tambien cuenta. Un `pg_dump` cuenta siempre, venga de donde venga.
 - Cada consulta tiene un limite de 10 s (`PREDEPLOY_QUERY_TIMEOUT_MS`): una base que no responde termina con codigo 2, no se queda colgada.
 - El workflow exige salida 0 **y** la linea `predeploy_db_check=pass` en la salida (con stdin vacio `node -` sale con 0 sin comprobar nada) y muestra la salida en el log. Con codigo 10 dice que la base esta ocupada; con 2, que la base de datos no responde (ver 6.2.1); con cualquier otro, incluido el 1 que devuelve `docker compose exec` si el servicio `server` no esta en marcha, o 137, que no se pudo ejecutar la comprobacion (mensaje neutro: mirar la salida). En todos los casos aborta sin tocar el servidor.
-- Si la base esta ocupada y esa comprobacion impide justo el despliegue que arregla el problema, un lanzamiento **manual** (Run workflow) admite `skip_db_gate` (por defecto apagado). Nunca esta activo en los despliegues automaticos, solo el literal `true` lo activa y deja un `::warning::PUERTA DE BASE DE DATOS OMITIDA` en el log.
+- Si la base esta ocupada y esa comprobacion impide justo el despliegue que arregla el problema, un lanzamiento **manual** (Run workflow) admite `skip_db_gate` (por defecto apagado). Nunca esta activo en los despliegues automaticos, solo el literal `true` lo activa y deja un `::warning::PUERTA DE BASE DE DATOS OMITIDA` en el log. La comprobacion de bots corre tambien entonces (`PREDEPLOY_ONLY_BOTS=true`), en un contenedor temporal de la version nueva por si el servidor en marcha esta caido; necesita que la base responda.
 - No imprime credenciales ni consultas; solo pid, `application_name`, estado y edad.
 - Los umbrales (`PREDEPLOY_MAX_TX_SECONDS` 30, `PREDEPLOY_WAIT_SECONDS` 180, `PREDEPLOY_POLL_SECONDS` 5, `PREDEPLOY_QUERY_TIMEOUT_MS` 10000) solo se pueden cambiar en el despliegue manual de la seccion 6.2 (`docker compose ... exec -T -e PREDEPLOY_WAIT_SECONDS=60 server node - < server/src/scripts/predeploy-db-check.js`); el workflow usa los valores por defecto.
 - Probado contra Postgres real en `server/test/predeploy-db-check.test.js` y el bloque del workflow, con ssh/docker/git simulados, en `server/test/predeploy-gate-workflow.test.js`.
@@ -598,7 +619,9 @@ docker compose -f docker-compose.prod.yml run --rm --no-deps -T server \
 # 4. Comprobar que ningun pg_dump ni transaccion larga tiene la base (la migracion
 #    fallaria por lock_timeout con el servidor viejo ya parado). Debe terminar
 #    con codigo 0 Y mostrar predeploy_db_check=pass (10 = ocupada, 2 = base sin
-#    respuesta, otro = no se pudo ejecutar); si no, NO seguir (ver 5.3.1).
+#    respuesta, 11 = hay bots por revisar, ver 3.8.5, otro = no se pudo ejecutar);
+#    si no, NO seguir (ver 5.3.1). El 11 sale antes de mirar los volcados: ya
+#    revisados los bots, comprobar a mano que no hay ningun pg_dump en marcha.
 docker compose -f docker-compose.prod.yml exec -T server node - < server/src/scripts/predeploy-db-check.js
 
 # 5. Arrancar solo los ejecutores de estrategias y esperar a que esten sanos

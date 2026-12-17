@@ -104,23 +104,31 @@ jobs:
             # Espera un rato y, si sigue ocupada o no se puede comprobar, aborta aqui.
             # El archivo entra por stdin: la imagen en marcha aun no lo lleva. Se exige
             # salida 0 Y el marcador, porque con stdin vacio node sale con 0 sin comprobar.
+            # La comprobacion de bots (solo hasta que exista wallet_purposes) no se salta
+            # nunca: con skip_db_gate corre sola y en un contenedor de la version nueva,
+            # porque el salto tambien sirve cuando el servidor en marcha esta caido.
+            # Sin archivo temporal: la salida va a una variable, asi no hay nada que borrar.
+            gate_rc=0
             if [ '$skip_gate' = true ]; then
               echo '::warning::PUERTA DE BASE DE DATOS OMITIDA por skip_db_gate: no se ha comprobado pg_dump ni transacciones largas.'
+              gate_marker='predeploy_bots_check=(pass|skipped)'
+              gate_text=\$(docker compose -f docker-compose.prod.yml run --rm --no-deps -T -e PREDEPLOY_ONLY_BOTS=true server node - < server/src/scripts/predeploy-db-check.js 2>&1) || gate_rc=\$?
             else
-              # Sin archivo temporal: la salida va a una variable, asi no hay nada que borrar.
-              gate_rc=0
+              gate_marker='predeploy_db_check=pass'
               gate_text=\$(docker compose -f docker-compose.prod.yml exec -T server node - < server/src/scripts/predeploy-db-check.js 2>&1) || gate_rc=\$?
-              printf '%s\\n' \"\$gate_text\"
-              if [ \"\$gate_rc\" = 10 ]; then
-                stop 'La base esta ocupada (pg_dump o transaccion larga). Despliegue abortado: el servidor anterior no se ha tocado y sigue en marcha. Reintenta cuando termine el volcado.'
-              elif [ \"\$gate_rc\" = 2 ]; then
-                stop 'La base de datos no responde (o la consulta fallo). Despliegue abortado: el servidor anterior no se ha tocado y sigue en marcha. Revisa y arranca Postgres a mano como indica DEPLOYMENT.md (seccion 6.2.1) y relanza el despliegue.'
-              elif [ \"\$gate_rc\" != 0 ]; then
-                stop \"No se pudo ejecutar la comprobacion previa (codigo \$gate_rc; mira la salida de arriba: p. ej. el servicio server no esta en marcha). Despliegue abortado: el servidor anterior no se ha tocado y sigue en marcha.\"
-              fi
-              printf '%s\\n' \"\$gate_text\" | grep -qx 'predeploy_db_check=pass' \\
-                || stop 'La comprobacion previa no confirmo que la base este libre (sin la confirmacion predeploy_db_check=pass). Despliegue abortado: el servidor anterior no se ha tocado y sigue en marcha.'
             fi
+            printf '%s\\n' \"\$gate_text\"
+            if [ \"\$gate_rc\" = 10 ]; then
+              stop 'La base esta ocupada (pg_dump o transaccion larga). Despliegue abortado: el servidor anterior no se ha tocado y sigue en marcha. Reintenta cuando termine el volcado.'
+            elif [ \"\$gate_rc\" = 11 ]; then
+              stop 'Hay bots y esta version asigna un uso a cada wallet. Despliegue abortado: el servidor anterior no se ha tocado y sigue en marcha. Un administrador debe revisar antes los bots y el informe de cuentas mixtas (DEPLOYMENT.md, seccion 3.8.5).'
+            elif [ \"\$gate_rc\" = 2 ]; then
+              stop 'La base de datos no responde (o la consulta fallo). Despliegue abortado: el servidor anterior no se ha tocado y sigue en marcha. Revisa y arranca Postgres a mano como indica DEPLOYMENT.md (seccion 6.2.1) y relanza el despliegue.'
+            elif [ \"\$gate_rc\" != 0 ]; then
+              stop \"No se pudo ejecutar la comprobacion previa (codigo \$gate_rc; mira la salida de arriba: p. ej. el servicio server no esta en marcha). Despliegue abortado: el servidor anterior no se ha tocado y sigue en marcha.\"
+            fi
+            printf '%s\\n' \"\$gate_text\" | grep -qxE \"\$gate_marker\" \\
+              || stop 'La comprobacion previa no termino bien (sin la confirmacion predeploy_db_check=pass o, al saltar la puerta, predeploy_bots_check). Despliegue abortado: el servidor anterior no se ha tocado y sigue en marcha.'
             docker compose -f docker-compose.prod.yml up -d --wait --wait-timeout 150 strategy-runner strategy-runner-live \
               || stop 'Los ejecutores de estrategias no arrancan. El servidor anterior sigue en marcha; bots y backtests pueden estar sin ejecutor.'
             docker compose -f docker-compose.prod.yml up -d \
