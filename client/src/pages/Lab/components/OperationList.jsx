@@ -1,7 +1,8 @@
 import { useState } from 'react';
+import { reasonText } from '../../../features/strategy-trades/tradeFormat';
 import { formatNumber } from '../../../utils/formatters';
 import { formatMoment, plural, signedUsd, toneOf } from '../lib/labFormat';
-import { FILTERS, describeReason, outcome, sideLabel } from '../lib/runView';
+import { FILTERS, outcome, sideLabel } from '../lib/runView';
 import ui from '../Lab.module.css';
 import { Segment } from './Segment';
 import styles from './OperationList.module.css';
@@ -46,7 +47,7 @@ function Row({ as: Element, row, isSelected, onSelect }) {
       <span><strong>{sideLabel(row.side)}</strong> · {formatMoment(row.entryTime)}{row.isPart && !isOpen && ' · en parte'}</span>
       <strong className={tone ? ui[tone] : undefined}>{isOpen ? 'Quedó abierta' : `${outcome(row.pnl)} ${signedUsd(row.pnl)}`}</strong>
       <span className={styles.detail}>{price(row.entryPrice)}{!isOpen && ` → ${price(row.exitPrice)} · ${formatMoment(row.exitTime)}`}</span>
-      <span className={styles.detail}>{[`tamaño ${formatNumber(row.qty, 4)}`, describeReason(row.reason)].filter(Boolean).join(' · ')}</span>
+      <span className={styles.detail}>{[`tamaño ${formatNumber(row.qty, 4)}`, row.reason && reasonText(row.reason)].filter(Boolean).join(' · ')}</span>
     </Element>
   );
 }

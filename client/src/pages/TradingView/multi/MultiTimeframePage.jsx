@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { flushSync } from 'react-dom';
 import { Link, useSearchParams } from 'react-router-dom';
 import { settingsApi } from '../../../services/api';
 import { useTradingContext } from '../../../context/TradingContext';
 import { getDefaultChartIndicators } from '../indicators/defaults';
 import AssetPickerModal from '../components/AssetPickerModal';
-import { BellIcon, ChevronDownIcon, ChevronLeftIcon } from '../components/icons';
+import { BellIcon, ChevronDownIcon, ChevronLeftIcon, StrategyIcon } from '../components/icons';
 import { MOBILE_QUERY, useMediaQuery } from '../useMediaQuery';
 import { useFullscreen } from '../useFullscreen';
 import SyncedChart from './SyncedChart';
@@ -15,6 +16,11 @@ import { useAlertMarkerData } from '../alertMarkers/useAlertMarkerData';
 import { MAX_ALERT_MARKERS } from '../alertMarkers/markerModel';
 import AlertPicker from '../alertMarkers/AlertPicker';
 import AlertChips from '../alertMarkers/AlertChips';
+import { NO_CUTOFF } from '../../../features/strategy-trades/tradeModel';
+import { useStrategyLayers } from '../strategyLayers/useStrategyLayers';
+import { assetKeyOf, MAX_LAYERS, simulationRange, tradeLayers } from '../strategyLayers/layerModel';
+import StrategyChips from '../strategyLayers/StrategyChips';
+import StrategyDialogs from '../strategyLayers/StrategyDialogs';
 import { formatPrice } from './chartTheme';
 import {
   LAYOUTS,
@@ -185,6 +191,50 @@ export default function MultiTimeframePage() {
   const openAlertPicker = useCallback(() => setAlertPickerOpen(true), []);
   const closeAlertPicker = useCallback(() => setAlertPickerOpen(false), []);
 
+  // --- Estrategias (solo Multi‑TF): las mismas capas en todos los paneles, sin replay ---
+  const strategies = useStrategyLayers({ asset, notify: addNotification });
+  const [strategyDialog, setStrategyDialog] = useState(null); // ver StrategyDialogs
+  const [panelTrades, setPanelTrades] = useState({}); // índice -> { timeline, select }
+  const onTimeline = useCallback((index, trades) => setPanelTrades((prev) => ({ ...prev, [index]: trades })), []);
+  // Una sola tarjeta de operación entre todos los paneles.
+  const [tradeIndex, setTradeIndex] = useState(null);
+  const [gridNode, setGridNode] = useState(null); // en escritorio la tarjeta flota sobre los paneles
+  const openTradeRef = useRef(null); // { index, clear }
+  const onTradeOpen = useCallback((index, clear) => {
+    const previous = openTradeRef.current;
+    if (clear) {
+      openTradeRef.current = { index, clear };
+      setTradeIndex(index);
+      if (previous && previous.index !== index) previous.clear();
+    } else if (previous?.index === index) {
+      openTradeRef.current = null;
+      setTradeIndex(null);
+    }
+  }, []);
+  const panelStrategies = useMemo(() => ({
+    layers: strategies.layers, shown: tradeLayers(strategies.layers, asset), isTradeOpen: tradeIndex != null,
+    cardHost: gridNode, cardSide: tradeIndex % layout.cols < layout.cols / 2 ? 'right' : 'left', onTimeline, onTradeOpen,
+  }), [strategies.layers, asset, tradeIndex, gridNode, layout.cols, onTimeline, onTradeOpen]);
+  const loadedPanelOf = (tf) => Object.values(loadedRanges).find((range) => range.assetKey === assetKeyOf(asset) && range.timeframe === tf);
+  const simulationRangeOf = (tf) => {
+    const range = loadedPanelOf(tf);
+    return range ? simulationRange({ from: range.fromMs, to: range.toMs, timeframe: tf }) : null;
+  };
+  /** Dónde ver las operaciones de una capa: el panel con su temporalidad o, si no hay, el que más tenga. */
+  const panelFor = (layerId) => {
+    const layer = strategies.layers.find(({ id }) => id === layerId);
+    const options = panelTimeframes.map((tf, index) => ({
+      tf, items: panelTrades[index]?.timeline.filter((item) => item.layerId === layerId) ?? [], select: panelTrades[index]?.select,
+    })).filter(({ items }) => items.length);
+    return options.find(({ tf }) => tf === layer?.timeframe) ?? options.sort((a, b) => b.items.length - a.items.length)[0];
+  };
+  const showTrades = (layerId) => {
+    const panel = panelFor(layerId);
+    flushSync(() => setStrategyDialog(null)); // antes de abrir la tarjeta, para que el foco vuelva a la leyenda
+    panel?.select(layerId, panel.items.at(-1).operation.id);
+  };
+  const openStrategyPicker = () => setStrategyDialog({ type: 'picker' });
+
   // Un origen que ya no existe (otra distribución) o sync apagado → sin puntero.
   const activeSync = syncEnabled && sync && sync.sourceIndex < panelTimeframes.length ? sync : null;
   useEffect(() => {
@@ -195,6 +245,7 @@ export default function MultiTimeframePage() {
     if (next === mode) return;
     setSync(null);
     setAlertPickerOpen(false);
+    setStrategyDialog(null);
     setMode(next);
     // Sin esto el ?mode= de la URL volvería a imponerse en back/forward.
     if (searchParams.has('mode')) {
@@ -248,7 +299,7 @@ export default function MultiTimeframePage() {
   };
 
   const panels = panelTimeframes.map((tf, i) => (
-    <div key={i} className={styles.panel}>
+    <div key={i} className={styles.panel} data-trade-open={tradeIndex === i || undefined}>
       <SyncedChart
         asset={asset}
         timeframe={tf}
@@ -261,6 +312,7 @@ export default function MultiTimeframePage() {
         indicators={indicators || undefined}
         compact={isMobile}
         alertMarkers={alertMarkers}
+        strategies={panelStrategies}
         onLoadedRange={onLoadedRange}
       />
     </div>
@@ -283,6 +335,25 @@ export default function MultiTimeframePage() {
         onRemove={alertSel.remove}
         onClose={closeAlertPicker}
       />
+      <StrategyDialogs
+        dialog={strategyDialog}
+        onDialog={setStrategyDialog}
+        strategies={strategies}
+        asset={asset}
+        timeframes={[...new Set(panelTimeframes)]}
+        rangeOf={simulationRangeOf}
+        cutoffMs={NO_CUTOFF}
+        mobile={isMobile}
+        countShown={(id) => panelFor(id)?.items.length ?? 0}
+        rangeStart={({ timeframe }) => {
+          const range = loadedPanelOf(timeframe);
+          return range ? { label: 'Desde la primera vela cargada', from: range.fromMs } : null;
+        }}
+        onAdded={() => {}}
+        onRemove={strategies.remove}
+        onOpenAsset={handleSelectAsset}
+        onShowTrades={showTrades}
+      />
     </>
   );
 
@@ -301,6 +372,21 @@ export default function MultiTimeframePage() {
       onRemove={alertSel.remove}
       onAdd={openAlertPicker}
       onRetry={alertData.retry}
+    />
+  );
+
+  const strategyCount = strategies.layers.length;
+  const strategiesLabel = strategyCount > 0 ? `Estrategias (${strategyCount}/${MAX_LAYERS})` : 'Estrategias';
+  const strategiesTitle = 'Ver en los gráficos las operaciones de tus estrategias';
+  const strategyChips = (
+    <StrategyChips
+      mobile={isMobile}
+      layers={strategies.layers}
+      asset={asset}
+      onOpen={(id) => setStrategyDialog({ type: 'settings', id })}
+      onToggle={strategies.toggleVisible}
+      onRemove={strategies.remove}
+      onAdd={openStrategyPicker}
     />
   );
 
@@ -343,9 +429,21 @@ export default function MultiTimeframePage() {
             <BellIcon size={20} />
             {alertCount > 0 && <span className={styles.mAlertsCount} aria-hidden="true">{alertCount}</span>}
           </button>
+          <button
+            type="button"
+            className={`${styles.mIconBtn} ${styles.mAlertsBtn}`}
+            onClick={openStrategyPicker}
+            aria-label={strategiesLabel}
+            aria-haspopup="dialog"
+            title={strategiesTitle}
+          >
+            <StrategyIcon size={20} />
+            {strategyCount > 0 && <span className={styles.mAlertsCount} aria-hidden="true">{strategyCount}</span>}
+          </button>
           {fullscreenButton(true)}
         </div>
         {alertChips}
+        {strategyChips}
         <div className={styles.mStack}>{panels}</div>
         <footer className={styles.mBar}>
           <div className={styles.mPointer} aria-live="off">{pointerLabel}</div>
@@ -406,13 +504,27 @@ export default function MultiTimeframePage() {
           <span>Alertas</span>
           {alertCount > 0 && <span className={styles.alertsCount} aria-hidden="true">{alertCount}/{MAX_ALERT_MARKERS}</span>}
         </button>
+        <button
+          type="button"
+          className={styles.btn}
+          onClick={openStrategyPicker}
+          aria-label={strategiesLabel}
+          aria-haspopup="dialog"
+          title={strategiesTitle}
+        >
+          <StrategyIcon size={14} />
+          <span>Estrategias</span>
+          {strategyCount > 0 && <span className={styles.alertsCount} aria-hidden="true">{strategyCount}/{MAX_LAYERS}</span>}
+        </button>
         <SyncSwitch checked={syncEnabled} onToggle={toggleSync} label="Puntero sincronizado" />
         <span className={styles.pointer}>{pointerLabel}</span>
         <Legend />
         {fullscreenButton(false)}
       </div>
       {alertChips}
+      {strategyChips}
       <div
+        ref={setGridNode}
         className={styles.grid}
         style={{
           gridTemplateColumns: `repeat(${layout.cols}, minmax(0, 1fr))`,

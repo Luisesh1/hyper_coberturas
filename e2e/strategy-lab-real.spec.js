@@ -62,6 +62,18 @@ test('crear, guardar versión, probar, decidir y comparar contra el servidor rea
   await page.getByRole('button', { name: 'Ver en el precio' }).click();
   await expect(page.getByTestId('backtest-chart')).toBeVisible();
 
+  // A la gráfica de TradingView y vuelta a la misma prueba
+  const labUrl = page.url();
+  await page.getByRole('link', { name: /Ver en gráfica/ }).first().click();
+  await expect(page).toHaveURL(/\/trading-view/);
+  const layer = page.getByRole('group', { name: 'Estrategias en la gráfica' }).getByRole('button', { name: /Cruce de medias/ }).first();
+  await expect(layer).toContainText(/[1-9]\d* op\./, { timeout: 30_000 });
+  await shot(page, 'real-grafica');
+  await layer.click();
+  await page.getByRole('link', { name: 'Abrir en el Laboratorio' }).click();
+  await expect(page.getByRole('heading', { name: /^Prueba \d+ · v1/ })).toBeVisible();
+  expect(new URL(page.url()).pathname).toBe(new URL(labUrl).pathname);
+
   // Decidir
   await page.getByRole('button', { name: 'Anotar decisión' }).click();
   await page.getByText('Seguir con esta versión').click();

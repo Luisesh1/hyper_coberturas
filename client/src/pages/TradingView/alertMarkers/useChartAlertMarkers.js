@@ -34,7 +34,7 @@ export function useChartAlertMarkers({ asset, timeframe, candlesRef, candleSerie
   const cutoffMs = replayCutoffMs(replay);
   const data = useAlertMarkerData({ asset, ranges, enabled: true, cutoffMs, notify });
   const { selection, eventsByAlert } = data;
-  const { timeline } = useAlertMarkerLayer({
+  const { markers, timeline } = useAlertMarkerLayer({
     seriesRef: candleSeriesRef,
     eventsByAlert,
     items: selection.items,
@@ -51,6 +51,7 @@ export function useChartAlertMarkers({ asset, timeframe, candlesRef, candleSerie
     retry: data.retry,
     countsByAlert: data.countsByAlert,
     colorsById: data.colorsById,
+    markers,
     timeline,
     cutoffMs,
   };

@@ -93,13 +93,6 @@ export const FILTERS = [
 export const sideLabel = (side) => ({ long: 'Largo', short: 'Corto' }[side] || side);
 export const outcome = (pnl) => (toneOf(pnl) === 'up' ? 'Ganó' : toneOf(pnl) === 'down' ? 'Perdió' : 'Quedó igual');
 
-const EXIT_REASONS = {
-  signal_close: 'la estrategia pidió cerrar', signal_reverse: 'señal en sentido contrario', stop_loss: 'tocó el stop', take_profit: 'tocó el objetivo',
-  partial_atr: 'tocó el primer objetivo', end_of_range: 'fin del periodo probado', manual: 'cierre manual',
-};
-/** Por qué se cerró. Una estrategia puede escribir su propio motivo: se muestra tal cual. */
-export const describeReason = (reason) => (Object.hasOwn(EXIT_REASONS, reason || '') ? EXIT_REASONS[reason] : reason);
-
 /** Una fila por cierre, como las cuenta «Operaciones»; una abierta aparece con `exitTime` null. */
 export function operationRows(operations = []) {
   return operations.flatMap((operation) => {

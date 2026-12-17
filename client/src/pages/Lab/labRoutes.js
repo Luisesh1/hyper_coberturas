@@ -17,14 +17,3 @@ export function strategyPath(strategyId, view = 'codigo', query = {}) {
 }
 export const botPath = (id, query = {}) => `${LAB_BOTS}?${new URLSearchParams({ bot: String(id), ...query })}`;
 export const isInsideStrategy = (strategyId) => (location) => location.pathname.startsWith(`${LAB}/${strategyId}/`);
-
-/**
- * «Ver en gráfica»: TradingView con una prueba (`experiment` y el id de su ejecución) o una versión
- * (`simulation`) pintada encima. Los nombres los pone esa pantalla: features/strategy-trades/chartLinks.js.
- */
-export function chartPath(origin, id, { symbol, timeframe } = {}) {
-  const params = new URLSearchParams({ layer: `${origin}:${id}` });
-  if (symbol) { params.set('symbol', symbol); params.set('datasource', 'hyperliquid'); }
-  if (timeframe) params.set('tf', timeframe);
-  return `/trading-view?${params}`;
-}

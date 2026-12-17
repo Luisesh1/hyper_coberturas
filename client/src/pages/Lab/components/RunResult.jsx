@@ -2,8 +2,8 @@ import { useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { Notice } from '../../../components/shared/Notice';
 import { Skeleton } from '../../../components/shared/Skeleton';
+import { chartLink } from '../../../features/strategy-trades/chartLinks';
 import { useRun } from '../hooks/useRun';
-import { chartPath } from '../labRoutes';
 import { formatPeriod, signedUsd, toneOf } from '../lib/labFormat';
 import { METRICS, NO_FUNDING, lastStretch, operationRows, readMetric, runNotices } from '../lib/runView';
 import ui from '../Lab.module.css';
@@ -67,7 +67,7 @@ export function RunResult({ run, experiment }) {
               <button type="button" className="btn btn-secondary" aria-expanded={showPrice} onClick={() => { setShowPrice(!showPrice); setFocused(null); }}>
                 {showPrice ? 'Ocultar el precio' : 'Ver en el precio'}
               </button>
-              <Link className="btn btn-secondary" to={chartPath('experiment', run.id)}>Ver en gráfica</Link>
+              <Link className="btn btn-secondary" to={chartLink({ origin: 'experiment', runId: run.id })}>Ver en gráfica</Link>
             </div>
           )}
           {showPrice && <RunPrice run={full} focused={focused} />}
