@@ -1,0 +1,41 @@
+import { describe, expect, it } from 'vitest';
+import { checkRunForm, initialRunForm, periodOf, rememberRunForm, repeatConfig, toConfig, toTrial } from './runConfig';
+
+const NOW = 1_800_000_000_000;
+const strategy = { assetUniverse: ['eth'], timeframe: '1h' };
+
+describe('con qué se prueba', () => {
+  it('parte del activo y la temporalidad de la estrategia, con costes', () => {
+    expect(initialRunForm(strategy)).toMatchObject({ asset: 'ETH', timeframe: '1h', feeBps: '4.5', slippageBps: '2' });
+  });
+  it('recupera lo que ya había configurado en Backtesting, menos los costes a cero', () => {
+    localStorage.setItem('hl_backtesting_config', JSON.stringify({ sizeUsd: '750', leverage: '3', feeBps: '0', asset: 'SOL', overlays: [{ id: 'a' }] }));
+    expect(initialRunForm(strategy)).toMatchObject({ sizeUsd: '750', leverage: '3', feeBps: '4.5', asset: 'ETH', overlays: [{ id: 'a' }] });
+  });
+  it('recuerda lo último salvo las fechas', () => {
+    rememberRunForm({ ...initialRunForm(strategy), sizeUsd: '20', range: 'custom', from: '2026-01-01T00:00' });
+    expect(initialRunForm(strategy)).toMatchObject({ sizeUsd: '20', range: '1000', from: '' });
+  });
+  it('envía el periodo en ms y solo el tamaño elegido', () => {
+    const config = toConfig({ ...initialRunForm(strategy), range: '500', sizingMode: 'pct_equity', stopLossPct: '1.5' }, NOW);
+    expect(config).toMatchObject({ asset: 'ETH', from: NOW - 500 * 3_600_000, to: NOW, pctEquity: 10, stopLossPct: 1.5 });
+    expect(config).not.toHaveProperty('sizeUsd');
+    expect(config).not.toHaveProperty('takeProfitPct');
+    expect(config).not.toHaveProperty('overlays');
+  });
+  it('señala cada campo mal escrito', () => {
+    const form = { ...initialRunForm(strategy), asset: ' ', leverage: '0', feeBps: '', stopLossPct: 'x', range: 'custom' };
+    expect(Object.keys(checkRunForm(form, NOW)).sort()).toEqual(['asset', 'feeBps', 'from', 'leverage', 'stopLossPct']);
+    expect(checkRunForm({ ...form, from: '2026-02-01T00:00', to: '2026-01-01T00:00' }, NOW).to).toMatch(/posterior/);
+    expect(periodOf(form)).toBeNull();
+  });
+  it('un ensayo corto pide velas y uno largo, fechas', () => {
+    const form = initialRunForm(strategy);
+    const draft = { id: 7, defaultParams: { a: 1 } };
+    expect(toTrial({ ...form, range: '250' }, draft, NOW)).toMatchObject({ limit: 250, from: null, params: { a: 1 } });
+    expect(toTrial({ ...form, range: 'max' }, draft, NOW)).not.toHaveProperty('limit');
+  });
+  it('al repetir una prueba descarta lo que el alta no acepta', () => {
+    expect(repeatConfig({ asset: 'BTC', repeat: true, stopLossPct: null, from: 1 })).toEqual({ asset: 'BTC', from: 1 });
+  });
+});
