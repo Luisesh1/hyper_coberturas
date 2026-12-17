@@ -21,22 +21,23 @@ function mapRow(row) {
 
 /**
  * La versión ha de ser del usuario, y los experimentos suyos y de la misma
- * estrategia; si no, NotFoundError, igual que si no existieran.
+ * estrategia; si no, NotFoundError, igual que si no existieran. `grantId`: la concesión
+ * del agente que la registra, si no es la persona.
  */
-async function create({ userId, versionId, decision, reason, experimentIds = [], now = Date.now() }) {
+async function create({ userId, versionId, decision, reason, experimentIds = [], grantId = null, now = Date.now() }) {
   const ids = [...new Set(experimentIds)];
   const { rows } = await db.query(
     `INSERT INTO strategy_decisions (
-       user_id, strategy_id, strategy_version_id, decision, reason, experiment_ids, created_at
+       user_id, strategy_id, strategy_version_id, decision, reason, experiment_ids, created_at, created_by_grant_id
      )
-     SELECT s.user_id, s.id, v.id, $3, $4, $5::int[], $6
+     SELECT s.user_id, s.id, v.id, $3, $4, $5::int[], $6, $7
        FROM strategy_versions v
        JOIN strategies s ON s.id = v.strategy_id
       WHERE v.id = $2 AND s.user_id = $1
         AND (SELECT count(*) FROM experiments e
               WHERE e.id = ANY($5::int[]) AND e.user_id = $1 AND e.strategy_id = s.id) = cardinality($5::int[])
      RETURNING ${COLUMNS}`,
-    [userId, versionId, decision, cleanText(reason), ids, now]
+    [userId, versionId, decision, cleanText(reason), ids, now, grantId]
   );
   if (!rows[0]) throw new NotFoundError('Versión o experimento no encontrado');
   return mapRow(rows[0]);

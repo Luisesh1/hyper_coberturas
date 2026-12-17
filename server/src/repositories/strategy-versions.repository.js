@@ -43,15 +43,16 @@ function mapRow(row) {
  * crea; si no, NotFoundError (igual que una estrategia inexistente). La tabla
  * no admite correcciones posteriores, así que la propiedad se comprueba aquí.
  * Un padre de otra estrategia lo rechaza la clave compuesta (23503).
+ * `grantId`: la concesión del agente que la crea, si no es la persona.
  */
 async function create(client, row) {
   const { rows } = await client.query(
     `INSERT INTO strategy_versions (
        strategy_id, number, parent_version_id, script_source, params_json,
        indicators_json, contract, content_hash, change_note, created_by_user_id, created_at,
-       used_indicators_json
+       used_indicators_json, created_by_grant_id
      )
-     SELECT s.id, $2, $3, $4, $5::jsonb, $6::jsonb, $7, $8, $9, s.user_id, $11, $12::jsonb
+     SELECT s.id, $2, $3, $4, $5::jsonb, $6::jsonb, $7, $8, $9, s.user_id, $11, $12::jsonb, $13
        FROM strategies s
       WHERE s.id = $1 AND s.user_id = $10
      RETURNING id, strategy_id, number, parent_version_id, script_source,
@@ -70,6 +71,7 @@ async function create(client, row) {
       row.createdByUserId,
       row.now ?? Date.now(),
       row.usedIndicators ? JSON.stringify(row.usedIndicators) : null,
+      row.grantId ?? null,
     ]
   );
   if (!rows[0]) throw new NotFoundError('Estrategia no encontrada');

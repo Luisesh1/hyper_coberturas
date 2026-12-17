@@ -68,4 +68,4 @@ function notFound(req, res, next) {
   next(err);
 }
 
-module.exports = { errorHandler, notFound };
+module.exports = { errorHandler, notFound, publicMessage };

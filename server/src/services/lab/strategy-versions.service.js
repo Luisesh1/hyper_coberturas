@@ -179,10 +179,10 @@ async function validateContent(userId, strategy, content) {
  * Congela un contenido. Si la estrategia ya tiene una versión igual, devuelve
  * esa, sin volver a validarla ni cambiar su nota ni su padre. Un contenido nuevo
  * se valida siempre, también el borrador: sus indicadores pueden haber cambiado
- * desde que se guardó.
+ * desde que se guardó. `grantId`: la guarda un agente.
  */
 async function saveVersion(userId, strategyId, options) {
-  const { content: input, paramOverrides, parentVersionId: parentInput, changeNote: noteInput } = options || {};
+  const { content: input, paramOverrides, parentVersionId: parentInput, changeNote: noteInput, grantId } = options || {};
   const strategy = await strategiesService.getStrategy(userId, strategyId);
   const changeNote = normalizeNote(noteInput);
   const parentVersionId = await resolveParent(userId, strategy.id, parentInput);
@@ -196,7 +196,7 @@ async function saveVersion(userId, strategyId, options) {
   const usedIndicators = used === undefined ? await findUsedSlugs(content.scriptSource) : used;
   await assertIndicators(userId, content, usedIndicators);
   await validateContent(userId, strategy, content);
-  return freeze(userId, strategy, { ...content, contentHash, usedIndicators, parentVersionId, changeNote });
+  return freeze(userId, strategy, { ...content, contentHash, usedIndicators, parentVersionId, changeNote, grantId });
 }
 
 function freeze(userId, strategy, version) {
@@ -256,6 +256,7 @@ async function diffVersions(userId, aId, bId) {
 
 module.exports = {
   buildContent,
+  canonicalJson,
   collectIndicators,
   deriveVersion,
   diffVersions,

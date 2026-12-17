@@ -7,6 +7,7 @@ const config = require('./config');
 const { IS_PROD } = require('./config');
 const routes = require('./routes');
 const { oauthRouter } = require('./routes/agent-oauth.routes');
+const mcpRouter = require('./mcp');
 const logger = require('./services/logger.service');
 const { errorHandler, notFound } = require('./middleware/errorHandler');
 const { requestContext } = require('./middleware/request-context.middleware');
@@ -41,6 +42,9 @@ function rateLimitKey(req) {
 app.use(helmet({
   contentSecurityPolicy: IS_PROD ? undefined : false, // desactivar CSP en dev (Vite HMR)
 }));
+
+// Agentes: con sus propios límites, por concesión, y su propia comprobación de origen.
+if (config.agentOauth.enabled) app.use('/mcp', mcpRouter);
 
 // ------------------------------------------------------------------
 // Rate limiting global

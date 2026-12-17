@@ -13,8 +13,9 @@ const { NotFoundError } = require('../../errors/app-error');
 /**
  * `experimentIds`: las pruebas que la apoyan, de esa misma estrategia. Con
  * `strategyId`, la versión ha de ser suya. Lo ajeno responde como lo que no existe.
+ * `grantId`: la registra un agente.
  */
-async function recordDecision(userId, input, { strategyId } = {}) {
+async function recordDecision(userId, input, { strategyId, grantId } = {}) {
   const { versionId, decision, reason, experimentIds } = parse(decisionSchema, input);
   const version = await versionsService.getVersion(userId, versionId);
   if (strategyId !== undefined && strategiesService.parseId(strategyId) !== version.strategyId) {
@@ -22,7 +23,7 @@ async function recordDecision(userId, input, { strategyId } = {}) {
   }
   const ids = experimentIds.map(strategiesService.parseId);
   if (ids.includes(null)) throw new NotFoundError('Versión o experimento no encontrado');
-  return decisionsRepository.create({ userId, versionId: version.id, decision, reason, experimentIds: ids });
+  return decisionsRepository.create({ userId, versionId: version.id, decision, reason, experimentIds: ids, grantId });
 }
 
 /** { items, nextCursor }, de la más reciente a la más antigua. */

@@ -74,6 +74,7 @@ CREATE TABLE IF NOT EXISTS mcp_audit_log (
   grant_id     INTEGER NOT NULL,
   tool         TEXT NOT NULL,
   ok           BOOLEAN NOT NULL,
+  -- 'UNFINISHED' mientras está en marcha: si se queda así, el proceso murió a medias.
   error_code   TEXT,
   -- Solo identificadores de lo tocado.
   details_json JSONB NOT NULL DEFAULT '{}'::jsonb,
@@ -82,6 +83,21 @@ CREATE TABLE IF NOT EXISTS mcp_audit_log (
     FOREIGN KEY (user_id, grant_id) REFERENCES agent_grants (user_id, id) ON DELETE RESTRICT
 );
 CREATE INDEX IF NOT EXISTS mcp_audit_log_grant_idx ON mcp_audit_log (grant_id, id);
+
+-- Qué experimentos lanzó un agente, y con qué clave: repetirla devuelve el mismo.
+CREATE TABLE IF NOT EXISTS agent_experiments (
+  experiment_id   INTEGER PRIMARY KEY,
+  user_id         INTEGER NOT NULL,
+  grant_id        INTEGER NOT NULL,
+  idempotency_key TEXT NOT NULL,
+  -- sha256 de lo pedido: la misma clave con otra petición se rechaza.
+  request_hash    TEXT NOT NULL,
+  CONSTRAINT agent_experiments_grant_key UNIQUE (grant_id, idempotency_key),
+  CONSTRAINT agent_experiments_grant_owner_fkey
+    FOREIGN KEY (user_id, grant_id) REFERENCES agent_grants (user_id, id) ON DELETE RESTRICT,
+  CONSTRAINT agent_experiments_experiment_owner_fkey
+    FOREIGN KEY (user_id, experiment_id) REFERENCES experiments (user_id, id) ON DELETE RESTRICT
+);
 
 -- ── Autoría ──────────────────────────────────────────────────────────────────
 -- NULL: lo hizo la persona en la web.

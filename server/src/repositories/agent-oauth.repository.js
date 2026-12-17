@@ -66,7 +66,7 @@ async function insertToken(client, { hash, grantId, kind, scopes, now, expiresAt
 
 const SELECT_TOKEN = `
   SELECT t.kind, t.scopes, t.expires_at, t.used_at, g.id AS grant_id, g.user_id, g.client_id, g.client_name,
-         g.resource, g.last_used_at, (g.revoked_at IS NULL AND u.active) AS alive
+         g.redirect_uri, g.resource, g.last_used_at, (g.revoked_at IS NULL AND u.active) AS alive
     FROM agent_tokens t JOIN agent_grants g ON g.id = t.grant_id JOIN users u ON u.id = g.user_id
    WHERE t.token_hash = $1`;
 
@@ -80,6 +80,7 @@ function mapToken(row) {
     userId: row.user_id,
     clientId: row.client_id,
     clientName: row.client_name,
+    redirectUri: row.redirect_uri,
     resource: row.resource,
     lastUsedAt: row.last_used_at === null ? null : Number(row.last_used_at),
     // Concesión sin revocar y persona activa, leído ahora.

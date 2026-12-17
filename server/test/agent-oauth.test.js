@@ -1,6 +1,6 @@
 /**
  * OAuth de los agentes contra Postgres real (TEST_DATABASE_URL, desechable) y la
- * aplicación entera. `/mcp` es aquí una ruta mínima: la de verdad llega después.
+ * aplicación entera. `/mcp` es aquí una ruta mínima: la de verdad, en mcp.test.js.
  */
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -235,7 +235,7 @@ test('flujo completo con el cliente OAuth del SDK, con renovación', { skip }, a
   assert.equal(await auth(provider, { ...options, authorizationCode: back.searchParams.get('code') }), 'AUTHORIZED');
   assert.deepEqual([saved.tokens.token_type, saved.tokens.expires_in, saved.tokens.scope], ['Bearer', 3600, 'read research']);
   const first = await ctx.mcp(saved.tokens.access_token);
-  assert.deepEqual([first.status, first.body], [200, { userId: 1, grantId: first.body.grantId, clientName: 'Claude Code', scopes: ['read', 'research'] }]);
+  assert.deepEqual([first.status, first.body], [200, { userId: 1, grantId: first.body.grantId, clientName: 'Claude Code', redirectHost: 'localhost:43117', scopes: ['read', 'research'] }]);
 
   const before = saved.tokens;
   assert.equal(await auth(provider, options), 'AUTHORIZED');

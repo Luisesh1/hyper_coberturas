@@ -373,7 +373,13 @@ async function verifyAccessToken(raw) {
   const stored = await repository.getToken(sha256(raw));
   if (!stored || stored.kind !== 'access' || !stored.alive || stored.expiresAt <= now || stored.resource !== oauth().resource) return null;
   if (stored.lastUsedAt === null || stored.lastUsedAt <= now - MINUTE_MS) await repository.touchGrant(stored.grantId, now);
-  return { userId: stored.userId, grantId: stored.grantId, clientName: stored.clientName, scopes: stored.scopes };
+  return {
+    userId: stored.userId,
+    grantId: stored.grantId,
+    clientName: stored.clientName,
+    redirectHost: new URL(stored.redirectUri).host,
+    scopes: stored.scopes,
+  };
 }
 
 // ── Concesiones ──────────────────────────────────────────────────────────────
