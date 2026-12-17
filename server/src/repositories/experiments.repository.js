@@ -13,13 +13,15 @@ const { cleanText, toCleanJson } = require('../utils/pg-text');
  * la recupere, una reserva vencida sigue siendo de quien la tenía.
  *
  * Candados: siempre la ejecución antes que su experimento. Solo reclamar y
- * recuperar toman los de varios experimentos, y se turnan con QUEUE_LOCK.
+ * recuperar toman los de varios experimentos, y se turnan con SQL.queueLock. Con
+ * él tomado no se espera a nadie más de CLAIM_WAIT: pararía la cola de todos.
  */
 
 const DEFAULT_LEASE_MS = 60_000;
 const DEFAULT_MAX_ATTEMPTS = 3;
 const FINAL = ['completed', 'failed'];
-const QUEUE_LOCK = 'SELECT pg_advisory_xact_lock(760219, 1)';
+const CLAIM_WAIT = "SET LOCAL lock_timeout = '1s'";
+const LOCK_NOT_AVAILABLE = '55P03';
 
 const EXPERIMENT_COLUMNS = `e.id, e.user_id, e.strategy_id, e.strategy_version_id, e.hypothesis, e.kind,
   e.config_json, e.status, e.created_at, e.started_at, e.finished_at`;
@@ -35,16 +37,55 @@ const RUN_FROM = `experiment_runs r
   JOIN experiments e ON e.id = r.experiment_id
   LEFT JOIN candle_sets c ON c.id = r.candle_set_id`;
 
-/** Usuarios con trabajo, por turno; entre los nunca atendidos, el que más lleva esperando. */
-const SQL_USERS_BY_TURN = `
-  SELECT t.user_id
-    FROM experiment_queue_turns t
-    CROSS JOIN LATERAL (
+const SQL = {
+  // Candados consultivos. Primer número: 760218 es de opciones; 760219, la cola
+  // entera; 760220, las altas de un usuario. La cola no toma el de las altas.
+  queueLock: 'SELECT pg_advisory_xact_lock(760219, 1)',
+  createLock: 'SELECT pg_advisory_xact_lock(760220, $1::int)',
+
+  hasWork: `
+    SELECT EXISTS (SELECT 1 FROM experiment_runs WHERE status = 'pending')
+        OR EXISTS (SELECT 1 FROM experiment_runs WHERE status = 'running' AND lease_until <= $1) AS any`,
+
+  /** Usuarios con trabajo, por turno; entre los nunca atendidos, el que más lleva esperando. */
+  usersByTurn: `
+    SELECT t.user_id
+      FROM experiment_queue_turns t
+      CROSS JOIN LATERAL (
+        SELECT r.id FROM experiment_runs r
+         WHERE r.user_id = t.user_id AND r.status = 'pending'
+         ORDER BY r.id LIMIT 1
+      ) next
+     ORDER BY t.last_turn, next.id`,
+
+  nextRun: `
+    SELECT id, experiment_id FROM experiment_runs
+     WHERE user_id = $1 AND status = 'pending'
+     ORDER BY id LIMIT 1
+     FOR UPDATE SKIP LOCKED`,
+
+  /** Toma también el experimento: si alguien lo tiene, se recupera en la próxima pasada. */
+  recoverExpired: `
+    WITH expired AS (
       SELECT r.id FROM experiment_runs r
-       WHERE r.user_id = t.user_id AND r.status = 'pending'
-       ORDER BY r.id LIMIT 1
-    ) next
-   ORDER BY t.last_turn, next.id`;
+        JOIN experiments e ON e.id = r.experiment_id
+       WHERE r.status = 'running' AND r.lease_until <= $1
+       ORDER BY r.id
+       FOR NO KEY UPDATE OF r, e SKIP LOCKED
+    )
+    UPDATE experiment_runs r
+       SET status = CASE WHEN r.attempts >= $2 THEN 'failed' ELSE 'pending' END,
+           lease_token = NULL,
+           lease_until = NULL,
+           started_at = CASE WHEN r.attempts >= $2 THEN r.started_at END,
+           finished_at = CASE WHEN r.attempts >= $2 THEN $1::bigint END,
+           error_code = CASE WHEN r.attempts >= $2 THEN 'LEASE_EXPIRED' END,
+           error_message = CASE WHEN r.attempts >= $2
+             THEN 'La prueba se interrumpió en todos sus intentos (' || r.attempts || ')' END
+      FROM expired
+     WHERE r.id = expired.id
+     RETURNING r.id, r.experiment_id, r.user_id, r.status`,
+};
 
 const toMs = (value) => (value == null ? null : Number(value));
 
@@ -106,12 +147,12 @@ function mapRun(row) {
 // ── Alta y lectura ───────────────────────────────────────────────────────────
 
 /**
- * Bloquea la cola del usuario hasta el fin de la transacción y cuenta sus
- * experimentos sin terminar: para comprobar un máximo antes de crear otro.
+ * Hace que las altas del usuario se turnen hasta el fin de la transacción y cuenta
+ * sus experimentos sin terminar: para comprobar un máximo antes de crear otro. No
+ * frena la cola.
  */
 async function lockUserQueue(client, userId) {
-  await client.query('INSERT INTO experiment_queue_turns (user_id) VALUES ($1) ON CONFLICT DO NOTHING', [userId]);
-  await client.query('SELECT 1 FROM experiment_queue_turns WHERE user_id = $1 FOR NO KEY UPDATE', [userId]);
+  await client.query(SQL.createLock, [userId]);
   const { rows } = await client.query(
     `SELECT count(*) FILTER (WHERE status = 'pending')::int AS pending,
             count(*) FILTER (WHERE status = 'running')::int AS running
@@ -229,27 +270,7 @@ async function syncExperiment(client, experimentId, now) {
 }
 
 async function recoverExpired(client, now, maxAttempts) {
-  const { rows } = await client.query(
-    `WITH expired AS (
-       SELECT id FROM experiment_runs
-        WHERE status = 'running' AND lease_until <= $1
-        ORDER BY id
-        FOR UPDATE SKIP LOCKED
-     )
-     UPDATE experiment_runs r
-        SET status = CASE WHEN r.attempts >= $2 THEN 'failed' ELSE 'pending' END,
-            lease_token = NULL,
-            lease_until = NULL,
-            started_at = CASE WHEN r.attempts >= $2 THEN r.started_at END,
-            finished_at = CASE WHEN r.attempts >= $2 THEN $1::bigint END,
-            error_code = CASE WHEN r.attempts >= $2 THEN 'LEASE_EXPIRED' END,
-            error_message = CASE WHEN r.attempts >= $2
-              THEN 'La prueba se interrumpió en todos sus intentos (' || r.attempts || ')' END
-       FROM expired
-      WHERE r.id = expired.id
-      RETURNING r.id, r.experiment_id, r.user_id, r.status`,
-    [now, maxAttempts]
-  );
+  const { rows } = await client.query(SQL.recoverExpired, [now, maxAttempts]);
   const changed = rows
     .map((row) => ({ runId: row.id, experimentId: row.experiment_id, userId: row.user_id, status: row.status }))
     .sort((a, b) => a.runId - b.runId);
@@ -264,56 +285,62 @@ async function recoverExpired(client, now, maxAttempts) {
  * fallidas si gastaron sus intentos. claimNextRun ya lo hace; llamarla antes
  * sirve para saber cuáles cambiaron: [{ runId, experimentId, userId, status }].
  */
-async function recoverExpiredRuns({ now = Date.now(), maxAttempts = DEFAULT_MAX_ATTEMPTS } = {}) {
+async function recoverExpiredRuns({ now, maxAttempts = DEFAULT_MAX_ATTEMPTS } = {}) {
   return db.transaction(async (client) => {
-    await client.query(QUEUE_LOCK);
-    return recoverExpired(client, now, maxAttempts);
+    await client.query(SQL.queueLock);
+    return recoverExpired(client, now ?? Date.now(), maxAttempts);
   });
+}
+
+/** Reserva la ejecución más antigua del usuario, o null si otro la tiene tomada. */
+async function claimFromUser(client, userId, now, leaseMs) {
+  const { rows: [next] } = await client.query(SQL.nextRun, [userId]);
+  if (!next) return null;
+  await client.query('SELECT 1 FROM experiments WHERE id = $1 FOR NO KEY UPDATE', [next.experiment_id]);
+  // Con todo ya tomado: la espera no se descuenta de la reserva.
+  const startedAt = now ?? Date.now();
+  const leaseToken = randomUUID();
+  const leaseUntil = startedAt + leaseMs;
+  await client.query(
+    `UPDATE experiment_runs
+        SET status = 'running', attempts = attempts + 1, lease_token = $2, lease_until = $3, started_at = $4
+      WHERE id = $1`,
+    [next.id, leaseToken, leaseUntil, startedAt]
+  );
+  await syncExperiment(client, next.experiment_id, startedAt);
+  await client.query(
+    "UPDATE experiment_queue_turns SET last_turn = nextval('experiment_queue_turn_seq') WHERE user_id = $1",
+    [userId]
+  );
+  const { rows } = await client.query(`SELECT ${RUN_DETAIL} FROM ${RUN_FROM} WHERE r.id = $1`, [next.id]);
+  return { ...mapRun(rows[0]), leaseToken, leaseUntil };
 }
 
 /**
  * Reserva la siguiente ejecución, o null si no hay. Va primero el usuario
  * atendido hace más tiempo y, dentro de cada uno, la más antigua. Cuenta un
- * intento. Los trabajadores se turnan (QUEUE_LOCK) para que dos a la vez no
- * atiendan al mismo usuario; la ejecución se toma con SKIP LOCKED para no
- * esperar a quien la esté cancelando.
+ * intento. Los trabajadores se turnan (SQL.queueLock) para que dos a la vez no
+ * atiendan al mismo usuario. Si lo de un usuario está bloqueado, pasa al
+ * siguiente; si lo está todo, null: lo pendiente sigue en la cola.
  */
-async function claimNextRun({ now = Date.now(), leaseMs = DEFAULT_LEASE_MS, maxAttempts = DEFAULT_MAX_ATTEMPTS } = {}) {
-  const { rows: [work] } = await db.query(
-    `SELECT EXISTS (SELECT 1 FROM experiment_runs WHERE status = 'pending')
-         OR EXISTS (SELECT 1 FROM experiment_runs WHERE status = 'running' AND lease_until <= $1) AS any`,
-    [now]
-  );
+async function claimNextRun({ now, leaseMs = DEFAULT_LEASE_MS, maxAttempts = DEFAULT_MAX_ATTEMPTS } = {}) {
+  const { rows: [work] } = await db.query(SQL.hasWork, [now ?? Date.now()]);
   if (!work.any) return null;
 
   return db.transaction(async (client) => {
-    await client.query(QUEUE_LOCK);
-    await recoverExpired(client, now, maxAttempts);
-    const { rows: users } = await client.query(SQL_USERS_BY_TURN);
+    await client.query(SQL.queueLock);
+    await client.query(CLAIM_WAIT);
+    await recoverExpired(client, now ?? Date.now(), maxAttempts);
+    const { rows: users } = await client.query(SQL.usersByTurn);
     for (const { user_id: userId } of users) {
-      const { rows: [next] } = await client.query(
-        `SELECT id, experiment_id FROM experiment_runs
-          WHERE user_id = $1 AND status = 'pending'
-          ORDER BY id LIMIT 1
-          FOR UPDATE SKIP LOCKED`,
-        [userId]
-      );
-      if (!next) continue;
-      const leaseToken = randomUUID();
-      const leaseUntil = now + leaseMs;
-      await client.query(
-        `UPDATE experiment_runs
-            SET status = 'running', attempts = attempts + 1, lease_token = $2, lease_until = $3, started_at = $4
-          WHERE id = $1`,
-        [next.id, leaseToken, leaseUntil, now]
-      );
-      await syncExperiment(client, next.experiment_id, now);
-      await client.query(
-        "UPDATE experiment_queue_turns SET last_turn = nextval('experiment_queue_turn_seq') WHERE user_id = $1",
-        [userId]
-      );
-      const { rows } = await client.query(`SELECT ${RUN_DETAIL} FROM ${RUN_FROM} WHERE r.id = $1`, [next.id]);
-      return { ...mapRun(rows[0]), leaseToken, leaseUntil };
+      await client.query('SAVEPOINT claim_user');
+      try {
+        const run = await claimFromUser(client, userId, now, leaseMs);
+        if (run) return run;
+      } catch (err) {
+        if (err.code !== LOCK_NOT_AVAILABLE) throw err;
+        await client.query('ROLLBACK TO SAVEPOINT claim_user');
+      }
     }
     return null;
   });
@@ -403,7 +430,7 @@ async function cancelExperiment(userId, id, { now = Date.now() } = {}) {
 }
 
 module.exports = {
-  SQL_USERS_BY_TURN,
+  SQL,
   cancelExperiment,
   claimNextRun,
   createExperiment,

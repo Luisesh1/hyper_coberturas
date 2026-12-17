@@ -12,6 +12,7 @@ const db = require('../src/db');
 const experiments = require('../src/repositories/experiments.repository');
 const candleSets = require('../src/repositories/candle-sets.repository');
 const decisions = require('../src/repositories/strategy-decisions.repository');
+const { cleanText, toCleanJson } = require('../src/utils/pg-text');
 const { createSchema } = require('./helpers/pg-schema');
 
 const DATABASE_URL = process.env.TEST_DATABASE_URL;
@@ -72,17 +73,34 @@ test('055 se puede repetir, solo añade tablas y no usa CASCADE', { skip }, asyn
   assert.deepEqual(inbound, []);
 });
 
-test('reclamar usa el índice de pendientes aunque haya mucho historial', { skip }, async (t) => {
+/** Nodos del plan que leen experiment_runs: [tipo, índice]. */
+function runScans(plan) {
+  const own = plan['Relation Name'] === 'experiment_runs' && plan['Node Type'] !== 'ModifyTable'
+    ? [[plan['Node Type'], plan['Index Name'] ?? null]] : [];
+  return own.concat(...(plan.Plans ?? []).map(runScans));
+}
+
+test('las consultas de la cola usan sus índices aunque haya mucho historial', { skip }, async (t) => {
   const pool = await setup(t);
-  const e = await sweep(1, 1);
+  await sweep(1, 3);
+  await claim(1);
+  const e = await create(1);
   await pool.query(
     `INSERT INTO experiment_runs (experiment_id, user_id, ordinal, from_ms, to_ms, status, created_at)
      SELECT $1, 1, g, 1, 2, 'completed', 1 FROM generate_series(1000, 21000) g`, [e.id]);
   await pool.query('ANALYZE experiment_runs');
-  const { rows } = await pool.query(`EXPLAIN (FORMAT JSON) ${experiments.SQL_USERS_BY_TURN}`);
-  const plan = JSON.stringify(rows[0]['QUERY PLAN']);
-  assert.match(plan, /experiment_runs_pending_idx/);
-  assert.doesNotMatch(plan, /"Seq Scan"[^{}]*"experiment_runs"/);
+  const queries = {
+    previa: [experiments.SQL.hasWork, [5000], ['experiment_runs_lease_idx', 'experiment_runs_pending_idx']],
+    turnos: [experiments.SQL.usersByTurn, [], ['experiment_runs_pending_idx']],
+    siguiente: [experiments.SQL.nextRun, [1], ['experiment_runs_pending_idx']],
+    vencidas: [experiments.SQL.recoverExpired, [5000, 3], ['experiment_runs_lease_idx', 'experiment_runs_pkey']],
+  };
+  for (const [name, [sql, params, indexes]] of Object.entries(queries)) {
+    const { rows } = await pool.query(`EXPLAIN (FORMAT JSON) ${sql}`, params);
+    const scans = runScans(rows[0]['QUERY PLAN'][0].Plan);
+    assert.deepEqual(scans.filter(([type]) => type === 'Seq Scan'), [], `${name}: sin recorrer la tabla`);
+    assert.deepEqual([...new Set(scans.map(([, index]) => index))].sort(), indexes, name);
+  }
 });
 
 // ── Alta y lectura ───────────────────────────────────────────────────────────
@@ -160,14 +178,27 @@ test('comparar devuelve las ejecuciones en el orden pedido, con versión, config
 });
 
 test('dos altas simultáneas no superan el máximo de pendientes', { skip }, async (t) => {
-  await setup(t);
-  const guarded = () => db.transaction(async (client) => {
+  const pool = await setup(t);
+  const guarded = async (client) => {
     const { pending } = await experiments.lockUserQueue(client, 1);
     if (pending >= 1) return null;
     return experiments.createExperiment(client, { userId: 1, versionId: 1, kind: 'single', config: CONFIG, now: 1 });
-  });
-  const results = await Promise.all([guarded(), guarded(), guarded()]);
-  assert.equal(results.filter(Boolean).length, 1);
+  };
+  const first = await pool.connect();
+  let second;
+  let isSettled = false;
+  try {
+    await first.query('BEGIN');
+    assert.ok(await guarded(first));
+    second = db.transaction(guarded).finally(() => { isSettled = true; });
+    await new Promise((resolve) => { setTimeout(resolve, 200); });
+    assert.equal(isSettled, false, 'la segunda espera a que se confirme la primera');
+  } finally {
+    await first.query('COMMIT');
+    first.release();
+  }
+  assert.equal(await second, null);
+  assert.deepEqual(await Promise.all([db.transaction(guarded), db.transaction(guarded)]), [null, null]);
   await claim(5);
   assert.deepEqual(await db.transaction((c) => experiments.lockUserQueue(c, 1)), { pending: 0, running: 1 });
 });
@@ -241,6 +272,81 @@ test('una ejecución bloqueada por otra transacción no frena la cola', { skip }
     await client.query('ROLLBACK');
     client.release();
   }
+});
+
+/** Ejecuta `fn` con otra transacción abierta que ya ha hecho `hold`. */
+async function whileHeld(pool, hold, fn) {
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    await hold(client);
+    return await fn(client);
+  } finally {
+    await client.query('ROLLBACK');
+    client.release();
+  }
+}
+function within(ms, promise) {
+  let timer;
+  const late = new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(`más de ${ms} ms`)), ms); });
+  return Promise.race([promise, late]).finally(() => clearTimeout(timer));
+}
+
+test('un alta sin confirmar no frena la cola, ni la de su usuario ni la de los demás', { skip }, async (t) => {
+  const pool = await setup(t);
+  await create(1);
+  await create(2);
+  await whileHeld(pool, async (client) => {
+    await experiments.lockUserQueue(client, 1);
+    await experiments.createExperiment(client, { userId: 1, versionId: 1, config: CONFIG });
+  }, async () => {
+    assert.equal((await within(500, claim(1))).userId, 1);
+    assert.equal((await within(500, claim(1))).userId, 2);
+  });
+});
+
+test('un experimento bloqueado no para a los demás: se espera poco y se pasa al siguiente', { skip }, async (t) => {
+  const pool = await setup(t);
+  const stuck = await create(1);
+  await create(2);
+  const expired = await create(3);
+  await whileHeld(pool, (client) => client.query('SELECT 1 FROM experiments WHERE id = $1 FOR UPDATE', [stuck.id]), async () => {
+    assert.equal((await within(5000, claim(1))).userId, 2);
+    assert.equal((await within(5000, claim(1))).userId, 3);
+    assert.equal(await within(5000, claim(1)), null);
+  });
+  assert.equal((await claim(1)).userId, 1, 'sigue en la cola, sin gastar intento');
+  assert.equal((await onlyRun(1, stuck.id)).attempts, 1);
+
+  // Tampoco la recuperación de otra reserva vencida.
+  await whileHeld(pool, (client) => client.query('SELECT 1 FROM experiments WHERE id = $1 FOR UPDATE', [expired.id]), async () => {
+    const recovered = await within(500, experiments.recoverExpiredRuns({ now: 5000 }));
+    assert.deepEqual(recovered.map((r) => r.userId).sort(), [1, 2]);
+  });
+  assert.deepEqual((await experiments.recoverExpiredRuns({ now: 5000 })).map((r) => r.userId), [3]);
+});
+
+test('sin `now`, la hora se lee al tener el turno: la reserva no nace vencida', { skip }, async (t) => {
+  const pool = await setup(t);
+  await create(1);
+  const sleep = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });
+  const waitTurn = async (start) => {
+    let pending;
+    const releasedAt = await whileHeld(pool, (client) => client.query(experiments.SQL.queueLock), async () => {
+      pending = start();
+      await sleep(400);
+      return Date.now();
+    });
+    return { releasedAt, result: await pending };
+  };
+  const claimed = await waitTurn(() => experiments.claimNextRun({ leaseMs: 200 }));
+  assert.ok(claimed.result.startedAt >= claimed.releasedAt);
+  assert.equal(claimed.result.leaseUntil, claimed.result.startedAt + 200);
+
+  const { id, leaseToken } = claimed.result;
+  assert.equal(await experiments.renewLease(id, leaseToken, { leaseMs: 200 }), true);
+  const { result } = await waitTurn(() => experiments.recoverExpiredRuns()); // vence durante la espera
+  assert.deepEqual(result.map((r) => r.runId), [id]);
 });
 
 test('renovar alarga la reserva solo con su token', { skip }, async (t) => {
@@ -392,6 +498,26 @@ test('finishRun solo admite estados finales y aguanta textos que Postgres rechaz
   }
   assert.equal(await experiments.finishRun(run.id, run.leaseToken, { ...OK, operations: [{ reason: 'a\0\ud800' }] }), true);
   assert.equal((await onlyRun(1, e.id)).operations[0].reason, 'a�');
+});
+
+test('toCleanJson limpia también las claves y no cambia nada más', { skip }, async (t) => {
+  const dirty = { 'a\0b': 1, ok: { 'c\ud800': ['d\0', { '\0e': null }] } };
+  assert.equal(toCleanJson(dirty), '{"ab":1,"ok":{"c\ufffd":["d",{"e":null}]}}');
+  assert.deepEqual(Object.keys(dirty), ['a\0b', 'ok'], 'no modifica el original');
+  const clean = {
+    z: 1, 2: 'b', a: [undefined, NaN, () => 1, 'ñ😀'], u: undefined, d: new Date(0), n: null,
+    j: { toJSON: () => ({ x: 1 }) }, s: Object('t'), ['__proto__']: 3,
+  };
+  assert.equal(toCleanJson(clean), JSON.stringify(clean));
+  for (const value of [undefined, null, [], 'x', 0]) assert.equal(toCleanJson(value), JSON.stringify(value));
+  assert.equal(cleanText('a\0'), 'a');
+
+  await setup(t);
+  const e = await create(1, { config: { ...CONFIG, 'k\0': 1 } });
+  assert.equal(e.config.k, 1);
+  const run = await claim(1);
+  assert.equal(await experiments.finishRun(run.id, run.leaseToken, { ...OK, metrics: { 'm\0': 2 } }), true);
+  assert.deepEqual((await onlyRun(1, e.id)).metrics, { m: 2 });
 });
 
 // ── Velas ────────────────────────────────────────────────────────────────────
