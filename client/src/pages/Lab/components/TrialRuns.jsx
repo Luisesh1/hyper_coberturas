@@ -16,7 +16,7 @@ export function TrialRuns({ runs }) {
   const chosen = runs.filter(({ id }) => picked.includes(id)).reverse(); // el más antiguo primero
   const toggle = (id) => setPicked((prev) => (prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]));
   const toColumn = (trial) => ({
-    id: trial.id, name: `Ensayo del ${formatMoment(trial.at)}`, title: trialName(trial), metrics: trial.result.metrics, from: trial.from, to: trial.to, points: trial.result.equitySeries || [],
+    id: trial.id, name: `Ensayo del ${formatMoment(trial.at)}`, title: `${trial.config.asset} ${trial.config.timeframe} · ${formatMoment(trial.at)}`, metrics: trial.result.metrics, from: trial.from, to: trial.to, points: trial.result.equitySeries || [],
   });
   return (
     <details className={ui.details}>
