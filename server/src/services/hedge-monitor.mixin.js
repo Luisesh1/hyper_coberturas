@@ -17,6 +17,13 @@ const CLOSING_TIMEOUT_MS = config.intervals.hedgeClosingTimeoutMs;
 // mismo tope que el SL: absorbe fallos transitorios (red, 429, margen que se
 // libera) sin reintentar para siempre un rechazo permanente.
 const MAX_ENTRY_RETRIES = 8;
+// Margen tras colocar un SL fuera del monitor: las órdenes abiertas leídas justo
+// después pueden no mostrarlo aún, y el monitor lo repondría.
+const SL_SETTLE_MS = 5_000;
+// Lo mismo para una entrada que no aparece: reponerla antes podría duplicarla.
+const ENTRY_VISIBLE_MS = 15_000;
+// Y para una posición que falta justo después de confirmar la entrada.
+const POSITION_VISIBLE_MS = 10_000;
 
 const monitorMethods = {
   _startMonitor() {
@@ -28,9 +35,22 @@ const monitorMethods = {
   },
 
   stopMonitor() {
+    this._stopped = true;
+    this._entryTimers.forEach((timer) => clearTimeout(timer));
+    this._entryTimers.clear();
     if (this._monitorInterval) {
       clearInterval(this._monitorInterval);
       this._monitorInterval = null;
+    }
+  },
+
+  async _readOpenOrders() {
+    try {
+      const openOrders = await this.hl.getOpenOrders();
+      return { openOrders, openOidSet: new Set((openOrders || []).map((order) => Number(order.oid))), openOrdersAvailable: true };
+    } catch (err) {
+      logger.warn('hedge_open_orders_unavailable', { userId: this.userId, error: err.message });
+      return { openOrders: [], openOidSet: new Set(), openOrdersAvailable: false };
     }
   },
 
@@ -48,20 +68,16 @@ const monitorMethods = {
     );
     if (activeHedges.length === 0) return;
 
-    let openOrders = [];
-    let openOidSet = new Set();
-    let openOrdersAvailable = true;
-    try {
-      openOrders = await this.hl.getOpenOrders();
-      openOidSet = new Set((openOrders || []).map((order) => Number(order.oid)));
-    } catch (err) {
-      logger.warn('hedge_open_orders_unavailable', { userId: this.userId, error: err.message });
-      openOrdersAvailable = false;
-    }
+    const readAt = Date.now();
+    const orders = await this._readOpenOrders();
 
     for (const hedge of activeHedges) {
       await this._hedgeMutex.runExclusive(hedge.id, async () => {
+        const changedAt = hedge._ordersChangedAt || 0;
+        if (hedge.status === 'open_protected' && hedge.slOid && readAt - changedAt < SL_SETTLE_MS) return;
         try {
+          // Lo demás no espera: se repara ya, con órdenes leídas después del cambio.
+          const { openOrders, openOidSet, openOrdersAvailable } = readAt > changedAt ? orders : await this._readOpenOrders();
           hedge.lastReconciledAt = Date.now();
 
           if (hedge.status === 'cancel_pending') {
@@ -97,10 +113,32 @@ const monitorMethods = {
             await this._monitorOpenProtected(hedge, { openOrders, openOidSet, openOrdersAvailable });
           }
         } catch (err) {
+          if (err.code === 'INVALID_TRIGGER_PRICE') {
+            await this._noteTriggerRejected(hedge);
+            return;
+          }
           logger.error('hedge_monitor_item_error', { hedgeId: hedge.id, error: err.message });
         }
       });
     }
+  },
+
+  /**
+   * Hyperliquid no admite la entrada con el precio ya al otro lado de su nivel. No
+   * es un fallo: se espera a que el precio vuelva (ver `_triggerRetryBlockedBy`).
+   * Se avisa una vez, hasta que haya entrada o posición.
+   */
+  async _noteTriggerRejected(hedge) {
+    const rejection = hedge._triggerRejection;
+    const price = hedge.entryPrice;
+    hedge.error = rejection.retryAt
+      ? `Sin cobertura: Hyperliquid no admite la entrada en ${price} aunque el precio no parece haberla cruzado. Se reintenta cada minuto.`
+      : `Sin cobertura: el precio ya cruzó el nivel de entrada (${price}) y Hyperliquid no admite la orden. Se pondrá cuando vuelva.`;
+    await this._emitUpdated(hedge);
+    if (rejection.notified) return;
+    rejection.notified = true;
+    logger.warn('hedge_entry_trigger_rejected', { hedgeId: hedge.id, entryPrice: price });
+    this.notifier.error(hedge, new Error(hedge.error));
   },
 
   /**
@@ -117,9 +155,15 @@ const monitorMethods = {
     }
 
     try {
-      await this._placeEntryOrder(hedge, { openOrders, openOrdersAvailable });
-      hedge.entryRetryCount = 0;
+      const result = await this._placeEntryOrder(hedge, { openOrders, openOrdersAvailable });
+      // Sin precio no se sabe si el problema anterior sigue: la cuenta no cambia.
+      if (result?.reason !== 'price_unavailable') hedge.entryRetryCount = 0;
+      if (result?.reason === 'price_past_entry') await this._noteTriggerRejected(hedge);
     } catch (err) {
+      if (err.code === 'INVALID_TRIGGER_PRICE') {
+        hedge.entryRetryCount = 0; // se arregla cuando vuelve el precio
+        throw err;
+      }
       hedge.entryRetryCount = (hedge.entryRetryCount || 0) + 1;
       logger.warn('hedge_waiting_entry_failed', { hedgeId: hedge.id, attempt: hedge.entryRetryCount, error: err.message });
       if (hedge.entryRetryCount >= MAX_ENTRY_RETRIES) {
@@ -159,6 +203,7 @@ const monitorMethods = {
     if (openOrdersAvailable && !openOidSet.has(Number(hedge.entryOid))) {
       const recovered = await this._recoverEntryFromExchange(hedge);
       if (!recovered) {
+        if (Date.now() - hedge._stopPlacedAt < ENTRY_VISIBLE_MS) return;
         logger.warn('hedge_entry_vanished', { hedgeId: hedge.id });
         hedge.entryOid = null;
         await this._placeEntryOrder(hedge, { openOrders, openOrdersAvailable });
@@ -187,8 +232,9 @@ const monitorMethods = {
       return;
     }
     if (!pos || parseFloat(pos.szi) === 0) {
-      const recovered = await this._recoverExitFromExchange(hedge);
+      const recovered = await this._recoverExitFromExchange(hedge, { flat: true });
       if (!recovered) {
+        if (Date.now() - hedge._openConfirmedAt < POSITION_VISIBLE_MS) return;
         await this._completeCycleWithoutExitFill(hedge);
       }
       return;
@@ -271,7 +317,7 @@ const monitorMethods = {
       return;
     }
     if (!pos || parseFloat(pos.szi) === 0) {
-      const recovered = await this._recoverExitFromExchange(hedge);
+      const recovered = await this._recoverExitFromExchange(hedge, { flat: true });
       if (!recovered) {
         await this._completeCycleWithoutExitFill(hedge);
       }
@@ -296,8 +342,9 @@ const monitorMethods = {
       return;
     }
     if (!pos || parseFloat(pos.szi) === 0) {
-      const recovered = await this._recoverExitFromExchange(hedge);
+      const recovered = await this._recoverExitFromExchange(hedge, { flat: true });
       if (!recovered) {
+        if (Date.now() - hedge._openConfirmedAt < POSITION_VISIBLE_MS) return;
         await this._completeCycleWithoutExitFill(hedge);
       }
       return;

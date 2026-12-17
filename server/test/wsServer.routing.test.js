@@ -178,7 +178,7 @@ test('wsServer enruta fills por address indexado sin fallback global', async () 
 
     const fill = { oid: 111, px: '70000' };
     emitHlMessage({
-      channel: 'userEvents',
+      channel: 'userFills',
       data: {
         user: '0xTARGET',
         fills: [fill],

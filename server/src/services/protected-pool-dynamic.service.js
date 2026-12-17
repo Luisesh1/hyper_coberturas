@@ -285,7 +285,13 @@ class ProtectedPoolDynamicService {
     ) {
       return false;
     }
-    await hedgeSvc.retargetPendingHedge(hedge.id, { entryPrice, exitPrice, label });
+    try {
+      await hedgeSvc.retargetPendingHedge(hedge.id, { entryPrice, exitPrice, label });
+    } catch (err) {
+      // Se abrió mientras tanto: no es una inconsistencia, la reancla `_reanchorOpenHedge`.
+      if (err.code !== 'HEDGE_ALREADY_OPEN') throw err;
+      return false;
+    }
     return true;
   }
 
