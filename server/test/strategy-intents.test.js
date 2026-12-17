@@ -4,7 +4,7 @@ const vm = require('node:vm');
 
 const { MAX_INTENTS, MAX_REASON_LENGTH, MESSAGES } = require('../src/strategy-runner/contract/intents');
 const {
-  reduceIntents, resolveOpenSize, resolveLevel, splitQuantity,
+  checkAction, findCrossedLevel, normalizeSizing, planReduction, reduceIntents, resolveOpenSize, resolveLevel, splitQuantity,
 } = require('../src/strategy-runner/contract/reducer');
 const { legacyToIntents } = require('../src/strategy-runner/contract/legacy-adapter');
 const { runBacktest } = require('../src/services/strategy-engine.core');
@@ -270,7 +270,8 @@ test('los valores no válidos se rechazan con código y mensaje', () => {
     [LONG, { kind: 'constructor', reason: 'x' }, 'unknown_kind'],
     [LONG, close({ fracion: 0.5 }), 'unknown_field'],
     [LONG, close({ [Symbol('x')]: 1 }), 'unknown_field'],
-    ...[null, undefined, 'close', 5, [], () => {}, new Date(0), new Map(), Object.create({ kind: 'close' }), new (class A {})()]
+    ...[null, undefined, 'close', 5, [], () => {}, new Date(0), new Map(), Object.create({ kind: 'close' }), new (class A {})(),
+      ...[new Uint8Array(4), new ArrayBuffer(4), Object(1), Object('close')].map((value) => Object.setPrototypeOf(value, null))]
       .map((value) => [LONG, value, 'invalid_intent']),
   ];
   for (const [position, intent, code] of cases) {
@@ -349,7 +350,7 @@ test('sin tamaño o precio utilizables se rechaza abrir, pero se puede cerrar', 
 });
 
 test('una posición mal formada es un error de quien llama', () => {
-  for (const position of [{}, { side: 'LONG' }, { side: 'long', qty: 0 }, { side: 'long', qty: Number.NaN }]) {
+  for (const position of [{}, { side: 'LONG' }, { side: 'long', qty: -1 }, { side: 'long', qty: Number.NaN }]) {
     assert.throws(() => reduceIntents(position, [close()], SIZING), TypeError);
   }
   // En real la cantidad puede faltar mientras se confirma la entrada.
@@ -363,8 +364,8 @@ test('resolveOpenSize y resolveLevel dan lo mismo que el motor histórico', () =
   assert.deepEqual(resolveOpenSize({ qty: 3 }, { price: 10, equity: 0 }), { qty: 3, usd: 30 });
   assert.deepEqual(resolveOpenSize({ equityPct: 10 }, { price: 10, equity: 1_000 }), { qty: 10, usd: 100 });
   assert.deepEqual(resolveOpenSize({ equityPct: 10, multiplier: 2, minUsd: 1 }, { price: 1, equity: -50 }), { qty: 2, usd: 2 });
-  for (const equity of [0, -5, Number.NaN]) assert.equal(resolveOpenSize({ equityPct: 10 }, { price: 10, equity }), null);
-  assert.equal(resolveOpenSize({ usd: 5 }, { price: 0, equity: 1 }), null);
+  for (const equity of [0, -5, Number.NaN]) assert.deepEqual(resolveOpenSize({ equityPct: 10 }, { price: 10, equity }), { code: 'no_equity' });
+  assert.deepEqual(resolveOpenSize({ usd: 5 }, { price: 0, equity: 1 }), { code: 'invalid_price' });
 
   assert.equal(resolveLevel('stop', { pct: 2 }, 'long', 100), 98);
   assert.equal(resolveLevel('stop', { pct: 2 }, 'short', 100), 102);
@@ -372,6 +373,131 @@ test('resolveOpenSize y resolveLevel dan lo mismo que el motor histórico', () =
   assert.equal(resolveLevel('takeProfit', { pct: 2 }, 'short', 100), 98);
   assert.equal(resolveLevel('stop', { price: 97.5 }, 'long', 100), 97.5);
   assert.equal(resolveLevel('stop', null, 'long', 100), null);
+});
+
+test('las cantidades salen en pasos del activo y respetan el mínimo', () => {
+  const btc = { szDecimals: 5, minOrderUsd: 0, price: 100_000 };
+  assert.deepEqual(planReduction(0.0002, 0.5, btc), { type: 'reduce', qty: 0.0001, remaining: 0.0001 });
+  assert.deepEqual(planReduction(0.0001, 0.9, btc), { type: 'reduce', qty: 0.00009, remaining: 0.00001 });
+  const skipped = (remaining) => ({ type: 'skip', qty: 0, remaining, code: 'size_below_minimum' });
+  assert.deepEqual(planReduction(0.00001, 0.5, btc), skipped(0.00001));
+  assert.deepEqual(planReduction(1, 0.5, { szDecimals: 0, price: 5 }), skipped(1));
+  assert.deepEqual(planReduction(1, 0.05, { szDecimals: 2, minOrderUsd: 10, price: 100 }), skipped(1));
+  assert.equal(planReduction(1, 0.1, { szDecimals: 2, minOrderUsd: 10, price: 100 }).type, 'reduce');
+  // 0,3 no es exacto en coma flotante: no debe perder un paso.
+  assert.deepEqual(planReduction(0.1 + 0.2, 0.5, { szDecimals: 2, price: 1 }), { type: 'reduce', qty: 0.15, remaining: 0.15 });
+  // Cerrar todo no tiene mínimo, tampoco con un resto menor que un paso.
+  assert.deepEqual(planReduction(0.000001, 1, { ...btc, minOrderUsd: 10 }), { type: 'close', qty: 0.000001, remaining: 0 });
+  assert.equal(planReduction(0, 0.5, btc).code, 'no_position');
+
+  const limits = { price: 100, equity: 1_000, szDecimals: 2, minOrderUsd: 10 };
+  assert.deepEqual(resolveOpenSize({ usd: 33.39 }, limits), { qty: 0.33, usd: 33 });
+  assert.deepEqual(resolveOpenSize({ usd: 10 }, limits), { qty: 0.1, usd: 10 });
+  for (const usd of [0.5, 9.99]) assert.deepEqual(resolveOpenSize({ usd }, limits), { code: 'size_below_minimum' });
+  assert.deepEqual(codes(reduce(null, [open('long', { size: { usd: 9 } })], { ...SIZING, ...limits })), ['size_below_minimum']);
+  for (const bad of [{ szDecimals: 1.5 }, { szDecimals: 9 }, { szDecimals: 'x' }, { minOrderUsd: -1 }]) {
+    assert.deepEqual(codes(reduce(null, [open('long')], { ...SIZING, ...bad })), ['invalid_market_limits']);
+  }
+});
+
+test('propiedad: con límites, las reducciones conservan la cantidad y nunca la aumentan', () => {
+  const random = seededRandom(11);
+  for (let run = 0; run < 20_000; run += 1) {
+    const szDecimals = Math.floor(random() * 9);
+    const limits = { szDecimals, minOrderUsd: run % 3 ? 10 : 0, price: 10 ** ((random() * 10) - 4) };
+    let qty = Number((random() * (10 ** (Math.floor(random() * 6) - 2))).toFixed(szDecimals));
+    for (let step = 0; step < 6 && qty > 0; step += 1) {
+      const plan = planReduction(qty, random() || 1, limits);
+      const steps = (value) => Math.round(value * (10 ** szDecimals));
+      assert.ok(plan.remaining >= 0 && plan.remaining <= qty);
+      assert.equal(steps(plan.qty) + steps(plan.remaining), steps(qty));
+      assert.equal(Number(plan.remaining.toFixed(szDecimals)), plan.remaining);
+      qty = plan.remaining;
+    }
+  }
+});
+
+test('una posición con cantidad 0 cuenta como no tener posición', () => {
+  assert.deepEqual(codes(reduce({ side: 'long', qty: 0 }, [close()])), ['no_position']);
+  assert.deepEqual(types(reduce({ side: 'long', qty: 0 }, [open('long')])), ['open']);
+});
+
+test('cada acción se comprueba contra la posición real y un fallo no bloquea una salida', () => {
+  const flat = { position: null, isConfirmed: true };
+  const held = (side, isConfirmed = true) => ({ position: { side, qty: 1 }, isConfirmed });
+  const [closing, opening] = reduce(LONG, [reverse('short')]).actions;
+  assert.equal(checkAction(closing, held('long')), null);
+  assert.equal(checkAction(closing, held('long', false)), null);
+  assert.equal(checkAction(closing, flat), 'position_mismatch');
+  assert.equal(checkAction(opening, flat), null);
+  assert.equal(checkAction(opening, { position: { side: 'long', qty: 0 }, isConfirmed: true }), null);
+  assert.equal(checkAction(opening, { position: null, isConfirmed: false }), 'position_unconfirmed');
+  // El cierre de la inversión se quedó a medias: no se abre la contraria.
+  assert.equal(checkAction(opening, held('long')), 'not_flat');
+  assert.equal(checkAction(opening, held('short')), 'not_flat');
+
+  // [reducir (falla), cerrar]: la salida total sigue adelante.
+  const [, exit] = reduce(LONG, [close({ fraction: 0.5 }), close()]).actions;
+  assert.equal(checkAction(exit, held('long')), null);
+  // La protección del lado nuevo no se pone sobre el viejo.
+  const [, , protection] = reduce(LONG, [reverse('short'), protect({ stop: 105 })]).actions;
+  assert.equal(checkAction(protection, held('long')), 'position_mismatch');
+});
+
+test('intentIndex y type identifican la acción también tras reiniciar a mitad', () => {
+  const id = ({ intentIndex, type }) => `${intentIndex}:${type}`;
+  const intents = [close({ fraction: 0.5 }), reverse('short'), protect({ stop: 105 })];
+  const all = reduce(LONG, intents).actions.map(id);
+  assert.equal(new Set(all).size, all.length);
+  const [, opening] = reduce(LONG, [reverse('short')]).actions;
+  const [resumed] = reduce(null, [reverse('short')]).actions;
+  assert.equal(id(resumed), id(opening));
+});
+
+test('un stop configurado que no vale impide abrir; solo null y undefined significan que no hay', () => {
+  for (const stopLossPct of [Number.NaN, -2, 0, '', 'dos', '0x10', true, {}, [2]]) {
+    const result = reduce(null, [open('long')], { ...SIZING, stopLossPct });
+    assert.deepEqual([result.actions, codes(result)], [[], ['invalid_stop_config']], String(stopLossPct));
+    // Con su propio stop, el configurado no se usa.
+    assert.deepEqual(types(reduce(null, [open('long', { stop: 95 })], { ...SIZING, stopLossPct })), ['open']);
+    // Y nunca impide salir.
+    assert.deepEqual(types(reduce(LONG, [reverse('short')], { ...SIZING, stopLossPct })), ['close']);
+  }
+  assert.deepEqual(codes(reduce(null, [open('long')], { ...SIZING, takeProfitPct: -1 })), ['invalid_take_profit_config']);
+  for (const none of [null, undefined]) {
+    assert.equal(reduce(null, [open('long')], { ...SIZING, stopLossPct: none }).actions[0].stop, null);
+  }
+});
+
+test('normalizeSizing convierte textos numéricos y reduceIntents ya pasa por él', () => {
+  const raw = { ...SIZING, sizingMode: 'pct_equity', pctEquity: '10', stopLossPct: ' 2.50 ', price: '100', equity: '1000', szDecimals: '3' };
+  const sizing = normalizeSizing(raw);
+  assert.deepEqual([sizing.pctEquity, sizing.stopLossPct, sizing.price, sizing.equity, sizing.szDecimals], [10, 2.5, 100, 1000, 3]);
+  assert.deepEqual(normalizeSizing(sizing), sizing);
+  assert.deepEqual(reduce(null, [open('long')], raw), reduce(null, [open('long')], sizing));
+  assert.deepEqual(reduce(null, [open('long')], raw).actions[0].stop, { pct: 2.5 });
+  const bad = [{ pctEquity: undefined }, { pctEquity: 150 }, { sizingMode: 'qty' }, { sizingMode: 'otro' }];
+  for (const change of bad) assert.deepEqual(codes(reduce(null, [open('long')], { ...raw, ...change })), ['invalid_size']);
+});
+
+test('un nivel configurado que daría un precio de 0 o menos no se acepta, salvo en legacy', () => {
+  const at = (side, levels, contract = 'v2') => reduce(null, [open(side)], { ...SIZING, ...levels, contract });
+  for (const pct of [100, 150]) {
+    assert.deepEqual(codes(at('long', { stopLossPct: pct })), ['stop_unreachable']);
+    const short = at('short', { stopLossPct: 5, takeProfitPct: pct });
+    assert.deepEqual([types(short), short.actions[0].takeProfit, codes(short)], [['open'], null, ['take_profit_unreachable']]);
+    assert.deepEqual(at('short', { stopLossPct: pct }).actions[0].stop, { pct });
+    assert.deepEqual(at('long', { stopLossPct: pct }, 'legacy').actions[0].stop, { pct });
+  }
+});
+
+test('un nivel que la ejecución ya pasó cuenta como tocado, y antes el stop', () => {
+  const levels = { stop: 95, takeProfit: 110 };
+  assert.deepEqual([94, 95, 96, 109, 110, 111].map((price) => findCrossedLevel(levels, 'long', price)), ['stop', 'stop', null, null, 'takeProfit', 'takeProfit']);
+  const short = { stop: 105, takeProfit: 90 };
+  assert.deepEqual([106, 105, 104, 91, 90, 89].map((price) => findCrossedLevel(short, 'short', price)), ['stop', 'stop', null, null, 'takeProfit', 'takeProfit']);
+  assert.equal(findCrossedLevel({ stop: 100, takeProfit: 100 }, 'long', 100), 'stop');
+  assert.equal(findCrossedLevel({ stop: null, takeProfit: undefined }, 'long', 1), null);
 });
 
 // --- Propiedades con secuencias al azar ------------------------------------------------

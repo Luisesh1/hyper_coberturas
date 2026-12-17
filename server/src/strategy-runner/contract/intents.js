@@ -3,6 +3,9 @@
  * usuario: aquí se validan y se copian sin ejecutar nada suyo (ni getters, ni
  * proxies, ni conversiones) y sin lanzar.
  *
+ * La lista debe llegar como JSON de tamaño acotado, ya interpretado: aquí se
+ * limita cuántas intenciones hay, no cuánto ocupa cada una.
+ *
  *   { kind: 'open', side, size?: { usd } | { equityPct }, stop?, takeProfit?, reason }
  *   { kind: 'close', fraction?, reason }            fraction en (0, 1]; sin ella, todo
  *   { kind: 'reverse', side, size?, reason }
@@ -40,6 +43,15 @@ const MESSAGES = {
   invalid_price: 'No hay un precio válido para abrir o proteger',
   no_equity: 'No hay capital disponible para calcular el tamaño',
   stop_wrong_side: 'El stop debe quedar por debajo del precio en un long y por encima en un short',
+  size_below_minimum: 'El tamaño no llega al mínimo que admite el mercado',
+  invalid_market_limits: 'Los límites del mercado (decimales y orden mínima) no son válidos',
+  invalid_stop_config: 'El stop configurado no es un porcentaje válido: no se abre sin él',
+  invalid_take_profit_config: 'El take profit configurado no es un porcentaje válido',
+  stop_unreachable: 'El stop configurado daría un precio de 0 o menos: no se abre sin un stop que pueda saltar',
+  take_profit_unreachable: 'El take profit configurado daría un precio de 0 o menos',
+  not_flat: 'No se abre: aún queda una posición abierta',
+  position_unconfirmed: 'No se abre: no se ha podido confirmar que no haya posición',
+  position_mismatch: 'La posición real no es del lado sobre el que actúa esta acción',
   take_profit_wrong_side: 'El take profit debe quedar por encima del precio en un long y por debajo en un short',
 };
 
@@ -61,6 +73,7 @@ function isPlainPrototype(prototype) {
 
 function isPlainObject(value) {
   return typeof value === 'object' && value !== null && !types.isProxy(value) && !Array.isArray(value)
+    && !ArrayBuffer.isView(value) && !types.isAnyArrayBuffer(value) && !types.isBoxedPrimitive(value)
     && isPlainPrototype(Object.getPrototypeOf(value));
 }
 

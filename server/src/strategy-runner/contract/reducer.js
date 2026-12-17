@@ -7,33 +7,102 @@
  *   { type: 'close', side, reason, intentIndex }
  *   { type: 'set_protection', side, stop?, takeProfit?, reason, intentIndex }
  *
- * Lo que depende del precio de ejecución o del capital tras un cierre se deja
- * para quien ejecuta, con las ayudas de este archivo: `size` con resolveOpenSize,
- * los niveles con resolveLevel y `fraction`, que es de lo que quede abierto en
- * ese momento, con splitQuantity.
+ * Reglas para quien ejecuta (simulador, sombra u operador):
+ *
+ * - Cantidades. Lo que depende del precio de ejecución, o del capital tras un
+ *   cierre, se calcula en el momento con las ayudas de este archivo y no se
+ *   redondea aparte: `size` con resolveOpenSize y `fraction`, que es de lo que
+ *   quede abierto, con planReduction. Las dos reciben los límites del mercado.
+ * - Fallos. La lista supone que cada acción se cumplió. Antes de cada una se
+ *   comprueba la posición real con checkAction; si no pasa, se registra y se sigue
+ *   con la siguiente: un fallo nunca impide una salida posterior. Tras un cierre
+ *   parcial, la apertura de un `reverse` no pasa: lo que quede conserva su
+ *   protección.
+ * - Niveles. Se resuelven con resolveLevel desde el precio medio de entrada. Si al
+ *   ponerlos el precio ya los pasó (findCrossedLevel), cuentan como tocados y se
+ *   cierra en el momento.
+ * - Identidad. `intentIndex` + `type` es único en la vela y no cambia al reiniciar
+ *   a mitad. La posición en la lista sí cambia: no sirve para el id de la orden.
  */
 const { MESSAGES, isDroppableLevel, isPositive, isSide, readIntents } = require('./intents');
 
 // Un resto menor que esta parte de la posición es error de redondeo.
 const DUST_SHARE = 1e-9;
+const MAX_DECIMALS = 8;
+const DECIMAL = /^[+-]?\d+(\.\d+)?(e[+-]?\d+)?$/i;
 
 const round = (value) => Number(value.toFixed(8));
 
-/** { qty, usd } de una apertura al precio y con el capital del momento, o null. */
-function resolveOpenSize(size, { price, equity }) {
-  if (!isPositive(price)) return null;
+/** Pasos enteros que caben en `qty`, sin perder uno por el error de coma flotante. */
+function toSteps(qty, szDecimals) {
+  const scaled = qty * (10 ** szDecimals);
+  const nearest = Math.round(scaled);
+  return Math.abs(scaled - nearest) <= Math.max(1e-6, scaled * 1e-12) ? nearest : Math.floor(scaled);
+}
+
+const fromSteps = (steps, szDecimals) => Number((steps / (10 ** szDecimals)).toFixed(szDecimals));
+const isBelowMinimum = (usd, minOrderUsd) => minOrderUsd != null && usd < minOrderUsd * (1 - 1e-9);
+
+/**
+ * Apertura al precio y con el capital del momento: { qty, usd } o { code }.
+ * Con `szDecimals`, `qty` se trunca al paso del activo. Con `minOrderUsd` se
+ * rechaza la que no llegue. Sin ellos (contrato legacy) no se redondea.
+ */
+function resolveOpenSize(size, { price, equity, szDecimals, minOrderUsd }) {
+  if (!isPositive(price)) return { code: 'invalid_price' };
   let qty;
   if (size.qty !== undefined) {
     qty = size.qty;
   } else if (size.usd !== undefined) {
     qty = size.usd / price;
   } else {
-    if (!Number.isFinite(equity)) return null;
-    const { equityPct, multiplier = 1, minUsd = -Infinity } = size;
+    if (!Number.isFinite(equity) || (size.minUsd === undefined && equity <= 0)) return { code: 'no_equity' };
+    const { equityPct, multiplier = 1, minUsd = 0 } = size;
     qty = (Math.max(minUsd, equity * (equityPct / 100)) * multiplier) / price;
   }
+  if (!isPositive(qty) || !isPositive(qty * price)) return { code: 'invalid_size' };
+  if (szDecimals != null) qty = fromSteps(toSteps(qty, szDecimals), szDecimals);
   const usd = qty * price;
-  return isPositive(qty) && isPositive(usd) ? { qty, usd } : null;
+  return qty === 0 || isBelowMinimum(usd, minOrderUsd) ? { code: 'size_below_minimum' } : { qty, usd };
+}
+
+/**
+ * Qué orden sale de cerrar `fraction` de `qty`, lo que hay abierto de verdad:
+ *   { type: 'reduce', qty, remaining }  cantidades exactas, en pasos del activo
+ *   { type: 'close', qty, remaining: 0 }  no quedaría nada que se pueda operar
+ *   { type: 'skip', qty: 0, remaining, code }  la orden no llegaría al mínimo
+ * Cerrar todo no tiene mínimo: nunca se omite.
+ */
+function planReduction(qty, fraction, { szDecimals, minOrderUsd, price }) {
+  if (!isPositive(qty)) return { type: 'skip', qty: 0, remaining: 0, code: 'no_position' };
+  const held = toSteps(qty, szDecimals);
+  const closed = Math.min(held, toSteps(qty * fraction, szDecimals));
+  if (fraction >= 1 || (held > 0 && closed === held)) return { type: 'close', qty, remaining: 0 };
+  const exact = fromSteps(closed, szDecimals);
+  if (closed === 0 || (isPositive(price) && isBelowMinimum(exact * price, minOrderUsd))) {
+    return { type: 'skip', qty: 0, remaining: qty, code: 'size_below_minimum' };
+  }
+  return { type: 'reduce', qty: exact, remaining: fromSteps(held - closed, szDecimals) };
+}
+
+/** Parte la cantidad sin límites ni redondeo. Solo para el parcial del contrato legacy. */
+function splitQuantity(qty, fraction) {
+  const closed = Math.min(qty, qty * fraction);
+  return { closed, remaining: Math.max(0, qty - closed) };
+}
+
+/**
+ * Si una acción se puede aplicar a la posición real: null, o el código del
+ * motivo. `position`: { side, qty? } o null, leída justo antes. `isConfirmed`:
+ * false si la lectura puede estar atrasada o incompleta.
+ */
+function checkAction(action, { position, isConfirmed }) {
+  const isOpen = position != null && position.qty !== 0;
+  if (action.type === 'open') {
+    if (isOpen) return 'not_flat';
+    return isConfirmed === true ? null : 'position_unconfirmed';
+  }
+  return isOpen && position.side === action.side ? null : 'position_mismatch';
 }
 
 /** Precio de un nivel `{ price }` o `{ pct }` desde la entrada; null si no hay. */
@@ -44,10 +113,35 @@ function resolveLevel(kind, level, side, entryPrice) {
   return round(entryPrice * (1 + (direction * (level.pct / 100))));
 }
 
-/** Parte la cantidad abierta. Ninguna de las dos es negativa ni pasa de `qty`. */
-function splitQuantity(qty, fraction) {
-  const closed = Math.min(qty, qty * fraction);
-  return { closed, remaining: Math.max(0, qty - closed) };
+/** Nivel que `price` ya pasó: 'stop', 'takeProfit' o null. Si son los dos, el stop. */
+function findCrossedLevel({ stop, takeProfit }, side, price) {
+  const isLong = side === 'long';
+  if (stop != null && (isLong ? price <= stop : price >= stop)) return 'stop';
+  if (takeProfit != null && (isLong ? price >= takeProfit : price <= takeProfit)) return 'takeProfit';
+  return null;
+}
+
+/** Un valor de configuración: número o texto numérico. `undefined` si no hay; NaN si no vale. */
+function toNumber(value) {
+  if (value == null) return undefined;
+  if (typeof value === 'string' && DECIMAL.test(value.trim())) return Number(value);
+  return typeof value === 'number' ? value : Number.NaN;
+}
+
+/**
+ * Configuración con números, venga de una base de datos, de JSON o del código.
+ * Solo null y undefined significan «no hay». Lo que no vale queda en NaN, y con
+ * eso reduceIntents rechaza abrir: nunca abre sin el stop que se configuró. No
+ * rellena ni recorta tamaños: un valor inicial lo pone quien llama.
+ */
+function normalizeSizing(sizing) {
+  const raw = sizing ?? {};
+  const numbers = ['price', 'equity', 'sizeUsd', 'tradeSize', 'pctEquity', 'stopLossPct', 'takeProfitPct', 'szDecimals', 'minOrderUsd'];
+  return {
+    contract: raw.contract === 'legacy' ? 'legacy' : 'v2',
+    sizingMode: raw.sizingMode ?? 'usd',
+    ...Object.fromEntries(numbers.map((name) => [name, toNumber(raw[name])])),
+  };
 }
 
 /** Tamaño de la apertura: el de la intención o el de la configuración. */
@@ -55,9 +149,9 @@ function planSize(size = {}, sizing) {
   if (size.usd !== undefined || size.equityPct !== undefined) return size;
   const { multiplier = 1 } = size;
   if (sizing.sizingMode === 'qty') return { qty: sizing.tradeSize * multiplier };
-  if (sizing.sizingMode !== 'pct_equity') return { usd: sizing.sizeUsd * multiplier };
+  if (sizing.sizingMode === 'usd') return { usd: sizing.sizeUsd * multiplier };
   const { pctEquity } = sizing;
-  if (!isPositive(pctEquity) || pctEquity > 100) return null;
+  if (sizing.sizingMode !== 'pct_equity' || !isPositive(pctEquity) || pctEquity > 100) return null;
   // El motor histórico abre con 1 USD como mínimo aunque no quede capital.
   return sizing.contract === 'legacy' ? { equityPct: pctEquity, multiplier, minUsd: 1 } : { equityPct: pctEquity };
 }
@@ -80,28 +174,49 @@ function checkLevels(side, intent, price) {
   return { levels, dropped };
 }
 
+/**
+ * Nivel por defecto: { level }, { dropped } o { code } si impide abrir. En legacy
+ * se admite el que da un precio negativo, como en el motor: nunca salta.
+ */
+function planDefaultLevel(key, side, sizing) {
+  const isStop = key === 'stop';
+  const pct = isStop ? sizing.stopLossPct : sizing.takeProfitPct;
+  if (pct === undefined) return { level: null };
+  if (!isPositive(pct)) return { code: isStop ? 'invalid_stop_config' : 'invalid_take_profit_config' };
+  const level = { pct };
+  if (sizing.contract !== 'legacy' && resolveLevel(key, level, side, sizing.price) <= 0) {
+    return isStop ? { code: 'stop_unreachable' } : { level: null, dropped: 'take_profit_unreachable' };
+  }
+  return { level };
+}
+
 /** { action, dropped } o { code } con el motivo por el que no se puede abrir. */
 function planOpen(intent, sizing) {
-  const { price, equity } = sizing;
+  const { price, szDecimals, minOrderUsd } = sizing;
   if (!isPositive(price)) return { code: 'invalid_price' };
+  const isLimit = szDecimals === undefined || (Number.isInteger(szDecimals) && szDecimals >= 0 && szDecimals <= MAX_DECIMALS);
+  if (!isLimit || !(minOrderUsd === undefined || minOrderUsd >= 0)) return { code: 'invalid_market_limits' };
   const size = planSize(intent.size, sizing);
   if (!size) return { code: 'invalid_size' };
-  if (size.equityPct !== undefined && (!Number.isFinite(equity) || (size.minUsd === undefined && equity <= 0))) {
-    return { code: 'no_equity' };
-  }
-  if (!resolveOpenSize(size, { price, equity })) return { code: 'invalid_size' };
+  const { code: sizeCode } = resolveOpenSize(size, sizing);
+  if (sizeCode) return { code: sizeCode };
   const { levels, dropped, code } = checkLevels(intent.side, intent, price);
   if (code) return { code };
 
-  const byDefault = (pct) => (isPositive(pct) ? { pct } : null);
+  const planned = {};
+  for (const key of ['stop', 'takeProfit']) {
+    const byDefault = levels[key] ? { level: levels[key] } : planDefaultLevel(key, intent.side, sizing);
+    if (byDefault.code) return { code: byDefault.code };
+    if (byDefault.dropped) dropped.push(byDefault.dropped);
+    planned[key] = byDefault.level;
+  }
   return {
     dropped,
     action: {
       type: 'open',
       side: intent.side,
       size,
-      stop: levels.stop ?? byDefault(sizing.stopLossPct),
-      takeProfit: levels.takeProfit ?? byDefault(sizing.takeProfitPct),
+      ...planned,
       ...(intent.partial && { partial: intent.partial }),
       reason: intent.reason,
     },
@@ -109,9 +224,9 @@ function planOpen(intent, sizing) {
 }
 
 function readPosition(position) {
-  if (position == null) return null;
+  if (position == null || position.qty === 0) return null;
   if (!isSide(position.side) || (position.qty != null && !isPositive(position.qty))) {
-    throw new TypeError('La posición debe tener side long o short y, si lleva qty, mayor que 0');
+    throw new TypeError('La posición debe tener side long o short y, si lleva qty, 0 o más');
   }
   // `share`: qué parte de la posición sigue abierta tras las acciones de la vela.
   return { side: position.side, share: 1 };
@@ -120,16 +235,18 @@ function readPosition(position) {
 /**
  * Función pura. `intents` es lo que devolvió la estrategia, sin validar.
  *
- * - `position`: { side, qty? } o null. La escribe la app: si está mal, lanza.
+ * - `position`: { side, qty? } o null. Con qty 0 es como null. La escribe la app:
+ *   si está mal, lanza.
  * - `sizing`: { contract: 'v2' | 'legacy', price, equity, sizingMode, sizeUsd,
- *   tradeSize, pctEquity, stopLossPct, takeProfitPct }. `price` es el cierre de
- *   la vela. Si falta algo se rechaza abrir, pero siempre se puede cerrar.
+ *   tradeSize, pctEquity, stopLossPct, takeProfitPct, szDecimals, minOrderUsd }.
+ *   Pasa por normalizeSizing. `price` es el cierre de la vela. Si algo no vale se
+ *   rechaza abrir, pero siempre se puede cerrar.
  *
  * Cada intención parte de lo que dejó la anterior; una rechazada no cambia nada.
  * Una aplicada puede salir también en `rejected`, por un nivel descartado.
  */
 function reduceIntents(position, intents, sizing) {
-  const settings = sizing ?? {};
+  const settings = normalizeSizing(sizing);
   const actions = [];
   const rejected = [];
   let current = readPosition(position);
@@ -183,5 +300,12 @@ function reduceIntents(position, intents, sizing) {
 }
 
 module.exports = {
-  reduceIntents, resolveLevel, resolveOpenSize, splitQuantity,
+  checkAction,
+  findCrossedLevel,
+  normalizeSizing,
+  planReduction,
+  reduceIntents,
+  resolveLevel,
+  resolveOpenSize,
+  splitQuantity,
 };
