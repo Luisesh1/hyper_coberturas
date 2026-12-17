@@ -114,7 +114,8 @@ function answerLab(state, { at, method, body, url, send, fail }) {
   if (at === '/market/candles') return send(candles(BARS));
   if (at === '/lab/experiments' && method === 'GET') {
     const strategyId = Number(url.searchParams.get('strategyId'));
-    return send({ items: state.experiments.filter((item) => !strategyId || item.strategyId === strategyId), nextCursor: null, queue: { waiting: state.waiting } });
+    const status = url.searchParams.get('status');
+    return send({ items: state.experiments.filter((item) => (!strategyId || item.strategyId === strategyId) && (!status || item.status === status)), nextCursor: null, queue: { waiting: state.waiting } });
   }
   if (at === '/lab/experiments') {
     const id = state.experiments[0].id + 1;
