@@ -140,16 +140,15 @@ const tooHard = (error) => error.status === 400 && /No se pudo analizar el códi
 /** Cortado por el plazo, no por quedarse sin pila o sin memoria. */
 const pastDeadline = (error) => tooHard(error) && /excedió el timeout/.test(error.details.cause);
 
-/**
- * Analiza los códigos de SLOW con un plazo muy por debajo de lo que cuestan en
- * cualquier máquina; los demás, con el real.
- */
-function shortenDeadline(t) {
+const REAL_DEADLINE_MS = 1_500;
+/** Analiza cada código con el plazo que dé `deadlineFor`, o con el real si no da ninguno. */
+function setDeadline(t, deadlineFor) {
   const original = strategyEngine.analyzeIndicatorUsage;
-  const slow = new Set(Object.values(SLOW));
-  strategyEngine.analyzeIndicatorUsage = (source) => original(source, slow.has(source) ? { timeoutMs: 50 } : undefined);
+  strategyEngine.analyzeIndicatorUsage = (source) => original(source, { timeoutMs: deadlineFor(source) });
   t.after(() => { strategyEngine.analyzeIndicatorUsage = original; });
 }
+// Muy por debajo de lo que cuestan en cualquier máquina.
+const shortIfSlow = (source) => (Object.values(SLOW).includes(source) ? 50 : undefined);
 
 test('el análisis pide siempre el plazo de una validación', async (t) => {
   const client = require('../src/strategy-runner/client');
@@ -161,11 +160,11 @@ test('el análisis pide siempre el plazo de una validación', async (t) => {
   client.runJob = async (job) => { jobs.push(job); return { slugs: [] }; };
   delete require.cache[path];
   await require(path).analyzeIndicatorUsage(HOLD);
-  assert.deepEqual(jobs, [{ type: 'analyze', lane: 'interactive', timeoutMs: 1_500, payload: { source: HOLD } }]);
+  assert.deepEqual(jobs, [{ type: 'analyze', lane: 'interactive', timeoutMs: REAL_DEADLINE_MS, payload: { source: HOLD } }]);
 });
 
 test('analizar un código hecho para atascar no detiene el hilo principal y no da ningún resultado', async (t) => {
-  shortenDeadline(t);
+  setDeadline(t, shortIfSlow);
   const hostile = { ...SLOW, 'pila agotada': `${HOLD}\nx = ${'['.repeat(140_000)}` };
   for (const [name, source] of Object.entries(hostile)) {
     const { ms } = await blockedBy(() => assert.rejects(slugsOf(source), name in SLOW ? pastDeadline : tooHard, name));
@@ -182,31 +181,26 @@ test('analizar un código hecho para atascar no detiene el hilo principal y no d
   }
 });
 
-test('un código normal del tamaño máximo se analiza dentro del plazo', async () => {
+test('un código normal del tamaño máximo se analiza dentro del plazo', async (t) => {
   const { readUsedSlugs } = require('../src/services/lab/indicator-usage');
   const line = "  if (ctx.params.a > 1) { const b = Math.max(1, Number(ctx.params.a || 2)); ctx.market.candles({ limit: b }); }\n";
   const source = evaluate(`${line.repeat(Math.floor(148_000 / line.length))} ctx.indicators.custom('zeta');`);
 
-  // El mejor de varios intentos: con la máquina cargada, uno suelto puede pasar
-  // del plazo o encontrar el hilo ocupado. El mismo análisis, hecho aquí, da la
-  // medida de lo que se notaría si no estuviera aislado.
+  // El mismo análisis, hecho aquí, da la medida: lo que cuesta y lo que se notaría
+  // si no estuviera aislado. El mejor de varios intentos, para no medir la carga de
+  // la máquina; por eso el aislado no lleva aquí el plazo real.
+  setDeadline(t, () => 60_000);
   let inline = Infinity;
   let blocked = Infinity;
-  let analyzed = 0;
-  for (let i = 0; i < 10 && !(analyzed && blocked < inline / 2); i += 1) {
+  for (let i = 0; i < 10 && !(blocked < inline / 2 && inline < REAL_DEADLINE_MS / 3); i += 1) {
     const start = performance.now();
     assert.deepEqual(readUsedSlugs(source), ['zeta']);
     inline = Math.min(inline, performance.now() - start);
-    const { result, ms } = await blockedBy(() => slugsOf(source).catch((error) => {
-      if (!tooHard(error)) throw error;
-      return null;
-    }));
-    if (!result) continue;
+    const { result, ms } = await blockedBy(() => slugsOf(source));
     assert.deepEqual(result, ['zeta']);
-    analyzed += 1;
     blocked = Math.min(blocked, ms);
   }
-  assert.ok(analyzed, 'ningún intento cabe en el plazo');
+  assert.ok(inline < REAL_DEADLINE_MS / 3, `cuesta ${inline} ms: no cabe con holgura en el plazo`);
   assert.ok(blocked < inline / 2, `detuvo el hilo principal ${blocked} ms; analizarlo en él cuesta ${inline} ms`);
 });
 
@@ -475,7 +469,7 @@ test('un indicador literal que no existe se avisa al guardar', { skip }, async (
 
 test('guardar un código hostil no afecta al servidor, deja libre el ejecutor y no guarda nada', { skip }, async (t) => {
   const pool = await setup(t);
-  shortenDeadline(t);
+  setDeadline(t, shortIfSlow);
   const regex = (length) => `/${'\\p{RGI_Emoji}'.repeat(Math.floor(length / 13))}/v`;
   const sources = { ...SLOW };
   for (const length of [20_000, 80_000, 149_000]) {
