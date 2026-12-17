@@ -175,4 +175,5 @@
   .header { padding: 18px 18px 14px; }
   .body { padding: 18px; }
   .footer { padding: 14px 18px 16px; }
+  .closeBtn { width: 44px; height: 44px; }
 }

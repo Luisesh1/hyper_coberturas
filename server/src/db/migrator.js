@@ -1,10 +1,10 @@
 /**
- * migrator.js — Ejecuta migraciones SQL versionadas desde db/migrations/.
+ * migrator.js — Ejecuta migraciones versionadas desde db/migrations/.
  *
- * - Lee archivos NNN_*.sql ordenados por número
+ * - Lee archivos NNN_nombre.sql y NNN_nombre.js (exporta `up(client)`), por número
  * - Registra cada migración aplicada en la tabla `schema_migrations`
  * - Solo ejecuta migraciones pendientes
- * - Cada migración corre dentro de una transacción
+ * - Cada migración corre dentro de una transacción; `up` no debe abrir ni cerrar otra
  */
 
 const fs = require('fs');
@@ -28,38 +28,52 @@ async function getAppliedVersions(pool) {
   return new Set(rows.map((r) => r.version));
 }
 
-function loadMigrationFiles() {
-  const files = fs.readdirSync(MIGRATIONS_DIR)
-    .filter((f) => f.endsWith('.sql'))
-    .sort();
-
-  return files.map((file) => {
-    const match = file.match(/^(\d+)_(.+)\.sql$/);
-    if (!match) return null;
-    return {
+function loadMigrationFiles(dir) {
+  const migrations = fs.readdirSync(dir)
+    .map((file) => ({ file, match: file.match(/^(\d+)_(.+)\.(sql|js)$/) }))
+    .filter(({ match }) => match)
+    .map(({ file, match }) => ({
       version: parseInt(match[1], 10),
       name: match[2],
       file,
-      path: path.join(MIGRATIONS_DIR, file),
-    };
-  }).filter(Boolean);
+      path: path.join(dir, file),
+      isScript: match[3] === 'js',
+    }))
+    .sort((a, b) => a.version - b.version);
+
+  migrations.forEach((migration, index) => {
+    const previous = migrations[index - 1];
+    if (previous?.version === migration.version) {
+      throw new Error(`Dos migraciones con el mismo número: ${previous.file} y ${migration.file}`);
+    }
+  });
+  return migrations;
 }
 
-async function runMigrations(pool) {
+async function applyMigration(client, migration) {
+  if (!migration.isScript) {
+    await client.query(fs.readFileSync(migration.path, 'utf-8'));
+    return;
+  }
+  const { up } = require(migration.path);
+  if (typeof up !== 'function') throw new Error(`${migration.file} no exporta up(client)`);
+  await up(client);
+}
+
+async function runMigrations(pool, { dir = MIGRATIONS_DIR } = {}) {
+  const migrations = loadMigrationFiles(dir);
   await ensureMigrationsTable(pool);
 
   const applied = await getAppliedVersions(pool);
-  const migrations = loadMigrationFiles();
   let count = 0;
 
   for (const migration of migrations) {
     if (applied.has(migration.version)) continue;
 
-    const sql = fs.readFileSync(migration.path, 'utf-8');
     const client = await pool.connect();
     try {
       await client.query('BEGIN');
-      await client.query(sql);
+      await applyMigration(client, migration);
       await client.query(
         'INSERT INTO schema_migrations (version, name) VALUES ($1, $2)',
         [migration.version, migration.name]

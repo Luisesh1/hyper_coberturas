@@ -1,0 +1,22 @@
+.wrapper {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--sp-1);
+  min-width: 0;
+  max-width: 260px;
+}
+
+.button { min-height: 36px; }
+
+.reason {
+  color: var(--text-secondary);
+  font-size: var(--fs-xs);
+  font-weight: var(--fw-regular);
+  line-height: var(--lh-normal);
+}
+
+@media (max-width: 768px) {
+  .wrapper { flex: 1 1 40%; max-width: none; align-items: stretch; }
+  .button { min-height: 44px; }
+}

@@ -63,26 +63,6 @@
   gap: 10px;
 }
 
-.pendingBadge {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 4px 10px;
-  border-radius: var(--radius-pill);
-  background: var(--indigo-bg);
-  border: 1px solid var(--indigo-border);
-  color: var(--indigo);
-  font-size: 0.72rem;
-  font-weight: 600;
-  white-space: nowrap;
-  animation: pulse-badge 2s ease-in-out infinite;
-}
-
-@keyframes pulse-badge {
-  0%, 100% { opacity: 1; }
-  50% { opacity: 0.6; }
-}
-
 .runBtn {
   display: inline-flex;
   align-items: center;
@@ -141,14 +121,22 @@
   border-color: var(--amber-border);
 }
 
+/* En el teléfono no caben en una fila: estrategia y ajustes arriba, simular y resultados debajo. */
 @media (max-width: 768px) {
   .topbar {
-    padding: 0 10px;
-    gap: 6px;
+    flex-wrap: wrap;
+    height: auto;
+    padding: 8px 10px;
+    gap: 8px;
   }
 
   .eyebrow { display: none; }
   .infoPill { display: none; }
 
-  .strategyPill { max-width: 140px; }
+  .left { flex: 1 1 100%; }
+  .strategyPill { flex: 1; min-width: 0; max-width: none; min-height: 44px; }
+  .center { flex: 1 1 auto; justify-content: flex-start; }
+  .runBtn { flex: 1; justify-content: center; min-height: 44px; }
+  .right { flex-wrap: wrap; min-width: 0; max-width: 100%; }
+  .iconBtn { width: 44px; height: 44px; }
 }

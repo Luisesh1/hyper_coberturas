@@ -54,6 +54,12 @@ function resolveStrategyAsset(assetUniverse, requestedAsset) {
   return marketDataService.normalizeAsset(firstConcreteAsset || 'BTC');
 }
 
+/** Id de la URL o del cuerpo como entero de Postgres, o null si no lo es. */
+function parseId(value) {
+  if (!/^[1-9]\d{0,9}$/.test(String(value))) return null;
+  return Number(value) <= 2_147_483_647 ? Number(value) : null;
+}
+
 function normalizeDefaultParams(value) {
   const parsed = parseJson(value, {});
   return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
@@ -198,9 +204,12 @@ async function listStrategies(userId) {
   return rows.map(mapStrategy);
 }
 
+/** Una estrategia en uso. Una archivada da 404: solo se leen sus versiones. */
 async function getStrategy(userId, strategyId) {
-  const row = await strategiesRepository.getById(userId, strategyId);
+  const id = parseId(strategyId);
+  const row = id && await strategiesRepository.getById(userId, id);
   if (!row) throw new NotFoundError('Estrategia no encontrada');
+  if (row.archived_at != null) throw new NotFoundError('La estrategia está archivada');
   return mapStrategy(row);
 }
 
@@ -251,10 +260,16 @@ async function updateStrategy(userId, strategyId, input) {
   return getStrategy(userId, row.id);
 }
 
+/** Archiva, no borra: sus versiones, bots e historial se conservan. */
 async function deleteStrategy(userId, strategyId) {
-  const removed = await strategiesRepository.remove(userId, strategyId);
-  if (!removed) throw new NotFoundError('Estrategia no encontrada');
-  return { removed: true };
+  const id = parseId(strategyId);
+  const result = id && await strategiesRepository.archive(userId, id, Date.now());
+  if (!result) throw new NotFoundError('Estrategia no encontrada');
+  if (result.activeBots.length) {
+    const names = result.activeBots.map((bot) => `${bot.asset} · ${bot.account_alias} (#${bot.id})`);
+    throw new ValidationError(`No se puede archivar la estrategia: pausa o detén antes sus bots activos: ${names.join(', ')}`);
+  }
+  return { archived: true };
 }
 
 async function validateStrategy(userId, strategyId, overrides = {}) {
@@ -347,6 +362,7 @@ module.exports = {
   mapStrategy,
   normalizeRuntimeStrategyInput,
   normalizeAssetUniverse,
+  parseId,
   resolveStrategyAsset,
   resolveRuntimeStrategy,
   updateStrategy,

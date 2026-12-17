@@ -1,7 +1,8 @@
 /**
  * Lanza cada trabajo en un proceso hijo nuevo, con carriles independientes.
  * Lo usan los contenedores del ejecutor (server.js) y el modo `embedded`
- * (client.js). Sin dependencias de npm: el contenedor no lleva node_modules.
+ * (client.js). Sin dependencias de npm: el contenedor solo lleva acorn, que usan
+ * los hijos `analyze`.
  */
 const path = require('node:path');
 const { isUtf8 } = require('node:buffer');
@@ -17,10 +18,11 @@ const BOOT_TIMEOUT_MS = 15_000;
 // `bytes`: tamaño del texto. `memory`: lo que ocuparía ya interpretado, según
 // assertSafeResult. Un backtest de 20.000 velas con los 13 indicadores en
 // pantalla mide 27 MB y se estima en 72 MB. `validate` devuelve una señal;
-// `indicator`, una muestra.
+// `indicator`, una muestra; `analyze`, los slugs que usa un código.
 const RESULT_LIMITS = {
   validate: { bytes: 1 * MB, memory: 4 * MB },
   indicator: { bytes: 4 * MB, memory: 16 * MB },
+  analyze: { bytes: 1 * MB, memory: 4 * MB },
   backtest: { bytes: 32 * MB, memory: 160 * MB },
 };
 const MAX_CANDLES = 20_000;
@@ -64,6 +66,8 @@ const CHILD_ARGV = [
   `--allow-fs-read=${__dirname}`,
   `--allow-fs-read=${require.resolve('../services/strategy-engine.core')}`,
   `--allow-fs-read=${require.resolve('../services/indicator-library')}`,
+  `--allow-fs-read=${require.resolve('../services/lab/indicator-usage')}`,
+  `--allow-fs-read=${path.dirname(require.resolve('acorn/package.json'))}`,
   '--max-old-space-size=256',
   // node:sqlite abre ficheros sin consultar --permission (Node 22 y 24).
   '--no-experimental-sqlite',
@@ -73,9 +77,12 @@ const CHILD_ARGV = [
   CHILD_PATH,
 ];
 
+const UNSUPPORTED_TYPE = 'Tipo de trabajo no soportado';
+
 function assertJob({ type, lane, timeoutMs }) {
-  if (!Object.hasOwn(RESULT_LIMITS, type)) throw new ValidationError(`Tipo de trabajo no soportado: ${type}`);
+  if (!Object.hasOwn(RESULT_LIMITS, type)) throw new ValidationError(`${UNSUPPORTED_TYPE}: ${type}`);
   if (!Object.hasOwn(LANES, lane)) throw new ValidationError(`Carril no soportado: ${lane}`);
+  if (type === 'analyze' && lane === 'live') throw new ValidationError('El carril live es solo para los bots');
   if (!Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > MAX_TIMEOUT_MS) {
     throw new ValidationError('El plazo del trabajo no es válido');
   }
@@ -403,6 +410,6 @@ function createRunner({ lanes = LANES, execPath = process.execPath, childUid } =
 }
 
 module.exports = {
-  LANES, MAX_CANDLES, MAX_LIST_LENGTH, MAX_REQUEST_BYTES, RESULT_LIMITS,
+  LANES, MAX_CANDLES, MAX_LIST_LENGTH, MAX_REQUEST_BYTES, RESULT_LIMITS, UNSUPPORTED_TYPE,
   assertJob, assertSafeResult, createRunner, lanesWithBatchSlots, parseResult,
 };

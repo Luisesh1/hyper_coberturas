@@ -6,6 +6,8 @@ const { Pool } = require('pg');
 const bcrypt = require('bcryptjs');
 const logger = require('../services/logger.service');
 const { runMigrations } = require('./migrator');
+const { pinLegacyBotsAtStartup } = require('../services/lab/pin-legacy-bots');
+const { correctBotWalletsAtStartup } = require('../services/wallet-purpose/assign');
 
 const { IS_PROD } = require('../config');
 
@@ -38,6 +40,8 @@ async function ensureConnection() {
 async function initSchema() {
   await runMigrations(pool);
   await migrateLegacyData();
+  await correctBotWalletsAtStartup(transaction);
+  await pinLegacyBotsAtStartup(transaction);
   logger.info('db_schema_initialized');
 }
 

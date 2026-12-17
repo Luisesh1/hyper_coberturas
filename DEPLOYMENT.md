@@ -204,6 +204,23 @@ node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"
 
 La migración `030_cross_chain_funding.sql` crea `cross_chain_plans`, `cross_chain_steps` y `gas_observations`. Los RPC de cada red (`UNI_RPC_*` y `UNI_FALLBACK_RPC_*`) se usan también para leer el gas: si la app de Alchemy no tiene una red habilitada, se usa el respaldo.
 
+**Activar bots con dinero real** (solo en el `.env` de la **raiz**):
+
+| Variable | Por defecto | Valores |
+|---|---|---|
+| `BOTS_LIVE_ACTIVATION_ENABLED` | `false` | Solo `true` permite activar bots en mainnet. Cualquier otro valor los deja apagados. |
+
+- Apagado, «Activar» y «Reanudar» aparecen desactivados con su motivo, y la API responde 403
+  `BOT_LIVE_ACTIVATION_DISABLED`. En testnet (`HL_NETWORK`, o los hosts de testnet) no se aplica.
+- Solo frena activar. Los bots que ya estaban activos se cargan al arrancar y siguen evaluando,
+  abriendo, protegiendo y cerrando; pausarlos y detenerlos funciona siempre. Un bot pausado no
+  se puede reanudar. No afecta a coberturas ni orquestadores.
+- No encenderlo hasta cerrar lo pendiente antes del primer bot real: que se note si desaparece un
+  SL ya puesto, que se quiten los SL/TP del bot al cerrar su parte, un tope de bots activos, que dos
+  usuarios no puedan operar la misma wallet y las comprobaciones en testnet.
+- Para aplicarlo: `docker compose -f docker-compose.prod.yml up -d --wait server`. Reinicia el
+  servidor: las coberturas se paran unos segundos. Despues recargar nginx (seccion 6.2, paso 7).
+
 **Consumo de los backtests** (opcional, solo en el `.env` de la **raiz**):
 
 Limitan el contenedor `strategy-runner`, donde corren los backtests y las
@@ -356,6 +373,57 @@ reescriben migraciones ya aplicadas), asi que es seguro correrlas sin
 intervencion manual. Si una migracion fuera destructiva, sacarla del flujo
 automatico y aplicarla a mano siguiendo la regla de backup de la seccion 5.
 
+#### Primera vez con la 053: si hay bots, revisarlos antes
+
+La migracion 053 asigna un uso a cada wallet y puede pausar bots. Por eso, mientras
+no exista la tabla `wallet_purposes`, el despliegue aborta si hay algun bot, activo
+o no (codigo 11; el servidor anterior no se toca). Un administrador debe:
+
+1. Sacar el informe de cuentas mixtas con la imagen nueva, que el despliegue abortado
+   ya ha construido. Solo lee; no pegarlo en sitios publicos, lleva datos de cuentas:
+
+   ```bash
+   docker compose -f docker-compose.prod.yml run --rm --no-deps -T server \
+     node src/scripts/ops/wallet-purpose-report.js
+   ```
+2. Revisar los bots que se pausarian y sus posiciones: pausar un bot no cierra nada.
+   Resolver el informe si sale INCOMPLETO (`server/src/scripts/ops/README.md`).
+3. Desplegar a mano desde el paso 4 de la seccion 6.2, aceptando solo alli el codigo
+   11. El workflow seguira abortando mientras haya bots; `skip_db_gate` no lo evita.
+
+Con la tabla creada, la comprobacion se salta sola en todos los despliegues.
+
+#### Uso de las wallets: volver a una version anterior y actualizar otra vez
+
+Desde la migracion 053 cada wallet de Hyperliquid es para coberturas o para
+bots (tabla `wallet_purposes`). Una version anterior a la 053 arranca igual con
+esa tabla, pero la ignora: puede crear coberturas en una wallet de bots, o
+activar bots en una de coberturas. Por eso, mientras este la version anterior,
+no crear coberturas ni activar bots en cuentas con el otro uso.
+
+La 053 no se repite al actualizar otra vez. En su lugar, el servidor revisa en
+cada arranque las wallets de bots con coberturas vivas: las pasa a coberturas,
+pausa sus bots activos sin cerrar nada y avisa por Telegram. Despues de
+actualizar, comprobarlo (solo lectura):
+
+```bash
+docker compose -f docker-compose.prod.yml logs server | grep wallet_purpose
+docker compose -f docker-compose.prod.yml exec -T postgres psql -U testbot -d testbot \
+  -c "SELECT address, purpose FROM wallet_purposes ORDER BY purpose, address"
+```
+
+- `wallet_purpose_corrected` con `corrected: true`: corregida. Revisar las
+  posiciones de los bots pausados: nadie las gestiona.
+- `corrected: false` o `wallet_purpose_check_failed`: no se pudo corregir. Esas
+  coberturas pueden cerrar, reducir y cancelar, pero no abrir. Reiniciar el
+  servidor para que lo intente otra vez o, si la cuenta no tiene bots sin
+  archivar, cambiar su uso a coberturas
+  (`PUT /api/settings/hyperliquid-accounts/:id/purpose` con `{"purpose":"hedge"}`).
+
+Una wallet de coberturas con bots activados por la version anterior no se
+corrige sola: esos bots no pueden enviar ordenes, tampoco de cierre. Pausarlos y
+revisar sus posiciones.
+
 ### 3.8.6 Volver a deploy manual
 
 Si hace falta desactivar el flujo automatico temporalmente, basta con
@@ -486,6 +554,27 @@ Agregar al crontab del servidor host (`crontab -e`):
 0 4 * * 0 cd /ruta/al/proyecto && docker compose -f docker-compose.prod.yml exec -T postgres find /backups -name "*.dump" -mtime +30 -delete
 ```
 
+### 5.3.1 Despliegue y volcado nocturno
+
+La migracion corre con `lock_timeout` de 10 s: si `pg_dump` (o una transaccion larga) tiene
+la base, falla y el servidor nuevo se reinicia en bucle mientras las coberturas quedan sin
+vigilar. Por eso `deploy.yml` ejecuta `server/src/scripts/predeploy-db-check.js` dentro del
+servidor en marcha (el archivo entra por stdin) justo despues de construir y validar la
+configuracion, **antes de reemplazar ejecutores o servidor**. Cuenta como ocupada una sesion con
+`application_name` `pg_dump*` o cualquier transaccion de mas de 30 s (la app usa transacciones de
+milisegundos; 30 s triplica el `lock_timeout`). Se ignoran la propia sesion y autovacuum.
+
+- Antes mira los bots, solo mientras no exista `wallet_purposes` (seccion 3.8.5): `predeploy_bots_check=pass` si no hay ninguno, `=skipped` si la tabla ya existe, codigo 11 si hay alguno. Si la consulta falla, codigo 2. `predeploy_db_check=pass` solo sale si todo ha pasado.
+- Espera hasta 180 s (comprueba cada 5 s). Si sigue ocupada, aborta con "el servidor anterior no se ha tocado y sigue en marcha"; relanza el deploy al terminar el volcado.
+- Una transaccion **ociosa** (`idle in transaction`) de la **misma direccion** que la comprobacion (el contenedor del servidor en marcha) no cuenta: acaba al reemplazarlo y bloquear por ella impediria el despliegue que la arregla. Una consulta **en curso** de esa direccion si cuenta (sobrevive a parar el contenedor y mantiene candados). Si viene de otra direccion o de un socket distinto, tambien cuenta. Un `pg_dump` cuenta siempre, venga de donde venga.
+- Cada consulta tiene un limite de 10 s (`PREDEPLOY_QUERY_TIMEOUT_MS`): una base que no responde termina con codigo 2, no se queda colgada.
+- El workflow exige salida 0 **y** la linea `predeploy_db_check=pass` en la salida (con stdin vacio `node -` sale con 0 sin comprobar nada) y muestra la salida en el log. Con codigo 10 dice que la base esta ocupada; con 2, que la base de datos no responde (ver 6.2.1); con cualquier otro, incluido el 1 que devuelve `docker compose exec` si el servicio `server` no esta en marcha, o 137, que no se pudo ejecutar la comprobacion (mensaje neutro: mirar la salida). En todos los casos aborta sin tocar el servidor.
+- Si la base esta ocupada y esa comprobacion impide justo el despliegue que arregla el problema, un lanzamiento **manual** (Run workflow) admite `skip_db_gate` (por defecto apagado). Nunca esta activo en los despliegues automaticos, solo el literal `true` lo activa y deja un `::warning::PUERTA DE BASE DE DATOS OMITIDA` en el log. La comprobacion de bots corre tambien entonces (`PREDEPLOY_ONLY_BOTS=true`), en un contenedor temporal de la version nueva por si el servidor en marcha esta caido; necesita que la base responda.
+- No imprime credenciales ni consultas; solo pid, `application_name`, estado y edad.
+- Los umbrales (`PREDEPLOY_MAX_TX_SECONDS` 30, `PREDEPLOY_WAIT_SECONDS` 180, `PREDEPLOY_POLL_SECONDS` 5, `PREDEPLOY_QUERY_TIMEOUT_MS` 10000) solo se pueden cambiar en el despliegue manual de la seccion 6.2 (`docker compose ... exec -T -e PREDEPLOY_WAIT_SECONDS=60 server node - < server/src/scripts/predeploy-db-check.js`); el workflow usa los valores por defecto.
+- Probado contra Postgres real en `server/test/predeploy-db-check.test.js` y el bloque del workflow, con ssh/docker/git simulados, en `server/test/predeploy-gate-workflow.test.js`.
+- Limite: la comprobacion es previa; un volcado que empiece despues puede aun hacer fallar la migracion. Mantener los despliegues fuera de la ventana de backup (3:00 AM, seccion 5.3).
+
 ### 5.4 Copiar backup al host
 
 ```bash
@@ -527,28 +616,61 @@ docker compose -f docker-compose.prod.yml build
 docker compose -f docker-compose.prod.yml run --rm --no-deps -T server \
   node -e 'try { require("./src/config"); } catch (error) { console.error(error.message); process.exit(1); }'
 
-# 4. Arrancar solo los ejecutores de estrategias y esperar a que esten sanos
+# 4. Comprobar que ningun pg_dump ni transaccion larga tiene la base (la migracion
+#    fallaria por lock_timeout con el servidor viejo ya parado). Debe terminar
+#    con codigo 0 Y mostrar predeploy_db_check=pass (10 = ocupada, 2 = base sin
+#    respuesta, 11 = hay bots por revisar, ver 3.8.5, otro = no se pudo ejecutar);
+#    si no, NO seguir (ver 5.3.1). El 11 sale antes de mirar los volcados: ya
+#    revisados los bots, comprobar a mano que no hay ningun pg_dump en marcha.
+docker compose -f docker-compose.prod.yml exec -T server node - < server/src/scripts/predeploy-db-check.js
+
+# 5. Arrancar solo los ejecutores de estrategias y esperar a que esten sanos
 docker compose -f docker-compose.prod.yml up -d --wait --wait-timeout 150 strategy-runner strategy-runner-live
 
-# 5. Arrancar el resto y esperar al servidor
+# 6. Arrancar el resto y esperar al servidor
 docker compose -f docker-compose.prod.yml up -d
 docker compose -f docker-compose.prod.yml up -d --wait --wait-timeout 180 server
 
-# 6. Recargar nginx: guarda la direccion del servidor anterior y responderia 502
+# 7. Recargar nginx: guarda la direccion del servidor anterior y responderia 502
 docker compose -f docker-compose.prod.yml exec -T nginx nginx -t
 docker compose -f docker-compose.prod.yml exec -T nginx nginx -s reload
 
-# 7. Migraciones
+# 8. Migraciones
 docker compose -f docker-compose.prod.yml exec -T server npm run migrate
 
-# 8. Verificar que todo esta saludable
+# 9. Verificar que todo esta saludable
 docker compose -f docker-compose.prod.yml ps
 curl http://localhost/api/health/ready
 ```
 
-Seguir el orden y **parar en el primer paso que falle**. Hasta el 4 incluido, el
+Seguir el orden y **parar en el primer paso que falle**. Hasta el 5 incluido, el
 servidor anterior sigue en marcha con sus coberturas. Un solo `up --build -d` no
 sirve: si un ejecutor no arranca, compose cancela tambien el arranque del servidor.
+
+Si el servidor falla al arrancar (p. ej. por `lock timeout` en una migracion), nginx puede
+quedarse en `Created` y la web caida aunque el servidor se recupere despues solo. Cuando el
+servidor este `healthy`:
+
+```bash
+docker compose -f docker-compose.prod.yml up -d nginx
+```
+
+#### 6.2.1 La comprobacion previa dice que la base no responde
+
+El despliegue se aborto sin tocar el servidor (sigue en marcha, si la base lo permite). Primero
+mirar que pasa, con comandos que no borran nada:
+
+```bash
+docker compose -f docker-compose.prod.yml ps postgres
+docker compose -f docker-compose.prod.yml logs --tail=50 postgres
+# Si esta parado, arrancarlo (conserva los volumenes) y esperar a que este sano
+docker compose -f docker-compose.prod.yml up -d postgres
+docker compose -f docker-compose.prod.yml exec -T postgres pg_isready -U testbot -d testbot
+```
+
+Nunca usar `down -v`, `rm -v`, `volume rm` ni `system prune`: el volumen `postgres_data` es la
+base. Con `pg_isready` respondiendo, relanzar el despliegue (Run workflow). Si el servidor
+tambien estaba parado, arrancarlo con `up -d server` y comprobar `curl http://localhost/api/health/ready`.
 
 ### 6.3 Reiniciar servicios individuales
 
@@ -588,6 +710,30 @@ Respuesta esperada:
 ```
 
 Si `status` es `"degraded"`, revisar que componente falla en `checks`.
+
+#### 6.5.1 Coberturas evaluadas hace poco (`hedges_evaluating`)
+
+Cada cinco horas, `options-diagnostics.yml` comprueba en la base, solo leyendo y sin
+llamar al exchange ni a ningun RPC, que lo activo se sigue evaluando. El registro es
+publico: solo imprime un codigo.
+
+| Codigo | Significado | Job |
+|---|---|---|
+| `pass` | todo lo activo se ha evaluado hace poco | verde |
+| `none` | no hay nada activo que evaluar | verde |
+| `stale` | algo lleva demasiado sin evaluarse | rojo |
+| `unavailable` | no se pudo comprobar (SSH, contenedor, base o consulta) | rojo |
+
+- Protecciones `delta_neutral`: ultima fila de `protection_decision_log`, limite **30 min**. El motor deja una cada 30 s aunque no opere, tambien en pausa de riesgo o en espera. `updated_at` no sirve: lo mueve ademas el refresco del pool.
+- Orquestadores con LP: `last_evaluation_at`, limite **60 min**. Se evaluan cada 10 min; el limite cubre los 30 min que puede durar un cierre, mas un ciclo, mas un reinicio. La espera de 1 h tras un fallo se respeta (`next_eligible_attempt_at`).
+- No se miran: protecciones `static` (sin bucle, sus ordenes ya estan en el exchange) y `dynamic` (no guardan cuando se evaluaron), ni orquestadores sin LP.
+- Los limites suponen los intervalos por defecto. Si se alargan `DELTA_NEUTRAL_EVAL_INTERVAL_MS` o `LP_ORCHESTRATOR_EVAL_INTERVAL_MS`, subirlos tambien en el workflow.
+
+Con `stale`, mirar en la web la proteccion y el orquestador, y despues los logs del
+servidor. Un orquestador tambien da `stale` si espera a una persona: proteccion por
+reconciliar (`protection_reconcile_required`) o tokens del LP por cobrar
+(`lp_orchestrator_eval_needs_collect`). `unavailable` durante un despliegue es
+normal: repetirlo al terminar.
 
 ### 6.6 Uso de disco
 

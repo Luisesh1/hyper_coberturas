@@ -1,0 +1,14 @@
+.tag {
+  flex: none;
+  padding: 3px 9px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-pill);
+  color: var(--status-idle);
+  background: var(--status-idle-bg);
+  font-size: var(--fs-xs);
+  font-weight: var(--fw-bold);
+  white-space: nowrap;
+}
+
+.bots { color: var(--status-info); background: var(--status-info-bg); }
+.hedge { color: var(--status-ok); background: var(--status-ok-bg); }

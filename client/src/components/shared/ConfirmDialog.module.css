@@ -117,6 +117,14 @@
   to   { transform: scale(1);    opacity: 1; }
 }
 
+.dialog:focus { outline: none; }
+
+.message { overflow-wrap: anywhere; white-space: pre-line; }
+
+@media (max-width: 768px) {
+  .actions > button { flex: 1; min-height: 44px; }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .overlay, .dialog { animation: none; }
   .confirmBtn:hover { transform: none; }

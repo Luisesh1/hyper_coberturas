@@ -209,6 +209,16 @@ test('closePosition calcula pnl para posiciones short', async () => {
   }
 });
 
+test('closePosition con lado esperado no envia nada si la posicion es del otro', async () => {
+  let orders = 0;
+  const service = new TradingService(1, { id: 1 }, {
+    getClearinghouseState: async () => ({ assetPositions: [{ position: { coin: 'BTC', szi: '-0.5', entryPx: '100' } }] }),
+    placeOrder: async () => { orders += 1; },
+  }, {});
+  await assert.rejects(service.closePosition({ asset: 'BTC', side: 'long', size: 0.5 }), /SHORT/);
+  assert.equal(orders, 0);
+});
+
 test('closePosition falla si no existe posicion abierta y no refresca cache', async () => {
   const { service, tgCalls } = createTrading({
     hl: {
@@ -332,4 +342,22 @@ test('un fallo tras enviar la entrada lleva el mid con el que se calculo la orde
   const args = { asset: 'BTC', side: 'long', size: 0.001, leverage: 5, marginMode: 'cross' };
   const { service } = createTrading({ hl: { placeOrder: async () => { throw new Error('timeout'); } } });
   await assert.rejects(service.openPosition(args), (err) => err.orderMidPrice === 50000);
+});
+
+test('setSLTP pone el identificador pedido a cada orden y devuelve sus oid', async () => {
+  const sent = [];
+  const { service } = createTrading({
+    hl: {
+      getPosition: async () => ({ szi: '1' }),
+      placeSL: async (args) => { sent.push(args.cloid); return 11; },
+      placeTP: async (args) => { sent.push(args.cloid); return 12; },
+    },
+  });
+  const restore = withPatched(balanceCacheService, { refreshSnapshot: async () => {} });
+  try {
+    const { result } = await service.setSLTP({ asset: 'BTC', side: 'long', size: 1, slPrice: 90, tpPrice: 110, slCloid: '0xa', tpCloid: '0xb' });
+    assert.deepEqual([result.slOid, result.tpOid, sent], [11, 12, ['0xa', '0xb']]);
+  } finally {
+    restore();
+  }
 });

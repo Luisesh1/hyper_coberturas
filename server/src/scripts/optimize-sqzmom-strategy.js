@@ -385,7 +385,7 @@ async function upsertStrategy(userId, source, best) {
   };
 
   const existing = await db.query(
-    'SELECT id FROM strategies WHERE user_id = $1 AND name = $2 LIMIT 1',
+    'SELECT id FROM strategies WHERE user_id = $1 AND name = $2 AND archived_at IS NULL LIMIT 1',
     [userId, STRATEGY_NAME]
   );
 

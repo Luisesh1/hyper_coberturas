@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { formatDate } from '../../../utils/formatters';
 import { EmptyState } from '../../../components/shared/EmptyState';
+import { SkeletonCardList } from '../../../components/shared/Skeleton';
 import { STRATEGY_TEMPLATES } from '../strategy-templates';
 import styles from './StrategySidebar.module.css';
 
@@ -10,7 +11,7 @@ export function StrategySidebar({
   strategies, indicators, selectedStrategyId, selectedIndicatorId,
   onSelectStrategy, onSelectIndicator, onNewStrategy, onNewIndicator,
   onSelectTemplate,
-  activeTab, onTabChange,
+  activeTab, isLoading = false,
 }) {
   const [showTemplates, setShowTemplates] = useState(false);
   const [search, setSearch] = useState('');
@@ -35,7 +36,8 @@ export function StrategySidebar({
     <aside className={styles.sidebar}>
       <input
         className={styles.search}
-        placeholder="Buscar..."
+        aria-label="Buscar estrategias e indicadores"
+        placeholder="Buscar"
         value={search}
         onChange={(e) => setSearch(e.target.value)}
       />
@@ -44,20 +46,20 @@ export function StrategySidebar({
         <div className={styles.sectionHeader}>
           <h3>Estrategias <span className={styles.count}>{strategies.length}</span></h3>
           <div className={styles.headerActions}>
-            <button className={styles.templateToggle} onClick={() => setShowTemplates(!showTemplates)} title="Templates">
+            <button type="button" className={styles.templateToggle} onClick={() => setShowTemplates(!showTemplates)} aria-label="Plantillas" aria-expanded={showTemplates} title="Plantillas">
               {showTemplates ? '✕' : '⚡'}
             </button>
-            <button className={styles.addBtn} onClick={onNewStrategy} title="Nueva en blanco">+</button>
+            <button type="button" className={styles.addBtn} onClick={onNewStrategy} aria-label="Nueva estrategia" title="Nueva estrategia">+</button>
           </div>
         </div>
         {showTemplates && (
           <div className={styles.templateList}>
-            <span className={styles.templateLabel}>Crear desde template:</span>
+            <span className={styles.templateLabel}>Crear desde una plantilla</span>
             {STRATEGY_TEMPLATES.map((tpl) => (
               <button
                 key={tpl.key}
                 className={styles.templateItem}
-                onClick={() => { onSelectTemplate(tpl); setShowTemplates(false); onTabChange('strategy'); }}
+                onClick={() => { onSelectTemplate(tpl); setShowTemplates(false); }}
               >
                 <strong className={styles.itemName}>{tpl.name}</strong>
                 <span className={styles.itemMeta}>{tpl.description}</span>
@@ -69,14 +71,14 @@ export function StrategySidebar({
           {filteredStrategies.map((s) => (
             <button
               key={s.id}
-              className={`${styles.item} ${getHealthClass(s)} ${Number(s.id) === Number(selectedStrategyId) && activeTab === 'strategy' ? styles.itemActive : ''}`}
-              onClick={() => { onSelectStrategy(s); onTabChange('strategy'); }}
+              className={`${styles.item} ${getHealthClass(s)} ${Number(s.id) === Number(selectedStrategyId) && activeTab !== 'indicator' ? styles.itemActive : ''}`}
+              onClick={() => { onSelectStrategy(s); }}
             >
               <strong className={styles.itemName}>{s.name}</strong>
               <span className={styles.itemMeta}>{s.assetUniverse?.join(', ')} · {s.timeframe}</span>
               <span className={styles.itemDate}>
                 {s.latestBacktest?.summary
-                  ? `${s.latestBacktest.summary.trades ?? 0} trades · PnL ${s.latestBacktest.summary.netPnl ?? '—'} · DD ${s.latestBacktest.summary.maxDrawdown ?? '—'}`
+                  ? `${s.latestBacktest.summary.trades ?? 0} operaciones · resultado ${s.latestBacktest.summary.netPnl ?? '—'} · caída ${s.latestBacktest.summary.maxDrawdown ?? '—'}`
                   : 'Sin backtest guardado'}
               </span>
               <span className={styles.itemDate}>
@@ -84,16 +86,19 @@ export function StrategySidebar({
               </span>
             </button>
           ))}
-          {!filteredStrategies.length && (
-            <EmptyState icon="{ }" title="Sin estrategias" description="Crea tu primera estrategia" action="+ Nueva" onAction={onNewStrategy} />
-          )}
+          {isLoading && <SkeletonCardList count={3} height={72} />}
+          {!isLoading && !filteredStrategies.length && (strategies.length ? (
+            <EmptyState icon="{ }" title="Ninguna coincide" description="Prueba con otro nombre o activo." />
+          ) : (
+            <EmptyState icon="{ }" title="Sin estrategias" description="Crea la primera en blanco o desde una plantilla." action="+ Nueva" onAction={onNewStrategy} />
+          ))}
         </div>
       </section>
 
       <section className={styles.section}>
         <div className={styles.sectionHeader}>
           <h3>Indicadores <span className={styles.count}>{indicators.length}</span></h3>
-          <button className={styles.addBtn} onClick={onNewIndicator} title="Nuevo indicador">+</button>
+          <button type="button" className={styles.addBtn} onClick={onNewIndicator} aria-label="Nuevo indicador" title="Nuevo indicador">+</button>
         </div>
         <div className={styles.badges}>
           {BUILTIN_INDICATORS.map((name) => (
@@ -105,7 +110,7 @@ export function StrategySidebar({
             <button
               key={i.id}
               className={`${styles.item} ${Number(i.id) === Number(selectedIndicatorId) && activeTab === 'indicator' ? styles.itemActive : ''}`}
-              onClick={() => { onSelectIndicator(i); onTabChange('indicator'); }}
+              onClick={() => { onSelectIndicator(i); }}
             >
               <strong className={styles.itemName}>{i.name}</strong>
               <span className={styles.itemMeta}>@{i.slug}</span>

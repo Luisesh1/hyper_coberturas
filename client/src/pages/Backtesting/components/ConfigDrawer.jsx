@@ -24,8 +24,8 @@ function ConfigDrawer({
   return (
     <aside className={styles.drawer}>
       <div className={styles.header}>
-        <span className={styles.headerTitle}>Configuracion</span>
-        <button type="button" className={styles.closeBtn} onClick={onClose}>&times;</button>
+        <span className={styles.headerTitle}>Configuración</span>
+        <button type="button" className={styles.closeBtn} aria-label="Cerrar configuración" onClick={onClose}>&times;</button>
       </div>
 
       <div className={styles.presets}>
@@ -34,7 +34,7 @@ function ConfigDrawer({
           className={styles.presetBtn}
           onClick={() => onApplyPreset(PRESETS.rapido)}
         >
-          Rapido
+          Rápido
         </button>
         <button
           type="button"
@@ -46,7 +46,7 @@ function ConfigDrawer({
       </div>
 
       <div className={styles.sections}>
-        <ConfigSection title="Escenario basico" defaultOpen>
+        <ConfigSection title="Escenario básico" defaultOpen>
           <div className={styles.grid}>
             <label className={styles.field}>
               <span>Estrategia</span>
@@ -162,7 +162,7 @@ function ConfigDrawer({
           )}
         </ConfigSection>
 
-        <ConfigSection title="Parametros estrategia">
+        <ConfigSection title="Parámetros de la estrategia">
           <textarea
             className={styles.paramsTextarea}
             rows={5}

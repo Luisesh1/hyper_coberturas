@@ -1,9 +1,18 @@
+const { isDeepStrictEqual } = require('node:util');
 const botsRepository = require('../repositories/bots.repository');
 const strategiesRepository = require('../repositories/strategies.repository');
 const strategyIndicatorsRepository = require('../repositories/strategy-indicators.repository');
 const hyperliquidAccountsService = require('./hyperliquid-accounts.service');
+const walletPurpose = require('./wallet-purpose/wallet-purpose.service');
+const { parseId } = require('./strategies.service');
 const strategyEngine = require('./strategy-engine.service');
 const marketDataService = require('./market-data.service');
+const versionsService = require('./lab/strategy-versions.service');
+const botFills = require('./lab/bot-fills.service');
+const { getActivationBlock } = require('./bot-activation');
+const botRegistry = require('./bot.registry');
+const { readPendingChanges } = require('./lab/pending-changes');
+const { matchManagedPosition, publicManagedPosition, readPosition } = require('./bot-managed-position');
 const { ValidationError, NotFoundError } = require('../errors/app-error');
 
 const ANY_ASSET = '*';
@@ -18,7 +27,13 @@ function parseJson(value, fallback) {
   }
 }
 
-function mapBot(row) {
+/**
+ * `hasPendingChanges`: si «Actualizar bot» cambiaría algo; null si no se ha podido saber.
+ * `pendingStop`: 'paused' o 'stopped' si se pidió y aún no se ha podido guardar. `status`
+ * sigue diciendo 'active', pero el bot ya no evalúa ni abre nada.
+ * `activationBlock`: { code, message } si este servidor no deja activarlo, o null.
+ */
+function mapBot(row, hasPendingChanges = null) {
   if (!row) return null;
   const sizeUsd = Number(row.size);
   return {
@@ -45,6 +60,8 @@ function mapBot(row) {
     stopLossPct: row.stop_loss_pct != null ? Number(row.stop_loss_pct) : null,
     takeProfitPct: row.take_profit_pct != null ? Number(row.take_profit_pct) : null,
     status: row.status,
+    activationBlock: getActivationBlock(),
+    pendingStop: botRegistry.getPendingStop(row.user_id, row.id),
     lastCandleAt: row.last_candle_at ? Number(row.last_candle_at) : null,
     lastSignalHash: row.last_signal_hash || null,
     lastError: row.last_error || null,
@@ -59,11 +76,15 @@ function mapBot(row) {
       systemPauseReason: row.system_pause_reason || null,
       context: parseJson(row.runtime_context_json, {}),
     },
+    version: row.strategy_version_id == null ? null : { id: row.strategy_version_id, number: row.strategy_version_number },
+    hasPendingChanges,
+    managedPosition: publicManagedPosition(parseJson(row.managed_position_json, null)),
     createdAt: Number(row.created_at),
     updatedAt: Number(row.updated_at),
     strategy: {
       id: row.strategy_id,
       name: row.strategy_name,
+      archived: row.strategy_archived_at != null,
       timeframe: row.strategy_timeframe,
       defaultParams: parseJson(row.strategy_default_params_json, {}),
       latestBacktest: row.backtest_summary_json ? parseJson(row.backtest_summary_json, {}) : null,
@@ -87,7 +108,8 @@ function mapRun(row) {
 }
 
 async function getBotRow(userId, botId) {
-  const row = await botsRepository.getById(userId, botId);
+  const id = parseId(botId);
+  const row = id && await botsRepository.getById(userId, id);
   if (!row) throw new NotFoundError('Bot no encontrado');
   return row;
 }
@@ -95,6 +117,7 @@ async function getBotRow(userId, botId) {
 async function ensureStrategy(userId, strategyId) {
   const row = await strategiesRepository.getById(userId, strategyId);
   if (!row) throw new ValidationError('strategyId invalido');
+  if (row.archived_at != null) throw new ValidationError('La estrategia está archivada: elige otra');
   return row;
 }
 
@@ -113,6 +136,7 @@ function resolveStrategyAsset(assetUniverse, requestedAsset, fallback = 'BTC') {
   return marketDataService.normalizeAsset(firstConcreteAsset || fallback);
 }
 
+/** Ajustes del bot validados y su estrategia. No ejecuta nada. */
 async function normalizeInput(userId, input = {}, current = null) {
   const strategyId = Number(input.strategyId ?? current?.strategyId);
   if (!strategyId) throw new ValidationError('strategyId es requerido');
@@ -136,8 +160,8 @@ async function normalizeInput(userId, input = {}, current = null) {
     throw new ValidationError('marginMode debe ser cross o isolated');
   }
 
-  const stopLossPct = input.stopLossPct ?? current?.stopLossPct ?? null;
-  const takeProfitPct = input.takeProfitPct ?? current?.takeProfitPct ?? null;
+  // null o vacío lo quita; si no viene, se queda el que tenía.
+  const { stopLossPct = current?.stopLossPct, takeProfitPct = current?.takeProfitPct } = input;
   const normalizedStopLoss = stopLossPct == null || stopLossPct === '' ? null : Number(stopLossPct);
   const normalizedTakeProfit = takeProfitPct == null || takeProfitPct === '' ? null : Number(takeProfitPct);
   if (normalizedStopLoss != null && (!Number.isFinite(normalizedStopLoss) || normalizedStopLoss <= 0)) {
@@ -147,28 +171,8 @@ async function normalizeInput(userId, input = {}, current = null) {
     throw new ValidationError('takeProfitPct debe ser positivo');
   }
 
-  const candles = await marketDataService.getCandles(asset, timeframe, { limit: 250 });
-  const indicators = await strategyIndicatorsRepository.listByUser(userId);
-  await strategyEngine.validateStrategy({
-    source: strategy.script_source,
-    context: {
-      market: { candles },
-      account: { position: null },
-      params: {
-        ...parseJson(strategy.default_params_json, {}),
-        ...params,
-      },
-    },
-    customIndicators: indicators.map((row) => ({
-      id: row.id,
-      name: row.name,
-      slug: row.slug,
-      scriptSource: row.script_source,
-      parameterSchema: parseJson(row.parameter_schema_json, {}),
-    })),
-  });
-
   return {
+    strategy,
     strategyId,
     accountId,
     asset,
@@ -183,73 +187,177 @@ async function normalizeInput(userId, input = {}, current = null) {
   };
 }
 
+/** Comprueba que el código corre con el activo, la temporalidad y los parámetros del bot. */
+async function validateOnBot(bot, { scriptSource, params, indicators }) {
+  const candles = await marketDataService.getCandles(bot.asset, bot.timeframe, { limit: 250 });
+  await strategyEngine.validateStrategy({
+    source: scriptSource,
+    context: { market: { candles }, account: { position: null }, params },
+    customIndicators: indicators,
+  });
+}
+
+async function draftContent(userId, strategy, params) {
+  const indicators = await strategyIndicatorsRepository.listByUser(userId);
+  return {
+    scriptSource: strategy.script_source,
+    params: { ...parseJson(strategy.default_params_json, {}), ...params },
+    indicators: indicators.map(({ slug, script_source: scriptSource }) => ({ slug, scriptSource })),
+  };
+}
+
+/** Congela el borrador de la estrategia con los ajustes de ese bot. */
+async function pinDraft(userId, strategy, bot, parentVersionId = null) {
+  await validateOnBot(bot, await draftContent(userId, strategy, bot.params));
+  return versionsService.saveVersion(userId, strategy.id, { paramOverrides: bot.params, parentVersionId });
+}
+
+/**
+ * El código que ya tenía fijado con otros ajustes. La versión no distingue los
+ * valores por defecto de los ajustes: al quitar uno, vuelve el valor por defecto
+ * que tenga hoy la estrategia.
+ */
+function rebaseParams(version, strategy, before, after) {
+  const defaults = parseJson(strategy.default_params_json, {});
+  const params = { ...version.params };
+  for (const key of Object.keys(before)) {
+    if (Object.hasOwn(defaults, key)) params[key] = defaults[key];
+    else delete params[key];
+  }
+  return { ...params, ...after };
+}
+
+/** Exige que no haya posición en el activo del bot, ni una orden recién enviada que aún no se vea. */
+async function assertNoPosition(userId, row, action) {
+  // Para que su última operación quede cerrada ya; si ahora no se puede, la recoge otro repaso.
+  if (row.managed_position_json) await botFills.syncWithin({ userId, accountId: row.hyperliquid_account_id });
+  const position = await readPosition(userId, row.hyperliquid_account_id, row.asset);
+  if (position) {
+    throw new ValidationError(`No se puede ${action} con una posición abierta en ${row.asset}. Ciérrala antes.`);
+  }
+  if (matchManagedPosition(parseJson(row.managed_position_json, null), null, Date.now())) {
+    throw new ValidationError(`No se puede ${action} todavía: hay una entrada reciente en ${row.asset} que puede no verse aún en Hyperliquid. Espera un par de minutos.`);
+  }
+}
+
+const toRow = (bot, extra) => ({
+  ...bot, paramsJson: JSON.stringify(bot.params || {}), now: Date.now(), ...extra,
+});
+
+/** Comprueba que la cuenta se puede reservar para bots; la reserva se hace al guardar el bot. */
+const checkWallet = (userId, accountId) => walletPurpose.prepareClaim({ userId, accountId, purpose: 'bots' });
+
+/** El runtime cargado, si lo hay, debe conocer lo que se acaba de guardar. */
+async function reloadRuntime(userId, botId, { withoutPosition }) {
+  await botRegistry.get(userId, botId)?.reloadAfterEdit({ withoutPosition });
+}
+
 async function listBots(userId) {
-  const rows = await botsRepository.listByUser(userId);
-  return rows.map(mapBot);
+  const [rows, pending] = await Promise.all([botsRepository.listByUser(userId), readPendingChanges(userId)]);
+  return rows.map((row) => mapBot(row, pending.get(row.id) ?? null));
 }
 
 async function getBot(userId, botId) {
-  return mapBot(await getBotRow(userId, botId));
+  const row = await getBotRow(userId, botId);
+  const pending = await readPendingChanges(userId, row.id);
+  return mapBot(row, pending.get(row.id) ?? null);
 }
 
 async function createBot(userId, input) {
-  const payload = await normalizeInput(userId, input);
-  const row = await botsRepository.create(userId, {
-    ...payload,
-    paramsJson: JSON.stringify(payload.params),
+  const { strategy, ...bot } = await normalizeInput(userId, input);
+  const emptyWallet = await checkWallet(userId, bot.accountId);
+  // Si algo falla después, queda una versión sin bot, nunca un bot a medias.
+  const version = await pinDraft(userId, strategy, bot);
+  const row = await botsRepository.create(userId, toRow(bot, {
+    strategyVersionId: version.id,
+    emptyWallet,
     status: input.status && ['draft', 'paused', 'stopped'].includes(input.status) ? input.status : 'draft',
-    now: Date.now(),
-  });
+  }));
   return getBot(userId, row.id);
 }
 
+/**
+ * Cambiar de estrategia fija su borrador; cambiar los ajustes mantiene el código
+ * ya fijado. El código nuevo solo entra con updateBotVersion, o al guardar un bot
+ * que aún no tiene versión.
+ */
 async function updateBot(userId, botId, input) {
-  const current = await getBot(userId, botId);
+  const row = await getBotRow(userId, botId);
+  const current = mapBot(row);
   if (current.status === 'active') {
     throw new ValidationError('No se puede editar un bot activo. Paúsalo primero.');
   }
-  const payload = await normalizeInput(userId, input, current);
-  const row = await botsRepository.update(userId, botId, {
-    ...payload,
-    paramsJson: JSON.stringify(payload.params),
-    now: Date.now(),
-  });
-  if (!row) throw new NotFoundError('Bot no encontrado');
+  const { strategy, ...bot } = await normalizeInput(userId, input, current);
+  const usesDraft = !current.version || bot.strategyId !== current.strategyId;
+  const changesParams = !isDeepStrictEqual(bot.params, current.params);
+  // Las órdenes de SL/TP de una posición abierta ya están puestas: cambiarlo aquí no las tocaría.
+  const changesProtection = bot.stopLossPct !== current.stopLossPct || bot.takeProfitPct !== current.takeProfitPct;
+  const withoutPosition = usesDraft || changesParams || changesProtection || bot.accountId !== current.accountId || bot.asset !== current.asset;
+  if (withoutPosition) {
+    await assertNoPosition(userId, row, 'cambiar la versión, los parámetros, el SL/TP, la cuenta o el activo');
+  }
+
+  const emptyWallet = bot.accountId === current.accountId ? null : await checkWallet(userId, bot.accountId);
+  let strategyVersionId = current.version?.id;
+  if (usesDraft) {
+    strategyVersionId = (await pinDraft(userId, strategy, bot)).id;
+  } else {
+    const version = await versionsService.getVersion(userId, strategyVersionId);
+    const params = changesParams ? rebaseParams(version, strategy, current.params, bot.params) : version.params;
+    await validateOnBot(bot, { ...version, params });
+    if (changesParams) strategyVersionId = (await versionsService.deriveVersion(userId, version.id, params)).id;
+  }
+  const saved = await botsRepository.update(userId, row.id, toRow(bot, {
+    strategyVersionId, withoutPosition, emptyWallet, expectedUpdatedAt: row.updated_at,
+  }));
+  if (!saved) throw new NotFoundError('Bot no encontrado');
+  await reloadRuntime(userId, row.id, { withoutPosition });
   return getBot(userId, row.id);
 }
 
-async function deleteBot(userId, botId) {
-  const current = await getBot(userId, botId);
-  if (current.status === 'active') {
-    throw new ValidationError('No se puede eliminar un bot activo. Deténlo primero.');
+/** «Actualizar bot»: guarda el borrador actual como versión y se la asigna. */
+async function updateBotVersion(userId, botId) {
+  const row = await getBotRow(userId, botId);
+  const bot = mapBot(row);
+  if (bot.status === 'active') {
+    throw new ValidationError('No se puede actualizar un bot activo. Paúsalo primero.');
   }
-  const removed = await botsRepository.remove(userId, botId);
-  if (!removed) throw new NotFoundError('Bot no encontrado');
+  const strategy = await ensureStrategy(userId, bot.strategyId);
+  await assertNoPosition(userId, row, 'actualizar el bot');
+  const version = await pinDraft(userId, strategy, bot, bot.version?.id);
+  const saved = await botsRepository.update(userId, row.id, toRow(bot, {
+    strategyVersionId: version.id, withoutPosition: true, expectedUpdatedAt: row.updated_at,
+  }));
+  if (!saved) throw new NotFoundError('Bot no encontrado');
+  await reloadRuntime(userId, row.id, { withoutPosition: true });
+  return getBot(userId, row.id);
+}
+
+/** Lo archiva: deja de verse y de poder activarse, pero se conserva su historial. */
+async function deleteBot(userId, botId) {
+  const row = await getBotRow(userId, botId);
+  if (row.status === 'active') {
+    throw new ValidationError('No se puede archivar un bot activo. Deténlo primero.');
+  }
+  await assertNoPosition(userId, row, 'archivar el bot');
+  const archived = await botsRepository.archive(userId, row.id, { expectedUpdatedAt: row.updated_at, now: Date.now() });
+  if (!archived) throw new NotFoundError('Bot no encontrado');
   return { removed: true };
 }
 
+/** La copia ejecuta lo mismo que el original: su misma versión. */
 async function duplicateBot(userId, botId) {
-  const current = await getBot(userId, botId);
-  const row = await botsRepository.create(userId, {
-    strategyId: current.strategyId,
-    accountId: current.accountId,
-    asset: current.asset,
-    timeframe: current.timeframe,
-    paramsJson: JSON.stringify(current.params || {}),
-    leverage: current.leverage,
-    marginMode: current.marginMode,
-    size: current.size,
-    stopLossPct: current.stopLossPct,
-    takeProfitPct: current.takeProfitPct,
-    status: 'draft',
-    now: Date.now(),
-  });
+  const current = mapBot(await getBotRow(userId, botId));
+  const strategy = await ensureStrategy(userId, current.strategyId);
+  const emptyWallet = await checkWallet(userId, current.accountId);
+  const strategyVersionId = current.version?.id ?? (await pinDraft(userId, strategy, current)).id;
+  const row = await botsRepository.create(userId, toRow(current, { strategyVersionId, emptyWallet, status: 'draft' }));
   return getBot(userId, row.id);
 }
 
 async function listBotRuns(userId, botId) {
-  await getBotRow(userId, botId);
-  const rows = await botsRepository.listRuns(userId, botId);
+  const { id } = await getBotRow(userId, botId);
+  const rows = await botsRepository.listRuns(userId, id);
   return rows.map(mapRun);
 }
 
@@ -263,4 +371,5 @@ module.exports = {
   mapBot,
   mapRun,
   updateBot,
+  updateBotVersion,
 };

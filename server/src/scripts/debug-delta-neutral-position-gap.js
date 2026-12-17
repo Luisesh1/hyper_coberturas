@@ -191,7 +191,7 @@ async function runTickReplay(options) {
 
   const logger = createCapturingLogger();
   const memoryRepo = createMemoryRepo(protection);
-  const baseClient = await realHlRegistry.getOrCreate(protection.userId, protection.accountId);
+  const baseClient = await realHlRegistry.getOrCreate(protection.userId, protection.accountId, { origin: 'hedge' });
   let positionReadCount = 0;
 
   const wrappedClient = new Proxy(baseClient, {

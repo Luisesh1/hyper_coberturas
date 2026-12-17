@@ -32,7 +32,7 @@ async function probe(protectionId) {
   const protection = await repo.getById(USER_ID, protectionId);
   if (!protection) return { pp: protectionId, error: 'proteccion no encontrada' };
 
-  const hl = await hlRegistry.getOrCreate(USER_ID, protection.accountId);
+  const hl = await hlRegistry.getOrCreate(USER_ID, protection.accountId, { origin: 'hedge' });
   const state = await hl.getClearinghouseState();
   const asset = protection.inferredAsset;
   const pos = (state.assetPositions || [])

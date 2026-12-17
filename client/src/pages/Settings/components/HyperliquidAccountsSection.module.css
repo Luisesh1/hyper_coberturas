@@ -26,11 +26,12 @@
 
 .subtitle {
   font-size: 0.76rem;
-  color: var(--text-tertiary);
+  color: var(--text-secondary);
   margin: 0;
 }
 
-.addBtn {
+.addBtn,
+.chooseBtn {
   display: inline-flex;
   align-items: center;
   gap: 4px;
@@ -45,11 +46,12 @@
   transition: background var(--transition-fast);
   white-space: nowrap;
 }
-.addBtn:hover { background: rgba(99, 102, 241, 0.2); }
+.addBtn:hover,
+.chooseBtn:hover { background: rgba(99, 102, 241, 0.2); }
 
 .grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(300px, 100%), 1fr));
   gap: 12px;
 }
 
@@ -63,12 +65,6 @@
   background: var(--bg-card);
   transition: border-color var(--transition-fast);
 }
-.card:hover { border-color: var(--border-subtle); }
-
-.cardDefault {
-  border-color: var(--green-border);
-}
-
 .cardTop {
   display: flex;
   justify-content: space-between;
@@ -80,23 +76,8 @@
   font-size: 0.9rem;
   font-weight: 700;
   color: var(--text-primary);
-}
-
-.badge {
-  font-size: 0.65rem;
-  font-weight: 700;
-  padding: 2px 8px;
-  border-radius: var(--radius-pill);
-}
-
-.badgeDefault {
-  color: var(--green);
-  background: var(--green-bg);
-}
-
-.badgeActive {
-  color: var(--text-hint);
-  background: rgba(71, 85, 105, 0.2);
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .cardMeta {
@@ -107,24 +88,20 @@
 
 .cardBalance {
   font-size: 0.78rem;
-  color: var(--green);
-  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.cardHint {
+  font-size: var(--fs-xs);
+  color: var(--text-secondary);
 }
 
 .cardActions {
   display: flex;
+  flex-wrap: wrap;
   gap: 8px;
-  margin-top: 2px;
-}
-
-.defaultRadio {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 0.72rem;
-  color: var(--text-tertiary);
-  cursor: pointer;
-  flex: 1;
+  margin-top: auto;
+  padding-top: 2px;
 }
 
 .actionBtn {
@@ -134,11 +111,11 @@
   background: transparent;
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
-  color: var(--text-tertiary);
+  color: var(--text-secondary);
   cursor: pointer;
   transition: all var(--transition-fast);
 }
-.actionBtn:hover { color: var(--text-secondary); border-color: var(--text-tertiary); }
+.actionBtn:hover { color: var(--text-primary); border-color: var(--text-tertiary); }
 
 .deleteBtn {
   padding: 6px 14px;
@@ -153,3 +130,12 @@
 }
 .deleteBtn:not(:disabled):hover { background: var(--red-bg); }
 .deleteBtn:disabled { opacity: 0.4; cursor: not-allowed; }
+
+.addBtn, .chooseBtn, .actionBtn, .deleteBtn { min-height: 36px; }
+
+@media (max-width: 768px) {
+  .header { flex-wrap: wrap; }
+  .addBtn { flex: 1; justify-content: center; }
+  .addBtn, .chooseBtn, .actionBtn, .deleteBtn { min-height: 44px; }
+  .cardActions > button { flex: 1 1 40%; justify-content: center; }
+}

@@ -189,7 +189,7 @@ async function main() {
     throw new Error(`La cuenta ${ACCOUNT_ID} ya tiene actividad previa en ${ASSET}. Aborta para no tocar estado ajeno.`);
   }
 
-  const hl = await hlRegistry.getOrCreate(user.id, ACCOUNT_ID);
+  const hl = await hlRegistry.getOrCreate(user.id, ACCOUNT_ID, { origin: 'hedge' });
   const [mids, meta] = await Promise.all([
     hl.getAllMids(),
     hl.getAssetMeta(ASSET),

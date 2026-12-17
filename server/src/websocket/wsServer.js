@@ -6,6 +6,7 @@
  * - Asocia cada socket con su userId
  * - Retransmite hedge_event solo al usuario propietario
  * - Suscribe userEvents de Hyperliquid por wallet de cada usuario activo
+ * - Suscribe userFills por wallet de cada bot vivo, si hay sitio, para registrar sus ejecuciones
  */
 
 const WebSocket = require('ws');
@@ -14,6 +15,8 @@ const hlWsClient   = require('./hyperliquidWs');
 const hedgeRegistry = require('../services/hedge.registry');
 const hlRegistry    = require('../services/hyperliquid.registry');
 const botRegistry   = require('../services/bot.registry');
+const botFills      = require('../services/lab/bot-fills.service');
+const accountsService = require('../services/hyperliquid-accounts.service');
 const authService   = require('../services/auth.service');
 const db            = require('../db');
 const config        = require('../config');
@@ -24,6 +27,13 @@ const optionsAccountStream = require('../services/options/options-account-stream
 const CLIENT_PING_INTERVAL_MS = 20_000;
 const WS_AUTH_TIMEOUT_MS = 5_000;       // tiempo máximo para autenticar tras conexión
 const WS_MAX_MSG_PER_MIN = 60;          // rate limit por conexión
+// Hyperliquid admite 10 direcciones distintas por IP en las suscripciones de
+// usuario. Los bots usan pocas y solo si sobran: las coberturas van primero, y las
+// ejecuciones de un bot sin suscripción las recoge el repaso por HTTP.
+const BOT_FEED = 'userFills';
+const MAX_BOT_WALLETS = 3;
+const MAX_WALLETS_WITH_BOTS = 7;
+const BOT_FILLS_STARTUP_DELAY_MS = 20_000;
 const attachedHedgeServices = new WeakSet();
 const attachedBotRuntimes = new WeakSet();
 
@@ -154,12 +164,16 @@ async function loadActiveUsers(wss) {
       logger.error('ws_user_init_failed', { userId, error: err.message });
     }
   }
+  // Sin esperar, y no lanza: las coberturas arrancan después y no dependen de esto.
+  botFills.syncOpenPositions(BOT_FILLS_STARTUP_DELAY_MS);
 }
 
 function createWsServer(httpServer) {
   const wss = new WebSocket.Server({ server: httpServer, path: '/ws' });
   const hedgeServicesByAsset = new Map();
   const runtimeByAddress = new Map();
+  const liveBots = new Map(); // runtime -> { address, userId, accountId }
+  let followed = new Set(); // direcciones de bots suscritas
 
   function registerAsset(hedgeSvc, asset) {
     const normalizedAsset = String(asset || '').trim().toUpperCase();
@@ -180,6 +194,58 @@ function createWsServer(httpServer) {
     });
   }
 
+  /**
+   * Suscribe y desuscribe las wallets de bots según los bots vivos y el sitio que
+   * dejan las demás suscripciones de usuario, que van siempre primero. `incoming`:
+   * dirección que está a punto de suscribir otro.
+   */
+  function refreshBotWallets(incoming) {
+    const others = new Set(hlWsClient.subscriptions.filter(({ type, user }) => user && type !== BOT_FEED).map(({ user }) => normalizeAddress(user)));
+    if (incoming) others.add(normalizeAddress(incoming));
+    const wanted = [...new Set([...liveBots.values()].map(({ address }) => address))];
+    const next = new Set();
+    let used = 0;
+    for (const address of [...wanted.filter((item) => followed.has(item)), ...wanted.filter((item) => !followed.has(item))]) {
+      const isFree = others.has(address);
+      if (!isFree && (used >= MAX_BOT_WALLETS || others.size + used >= MAX_WALLETS_WITH_BOTS)) continue;
+      if (!isFree) used += 1;
+      next.add(address);
+    }
+    const dropped = [...followed].filter((address) => !next.has(address));
+    const added = [...next].filter((address) => !followed.has(address));
+    followed = next;
+    for (const user of dropped) hlWsClient.unsubscribe({ type: BOT_FEED, user });
+    for (const user of added) hlWsClient.subscribe({ type: BOT_FEED, user });
+    if (wanted.length > next.size && (dropped.length || added.length)) logger.warn('bot_fills_not_subscribed', { wallets: wanted.length, followed: next.size });
+  }
+
+  /**
+   * Sigue las ejecuciones de la cuenta de un bot mientras esté activo o tenga una
+   * posición. Por `userFills`, que trae la dirección en cada mensaje y tiene su
+   * propio canal: no pasa por las coberturas.
+   */
+  async function followBotFills(runtime) {
+    const isLive = () => !runtime.destroyed && (runtime.bot.status === 'active' || Boolean(runtime.managed));
+    const { userId } = runtime;
+    const { accountId } = runtime.bot;
+    try {
+      if (!isLive()) {
+        if (liveBots.delete(runtime)) refreshBotWallets();
+        return;
+      }
+      if (liveBots.get(runtime)?.accountId === accountId) return;
+      const address = normalizeAddress((await accountsService.getAccount(userId, accountId)).address);
+      if (!isLive() || runtime.bot.accountId !== accountId) return; // cambió entretanto: ya se avisó
+      liveBots.set(runtime, { address, userId, accountId });
+      refreshBotWallets();
+    } catch (err) {
+      logger.warn('bot_fills_subscribe_failed', { userId, accountId, error: err.message });
+    }
+  }
+
+  // Antes de que una cobertura suscriba una wallet nueva, las de bots le dejan sitio.
+  hlWsClient.beforeUserSubscribe = refreshBotWallets;
+
   wss._routing = { registerAsset, registerAddress };
 
   hedgeRegistry.onCreate(async (hedgeSvc) => {
@@ -193,6 +259,11 @@ function createWsServer(httpServer) {
 
   botRegistry.onCreate((botRuntime) => {
     attachBotEvents(wss, botRuntime);
+    followBotFills(botRuntime);
+    botFills.requestSync({ userId: botRuntime.userId, accountId: botRuntime.bot.accountId }, BOT_FILLS_STARTUP_DELAY_MS);
+    // Pudo activarse, pararse, cerrar su posición o, estando parado, cambiar de cuenta.
+    botRuntime.on('status', () => followBotFills(botRuntime));
+    botRuntime.on('destroyed', () => followBotFills(botRuntime));
   });
 
   // Suscribir feed global de precios
@@ -221,6 +292,17 @@ function createWsServer(httpServer) {
           client.send(data);
         }
       });
+    }
+
+    // Ejecuciones de las wallets de bots. La cuenta y el usuario salen de aquí, no del mensaje.
+    if (hlMessage?.channel === BOT_FEED) {
+      const user = normalizeAddress(hlMessage.data?.user);
+      const fills = hlMessage.data?.fills;
+      if (!Array.isArray(fills) || fills.length === 0) return;
+      const accounts = new Map([...liveBots.values()].filter(({ address }) => address === user)
+        .map(({ userId, accountId }) => [accountId, { userId, accountId }]));
+      for (const account of accounts.values()) void botFills.ingestFills({ ...account, fills });
+      return;
     }
 
     // Enrutar fills de userEvents al HedgeService del usuario correspondiente

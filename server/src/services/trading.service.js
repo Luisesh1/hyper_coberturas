@@ -219,7 +219,8 @@ class TradingService {
     });
   }
 
-  async closePosition({ asset, size, maxSlippageBps, cloid = null }) {
+  /** `side`: si se indica y la posición es del otro lado, no envía nada. */
+  async closePosition({ asset, side = null, size, maxSlippageBps, cloid = null }) {
     const assetName = asset.toUpperCase();
 
     const state = await this.hl.getClearinghouseState();
@@ -239,6 +240,9 @@ class TradingService {
     const entryPrice = parseFloat(position.entryPx);
 
     if (szi === 0) throw new Error(`La posicion en ${assetName} es cero`);
+    if (side && isLong !== (side === 'long')) {
+      throw new Error(`La posicion en ${assetName} ya no es ${side === 'long' ? 'LONG' : 'SHORT'}, es ${isLong ? 'LONG' : 'SHORT'}: no se cierra`);
+    }
 
     const closeSize = size ? Math.min(Math.abs(size), Math.abs(szi)) : Math.abs(szi);
 
@@ -306,6 +310,7 @@ class TradingService {
       closedSide: isLong ? 'long' : 'short',
       closedSize: actualClosedSize,
       requestedSize: closeSize,
+      positionSize: Math.abs(szi), // lo que había antes de cerrar
       partial,
       openPrice: Number.isFinite(entryPrice) ? entryPrice : null,
       closePrice: actualClosePrice,
@@ -399,7 +404,8 @@ class TradingService {
     return price;
   }
 
-  async setSLTP({ asset, side, size, slPrice, tpPrice }) {
+  /** `result.slOid` y `result.tpOid`: el `oid` de cada orden. `slCloid`/`tpCloid`: el identificador que ponerles. */
+  async setSLTP({ asset, side, size, slPrice, tpPrice, slCloid = null, tpCloid = null }) {
     const result = await placePositionProtection({
       hl: this.hl,
       asset,
@@ -407,6 +413,8 @@ class TradingService {
       size,
       slPrice,
       tpPrice,
+      slCloid,
+      tpCloid,
     });
     await balanceCacheService.refreshSnapshot(this.userId, this.account.id).catch((err) => logger.warn('balance cache refresh failed', { userId: this.userId, accountId: this.account.id, error: err.message }));
     return {

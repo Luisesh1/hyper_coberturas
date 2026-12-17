@@ -132,8 +132,11 @@ export const settingsApi = {
     request('GET', `/settings/hyperliquid-accounts${buildQueryString({ refreshAccountId })}`),
   getHyperliquidAccountSummary: (accountId, { refresh = false } = {}) =>
     request('GET', `/settings/hyperliquid-accounts/${accountId}/summary${buildQueryString({ refresh: refresh ? '1' : null })}`),
-  createHyperliquidAccount: ({ alias, address, privateKey, isDefault }) =>
-    request('POST', '/settings/hyperliquid-accounts', { alias, address, privateKey, isDefault }),
+  createHyperliquidAccount: ({ alias, address, privateKey, isDefault, purpose }) =>
+    request('POST', '/settings/hyperliquid-accounts', { alias, address, privateKey, isDefault, purpose }),
+  // 'hedge', 'bots' o null (sin asignar).
+  setHyperliquidAccountPurpose: (id, purpose) =>
+    request('PUT', `/settings/hyperliquid-accounts/${id}/purpose`, { purpose }),
   updateHyperliquidAccount: (id, { alias, address, privateKey, isDefault }) =>
     request('PUT', `/settings/hyperliquid-accounts/${id}`, { alias, address, privateKey, isDefault }),
   setDefaultHyperliquidAccount: (id) =>
@@ -450,6 +453,10 @@ export const strategiesApi = {
   validateDraft: (payload = {}) => request('POST', '/strategies/validate-draft', payload),
   validate: (id, payload = {}) => request('POST', `/strategies/${id}/validate`, payload),
   backtest: (id, payload = {}) => request('POST', `/strategies/${id}/backtest`, payload),
+  listVersions: (id) => request('GET', `/strategies/${id}/versions`),
+  saveVersion: (id, payload = {}) => request('POST', `/strategies/${id}/versions`, payload),
+  getVersion: (versionId) => request('GET', `/strategies/versions/${versionId}`),
+  diffVersions: (a, b) => request('GET', `/strategies/versions/${a}/diff/${b}`),
 };
 
 export const indicatorsApi = {
@@ -466,7 +473,10 @@ export const botsApi = {
   update: (id, payload) => request('PUT', `/bots/${id}`, payload),
   remove: (id) => request('DELETE', `/bots/${id}`),
   duplicate: (id) => request('POST', `/bots/${id}/duplicate`, {}),
-  activate: (id) => request('POST', `/bots/${id}/activate`, {}),
+  // Guarda el borrador actual de su estrategia como versión y se la asigna al bot.
+  updateVersion: (id) => request('POST', `/bots/${id}/update-version`, {}),
+  // `updatedAt`: el del bot que se le enseñó al usuario; si ya cambió, el servidor lo rechaza.
+  activate: (id, updatedAt) => request('POST', `/bots/${id}/activate`, { updatedAt }),
   pause: (id) => request('POST', `/bots/${id}/pause`, {}),
   stop: (id) => request('POST', `/bots/${id}/stop`, {}),
   getRuns: (id) => request('GET', `/bots/${id}/runs`),

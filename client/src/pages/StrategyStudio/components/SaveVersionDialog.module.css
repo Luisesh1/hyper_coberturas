@@ -1,0 +1,7 @@
+.form { display: flex; flex-direction: column; gap: var(--sp-3); }
+.form textarea { width: 100%; box-sizing: border-box; resize: vertical; font-family: inherit; }
+.hint { margin: 0; color: var(--text-secondary); font-size: var(--fs-sm); line-height: var(--lh-normal); overflow-wrap: anywhere; }
+
+@media (max-width: 768px) {
+  .action { flex: 1; min-height: 44px; }
+}

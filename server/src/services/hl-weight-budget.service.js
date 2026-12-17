@@ -36,6 +36,7 @@ const WEIGHTS = Object.freeze({
   openOrders: 20,
   frontendOpenOrders: 20,
   userFills: 20,
+  userFillsByTime: 20,
   meta: 20,
   metaAndAssetCtxs: 20,
   spotMetaAndAssetCtxs: 20,

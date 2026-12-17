@@ -5,6 +5,8 @@ const { BotRuntime } = require('../src/services/bot.service');
 const botsService = require('../src/services/bots.service');
 const botsRepository = require('../src/repositories/bots.repository');
 const strategiesRepository = require('../src/repositories/strategies.repository');
+const versionsRepository = require('../src/repositories/strategy-versions.repository');
+const versionsService = require('../src/services/lab/strategy-versions.service');
 const strategyIndicatorsRepository = require('../src/repositories/strategy-indicators.repository');
 const marketDataService = require('../src/services/market-data.service');
 const strategyEngine = require('../src/services/strategy-engine.service');
@@ -18,6 +20,8 @@ const {
   getDefaultParams: getSqzmomEma55Params,
 } = require('../src/scripts/seed-sqzmom-ema55-strategy');
 const { evaluate, startRunnerProcess } = require('./helpers/strategy-runner');
+
+require('./helpers/free-wallets').useFreeWallets();
 
 function withPatched(object, patches) {
   const originals = {};
@@ -37,6 +41,8 @@ function createBotRow(overrides = {}) {
     id: 21,
     user_id: 1,
     strategy_id: 7,
+    strategy_version_id: 5,
+    managed_position_json: null,
     hyperliquid_account_id: 3,
     asset: 'BTC',
     timeframe: '15m',
@@ -106,6 +112,11 @@ function createHarness(initialRow = createBotRow()) {
       });
       return currentRow;
     },
+    updateManagedPosition: async (_userId, _botId, record, now, { onlyIfActive = false } = {}) => {
+      if (onlyIfActive && currentRow.status !== 'active') return null;
+      currentRow = createBotRow({ ...currentRow, managed_position_json: record, updated_at: now });
+      return currentRow;
+    },
     updateLastError: async (_userId, _botId, lastError, now, { onlyIfInactive = false } = {}) => {
       if (onlyIfInactive && currentRow.status === 'active') return null;
       currentRow = createBotRow({ ...currentRow, last_error: lastError, updated_at: now });
@@ -157,20 +168,15 @@ function buildClosedCandles(length = 260) {
 }
 
 function patchStaticDeps() {
-  const releaseStrategies = withPatched(strategiesRepository, {
+  return withPatched(versionsRepository, {
     getById: async () => ({
-      id: 7,
-      script_source: 'async function evaluate(){ return { signal: { type: "hold" } }; }',
-      default_params_json: '{}',
+      id: 5,
+      strategyId: 7,
+      scriptSource: 'async function evaluate(){ return { signal: { type: "hold" } }; }',
+      params: {},
+      indicators: [],
     }),
   });
-  const releaseIndicators = withPatched(strategyIndicatorsRepository, {
-    listByUser: async () => [],
-  });
-  return () => {
-    releaseStrategies();
-    releaseIndicators();
-  };
 }
 
 test('usa fallback cacheado, registra el error fechado y vuelve a healthy', async () => {
@@ -352,15 +358,8 @@ test('bot evalua SQZMOM EMA55 con parametros del bot sin abrir entradas deshabil
   const harness = createHarness(createBotRow({
     params_json: JSON.stringify(params),
   }));
-  const releaseStrategies = withPatched(strategiesRepository, {
-    getById: async () => ({
-      id: 7,
-      script_source: SQZMOM_EMA55_SOURCE,
-      default_params_json: JSON.stringify(getSqzmomEma55Params()),
-    }),
-  });
-  const releaseIndicators = withPatched(strategyIndicatorsRepository, {
-    listByUser: async () => [],
+  const releaseVersions = withPatched(versionsRepository, {
+    getById: async () => ({ id: 5, strategyId: 7, scriptSource: SQZMOM_EMA55_SOURCE, params, indicators: [] }),
   });
   const releaseMarket = withPatched(marketDataService, {
     getCandles: async () => buildClosedCandles(260),
@@ -390,8 +389,7 @@ test('bot evalua SQZMOM EMA55 con parametros del bot sin abrir entradas deshabil
     assert.equal(harness.runs.some((row) => row.status === 'success' && row.action === 'hold'), true);
   } finally {
     harness.release();
-    releaseStrategies();
-    releaseIndicators();
+    releaseVersions();
     releaseMarket();
     releaseBalance();
   }
@@ -429,7 +427,14 @@ test('createBot permite estrategia agnostica y valida con asset/timeframe config
       return { signal: { type: 'hold' }, diagnostics: { candles: 260 } };
     },
   });
+  const releaseVersions = withPatched(versionsService, {
+    saveVersion: async (_userId, strategyId, { paramOverrides }) => {
+      assert.deepEqual([strategyId, paramOverrides], [7, { emaLen: 34, enableShort: false }]);
+      return { id: 12 };
+    },
+  });
   const releaseRepo = withPatched(botsRepository, {
+    listDraftStates: async () => ({ states: [], library: {} }),
     create: async (_userId, payload) => {
       createdPayload = payload;
       return createBotRow({
@@ -481,6 +486,7 @@ test('createBot permite estrategia agnostica y valida con asset/timeframe config
     assert.equal(bot.asset, 'ETH');
     assert.equal(bot.timeframe, '1h');
     assert.equal(createdPayload.asset, 'ETH');
+    assert.equal(createdPayload.strategyVersionId, 12);
     assert.equal(createdPayload.timeframe, '1h');
     assert.equal(validatedContext.params.emaLen, 34);
     assert.equal(validatedContext.params.enableShort, false);
@@ -490,6 +496,7 @@ test('createBot permite estrategia agnostica y valida con asset/timeframe config
     releaseIndicators();
     releaseMarket();
     releaseEngine();
+    releaseVersions();
     releaseRepo();
   }
 });
@@ -672,11 +679,12 @@ test('una segunda caida tras recuperarse vuelve a avisar y el backoff empieza de
 });
 
 test('caida del ejecutor con respaldo de cuenta: un solo aviso y sin filas por reintento', async () => {
-  const scenario = setupRunnerScenario(createBotRow(), async () => { throw runnerError('unreachable'); });
+  // Con su posición en el respaldo sí se evalúa: aún puede cerrarla.
+  const scenario = setupRunnerScenario(createBotRow({ managed_position_json: OWN_SHORT }), async () => { throw runnerError('unreachable'); });
   const release = [
     withPatched(balanceCacheService, {
       getSnapshot: async () => { throw new Error('Balance down'); },
-      getCachedSnapshot: () => ({ positions: [], accountValue: 1000 }),
+      getCachedSnapshot: () => ({ positions: [SHORT_POSITION], accountValue: 1000 }),
     }),
   ];
   try {
@@ -695,8 +703,8 @@ test('caida del ejecutor con respaldo de cuenta: un solo aviso y sin filas por r
 function patchFailingTrading(calls = []) {
   return withPatched(tradingFactory, {
     getTradingService: async () => ({
-      openPosition: async () => { calls.push('open'); throw new Error('Exchange rechaza'); },
-      closePosition: async () => { calls.push('close'); throw new Error('Exchange rechaza'); },
+      openPosition: async () => { calls.push('open'); throw Object.assign(new Error('Exchange rechaza'), { exchangeRejected: true }); },
+      closePosition: async () => { calls.push('close'); throw Object.assign(new Error('Exchange rechaza'), { exchangeRejected: true }); },
       setSLTP: async () => ({}),
     }),
   });
@@ -707,13 +715,13 @@ test('el tiempo de caida del ejecutor no cuenta como degradado ante un fallo de 
   const realNow = Date.now.bind(Date);
   const releaseClock = withPatched(Date, { now: () => realNow() + offset });
   let down = true;
-  const scenario = setupRunnerScenario(createBotRow(), async () => {
+  const scenario = setupRunnerScenario(createBotRow({ managed_position_json: OWN_SHORT }), async () => {
     if (down) throw runnerError('unreachable');
     return { signal: { type: 'long' } };
   });
   const releaseBalance = withPatched(balanceCacheService, {
     getSnapshot: async () => { throw new Error('Balance down'); },
-    getCachedSnapshot: () => ({ positions: [], accountValue: 1000 }),
+    getCachedSnapshot: () => ({ positions: [SHORT_POSITION], accountValue: 1000 }),
   });
   const releaseTrading = patchFailingTrading();
   try {
@@ -784,6 +792,7 @@ for (const action of ['pause', 'stop']) {
 }
 
 const SHORT_POSITION = { asset: 'BTC', side: 'short', size: 1 };
+const OWN_SHORT = { side: 'short', size: 1, openedAt: 1, entryPrice: 100 };
 
 function patchTrading(handlers) {
   return withPatched(tradingFactory, {
@@ -820,7 +829,7 @@ for (const action of ['pause', 'stop']) {
   });
 
   test(`${action}() durante la orden: un fallo al abrir tras invertir queda registrado`, async () => {
-    const scenario = setupRunnerScenario(createBotRow(), async () => ({ signal: { type: 'long' } }));
+    const scenario = setupRunnerScenario(createBotRow({ managed_position_json: OWN_SHORT }), async () => ({ signal: { type: 'long' } }));
     const releaseBalance = withPatched(balanceCacheService, {
       getSnapshot: async () => ({ positions: [SHORT_POSITION], accountValue: 1000 }),
     });
@@ -841,7 +850,7 @@ for (const action of ['pause', 'stop']) {
 
   test(`${action}() durante el cierre de una inversion: no abre la posicion contraria`, async () => {
     const calls = [];
-    const scenario = setupRunnerScenario(createBotRow(), async () => ({ signal: { type: 'long' } }));
+    const scenario = setupRunnerScenario(createBotRow({ managed_position_json: OWN_SHORT }), async () => ({ signal: { type: 'long' } }));
     const releaseBalance = withPatched(balanceCacheService, {
       getSnapshot: async () => ({ positions: [SHORT_POSITION], accountValue: 1000 }),
     });
@@ -1035,7 +1044,8 @@ unprotectedTest('sin SL/TP: un hold no recupera el bot y avisa una sola vez', {}
   // El tamano sale del exchange y los precios de la referencia guardada.
   s.ex.position.size = 0.4;
   await s.evaluate();
-  assert.deepEqual(s.ex.sent.slice(-2), [
+  const sent = s.ex.sent.slice(-2).map(({ slCloid: _sl, tpCloid: _tp, ...order }) => order); // su identificador es aleatorio
+  assert.deepEqual(sent, [
     { asset: 'BTC', side: 'long', size: 0.4, slPrice: reference * 0.98 },
     { asset: 'BTC', side: 'long', size: 0.4, tpPrice: reference * 1.04 },
   ]);
@@ -1063,6 +1073,7 @@ unprotectedTest('sin SL/TP: en la misma vela se reintenta sin volver a ejecutar 
 
 unprotectedTest('si el usuario cierra la posicion a mano, no se vuelve a entrar en la misma vela', {}, async (s) => {
   s.ex.position = null;
+  s.advance(121_000); // recién abierta, la lectura podría ir atrasada
   await s.tick();
   assert.equal(s.count('open'), 1);
   assert.equal(s.marker(), undefined);
@@ -1146,11 +1157,11 @@ unprotectedTest('con SL y TP ya puestos se confirma sin enviar nada', {}, async 
 
 unprotectedTest('un stop de otra posicion o que no cubre todo el tamano no basta', {}, async (s) => {
   s.ex.failSetSLTP = false;
-  s.ex.position.size = 1;
+  s.ex.position.size = 0.5;
   s.ex.orders = [
-    { kind: 'sl', triggerPx: 50, size: 1, coversPosition: false, timestamp: Date.now() - 3_600_000 },
-    { kind: 'sl', triggerPx: 51, size: 0.75, coversPosition: false, timestamp: Date.now() },
-    { kind: 'tp', triggerPx: 500, size: 1, coversPosition: false, timestamp: Date.now() },
+    { kind: 'sl', triggerPx: 50, size: 0.5, coversPosition: false, timestamp: Date.now() - 3_600_000 },
+    { kind: 'sl', triggerPx: 51, size: 0.25, coversPosition: false, timestamp: Date.now() },
+    { kind: 'tp', triggerPx: 500, size: 0.5, coversPosition: false, timestamp: Date.now() },
   ];
   await s.evaluate();
   assert.equal(s.ex.sent.length, 3);
@@ -1176,10 +1187,12 @@ for (const [label, position] of [['cerrada', null], ['del otro lado', { asset: '
     const placed = s.count('sltp');
     s.ex.position = position;
     s.ex.signal = 'hold';
+    s.advance(121_000); // recién abierta, la lectura podría ir atrasada
     await s.evaluate();
     assert.equal(s.count('sltp'), placed);
     assert.equal(s.marker(), undefined);
-    assert.equal(s.runtime.bot.runtime.state, 'healthy');
+    if (position) assert.match(s.runtime.bot.lastError, /SHORT.*no abrió este bot/);
+    else assert.equal(s.runtime.bot.runtime.state, 'healthy');
   });
 }
 
@@ -1272,13 +1285,14 @@ unprotectedTest('con el ejecutor caido se sigue reintentando la proteccion', {},
 
 unprotectedTest('si el bot cambia de activo, la marca no se aplica al activo nuevo', {}, async (s) => {
   s.harness.currentRow.asset = 'ETH';
+  s.harness.currentRow.managed_position_json = null;
   s.ex.position = { asset: 'ETH', side: 'long', size: 3, entryPrice: s.ex.close };
   s.ex.signal = 'hold';
   const placed = s.count('sltp');
   await s.evaluate();
   assert.equal(s.count('sltp'), placed);
   assert.equal(s.marker(), undefined);
-  assert.match(s.payloads.filter((item) => item.event === 'runtime_warning').at(-1).message, /BTC.*sin SL\/TP/);
+  assert.ok(s.warnings().some(({ message }) => /BTC.*sin SL\/TP/.test(message)));
 });
 
 test('entrada dada por fallida pero llena: se marca y se sigue reintentando', async () => {
@@ -1352,7 +1366,7 @@ test('activate() o stop() durante el registro de un fallo con el bot pausado no 
 
 for (const paused of [false, true]) {
   test(`reverse que cierra y no logra abrir: el error guarda la operacion cerrada (${paused ? 'pausado' : 'activo'})`, async () => {
-    const s = setupProtectionScenario();
+    const s = setupProtectionScenario({ managed_position_json: OWN_SHORT });
     s.ex.position = { asset: 'BTC', side: 'short', size: -1, entryPrice: 100 };
     s.ex.openError = 'Open rechazado';
     s.ex.openErrorProps = { exchangeRejected: true };
@@ -1595,7 +1609,8 @@ unprotectedTest('I4: con el mismo precio de entrada y menos tamano se protege lo
   assert.equal(s.marker(), undefined);
 });
 
-unprotectedTest('I4: otro precio de entrada es otra posicion: no se coloca nada y se avisa una vez', {}, async (s) => {
+unprotectedTest('I4: sin registro, otro precio de entrada es otra posicion: no se coloca nada y se avisa una vez', {}, async (s) => {
+  s.harness.currentRow.managed_position_json = null;
   const sent = s.ex.sent.length;
   s.ex.position = { ...s.ex.position, entryPrice: s.ex.close * 1.01 };
   s.ex.failSetSLTP = false;
@@ -1605,16 +1620,20 @@ unprotectedTest('I4: otro precio de entrada es otra posicion: no se coloca nada 
   assert.equal(s.ex.sent.length, sent);
   assert.equal(s.marker(), undefined);
   assert.equal(s.warnings().filter((item) => /ya no es la que abrió el bot/.test(item.message)).length, 1);
+  assert.match(s.runtime.bot.lastError, /no abrió este bot/, 'sigue a la vista');
   assert.equal(events(s, 'runtime_recovered'), 0);
 });
 
-test('I4: el precio de llenado distingue la posicion desde la primera lectura', async () => {
+test('I4: con registro, un precio de llenado distinto no le quita el SL/TP a la posicion', async () => {
   const s = setupProtectionScenario();
   s.ex.openResult = { result: { avgPx: s.ex.close * 1.02 } };
   try {
     await s.evaluate();
+    assert.ok(s.marker());
+    s.ex.failSetSLTP = false;
+    await s.evaluate();
     assert.equal(s.marker(), undefined);
-    assert.equal(s.warnings().some((item) => /ya no es la que abrió el bot/.test(item.message)), true);
+    assert.equal(s.ex.orders.length, 2);
   } finally {
     s.release();
   }
@@ -1757,7 +1776,7 @@ unprotectedTest('I6: con la marca puesta los respaldos de cache no avisan ni tap
 });
 
 test('I6: si la base falla a mitad de un reverse, el error conserva la operacion cerrada', async () => {
-  const s = setupProtectionScenario();
+  const s = setupProtectionScenario({ managed_position_json: OWN_SHORT });
   s.ex.position = { asset: 'BTC', side: 'short', size: -1, entryPrice: 100 };
   const original = botsRepository.getById;
   let failed = false;
@@ -1826,6 +1845,8 @@ for (const failSetSLTP of [true, false]) {
       s.ex.position = null;
       await s.runtime.activate();
       s.runtime.stopLoop();
+      await s.tick();
+      s.advance(121_000);
       await s.tick();
       assert.equal(s.count('open'), 1);
       assert.equal(s.marker(), undefined);
@@ -1910,11 +1931,13 @@ function raceManualAction(s, action, { erase }) {
   const getTradingService = tradingFactory.getTradingService;
   const releaseFactory = withPatched(tradingFactory, {
     getTradingService: (...args) => {
-      pending = pending || s.runtime[action]();
+      // Una parada pedida antes de enviar la orden ya impediría abrir: llega justo después.
+      if (action === 'activate') pending = pending || s.runtime[action]();
       return getTradingService(...args);
     },
   });
   s.ex.openHook = async () => {
+    pending = pending || s.runtime[action]();
     open();
     await pending;
     s.runtime.stopLoop();
@@ -2052,6 +2075,7 @@ test('N2: sin poder leer la cuenta, una entrada dudosa tampoco opera sobre un re
 test('D4: con una posicion real visible del otro lado se usa la real', () => withDoubtfulEntry(false, async (s) => {
   const real = { asset: 'BTC', side: 'short', size: -0.5, entryPrice: 123 };
   Object.assign(s.ex, { hideSnapshot: false, position: real, signal: 'close' });
+  s.harness.currentRow.managed_position_json = { ...OWN_SHORT, size: 0.5 }; // la que no se llegó a cerrar
   let seen;
   const releaseEngine = withPatched(strategyEngine, {
     validateStrategy: async ({ context }) => { seen = context.account.position; return { signal: { type: 'close' } }; },
@@ -2209,6 +2233,7 @@ unprotectedTest('D4: con la marca confirmada, una posicion visible del otro lado
 for (const signal of ['close', 'long']) {
   test(`N2: si la posicion visible desaparece al cerrarla (${signal}), la entrada dudosa espera en silencio`, () => withDoubtfulEntry(false, async (s) => {
     const before = s.events.length;
+    s.harness.currentRow.managed_position_json = OWN_SHORT;
     Object.assign(s.ex, { hideSnapshot: false, position: { asset: 'BTC', side: 'short', size: -1, entryPrice: 100 }, signal });
     const releaseEngine = withPatched(strategyEngine, {
       validateStrategy: async () => { s.ex.position = null; return { signal: { type: signal } }; },
@@ -2396,3 +2421,291 @@ test('I1: un respaldo de cache antes del fallo tampoco arrastra la fecha vieja',
     scenario.release();
   }
 });
+
+// --- Activar, pausar, parar y la pausa del sistema a la vez ---
+
+const tick = (ms = 0) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** Un runtime cuyas escrituras pasan por `before(payload)`; al acabar se destruye. */
+function setupRaces(t, { row = createBotRow({ status: 'paused' }), before = async () => {}, turnLimitMs } = {}) {
+  const harness = createHarness(row);
+  const original = botsRepository.updateRuntime;
+  const written = [];
+  const releaseRepo = withPatched(botsRepository, {
+    updateRuntime: async (user, bot, data) => {
+      await before(data);
+      const result = await original(user, bot, data);
+      if (result) written.push(data.status);
+      return result;
+    },
+  });
+  const releaseBalance = withPatched(balanceCacheService, { getSnapshot: async () => ({ positions: [] }) });
+  const runtime = new BotRuntime(1, harness.currentRow, { turnLimitMs });
+  t.after(() => { runtime.destroy(); releaseBalance(); releaseRepo(); harness.release(); });
+  return { harness, runtime, written };
+}
+
+const systemPause = (runtime) => runtime._pauseBySystem({ stage: 'runtime', message: 'demasiados fallos', failures: 5 });
+
+for (const action of ['pause', 'stop']) {
+  test(`${action}() durante la escritura de activate() manda al final, sin bucle`, async (t) => {
+    // Activar tarda más que pausar: comprueba la estrategia en una transacción.
+    const { harness, runtime, written } = setupRaces(t, { before: (data) => data.status === 'active' && tick(20) });
+    const activating = runtime.activate();
+    await tick();
+    await Promise.all([activating, runtime[action]()]);
+    assert.equal(runtime.timer, null);
+    assert.deepEqual(written, ['active', MANUAL_STATUS[action]]);
+    assert.equal(harness.currentRow.status, MANUAL_STATUS[action]);
+    assert.equal(runtime.bot.status, MANUAL_STATUS[action]);
+    await runtime.activate();
+    assert.notEqual(runtime.timer, null, 'activar otra vez sí lo arranca');
+  });
+}
+
+test('un runtime destruido mientras se activa no arranca el bucle', async (t) => {
+  const { runtime } = setupRaces(t, { before: () => tick(10) });
+  const activating = runtime.activate();
+  runtime.destroy();
+  await activating;
+  assert.equal(runtime.timer, null);
+});
+
+test('un activate() que falla no arranca el bucle ni impide pausar después', async (t) => {
+  const { harness, runtime } = setupRaces(t, {
+    before: async (data) => { if (data.status === 'active') throw new Error('DB down'); },
+  });
+  const activating = runtime.activate();
+  activating.catch(() => {});
+  await tick(); // ya comprobó la cuenta y está escribiendo
+  const pausing = runtime.pause();
+  await assert.rejects(activating, /DB down/);
+  await pausing;
+  assert.equal(runtime.timer, null);
+  assert.equal(harness.currentRow.status, 'paused');
+});
+
+for (const last of ['active', 'paused']) {
+  test(`la pausa del sistema y activar a la vez: si ${last} se escribe al final, el bucle lo refleja`, async (t) => {
+    const { harness, runtime, written } = setupRaces(t, { row: createBotRow(), before: (data) => tick(data.status === 'active' ? 20 : 2) });
+    runtime.startLoop();
+    const actions = [() => systemPause(runtime), () => runtime.activate()];
+    if (last === 'paused') actions.reverse();
+    await Promise.all(actions.map((run) => run()));
+    assert.deepEqual(written, last === 'active' ? ['paused', 'active'] : ['active', 'paused']);
+    assert.equal(harness.currentRow.status, last);
+    assert.equal(runtime.bot.status, last);
+    assert.equal(runtime.timer !== null, last === 'active');
+  });
+}
+
+test('si la pausa del sistema o la del usuario no se guardan, el bot sigue activo y evaluándose', async (t) => {
+  const { harness, runtime } = setupRaces(t, {
+    row: createBotRow(), before: async (data) => { if (data.status === 'paused') throw new Error('DB down'); },
+  });
+  const events = [];
+  runtime.on('runtime_paused', () => events.push('runtime_paused'));
+  runtime.startLoop();
+  await systemPause(runtime);
+  assert.deepEqual(events, [], 'no se anuncia una pausa que no existe');
+  assert.notEqual(runtime.timer, null);
+  await assert.rejects(runtime.pause(), /DB down/);
+  assert.equal(harness.currentRow.status, 'active');
+  assert.notEqual(runtime.timer, null);
+});
+
+test('una lectura atrasada no deja un bot activo sin evaluar: el bucle relee la base', async (t) => {
+  const { runtime } = setupRaces(t, { row: createBotRow() });
+  let evaluations = 0;
+  runtime.evaluateLatest = async () => { evaluations += 1; };
+  runtime.startLoop();
+  runtime.bot.status = 'paused';
+  await runtime._tick();
+  assert.equal(runtime.bot.status, 'active');
+  assert.equal(evaluations, 1);
+  assert.notEqual(runtime.timer, null);
+});
+
+for (const action of ['pause', 'stop']) {
+  test(`${action}() no espera sin límite a un activate() que no responde`, async (t) => {
+    const { harness, runtime } = setupRaces(t, {
+      row: createBotRow(), turnLimitMs: 40, before: (data) => data.status === 'active' && new Promise(() => {}),
+    });
+    runtime.activate();
+    await tick();
+    const startedAt = Date.now();
+    await runtime[action]();
+    assert.ok(Date.now() - startedAt < 500);
+    assert.equal(harness.currentRow.status, MANUAL_STATUS[action]);
+    assert.equal(runtime.bot.status, MANUAL_STATUS[action]);
+    assert.equal(runtime.timer, null);
+  });
+
+  test(`un activate() que responde tarde no pisa ${action}()`, async (t) => {
+    let finish;
+    const { harness, runtime } = setupRaces(t, {
+      row: createBotRow(), turnLimitMs: 40, before: (data) => data.requireUsableStrategy && new Promise((resolve) => { finish = resolve; }),
+    });
+    const activating = runtime.activate();
+    await tick();
+    await runtime[action]();
+    // Esta base simulada escribe aunque ya no toque; la real lo deshace (bots.repository.test.js).
+    finish();
+    await activating;
+    await tick(10);
+    assert.equal(harness.currentRow.status, MANUAL_STATUS[action]);
+    assert.equal(runtime.bot.status, MANUAL_STATUS[action]);
+    assert.equal(runtime.timer, null);
+  });
+}
+
+test('una pausa cuya escritura no responde avisa a tiempo, y mientras tanto no se evalúa', async (t) => {
+  let finish;
+  const { harness, runtime } = setupRaces(t, {
+    row: createBotRow(), turnLimitMs: 40, before: () => new Promise((resolve) => { finish = resolve; }),
+  });
+  runtime.startLoop();
+  await assert.rejects(runtime.pause(), (error) => error.status === 409 && /pausa/.test(error.message));
+  assert.equal(runtime.timer, null);
+  assert.equal(await runtime.evaluateLatest({ force: true }), null);
+  finish();
+  await tick(10);
+  assert.equal(harness.currentRow.status, 'paused');
+  assert.equal(runtime.bot.status, 'paused');
+  assert.equal(runtime.timer, null);
+});
+
+/** Un bot activo cuya primera pausa avisa de que tarda (409); sus escrituras las decide `state.write`. */
+async function setupOwedStop(t, action = 'pause') {
+  const state = { attempts: 0, write: null };
+  let failFirst;
+  const { harness, runtime } = setupRaces(t, {
+    row: createBotRow(), turnLimitMs: 30,
+    before: (data) => {
+      if (data.status === 'active') return undefined;
+      state.attempts += 1;
+      if (state.attempts === 1) return new Promise((_resolve, reject) => { failFirst = reject; });
+      return state.write?.();
+    },
+  });
+  runtime.stopRetryMs = 5;
+  runtime.startLoop();
+  await assert.rejects(runtime[action](), { status: 409 });
+  return { harness, runtime, state, failFirst: () => failFirst(new Error('DB down')) };
+}
+
+for (const action of ['pause', 'stop']) {
+  test(`${action}() que avisó con un 409 y luego no se guarda se reintenta hasta guardarse`, async (t) => {
+    const { harness, runtime, state, failFirst } = await setupOwedStop(t, action);
+    state.write = () => { if (state.attempts < 4) throw new Error('DB down'); };
+    failFirst();
+    await tick(1);
+    assert.equal(harness.currentRow.status, 'active');
+    assert.equal(runtime.timer, null, 'mientras tanto no se evalúa');
+    assert.equal(await runtime.evaluateLatest({ force: true }), null);
+    await tick(120);
+    assert.equal(state.attempts, 4);
+    assert.equal(harness.currentRow.status, MANUAL_STATUS[action]);
+    assert.equal(runtime.bot.status, MANUAL_STATUS[action]);
+    assert.equal(runtime.timer, null);
+  });
+}
+
+test('repetir una pausa pendiente y que falle al momento no la cancela', async (t) => {
+  const { harness, runtime, state, failFirst } = await setupOwedStop(t);
+  let down = true;
+  state.write = () => { if (down) throw new Error('DB down'); };
+  failFirst();
+  await assert.rejects(runtime.pause(), /DB down/);
+  assert.equal(runtime.timer, null);
+  down = false;
+  await tick(60);
+  assert.equal(harness.currentRow.status, 'paused');
+});
+
+test('activar cancela los reintentos de una pausa pendiente', async (t) => {
+  const { harness, runtime, state, failFirst } = await setupOwedStop(t);
+  failFirst();
+  await runtime.activate();
+  const { attempts } = state;
+  await tick(60);
+  assert.equal(state.attempts, attempts);
+  assert.equal(harness.currentRow.status, 'active');
+  assert.notEqual(runtime.timer, null);
+});
+
+test('ningún reintento de la pausa sobrevive a destroy()', async (t) => {
+  const { runtime, state, failFirst } = await setupOwedStop(t);
+  state.write = () => { throw new Error('DB down'); };
+  failFirst();
+  await tick(1);
+  runtime.destroy();
+  const { attempts } = state;
+  await tick(60);
+  assert.equal(state.attempts, attempts);
+
+  const other = await setupOwedStop(t);
+  other.runtime.destroy();
+  other.failFirst(); // la escritura falla cuando ya no se usa
+  await tick(60);
+  assert.equal(other.state.attempts, 1);
+});
+
+test('una pausa adelantada por otra escritura cuya comprobación posterior falla también se reintenta', async (t) => {
+  const { harness, runtime, state, failFirst } = await setupOwedStop(t);
+  const releaseRepo = withPatched(botsRepository, { getById: async () => { throw new Error('DB down'); } });
+  t.after(releaseRepo);
+  state.write = () => { if (state.attempts < 3) throw new Error('DB down'); };
+  const second = runtime.pause(); // quita el turno a la primera
+  second.catch(() => {});
+  failFirst();
+  await tick(120);
+  assert.equal(harness.currentRow.status, 'paused');
+  assert.equal(runtime.timer, null);
+});
+
+for (const [name, stops] of [['sin SL/TP', {}], ['con SL/TP', { stop_loss_pct: 1, take_profit_pct: 2 }]]) {
+  for (const at of ['estrategia', 'cuenta']) {
+    test(`una evaluación en curso no abre nada tras pedir la pausa, aunque no se haya guardado (${name}, ${at})`, async () => {
+      let pausing;
+      let orders = 0;
+      let runtime;
+      const requestPause = () => { pausing = runtime.pause(); };
+      const scenario = setupRunnerScenario(createBotRow(stops), async () => {
+        if (at === 'estrategia') requestPause();
+        return { signal: { type: 'long' } };
+      });
+      ({ runtime } = scenario);
+      const original = botsRepository.updateRuntime;
+      let save;
+      const saved = new Promise((resolve) => { save = resolve; });
+      const releases = [
+        withPatched(botsRepository, {
+          updateRuntime: async (user, bot, data) => {
+            if (data.status === 'paused') await saved;
+            return original(user, bot, data);
+          },
+        }),
+        withPatched(tradingFactory, {
+          getTradingService: async () => {
+            if (at === 'cuenta') requestPause();
+            return { getMidPrice: async () => 100, openPosition: async () => { orders += 1; return {}; }, setSLTP: async () => ({}) };
+          },
+        }),
+      ];
+      try {
+        await runtime.evaluateLatest({ force: true });
+        save();
+        await pausing;
+        assert.equal(orders, 0);
+        assert.equal(scenario.harness.currentRow.status, 'paused');
+        assert.equal(JSON.parse(scenario.harness.currentRow.runtime_context_json).pendingProtection, undefined);
+        assert.equal(runtime.timer, null);
+      } finally {
+        runtime.destroy();
+        releases.forEach((release) => release());
+        scenario.release();
+      }
+    });
+  }
+}

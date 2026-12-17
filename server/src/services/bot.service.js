@@ -1,21 +1,30 @@
 const { EventEmitter } = require('events');
 const { createHash } = require('crypto');
 const botsRepository = require('../repositories/bots.repository');
-const strategiesRepository = require('../repositories/strategies.repository');
-const strategyIndicatorsRepository = require('../repositories/strategy-indicators.repository');
+const walletPurpose = require('./wallet-purpose/wallet-purpose.service');
+const versionsRepository = require('../repositories/strategy-versions.repository');
 const marketDataService = require('./market-data.service');
 const strategyEngine = require('./strategy-engine.service');
 const balanceCacheService = require('./balance-cache.service');
 const tradingFactory = require('./trading.factory');
 const config = require('../config');
 const logger = require('./logger.service');
+const { AppError, NotFoundError, ValidationError } = require('../errors/app-error');
 const { protectionMethods } = require('./bot-protection.mixin');
+const {
+  assertOwnPosition, findPosition, managedPositionMethods, readPosition, unclosedSize,
+} = require('./bot-managed-position');
 
 const INLINE_READ_RETRIES = 2;
 const STRATEGY_RETRIES = 1;
 const INLINE_RETRY_DELAY_MS = 250;
 // Una entrada dudosa bloquea nuevas entradas: se comprueba al menos cada minuto.
 const UNCONFIRMED_RETRY_MAX_MS = 60_000;
+// Lo que una pausa espera a la escritura anterior. Activar agota antes sus plazos en la base (2 s).
+const TURN_LIMIT_MS = 3_000;
+// Reintentos de una parada que no se pudo guardar: 1 s, 2 s, 4 s... hasta 1 min.
+const STOP_RETRY_MS = 1_000;
+const STOP_RETRY_MAX_MS = 60_000;
 
 function parseJson(value, fallback) {
   if (value == null || value === '') return fallback;
@@ -62,6 +71,7 @@ function mapBotRow(row) {
     id: row.id,
     userId: row.user_id,
     strategyId: row.strategy_id,
+    strategyVersionId: row.strategy_version_id ?? null,
     accountId: row.hyperliquid_account_id,
     asset: row.asset,
     timeframe: row.timeframe,
@@ -81,16 +91,6 @@ function mapBotRow(row) {
     runtime: normalizeRuntime(row),
     createdAt: Number(row.created_at),
     updatedAt: Number(row.updated_at),
-  };
-}
-
-function mapIndicatorRow(row) {
-  return {
-    id: row.id,
-    name: row.name,
-    slug: row.slug,
-    scriptSource: row.script_source,
-    parameterSchema: parseJson(row.parameter_schema_json, {}),
   };
 }
 
@@ -153,14 +153,36 @@ class RuntimeStageError extends Error {
   }
 }
 
+const UNCONFIRMED_CLOSE_RETRY_MS = 30_000;
+/** Un cierre aplazado se avisa aunque ya se hubiera avisado de que la posición es mayor. */
+const isNewNotice = (notice, known) => Boolean(notice) && (!known || (notice.kind === 'unconfirmed' && known.kind !== 'unconfirmed'));
+
 class BotRuntime extends EventEmitter {
   constructor(userId, botRow, deps = {}) {
     super();
     this.userId = userId;
     this.bot = mapBotRow(botRow);
+    this._applyManaged(parseJson(botRow.managed_position_json, null));
+    this._unsavedManaged = null;
+    this._lastClose = null; // último cierre completo: una lectura puede ir atrasada
+    this.version = null; // la fijada, ya leída: es inmutable
     this.timer = null;
+    this.destroyed = false;
+    this.turnLimitMs = deps.turnLimitMs || TURN_LIMIT_MS;
+    this._turn = null;
+    this._stopRequest = null; // última pausa o parada pedida, si no se activó después
+    this.stopRequests = 0;
+    // De la última parada ya se avisó (409) sin saber si se guardaba: se insiste hasta que conste.
+    this._stopOwed = false;
+    this._stopRetry = { timer: null, attempts: 0 };
+    this.stopRetryMs = STOP_RETRY_MS;
+    this._evaluationStops = 0; // stopRequests al empezar la evaluación en curso
     this.isEvaluating = false;
     this.tg = deps.tg || null;
+    this.fills = deps.fills || null; // registro de órdenes y ejecuciones (lab/bot-fills.service.js)
+    this._hasNewFills = false;
+    this._applyingFills = null;
+    this._hasClearOwnership = false;
     this._unsavedMarker = null;
   }
 
@@ -173,9 +195,10 @@ class BotRuntime extends EventEmitter {
     };
   }
 
-  /** Carga una fila de la base sin perder una marca de protección que no se pudo guardar. */
+  /** Carga una fila de la base sin perder una marca de protección o una posición que no se pudieron guardar. */
   _loadRow(row) {
     this.bot = { ...this.bot, ...mapBotRow(row) };
+    this._applyManaged(this._unsavedManaged ? this._unsavedManaged.record : parseJson(row.managed_position_json, null));
     if (this._unsavedMarker) this._applyMarker(this._unsavedMarker.marker, this._unsavedMarker.candle);
   }
 
@@ -188,17 +211,24 @@ class BotRuntime extends EventEmitter {
     return { ...defaultRuntime(), lastRecoveryAt: Date.now(), lastRecoveryAction: action };
   }
 
-  /** Runtime tras una acción manual: empieza de cero salvo la marca de posición sin SL/TP. */
+  /**
+   * Runtime tras una acción manual: empieza de cero salvo la marca de posición sin
+   * SL/TP y, al parar, el aviso de una entrada sin confirmar (activar ya la comprueba).
+   */
   _manualReset(action) {
     const now = Date.now();
     const marker = this._pendingProtection();
+    const notice = action === 'manual_activate' ? null : this._unconfirmedNotice();
     return {
-      lastError: marker ? this._unprotectedText() : null,
+      lastError: notice ? this._lingeringText() : this._unprotectedText() || null,
       runtime: {
         ...this._cleanRuntime(action),
-        ...(marker && {
+        ...((marker || notice) && {
           state: 'degraded',
-          context: { pendingProtection: marker, degradedStartedAt: now, stage: 'protection' },
+          context: {
+            ...(notice && { unownedPosition: notice, stage: 'position' }),
+            ...(marker && { pendingProtection: marker, degradedStartedAt: now, stage: 'protection' }),
+          },
         }),
       },
     };
@@ -206,15 +236,31 @@ class BotRuntime extends EventEmitter {
 
   async refresh() {
     const row = await botsRepository.getById(this.userId, this.bot.id);
-    if (!row) throw new Error(`Bot ${this.bot.id} no encontrado`);
+    if (!row) throw new NotFoundError('Bot no encontrado');
     this._loadRow(row);
     return this.bot;
+  }
+
+  /**
+   * Se editó la fila por fuera de este runtime. Sin esto, la próxima pausa volvería
+   * a escribir lo que tenía en memoria. `withoutPosition`: se comprobó que no hay
+   * posición, así que ni la marca ni el registro sin guardar valen ya.
+   */
+  async reloadAfterEdit({ withoutPosition }) {
+    if (withoutPosition) {
+      this._unsavedMarker = null;
+      this._unsavedManaged = null;
+      this._applyMarker(null);
+      this._applyManaged(null);
+    }
+    await this._inTurn(() => this.refresh()).run
+      .catch((err) => logger.warn('bot reload after edit failed', { botId: this.bot?.id, error: err.message }));
   }
 
   startLoop() {
     if (this.timer) return;
     this.timer = setInterval(() => {
-      this.evaluateLatest().catch((err) => logger.warn('bot evaluateLatest loop error', { botId: this.bot?.id, error: err.message }));
+      this._tick().catch((err) => logger.warn('bot evaluateLatest loop error', { botId: this.bot?.id, error: err.message }));
     }, config.intervals.botEvalMs);
     this.timer.unref?.();
   }
@@ -224,33 +270,199 @@ class BotRuntime extends EventEmitter {
     this.timer = null;
   }
 
-  async activate() {
-    this.startLoop();
-    await this.persistRuntime({
-      status: 'active',
-      ...this._manualReset('manual_activate'),
+  async _tick() {
+    // Una lectura atrasada puede haber dejado en memoria un estado que ya no es.
+    if (this.bot.status !== 'active') await this._inTurn(() => this.refresh()).run;
+    return this.evaluateLatest();
+  }
+
+  /** Deja de usarse este runtime. No cambia el estado guardado del bot. */
+  destroy() {
+    this.destroyed = true;
+    this.emit('destroyed');
+    this.stopLoop();
+    clearTimeout(this._stopRetry.timer);
+  }
+
+  /** Corre si y solo si el bot está activo, nadie ha pedido pararlo y el runtime sigue en uso. */
+  _syncLoop() {
+    if (this.bot.status === 'active' && !this._stopRequest && !this.destroyed) this.startLoop();
+    else this.stopLoop();
+  }
+
+  /**
+   * Activar, pausar, parar y la pausa del sistema escriben en el orden en que se
+   * piden, y tras cada una el bucle queda según el estado final. Quien tarda más
+   * de `turnLimitMs` pierde el turno (`overtaken`) y, cuando acaba, se relee la
+   * base. `released` resuelve al acabar (true) o al perderlo (false).
+   */
+  _inTurn(action) {
+    const previous = this._turn;
+    const turn = { overtaken: false };
+    let release;
+    turn.released = new Promise((resolve) => { release = resolve; });
+    this._turn = turn;
+    const run = (async () => {
+      if (previous && !(await previous.released)) previous.overtaken = true;
+      const timer = setTimeout(release, this.turnLimitMs, false);
+      try {
+        return await action(turn);
+      } finally {
+        clearTimeout(timer);
+        release(true);
+        if (turn.overtaken) this._reconcile();
+        else this._syncLoop();
+      }
+    })();
+    return { run, released: turn.released };
+  }
+
+  /** Una escritura que perdió su turno pudo llegar después de otras: manda la última parada pedida. */
+  _reconcile() {
+    this._inTurn(async () => {
+      await this.refresh();
+      if (this.bot.status === 'active' && this._stopRequest) await this._writeStop(this._stopRequest);
+      this.emit('status', this.bot);
+    }).run.catch((err) => {
+      logger.error('bot reconcile failed', { botId: this.bot?.id, error: err.message });
+      this._retryStop();
     });
+  }
+
+  /** Vuelve a guardar más tarde la última parada pedida, salvo que se active o se destruya antes. */
+  _retryStop() {
+    const request = this._stopRequest;
+    clearTimeout(this._stopRetry.timer);
+    if (!request || this.destroyed) return;
+    this._stopOwed = true;
+    const delay = Math.min(this.stopRetryMs * (2 ** Math.min(this._stopRetry.attempts, 10)), STOP_RETRY_MAX_MS);
+    this._stopRetry.attempts += 1;
+    const isOwed = () => this._stopOwed && this._stopRequest === request && !this.destroyed;
+    this._stopRetry.timer = setTimeout(() => {
+      if (!isOwed()) return;
+      this._inTurn(async () => {
+        if (!isOwed()) return;
+        await this._writeStop(request);
+        this.emit('status', this.bot);
+      }).run.catch((err) => {
+        logger.error('bot stop retry failed', { botId: this.bot?.id, error: err.message });
+        if (isOwed()) this._retryStop();
+      });
+    }, delay);
+    this._stopRetry.timer.unref?.();
+  }
+
+  /** Estado pedido ('paused' o 'stopped') del que se avisó que tardaba y sigue sin guardarse, o null. */
+  get pendingStop() {
+    return this._stopOwed && this._stopRequest ? this._stopRequest.status : null;
+  }
+
+  /** Al apagar: un último intento de guardar la parada pendiente, sin esperar turno ni más de `limitMs`. */
+  async flushStop(limitMs = this.turnLimitMs) {
+    if (!this.pendingStop) return;
+    clearTimeout(this._stopRetry.timer);
+    let timer;
+    const limit = new Promise((resolve) => { timer = setTimeout(resolve, limitMs, false); });
+    const saved = await Promise.race([limit, this._writeStop(this._stopRequest).then(() => true, (err) => {
+      logger.error('bot stop flush failed', { botId: this.bot?.id, error: err.message });
+      return false;
+    })]);
+    clearTimeout(timer);
+    if (!saved) logger.error('bot stop not saved before shutdown', { botId: this.bot?.id });
+  }
+
+  _settleStop() {
+    this._stopOwed = false;
+    clearTimeout(this._stopRetry.timer);
+    this._stopRetry.attempts = 0;
+  }
+
+  /** Se pidió parar durante la evaluación en curso, esté guardado o no: no debe abrir nada. */
+  _isEvaluationHalted() {
+    return this.destroyed || this.stopRequests !== this._evaluationStops;
+  }
+
+  /** `settings`: fila con los ajustes que vio el usuario; si ya no son esos al guardar, se rechaza. */
+  async activate({ settings = null } = {}) {
+    const stops = this.stopRequests;
+    if (this.managed) await this._waitForFillSync();
+    await this._inTurn(async (turn) => {
+      // Si después se pide parar o pierde el turno, la base deshace la activación.
+      const isCurrent = () => this.stopRequests === stops && !turn.overtaken;
+      if (!isCurrent()) return;
+      const expected = { ...await this._checkActivation(), settings };
+      if (!isCurrent()) return;
+      const [request, isOwed] = [this._stopRequest, this._stopOwed];
+      this._stopRequest = null;
+      this._settleStop();
+      try {
+        await this.persistRuntime({
+          status: 'active',
+          ...this._manualReset('manual_activate'),
+        }, { requireUsableStrategy: true, isCurrent, expected });
+      } catch (error) {
+        // No se activó: la parada que hubiera pedida sigue en pie.
+        if (this.stopRequests === stops) this._stopRequest = request;
+        if (this.stopRequests === stops && isOwed) this._retryStop();
+        throw error;
+      }
+    }).run;
     this.emit('status', this.bot);
     return this.bot;
   }
 
-  async pause() {
-    this.stopLoop();
-    await this.persistRuntime({
-      status: 'paused',
-      ...this._manualReset('manual_pause'),
-    });
-    this.emit('status', this.bot);
-    return this.bot;
+  /**
+   * Antes de activar: versión asignada, cuenta que se pueda usar para bots y, en
+   * su activo, ninguna posición que no sea la que dejó registrada. Devuelve lo que se comprobó, para que la base
+   * rechace la activación si entretanto cambió.
+   */
+  async _checkActivation() {
+    await this.refresh();
+    const { accountId, asset, strategyVersionId } = this.bot;
+    if (strategyVersionId == null) throw new ValidationError(botsRepository.NO_VERSION);
+    const emptyWallet = await walletPurpose.prepareClaim({ userId: this.userId, accountId, purpose: 'bots' });
+    const position = await readPosition(this.userId, accountId, asset);
+    await this._reconcileManaged(position, { canSync: false }); // ya se repasaron, sin ocupar el turno
+    assertOwnPosition(this.managed, position, asset);
+    return { accountId, asset, strategyVersionId, emptyWallet };
   }
 
-  async stop() {
+  pause() {
+    return this._halt({ status: 'paused', action: 'manual_pause' });
+  }
+
+  stop() {
+    return this._halt({ status: 'stopped', action: 'manual_stop', lastSignalHash: null });
+  }
+
+  async _writeStop(request) {
+    const { action, ...overrides } = request;
+    await this.persistRuntime({ ...overrides, ...this._manualReset(action) });
+    if (this._stopRequest === request) this._settleStop();
+  }
+
+  /** Para el bucle y las aperturas al momento; después lo guarda, sin esperar más de dos turnos. */
+  async _halt(request) {
+    this._stopRequest = request;
+    this.stopRequests += 1;
     this.stopLoop();
-    await this.persistRuntime({
-      status: 'stopped',
-      lastSignalHash: null,
-      ...this._manualReset('manual_stop'),
-    });
+    const { run, released } = this._inTurn(() => this._writeStop(request).catch((error) => {
+      // No se guardó: el bot sigue activo y quien lo pidió recibe el error. Si ya
+      // se le había avisado de que tardaba, la parada sigue en pie y se reintenta.
+      if (this._stopRequest === request && !this._stopOwed) this._stopRequest = null;
+      throw error;
+    }));
+    run.catch(() => { if (this._stopRequest === request && this._stopOwed) this._retryStop(); });
+    // Con varias escrituras colgadas delante, tampoco espera a todas.
+    const limit = new Promise((resolve) => { setTimeout(resolve, 2 * this.turnLimitMs, false).unref(); });
+    if (!(await Promise.race([released, limit]))) {
+      if (this._stopRequest === request) this._stopOwed = true;
+      throw new AppError(
+        `La ${request.status === 'paused' ? 'pausa' : 'parada'} está tardando en guardarse. El bot no abrirá nada mientras tanto y se seguirá intentando; comprueba su estado en un momento.`,
+        { status: 409, code: 'BOT_BUSY' },
+      );
+    }
+    await run;
     this.emit('status', this.bot);
     return this.bot;
   }
@@ -268,7 +480,7 @@ class BotRuntime extends EventEmitter {
    * `overrides.runtime.context` sustituye al contexto anterior: quien quiera
    * conservarlo lo copia, y quien lo reinicia (defaultRuntime) lo limpia.
    */
-  async persistRuntime(overrides = {}, { onlyIfActive = false } = {}) {
+  async persistRuntime(overrides = {}, { onlyIfActive = false, requireUsableStrategy = false, isCurrent, expected } = {}) {
     const now = Date.now();
     const has = (key) => Object.prototype.hasOwnProperty.call(overrides, key);
     const runtime = {
@@ -291,14 +503,18 @@ class BotRuntime extends EventEmitter {
       runtimeContextJson: JSON.stringify(runtime.context || {}),
       updatedAt: now,
       onlyIfActive,
+      requireUsableStrategy,
+      isCurrent,
+      expected,
     });
     if (!updatedRow) {
       await this.refresh();
       return this.bot;
     }
     this._loadRow(updatedRow);
-    // Esta escritura no toca la marca: si había una sin guardar, se reintenta.
+    // Esta escritura no toca la marca ni la posición: si estaban sin guardar, se reintenta.
     if (this._unsavedMarker) await this._saveUnsavedMarker();
+    if (this._unsavedManaged) await this._setManagedPosition(this._unsavedManaged.record);
     return this.bot;
   }
 
@@ -383,6 +599,9 @@ class BotRuntime extends EventEmitter {
     // ni cuentan como degradación.
     // Con una posición sin SL/TP tampoco: no deben tapar ese error.
     if (runtime.context?.runnerOutage || runtime.context?.pendingProtection) return;
+    // La misma caída, sin ninguna evaluación completa entre medias.
+    if (runtime.state === 'degraded' && runtime.context?.stage === stage
+      && runtime.lastRecoveryAction === (details.action || 'fallback_cache_used')) return;
     const now = Date.now();
     const nextContext = {
       ...runtime.context,
@@ -441,8 +660,9 @@ class BotRuntime extends EventEmitter {
   }
 
   async _getSnapshot(force) {
+    let snapshot;
     try {
-      return await this._withInlineRetries('balance_snapshot', () => balanceCacheService.getSnapshot(this.userId, this.bot.accountId, {
+      snapshot = await this._withInlineRetries('balance_snapshot', () => balanceCacheService.getSnapshot(this.userId, this.bot.accountId, {
         force,
       }));
     } catch (error) {
@@ -452,33 +672,67 @@ class BotRuntime extends EventEmitter {
       if (cached) {
         await this._markFallback('balance_snapshot', error.message, null, {
           action: 'fallback_cache_used',
-          actionTaken: 'Usando snapshot de cuenta cacheado mientras se recupera balance-cache',
+          actionTaken: 'No se puede leer la cuenta: el bot no abrirá nada hasta que vuelva',
         });
-        return cached;
+        return { ...cached, isFallback: true };
       }
       throw new RuntimeStageError('balance_snapshot', error.message, {
         action: 'balance_snapshot_failed',
         cause: error,
       });
     }
+    await this._reconcileManaged(this._findPosition(snapshot));
+    return snapshot;
   }
 
-  async _evaluateStrategy(strategyRow, indicatorRows, closedCandles, position) {
+  /** La versión fijada del bot, o null si no tiene. Se lee una vez: no cambia. */
+  async _loadVersion() {
+    const { strategyVersionId } = this.bot;
+    if (strategyVersionId == null) return null;
+    if (this.version?.id !== strategyVersionId) {
+      this.version = await versionsRepository.getById(this.userId, strategyVersionId);
+    }
+    return this.version;
+  }
+
+  /** Sin versión no se sabe qué ejecutar: deja de evaluar hasta que se le asigne una. */
+  async _haltWithoutVersion() {
+    const message = botsRepository.NO_VERSION;
+    const now = Date.now();
+    await this._inTurn(() => this._persistEvaluation({
+      status: 'error',
+      lastError: message,
+      lastEvaluatedAt: now,
+      runtime: {
+        ...this._runtime(),
+        state: 'paused_by_system',
+        nextRetryAt: null,
+        lastRecoveryAt: now,
+        lastRecoveryAction: 'version_missing',
+        systemPauseReason: message,
+      },
+    })).run;
+    if (this.bot.status !== 'error') return;
+    const actionTaken = 'El bot deja de evaluar hasta tener una versión asignada';
+    await this.appendRun('error', 'version_missing', null, null, { stage: 'version', message, actionTaken })
+      .catch((err) => logger.warn('bot appendRun failed', { botId: this.bot?.id, error: err.message }));
+    this.emit('status', this.bot);
+    this._emitRuntimeEvent('runtime_paused', { stage: 'version', message, actionTaken });
+  }
+
+  async _evaluateStrategy(version, closedCandles, position) {
     let lastError = null;
     for (let attempt = 0; attempt <= STRATEGY_RETRIES; attempt += 1) {
       try {
         return await strategyEngine.validateStrategy({
           lane: 'live',
-          source: strategyRow.script_source,
+          source: version.scriptSource,
           context: {
             market: { candles: closedCandles },
             account: { position },
-            params: {
-              ...parseJson(strategyRow.default_params_json, {}),
-              ...this.bot.params,
-            },
+            params: version.params, // ya incluyen los ajustes del bot
           },
-          customIndicators: indicatorRows.map(mapIndicatorRow),
+          customIndicators: version.indicators,
         });
       } catch (error) {
         lastError = error;
@@ -503,20 +757,21 @@ class BotRuntime extends EventEmitter {
   }
 
   _findPosition(snapshot) {
-    return snapshot.positions.find((item) => String(item.asset).toUpperCase() === this.bot.asset) || null;
+    return findPosition(snapshot, this.bot.asset);
   }
 
   /**
    * Cierre de una evaluación correcta con la posición aún sin SL/TP: avanza la
    * vela, pero el bot sigue degradado. En silencio, porque ya se avisó.
    */
-  async _markUnprotected({ signal, signalHash, latestCandle }) {
+  async _markUnprotected({ signal, signalHash, latestCandle, notice = this._runtime().context.unownedPosition }) {
     const runtime = this._runtime();
     const now = Date.now();
     const previous = this._pendingProtection();
     const marker = { ...previous, attempts: (previous.attempts || 1) + 1 };
     const degradedStartedAt = runtime.context.degradedStartedAt || now;
-    const message = this._unprotectedText('sigue');
+    const message = [this._unprotectedText('sigue'), notice?.message].filter(Boolean).join('. ');
+    const { unownedPosition: known, ...context } = runtime.context;
 
     if ((now - degradedStartedAt) >= config.bots.maxDegradedMs) {
       await this._pauseBySystem({
@@ -543,7 +798,8 @@ class BotRuntime extends EventEmitter {
         lastRecoveryAction: 'protection_pending',
         systemPauseReason: null,
         context: {
-          ...this._runtime().context,
+          ...context,
+          ...(notice && { unownedPosition: notice }),
           degradedStartedAt,
           lastFailureAt: now,
           stage: 'protection',
@@ -551,6 +807,26 @@ class BotRuntime extends EventEmitter {
         },
       },
     });
+    if (isNewNotice(notice, known)) await this._announceNotice(notice, { signal, candle: latestCandle });
+  }
+
+  /** El aviso que queda tras aplicar una señal; undefined deja el que hubiera. */
+  _noticeAfter(execution, { ownership, position, isFallback }) {
+    if (execution.action === 'close_deferred') return this._ownershipNotice('unconfirmed', position);
+    // De un respaldo no sale ningún otro aviso: la posición puede ser ya otra.
+    if (isFallback) return undefined;
+    // Cerrada su parte de una ampliada, el resto ya no es suyo.
+    if (ownership === 'larger' && !this.managed) return this._ownershipNotice('foreign', position);
+    return this._ownershipNotice(ownership === 'unconfirmed' ? 'larger' : ownership, position);
+  }
+
+  /** Una sola vez por posición ajena: después queda en `last_error` mientras siga ahí. */
+  async _announceNotice(notice, { signal, candle }) {
+    if (!notice || this.bot.status !== 'active') return;
+    const details = { stage: 'position', message: notice.message, actionTaken: 'Revisa esa posición en Hyperliquid' };
+    await this.appendRun('warning', 'position_not_owned', signal, candle, { ...details, side: notice.side, kind: notice.kind })
+      .catch((err) => logger.warn('bot appendRun failed', { botId: this.bot?.id, error: err.message }));
+    this._emitRuntimeEvent('runtime_warning', details);
   }
 
   async _attemptExecutionRecovery(error) {
@@ -563,6 +839,7 @@ class BotRuntime extends EventEmitter {
     if (!snapshot) return null;
 
     const position = this._findPosition(snapshot);
+    await this._reconcileManaged(position);
     // Falló un cierre y no queda nada a la vista, con una entrada aún en duda.
     if (!error.entryStartedAt && this._isEntryUnresolved(position)) return { unresolved: true };
     const details = {
@@ -576,6 +853,7 @@ class BotRuntime extends EventEmitter {
       if (!position) {
         details.recoveryResult = 'position_already_closed';
         await this._setPendingProtection(null);
+        await this._setManagedPosition(null);
         await this.appendRun('warning', 'execution_reconciled', error.signal, error.candle, details).catch((err) => logger.warn('bot appendRun failed', { botId: this.bot?.id, error: err.message }));
         this._emitRuntimeEvent('runtime_fallback_applied', details);
         return {
@@ -604,6 +882,8 @@ class BotRuntime extends EventEmitter {
       const { done } = await this._protectPosition(recognized, position);
       if (!done) return null;
       await this._setPendingProtection(null);
+    } else if (!['own', 'larger', 'unconfirmed'].includes(this._classifyPosition(position, true))) {
+      return null;
     }
 
     details.recoveryResult = error.stage === 'protection'
@@ -709,8 +989,7 @@ class BotRuntime extends EventEmitter {
   async _pauseBySystem({ stage, message, signal, candle, degradedStartedAt, failures }) {
     const runtime = this._runtime();
     const now = Date.now();
-    this.stopLoop();
-    await this._persistEvaluation({
+    const saved = await this._inTurn(() => this._persistEvaluation({
       status: 'paused',
       lastError: message,
       runtime: {
@@ -723,7 +1002,11 @@ class BotRuntime extends EventEmitter {
         systemPauseReason: message,
         context: { ...runtime.context, degradedStartedAt, lastFailureAt: now, stage, message },
       },
-    }).catch((err) => logger.warn('bot persistRuntime failed', { botId: this.bot?.id, error: err.message }));
+    }).then(() => true)).run.catch((err) => {
+      logger.error('bot persistRuntime failed', { botId: this.bot?.id, error: err.message });
+      return false;
+    });
+    if (!saved) return; // sigue activo: la próxima evaluación lo vuelve a intentar
     const actionTaken = 'Bot pausado automaticamente por seguridad';
     await this.appendRun('paused', 'system_paused', signal, candle, {
       stage, message, actionTaken, consecutiveFailures: failures,
@@ -808,9 +1091,23 @@ class BotRuntime extends EventEmitter {
     });
   }
 
-  async _markHealthy({ signal, signalHash, latestCandle }) {
+  /**
+   * `notice`: aviso de una posición que no es suya; sin indicarlo sigue el que hubiera, y null lo retira.
+   * `keepsDegraded`: la evaluación salió bien, pero la cuenta sigue sin poder leerse.
+   */
+  async _markHealthy({ signal, signalHash, latestCandle, keepsDegraded = false, notice = this._runtime().context.unownedPosition }) {
     if (this._pendingProtection()) {
-      await this._markUnprotected({ signal, signalHash, latestCandle });
+      await this._markUnprotected({ signal, signalHash, latestCandle, notice });
+      return;
+    }
+    if (keepsDegraded) {
+      await this._persistEvaluation({
+        lastCandleAt: latestCandle?.closeTime ?? this.bot.lastCandleAt,
+        lastSignalHash: signalHash ?? this.bot.lastSignalHash,
+        lastEvaluatedAt: Date.now(),
+        lastSignal: signal ?? this.bot.lastSignal,
+      });
+      if (this.bot.status !== 'active') await this._syncInactiveError();
       return;
     }
     const runtime = this._runtime();
@@ -823,10 +1120,15 @@ class BotRuntime extends EventEmitter {
       status: 'active',
       lastCandleAt: latestCandle?.closeTime ?? this.bot.lastCandleAt,
       lastSignalHash: signalHash ?? this.bot.lastSignalHash,
-      lastError: null,
+      lastError: notice?.message || null,
       lastEvaluatedAt: Date.now(),
       lastSignal: signal ?? this.bot.lastSignal,
-      runtime: {
+      runtime: notice ? {
+        ...this._cleanRuntime('position_not_owned'),
+        state: 'degraded',
+        nextRetryAt: notice.kind === 'unconfirmed' ? Date.now() + UNCONFIRMED_CLOSE_RETRY_MS : null,
+        context: { unownedPosition: notice, stage: 'position', message: notice.message },
+      } : {
         ...defaultRuntime(),
         lastRecoveryAt: hadIncident ? Date.now() : runtime.lastRecoveryAt,
         lastRecoveryAction: hadIncident ? 'runtime_recovered' : recoveryAction,
@@ -836,6 +1138,10 @@ class BotRuntime extends EventEmitter {
     if (this.bot.status !== 'active') {
       // Pausado durante la evaluación: no hay recuperación que anunciar.
       await this._syncInactiveError();
+      return;
+    }
+    if (notice) {
+      if (isNewNotice(notice, runtime.context.unownedPosition)) await this._announceNotice(notice, { signal, candle: latestCandle });
       return;
     }
 
@@ -855,7 +1161,7 @@ class BotRuntime extends EventEmitter {
   }
 
   async evaluateLatest({ force = false } = {}) {
-    if (this.isEvaluating || this.bot.status !== 'active') return null;
+    if (this.isEvaluating || this.bot.status !== 'active' || this._stopRequest || this.destroyed) return null;
 
     const runtime = this._runtime();
     if (!force && runtime.nextRetryAt && runtime.nextRetryAt > Date.now()) {
@@ -863,20 +1169,18 @@ class BotRuntime extends EventEmitter {
     }
 
     this.isEvaluating = true;
+    this._evaluationStops = this.stopRequests;
     let latestCandle = null;
     let signal = null;
     let signalHash = null;
 
     try {
-      const [botRow, strategyRow, indicatorRows] = await Promise.all([
-        botsRepository.getById(this.userId, this.bot.id),
-        strategiesRepository.getById(this.userId, this.bot.strategyId),
-        strategyIndicatorsRepository.listByUser(this.userId),
-      ]);
-
-      if (!botRow || !strategyRow) return null;
+      await this._applyingFills;
+      const botRow = await botsRepository.getById(this.userId, this.bot.id);
+      if (!botRow) return null;
       this._loadRow(botRow);
       if (this._unsavedMarker) await this._saveUnsavedMarker();
+      if (this._unsavedManaged) await this._setManagedPosition(this._unsavedManaged.record);
       await this._discardInvalidMarker();
       if (this.bot.status !== 'active') return null;
 
@@ -886,6 +1190,14 @@ class BotRuntime extends EventEmitter {
       if (unresolved) {
         // Ni se evalúa ni se gasta la vela: la señal se verá al resolverse.
         await this._markUnprotected({});
+        return null;
+      }
+
+      const version = await this._loadVersion();
+      if (!version) {
+        // Primero se protege lo que el bot dejara abierto.
+        if (this._pendingProtection()) await this._markUnprotected({});
+        else await this._haltWithoutVersion();
         return null;
       }
 
@@ -909,22 +1221,35 @@ class BotRuntime extends EventEmitter {
         await this._markUnprotected({});
         return null;
       }
-      const signalResult = await this._evaluateStrategy(strategyRow, indicatorRows, closedCandles, position);
+      const ownership = this._classifyPosition(position, !snapshot.isFallback);
+      if (ownership === 'wait') {
+        // Puede faltar por ver la suya: no se decide nada ni se gasta la vela.
+        if (this._pendingProtection()) await this._markUnprotected({});
+        return null;
+      }
+      const signalResult = await this._evaluateStrategy(version, closedCandles, position);
       await this._endRunnerOutage();
       // El usuario pudo pausar o parar el bot mientras corría el script.
       const current = await botsRepository.getById(this.userId, this.bot.id);
-      if (!current || current.status !== 'active') {
+      if (!current || current.status !== 'active' || this._isEvaluationHalted()) {
         if (current) this._loadRow(current);
         return null;
       }
-      signal = normalizeSignal(signalResult.signal);
+      signal = this._withDeferredClose(normalizeSignal(signalResult.signal));
       signalHash = createHash('sha1')
         .update(JSON.stringify({ signal, candle: latestCandle.closeTime }))
         .digest('hex');
 
-      const execution = await this.applySignal(signal, latestCandle, position);
-      await this._markHealthy({ signal, signalHash, latestCandle });
-      await this.appendRun('success', execution.action, signal, latestCandle, execution.details);
+      const execution = await this.applySignal(signal, latestCandle, position, ownership, snapshot);
+      const notice = this._noticeAfter(execution, { ownership, position, isFallback: snapshot.isFallback });
+      await this._markHealthy({
+        signal,
+        signalHash,
+        latestCandle: execution.repeatsCandle ? null : latestCandle,
+        notice,
+        keepsDegraded: Boolean(snapshot.isFallback && execution.action === 'close'),
+      });
+      if (!execution.isRepeated) await this.appendRun('success', execution.action, signal, latestCandle, execution.details);
       this.emit('evaluated', this.bot, {
         candle: latestCandle,
         signal,
@@ -976,17 +1301,38 @@ class BotRuntime extends EventEmitter {
       return null;
     } finally {
       this.isEvaluating = false;
+      if (this._hasNewFills) {
+        this._hasNewFills = false;
+        this.applyFills();
+      }
     }
   }
 
-  async applySignal(signal, candle, position) {
+  /**
+   * `ownership`: de quién es `position` (ver classifyPosition). Con `isFallback`
+   * puede cerrar, pero no abrir. `repeatsCandle` en el resultado: queda señal por
+   * aplicar y la vela no debe darse por evaluada. `isRepeated`: ya consta en el historial.
+   */
+  async applySignal(signal, candle, position, ownership = position ? 'own' : 'none', { isFallback = false } = {}) {
     const normalizedAsset = this.bot.asset;
 
     if (signal.type === 'hold') {
       return { action: 'hold', details: { reason: 'signal_hold' } };
     }
+    if (['foreign', 'uncertain'].includes(ownership)) {
+      return { action: 'skip_not_owned', details: { reason: 'position_not_owned', side: position.side } };
+    }
 
-    const trading = await tradingFactory.getTradingService(this.userId, this.bot.accountId);
+    if (ownership === 'unconfirmed' && signal.type !== position.side) {
+      return {
+        action: 'close_deferred',
+        details: { reason: 'ownership_unconfirmed', side: position.side },
+        repeatsCandle: true,
+        isRepeated: this._runtime().context.unownedPosition?.kind === 'unconfirmed',
+      };
+    }
+
+    const trading = await tradingFactory.getTradingService(this.userId, this.bot.accountId, { origin: 'bot' });
 
     if (signal.type === 'close') {
       if (!position) {
@@ -994,7 +1340,7 @@ class BotRuntime extends EventEmitter {
       }
       let closeResult;
       try {
-        closeResult = await trading.closePosition({ accountId: this.bot.accountId, asset: normalizedAsset });
+        closeResult = await this._closeOwnPosition(trading, position, ownership, candle?.closeTime);
       } catch (error) {
         throw new RuntimeStageError('execution', error.message, {
           signal,
@@ -1005,7 +1351,6 @@ class BotRuntime extends EventEmitter {
           cause: error,
         });
       }
-      if (!closeResult?.partial) await this._setPendingProtection(null);
       return {
         action: 'close',
         details: {
@@ -1020,10 +1365,11 @@ class BotRuntime extends EventEmitter {
     }
 
     let closedTrade = null;
+    let unclosed = 0;
     if (position && position.side !== signal.type) {
       let closeResult;
       try {
-        closeResult = await trading.closePosition({ accountId: this.bot.accountId, asset: normalizedAsset });
+        closeResult = await this._closeOwnPosition(trading, position, ownership, candle?.closeTime);
       } catch (error) {
         throw new RuntimeStageError('execution', error.message, {
           signal,
@@ -1035,12 +1381,25 @@ class BotRuntime extends EventEmitter {
         });
       }
       closedTrade = this._buildClosedTradeDetails(closeResult, { reason: 'signal_reverse' });
-      if (!closeResult?.partial) await this._setPendingProtection(null);
+      unclosed = unclosedSize(closeResult);
+      if (closeResult.leavesForeign) {
+        return {
+          action: 'close',
+          details: { side: position.side, closedTrade, reason: 'position_not_owned' },
+        };
+      }
+      if (isFallback) {
+        return {
+          action: 'close',
+          details: { side: position.side, closedTrade, reason: 'account_unread' },
+          repeatsCandle: true,
+        };
+      }
       // El usuario pudo pausar o parar durante el cierre: no se abre la contraria.
       const current = await botsRepository.getById(this.userId, this.bot.id).catch((error) => {
         throw new RuntimeStageError('runtime', error.message, { closedTrade, cause: error });
       });
-      if (!current || current.status !== 'active') {
+      if (!current || current.status !== 'active' || this._isEvaluationHalted()) {
         if (current) this._loadRow(current);
         return {
           action: 'close',
@@ -1079,28 +1438,42 @@ class BotRuntime extends EventEmitter {
     });
 
     const isProtected = this._hasProtectionConfig();
-    // Copia propia: una pausa simultánea puede dejar la de memoria sin ella.
+    // Solo sirve para reconocer luego la posición; sin él se usa el de la vela.
+    const midPrice = await this._readEntryMidPrice(trading);
+    // Copias propias: una pausa simultánea puede dejar las de memoria sin ellas.
+    const entryId = this._newOrderId();
+    let entry;
+    try {
+      entry = await this._beginManagedEntry({ side: signal.type, size, referencePrice, midPrice, since: entryStartedAt, entryId });
+    } catch (error) {
+      throw failure('execution', `No se envía la entrada porque no se pudo guardar su registro: ${error.message}`, {
+        entryRejected: true, cause: error,
+      });
+    }
     let marker = null;
-    if (isProtected) {
-      // Solo sirve para reconocer luego la posición; sin él se usa el de la vela.
-      const midPrice = await this._readEntryMidPrice(trading);
+    if (isProtected && entry) {
       try {
         marker = await this._beginProtectedEntry({
           side: signal.type, referencePrice, requestedSize: size, midPrice, since: entryStartedAt, candleTime: candle.closeTime,
         });
       } catch (error) {
+        await this._setManagedPosition(entry.previous);
         throw failure('execution', `No se envía la entrada porque no se pudo guardar su control de SL/TP: ${error.message}`, {
           entryRejected: true, cause: error,
         });
       }
-      if (!marker) {
-        return {
-          action: closedTrade ? 'close' : 'open_skip',
-          details: { side: closedTrade?.side || signal.type, closedTrade, reason: 'paused_before_open' },
-        };
-      }
+    }
+    const halted = this._isEvaluationHalted();
+    if (halted && marker) await this._cancelProtectedEntry(marker);
+    if (halted || !entry || (isProtected && !marker)) {
+      if (entry) await this._setManagedPosition(entry.previous);
+      return {
+        action: closedTrade ? 'close' : 'open_skip',
+        details: { side: closedTrade?.side || signal.type, closedTrade, reason: 'paused_before_open' },
+      };
     }
 
+    this._trackOrder('entry', entryId, { candleTime: candle.closeTime });
     let openResult;
     try {
       openResult = await trading.openPosition({
@@ -1110,9 +1483,14 @@ class BotRuntime extends EventEmitter {
         size,
         leverage: this.bot.leverage,
         marginMode: this.bot.marginMode,
+        cloid: entryId,
       });
     } catch (error) {
+      this._trackFailure(entryId, error);
       const entryRejected = Boolean(error.orderNotSent || error.exchangeRejected);
+      await this._setManagedPosition(entryRejected ? entry.previous : {
+        ...entry, settleFrom: Date.now(), ...(error.orderMidPrice && { orderMidPrice: error.orderMidPrice }),
+      });
       if (isProtected && entryRejected) {
         await this._cancelProtectedEntry(marker);
       } else if (isProtected) {
@@ -1123,9 +1501,13 @@ class BotRuntime extends EventEmitter {
       throw failure('execution', error.message, { entryStartedAt, entryRejected, cause: error });
     }
 
+    // Se espera más abajo: guardarlo no debe retrasar el stop.
+    this._trackOrder('entry', entryId, { oid: openResult?.result?.oid, candleTime: candle.closeTime });
+    const recorded = this._recordOpen(entry, openResult, unclosed);
     if (isProtected) {
       const fillPrice = Number(openResult?.result?.avgPx) || null;
-      marker = { ...marker, filled: true, settleFrom: Date.now(), ...(fillPrice && { entryPrice: fillPrice }) };
+      // Si parte de la orden cerró lo que quedaba de la contraria, la entrada tiene otro precio.
+      marker = { ...marker, filled: true, settleFrom: Date.now(), ...(fillPrice && unclosed === 0 && { entryPrice: fillPrice }) };
       // Se vuelve a guardar por si una pausa la pisó, sin retrasar el stop.
       const saved = this._setPendingProtection(marker);
       // Es parte de la entrada: se envía aunque el usuario acabe de pausar.
@@ -1134,6 +1516,7 @@ class BotRuntime extends EventEmitter {
         tp: this.bot.takeProfitPct ? size : 0,
       }, { price: fillPrice, recheckStatus: false });
       await saved;
+      await recorded;
       if (outcome.missing.length) {
         await this._setPendingProtection(this._markerAfter(marker, outcome));
         throw failure('protection', outcome.errors.join('; '), {
@@ -1141,6 +1524,7 @@ class BotRuntime extends EventEmitter {
         });
       }
     }
+    await recorded;
     await this._setPendingProtection(null, { operatedCandle: candle.closeTime });
 
     return {
@@ -1158,7 +1542,7 @@ class BotRuntime extends EventEmitter {
   }
 }
 
-Object.assign(BotRuntime.prototype, protectionMethods);
+Object.assign(BotRuntime.prototype, protectionMethods, managedPositionMethods);
 
 module.exports = {
   BotRuntime,

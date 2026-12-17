@@ -186,4 +186,6 @@
     z-index: 100;
     box-shadow: var(--shadow-dropdown);
   }
+
+  .closeBtn { width: 44px; height: 44px; }
 }

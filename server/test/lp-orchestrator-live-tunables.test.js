@@ -8,6 +8,8 @@ const {
 const { resolveCenterDeadZone } = require('../src/services/protected-pool-delta-neutral.helpers');
 const { LpOrchestratorService } = require('../src/services/lp-orchestrator.service');
 
+require('./helpers/free-wallets').useFreeWallets();
+
 const PROTECCION_VIVA = 77;
 
 function buildService({ orchestrator, tunableWrites, configWrites = [], logs = [] }) {
@@ -21,6 +23,7 @@ function buildService({ orchestrator, tunableWrites, configWrites = [], logs = [
       updateTunables: async (userId, id, patch) => { tunableWrites.push({ id, patch }); return id; },
     },
     uniswapProtectionService: { normalizeLiveTunables },
+    db: {}, // sin transacciones
   });
 }
 

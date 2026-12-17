@@ -156,7 +156,8 @@ test('peticiones malformadas sin token no tumban al ejecutor', async (t) => {
     socket.on('data', (chunk) => { data += chunk; });
     socket.on('error', () => {});
     socket.write(raw);
-    await Promise.race([once(socket, 'close'), new Promise((resolve) => setTimeout(resolve, 1_000))]);
+    // Sin once(): rechaza con cualquier 'error', y aquí un EPIPE es normal.
+    await Promise.race([new Promise((resolve) => { socket.on('close', resolve); }), new Promise((resolve) => setTimeout(resolve, 1_000))]);
     socket.destroy();
     return data;
   };

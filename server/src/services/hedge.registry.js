@@ -17,7 +17,7 @@ const registry = createRegistry({
   async buildFn(userId, accountId) {
     const [account, hl, tg] = await Promise.all([
       hyperliquidAccountsService.resolveAccount(userId, accountId),
-      hlRegistry.getOrCreate(userId, accountId),
+      hlRegistry.getOrCreate(userId, accountId, { origin: 'hedge' }),
       tgRegistry.getOrCreate(userId),
     ]);
     const service = new HedgeService(userId, account, hl, tg);
@@ -30,7 +30,7 @@ const registry = createRegistry({
 });
 
 async function getOrCreate(userId, accountId) {
-  const account = await hyperliquidAccountsService.resolveAccount(userId, accountId);
+  const account = await hyperliquidAccountsService.resolveAccount(userId, accountId, { defaultFor: 'hedge' });
   return registry.getOrCreate(userId, account.id);
 }
 

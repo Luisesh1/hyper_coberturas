@@ -1,4 +1,5 @@
 const db = require('../db');
+const { ValidationError } = require('../errors/app-error');
 
 async function listByUser(userId) {
   const { rows } = await db.query(
@@ -9,13 +10,14 @@ async function listByUser(userId) {
             b.updated_at AS backtest_updated_at
      FROM strategies s
      LEFT JOIN strategy_backtests b ON b.strategy_id = s.id
-     WHERE s.user_id = $1
+     WHERE s.user_id = $1 AND s.archived_at IS NULL
      ORDER BY s.updated_at DESC, s.id DESC`,
     [userId]
   );
   return rows;
 }
 
+/** También devuelve las archivadas: quien la vaya a usar debe mirar `archived_at`. */
 async function getById(userId, strategyId) {
   const { rows } = await db.query(
     `SELECT s.*,
@@ -65,7 +67,7 @@ async function update(userId, strategyId, payload) {
             default_params_json = $8,
             is_active_draft = $9,
             updated_at = $10
-      WHERE user_id = $1 AND id = $2
+      WHERE user_id = $1 AND id = $2 AND archived_at IS NULL
       RETURNING *`,
     [
       userId,
@@ -83,18 +85,54 @@ async function update(userId, strategyId, payload) {
   return rows[0] || null;
 }
 
-async function remove(userId, strategyId) {
-  const { rowCount } = await db.query(
-    'DELETE FROM strategies WHERE user_id = $1 AND id = $2',
+/**
+ * Archiva si no tiene bots activos y devuelve los que lo impiden. null si no
+ * existe o ya estaba archivada. El candado choca con el de assertUsable: un bot
+ * que se está activando o se activa antes (y se ve aquí) o encuentra la
+ * estrategia archivada.
+ */
+async function archive(userId, strategyId, now) {
+  return db.transaction(async (client) => {
+    const { rows } = await client.query(
+      `SELECT id FROM strategies
+        WHERE user_id = $1 AND id = $2 AND archived_at IS NULL
+        FOR NO KEY UPDATE`,
+      [userId, strategyId]
+    );
+    if (!rows[0]) return null;
+    // Solo 'active' se ejecuta o se reanuda solo, también en reintento o degradado.
+    const { rows: activeBots } = await client.query(
+      `SELECT b.id, b.asset, a.alias AS account_alias
+         FROM bot_instances b
+         JOIN hyperliquid_accounts a ON a.id = b.hyperliquid_account_id
+        WHERE b.user_id = $1 AND b.strategy_id = $2 AND b.status = 'active'
+        ORDER BY b.id`,
+      [userId, strategyId]
+    );
+    if (!activeBots.length) {
+      await client.query('UPDATE strategies SET archived_at = $3 WHERE user_id = $1 AND id = $2', [userId, strategyId, now]);
+    }
+    return { activeBots };
+  });
+}
+
+/**
+ * Exige que la estrategia sea del usuario y no esté archivada, y lo mantiene
+ * hasta el fin de la transacción de `client`.
+ */
+async function assertUsable(client, userId, strategyId) {
+  const { rows } = await client.query(
+    'SELECT id FROM strategies WHERE user_id = $1 AND id = $2 AND archived_at IS NULL FOR SHARE',
     [userId, strategyId]
   );
-  return rowCount > 0;
+  if (!rows[0]) throw new ValidationError('La estrategia está archivada o ya no existe');
 }
 
 module.exports = {
+  archive,
+  assertUsable,
   create,
   getById,
   listByUser,
-  remove,
   update,
 };
