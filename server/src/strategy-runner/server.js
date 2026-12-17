@@ -11,6 +11,7 @@ const fs = require('node:fs');
 const http = require('node:http');
 const path = require('node:path');
 const { randomBytes, timingSafeEqual } = require('node:crypto');
+const { createGovernor, parseGovernorConfig, readProcessMemory } = require('./governor');
 const { LANES, MAX_REQUEST_BYTES, createRunner, lanesWithBatchSlots } = require('./run-job');
 
 const DELIVERY_TIMEOUT_MS = 60_000;
@@ -54,9 +55,9 @@ function isAuthorized(req, token) {
   return received.length === expected.length && timingSafeEqual(received, expected);
 }
 
-async function handle(req, res, { token, runner }) {
+async function handle(req, res, { token, runner, governor }) {
   const [pathname, query] = req.url.split('?', 2);
-  if (req.method === 'GET' && pathname === '/health') return reply(res, 200, { ok: true });
+  if (req.method === 'GET' && pathname === '/health') return reply(res, 200, { ok: true, ...governor?.status() });
   if (req.method !== 'POST' || pathname !== '/jobs') return reject(res, 404, 'No encontrado');
   if (!isAuthorized(req, token)) return reject(res, 401, 'No autorizado');
 
@@ -116,11 +117,18 @@ function parseChildUid(value) {
   return uid;
 }
 
-async function startServer({ socketPath, lanes, childUid }) {
+async function startServer({ socketPath, lanes, childUid, governorConfig }) {
   const dir = path.dirname(socketPath);
   const tokenPath = path.join(dir, 'token');
   const token = randomBytes(32).toString('hex');
-  const runner = createRunner({ lanes, childUid });
+  // Solo si atiende la cola: el ejecutor de los bots no se regula.
+  let runner = null;
+  const governor = governorConfig && lanes.batch && createGovernor({
+    readOwnMemory: () => readProcessMemory(runner.batchPids()),
+    config: { ...governorConfig, maxSlots: lanes.batch.slots },
+  });
+  runner = createRunner({ lanes, childUid, governor });
+  governor?.start();
 
   // Un solo ejecutor por volumen: lo que haya aquí es de un arranque anterior.
   // El grupo (node en el contenedor) es el del servidor principal; los scripts
@@ -134,7 +142,7 @@ async function startServer({ socketPath, lanes, childUid }) {
 
   const server = http.createServer(SERVER_OPTIONS, (req, res) => {
     res.on('error', () => {});
-    handle(req, res, { token, runner })
+    handle(req, res, { token, runner, governor })
       .catch(() => reject(res, 400, 'Petición no válida'))
       .catch(() => res.destroy());
   });
@@ -160,8 +168,9 @@ async function main() {
   for (const name of ['SIGTERM', 'SIGINT']) process.on(name, () => process.exit(0));
   const lanes = parseLanes(process.env.STRATEGY_RUNNER_LANES, process.env.STRATEGY_RUNNER_BATCH_SLOTS);
   assertContainerLimits(process.env);
+  const governorConfig = parseGovernorConfig(process.env);
   const childUid = parseChildUid(process.env.STRATEGY_RUNNER_CHILD_UID);
-  await startServer({ socketPath: process.env.STRATEGY_RUNNER_SOCKET || '/run/strategy/runner.sock', lanes, childUid });
+  await startServer({ socketPath: process.env.STRATEGY_RUNNER_SOCKET || '/run/strategy/runner.sock', lanes, childUid, governorConfig });
   console.log(`[strategy-runner] escuchando: ${Object.keys(lanes).join(', ')}`);
 }
 

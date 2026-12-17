@@ -34,7 +34,7 @@ RUN npm ci --omit=dev
 # en docker-compose. Los limites van alli.
 FROM node:22-alpine@sha256:8ea2348b068a9544dae7317b4f3aafcdc032df1647bb7d768a05a5cad1a7683f AS runner
 WORKDIR /app
-COPY src/strategy-runner/run-job.js src/strategy-runner/child.js src/strategy-runner/server.js src/strategy-runner/
+COPY src/strategy-runner/run-job.js src/strategy-runner/child.js src/strategy-runner/server.js src/strategy-runner/governor.js src/strategy-runner/
 COPY src/services/strategy-engine.core.js src/services/indicator-library.js src/services/
 COPY src/errors/app-error.js src/errors/
 # Lee los indicadores que usa un codigo, sin ejecutarlo (trabajo `analyze`).

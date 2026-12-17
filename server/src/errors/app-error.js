@@ -65,6 +65,17 @@ class RunnerUnavailableError extends AppError {
   }
 }
 
+/**
+ * El ejecutor ha soltado un trabajo de la cola para devolver memoria a la
+ * máquina. No es culpa del script ni cuenta como intento: vuelve a la cola.
+ */
+class RunnerRequeueError extends AppError {
+  constructor(message = 'El backtest se detuvo porque a la máquina le falta memoria. Vuelve a lanzarlo en unos minutos.') {
+    super(message, { status: 503, code: 'RUNNER_REQUEUE' });
+    this.reason = 'requeue';
+  }
+}
+
 module.exports = {
   AppError,
   ValidationError,
@@ -74,5 +85,6 @@ module.exports = {
   ExternalServiceError,
   ConfigError,
   RunnerUnavailableError,
+  RunnerRequeueError,
   BacktestBusyError,
 };

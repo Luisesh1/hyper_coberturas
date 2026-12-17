@@ -231,6 +231,10 @@ validaciones del editor. El de los bots en real (`strategy-runner-live`) no camb
 | `STRATEGY_RUNNER_BATCH_SLOTS` | `1` | Backtests de la cola a la vez: `1` o `2`. Los demas esperan su turno. |
 | `STRATEGY_RUNNER_MEMORY` | `768m` | Memoria maxima: entero con `m` o `g`, desde `512m`. |
 | `STRATEGY_RUNNER_CPUS` | `1` | Nucleos maximos, p. ej. `0.5`. Sin pasar de los que tiene la maquina. |
+| `STRATEGY_RUNNER_GOVERNOR` | `on` | `off` deja de adaptar los backtests a la maquina. |
+| `STRATEGY_RUNNER_RESERVE` | `512m` | Memoria que se deja libre para el resto de la maquina. Entero con `m` o `g`. |
+| `STRATEGY_RUNNER_CPU_SAVE` | `40` | Presion de CPU (%) desde la que solo corre un backtest. Menor que la siguiente. |
+| `STRATEGY_RUNNER_CPU_WAIT` | `70` | Presion de CPU (%) desde la que los backtests de la cola se paran. |
 
 - Compose las lee del `.env` de la raiz. **En `server/.env` no tienen efecto**, salvo
   `STRATEGY_RUNNER_BATCH_SLOTS` en desarrollo sin Docker (modo `embedded`), donde no
@@ -243,6 +247,40 @@ validaciones del editor. El de los bots en real (`strategy-runner-live`) no camb
   lo explica en `docker compose -f docker-compose.prod.yml logs strategy-runner`. Si el
   texto no es un numero o un tamano, es `docker compose` quien falla, y en todas sus
   ordenes, hasta corregir el `.env`.
+
+**Los backtests de la cola se adaptan a la maquina.** El ejecutor mira cada 2 s la
+memoria disponible y la presion de **toda** la maquina, no solo la suya:
+
+| Modo | Cuando | Que hace |
+|---|---|---|
+| `normal` | Caben dos backtests (320 MB cada uno) sobre la reserva y la CPU esta por debajo de `CPU_SAVE` | Los de `STRATEGY_RUNNER_BATCH_SLOTS` |
+| `ahorro` | Solo cabe uno, o la CPU llega a `CPU_SAVE`, o no se puede leer el estado | Uno |
+| `espera` | No cabe ninguno, o la CPU llega a `CPU_WAIT` | No empieza ninguno y congela los que corren |
+
+- Frenar es inmediato. Para acelerar hacen falta 15 s seguidos de margen, y sube de un
+  modo en uno.
+- Si la CPU esta llena, el contenedor de los backtests recibe la ultima parte (`cpu_shares: 64`
+  frente a 1024). Incluye los del editor, que entonces tambien tardan mas.
+- El tiempo congelado no cuenta para el plazo del backtest, y el resultado es el mismo.
+- Con un solo backtest a la vez (por defecto), `ahorro` no cambia nada: solo avisa.
+- Los bots en real no se regulan nunca. El backtest y las validaciones del editor tampoco:
+  hay una persona esperando.
+- **Si la CPU la ocupan otros durante horas**, tras 5 min parado un backtest avanza 1 min de
+  cada 6, con la prioridad mas baja. Uno de 5 min de calculo tarda unos 30.
+- **Si falta memoria** no hay turnos, porque un proceso congelado la sigue ocupando. Si baja
+  durante 30 s, o no vuelve en 10 min, se detiene el mas reciente con el codigo
+  `RUNNER_REQUEUE`: no es un fallo del script ni cuenta como intento.
+- La presion es `some avg10` de `/proc/pressure/cpu`: el porcentaje del tiempo en que algo
+  espera turno. Este servidor ronda el 20 % sin problemas; por eso los umbrales estan en 40 y
+  70. Si lo habitual sube, subirlos: `cat /proc/pressure/cpu`. Con `100`, la CPU casi nunca los para.
+  Si el kernel no da ese dato, se usa la carga por nucleo: 1 por nucleo equivale a 50.
+
+Para ver el modo y el motivo:
+
+```bash
+docker compose -f docker-compose.prod.yml exec strategy-runner node -e \
+  "require('http').get({socketPath:'/run/strategy/runner.sock',path:'/health'},r=>r.pipe(process.stdout))"
+```
 
 En una maquina mas pequena, bajar primero la CPU (`STRATEGY_RUNNER_CPUS=0.5`) y
 despues la memoria (`STRATEGY_RUNNER_MEMORY=512m`), siempre con un solo backtest a la

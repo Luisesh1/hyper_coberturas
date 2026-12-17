@@ -3,7 +3,7 @@ const http = require('node:http');
 const path = require('node:path');
 const { setImmediate: yieldLoop, setTimeout: sleep } = require('node:timers/promises');
 const config = require('../config');
-const { ValidationError, RunnerUnavailableError } = require('../errors/app-error');
+const { ValidationError, RunnerRequeueError, RunnerUnavailableError } = require('../errors/app-error');
 const {
   LANES, MAX_REQUEST_BYTES, RESULT_LIMITS, UNSUPPORTED_TYPE, assertJob, assertSafeResult, createRunner, lanesWithBatchSlots, parseResult,
 } = require('./run-job');
@@ -11,7 +11,10 @@ const { resultSchemas } = require('./schemas');
 
 // Margen sobre cola + plazo antes de dar por colgado al ejecutor.
 const RESPONSE_GRACE_MS = 30_000;
-const MAX_BATCH_WAIT_MS = 60 * 60_000;
+// Con la máquina ocupada por otros, un backtest avanza 1 minuto de cada 6
+// (governor.js): el más largo, de 15, tarda 90, y puede tener otro delante.
+const MAX_BATCH_WAIT_MS = 4 * 60 * 60_000;
+const STATUS_TIMEOUT_MS = 5_000;
 const MAX_ERROR_LENGTH = 500;
 // Cuánto insistir si falla la conexión, antes de haber enviado nada. EAGAIN: el
 // ejecutor vive, con la cola de conexiones llena. ECONNREFUSED: nadie escucha;
@@ -77,6 +80,7 @@ async function runOverSocket(socketPath, { type, lane, timeoutMs, body }) {
   if (![200, 413, 422].includes(response.status)) {
     let reason;
     try { reason = JSON.parse(response.data.toString('utf8'))?.error?.reason; } catch { /* sin cuerpo legible */ }
+    if (reason === 'requeue') throw new RunnerRequeueError();
     throw new RunnerUnavailableError(undefined, { status: response.status }, reason);
   }
   if (response.status === 200) return response.data;
@@ -112,6 +116,20 @@ async function readResult(line, type, lease) {
   return parsed.data;
 }
 
+/** GET /health del ejecutor. */
+function getHealth(socketPath) {
+  return new Promise((resolve, reject) => {
+    http.get({ socketPath, path: '/health', agent: false, signal: AbortSignal.timeout(STATUS_TIMEOUT_MS) }, (res) => {
+      const chunks = [];
+      res.on('data', (chunk) => chunks.push(chunk));
+      res.on('error', reject);
+      res.on('end', () => {
+        try { resolve(JSON.parse(Buffer.concat(chunks).toString('utf8'))); } catch (error) { reject(error); }
+      });
+    }).on('error', reject);
+  });
+}
+
 /**
  * Los bots (`live`) tienen su propio ejecutor. Si el de un carril no responde,
  * el trabajo falla: nunca pasa al otro.
@@ -137,7 +155,22 @@ function createRunnerClient({ mode, socketPath, liveSocketPath, batchSlots }) {
     return readResult(await execute({ type, lane, timeoutMs, body }), type, lease);
   }
 
-  return { runJob };
+  /**
+   * Cómo van los backtests de la cola: `mode` es normal, ahorro o espera, y
+   * `reason` lo explica en español. Los dos, null si no se regulan (embedded,
+   * apagado o un ejecutor anterior). Rechaza con RunnerUnavailableError.
+   */
+  async function getRunnerStatus() {
+    if (local) return { mode: null, reason: null };
+    try {
+      const { mode: current = null, reason = null } = await getHealth(socketPath);
+      return { mode: current, reason };
+    } catch (error) {
+      throw new RunnerUnavailableError(undefined, { cause: error.code || error.name });
+    }
+  }
+
+  return { runJob, getRunnerStatus };
 }
 
 module.exports = {

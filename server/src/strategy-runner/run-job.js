@@ -8,12 +8,15 @@ const path = require('node:path');
 const { isUtf8 } = require('node:buffer');
 const { randomInt } = require('node:crypto');
 const { spawn } = require('node:child_process');
-const { ValidationError, RunnerUnavailableError } = require('../errors/app-error');
+const { ValidationError, RunnerRequeueError, RunnerUnavailableError } = require('../errors/app-error');
 
 const MB = 1024 * 1024;
 const MAX_REQUEST_BYTES = 32 * MB;
 const MAX_TIMEOUT_MS = 15 * 60_000;
 const BOOT_TIMEOUT_MS = 15_000;
+// El plazo de `vm` corre también con el proceso congelado: si se puede congelar,
+// lo corta solo el de este proceso. Es el máximo que admite.
+const NO_VM_TIMEOUT_MS = 2 ** 31 - 1;
 
 // `bytes`: tamaño del texto. `memory`: lo que ocuparía ya interpretado, según
 // assertSafeResult. Un backtest de 20.000 velas con los 13 indicadores en
@@ -40,10 +43,11 @@ const MAX_LANE_PENDING_BYTES = 96 * MB;
 
 // `killFirst`: si falta memoria, el kernel elige a estos hijos antes que al
 // ejecutor, que puede ocupar más que ellos con los datos y resultados de todos.
+// `governed`: cede el paso al resto de la máquina (governor.js).
 const LANES = {
   live: { slots: 2, queueWaitMs: 30_000, nice: 0 },
   interactive: { slots: 1, queueWaitMs: 30_000, nice: 0, killFirst: true },
-  batch: { slots: 1, queueWaitMs: null, nice: 10, killFirst: true },
+  batch: { slots: 1, queueWaitMs: null, nice: 10, killFirst: true, governed: true },
 };
 
 /** LANES con los huecos de `batch` que pida STRATEGY_RUNNER_BATCH_SLOTS. */
@@ -223,19 +227,54 @@ function parseResult(buffer) {
   }
 }
 
+/** Temporizador que se puede parar: el tiempo congelado no cuenta. */
+function createDeadline() {
+  let timer = null;
+  let pending = null; // { fn, left, since }
+  let paused = false;
+  const arm = () => {
+    pending.since = performance.now();
+    timer = setTimeout(pending.fn, pending.left);
+  };
+  return {
+    set(fn, ms) {
+      clearTimeout(timer);
+      pending = { fn, left: ms, since: 0 };
+      if (!paused) arm();
+    },
+    clear() {
+      clearTimeout(timer);
+      pending = null;
+    },
+    pause() {
+      if (paused) return;
+      paused = true;
+      clearTimeout(timer);
+      if (pending) pending.left = Math.max(0, pending.left - (performance.now() - pending.since));
+    },
+    resume() {
+      if (!paused) return;
+      paused = false;
+      if (pending) arm();
+    },
+  };
+}
+
 /**
  * Resuelve con la primera línea que escribe el hijo, sin interpretarla, cuando
  * el proceso ya no existe. Usa tuberías y no el canal IPC de `fork`: Node
  * acumula los mensajes IPC sin límite antes de entregarlos.
+ * `onSpawn` recibe el mando para congelar, seguir o soltar al hijo.
  */
-function runChild({ execPath, type, body, timeoutMs, nice, killFirst, uid, signal }) {
+function runChild({ execPath, type, body, timeoutMs, nice, killFirst, uid, signal, onSpawn }) {
   return new Promise((resolve, reject) => {
     let child;
     let outcome = null;
     let started = false;
     let chunks = [];
     let size = 0;
-    let timer = null;
+    let frozen = false;
+    const deadline = createDeadline();
 
     // Un SIGKILL antes de la primera salida del hijo ocurre antes de que corra
     // código del usuario (arranque), así que no se achaca al script: 'unreachable'.
@@ -244,7 +283,7 @@ function runChild({ execPath, type, body, timeoutMs, nice, killFirst, uid, signa
       'No se pudo ejecutar el script', { cause }, cause === 'SIGKILL' ? 'killed' : 'unreachable',
     );
     const finish = () => {
-      clearTimeout(timer);
+      deadline.clear();
       signal?.removeEventListener('abort', onAbort);
       runningChildren.delete(child);
       if (outcome.error) reject(outcome.error);
@@ -255,14 +294,14 @@ function runChild({ execPath, type, body, timeoutMs, nice, killFirst, uid, signa
       if (outcome) return;
       outcome = value;
       chunks = [];
-      clearTimeout(timer);
+      deadline.clear();
       child.kill('SIGKILL');
       child.stdout?.destroy();
     };
     const onAbort = () => settle({ error: notStarted('cancelado') });
 
     try {
-      child = spawn('/bin/sh', [...launcher(nice, killFirst), execPath, ...CHILD_ARGV, type, String(timeoutMs)], {
+      child = spawn('/bin/sh', [...launcher(nice, killFirst), execPath, ...CHILD_ARGV, type, String(onSpawn ? NO_VM_TIMEOUT_MS : timeoutMs)], {
         cwd: '/', env: {}, stdio: ['pipe', 'pipe', 'ignore'],
         // Al cambiar de usuario, Node vacía también los grupos suplementarios.
         ...(uid === undefined ? {} : { uid, gid: uid }),
@@ -280,7 +319,9 @@ function runChild({ execPath, type, body, timeoutMs, nice, killFirst, uid, signa
     if (child.pid === undefined) return;
 
     child.on('close', (_code, killedBy) => {
-      if (!started) settle({ error: notStarted('arranque') });
+      // Congelado no hace nada: quien lo mata es el kernel, por la memoria.
+      if (frozen) settle({ error: new RunnerRequeueError() });
+      else if (!started) settle({ error: notStarted('arranque') });
       // Esa señal no es nuestra: la manda el kernel al faltar memoria.
       else if (killedBy === 'SIGKILL') settle({ error: notStarted('SIGKILL') });
       else settle({ error: new ValidationError('El script terminó sin devolver un resultado (¿memoria agotada?)') });
@@ -293,8 +334,7 @@ function runChild({ execPath, type, body, timeoutMs, nice, killFirst, uid, signa
       // El código de usuario no ha llegado aún: lo primero es el aviso de child.js.
       if (!started) {
         started = true;
-        clearTimeout(timer);
-        timer = setTimeout(() => settle({
+        deadline.set(() => settle({
           error: new ValidationError('La ejecución del script excedió el timeout permitido'),
         }), timeoutMs);
         child.stdin.end(body);
@@ -313,9 +353,26 @@ function runChild({ execPath, type, body, timeoutMs, nice, killFirst, uid, signa
       if (end !== -1) settle({ line: chunks[0] });
     });
 
-    timer = setTimeout(() => settle({ error: notStarted('arranque') }), BOOT_TIMEOUT_MS);
+    deadline.set(() => settle({ error: notStarted('arranque') }), BOOT_TIMEOUT_MS);
     signal?.addEventListener('abort', onAbort);
     if (signal?.aborted) onAbort();
+    onSpawn?.({
+      pid: child.pid,
+      pause() {
+        if (outcome || frozen) return;
+        frozen = true;
+        child.kill('SIGSTOP');
+        deadline.pause();
+      },
+      resume() {
+        if (outcome || !frozen) return;
+        frozen = false;
+        deadline.resume();
+        child.kill('SIGCONT');
+      },
+      // SIGKILL también mata a un proceso congelado.
+      requeue: () => settle({ error: new RunnerRequeueError() }),
+    });
   });
 }
 
@@ -325,8 +382,10 @@ function runChild({ execPath, type, body, timeoutMs, nice, killFirst, uid, signa
  * (childUid, childUid + 1…), que no alcanza a este proceso ni a los de otros
  * huecos. Exige ser root. Sin él (modo `embedded`), los hijos comparten usuario
  * con este proceso y solo los contiene --permission.
+ * `governor`: cuántos hijos de los carriles `governed` pueden avanzar a la vez
+ * (governor.js). Los que sobran se congelan, empezando por el más reciente.
  */
-function createRunner({ lanes = LANES, execPath = process.execPath, childUid } = {}) {
+function createRunner({ lanes = LANES, execPath = process.execPath, childUid, governor } = {}) {
   let slotCount = 0;
   const states = new Map(Object.entries(lanes).map(([name, { slots }]) => {
     const freeSlots = Array.from({ length: slots }, () => slotCount++);
@@ -334,15 +393,44 @@ function createRunner({ lanes = LANES, execPath = process.execPath, childUid } =
   }));
   let pendingBytes = 0;
   const busy = () => new RunnerUnavailableError('El ejecutor de estrategias está ocupado');
+  const governed = []; // hijos que se pueden congelar, del más antiguo al más reciente
+  const isGoverned = (lane) => Boolean(governor && lanes[lane].governed);
 
   function next(lane) {
     const state = states.get(lane);
-    while (state.freeSlots.length && state.queue.length) {
+    const allowed = () => !isGoverned(lane) || lanes[lane].slots - state.freeSlots.length < governor.slots();
+    while (state.freeSlots.length && state.queue.length && allowed()) {
       // Las validaciones duran 1,5 s y los backtests en pantalla, hasta 8: detrás
       // de varios agotarían su espera.
       const short = state.queue.findIndex((entry) => entry.type !== 'backtest');
       const [entry] = state.queue.splice(Math.max(short, 0), 1);
       entry.start(state.freeSlots.pop());
+    }
+  }
+
+  function regulate() {
+    const slots = governor.slots();
+    governed.forEach((child, index) => (index < slots ? child.resume() : child.pause()));
+    Object.keys(lanes).filter(isGoverned).forEach(next);
+  }
+  governor?.onChange(regulate);
+  governor?.onShed(() => governed.at(-1)?.requeue());
+
+  /** runChild de un carril regulado. */
+  async function runGoverned(options) {
+    let control;
+    try {
+      return await runChild({
+        ...options,
+        onSpawn(child) {
+          control = child;
+          governed.push(control);
+          regulate();
+        },
+      });
+    } finally {
+      if (control) governed.splice(governed.indexOf(control), 1);
+      regulate();
     }
   }
 
@@ -392,7 +480,7 @@ function createRunner({ lanes = LANES, execPath = process.execPath, childUid } =
       try {
         const uid = childUid === undefined ? undefined : childUid + slot;
         const { nice, killFirst } = lanes[lane];
-        const line = await runChild({ execPath, type, body, timeoutMs, nice, killFirst, uid, signal });
+        const line = await (isGoverned(lane) ? runGoverned : runChild)({ execPath, type, body, timeoutMs, nice, killFirst, uid, signal });
         assertSafeResult(line, type);
         await deliver?.(line);
         return line;
@@ -406,7 +494,7 @@ function createRunner({ lanes = LANES, execPath = process.execPath, childUid } =
     }
   }
 
-  return { run };
+  return { run, batchPids: () => governed.map(({ pid }) => pid) };
 }
 
 module.exports = {

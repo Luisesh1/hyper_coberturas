@@ -1,0 +1,510 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const http = require('node:http');
+const path = require('node:path');
+const { spawnSync } = require('node:child_process');
+const { once } = require('node:events');
+const { setTimeout: sleep } = require('node:timers/promises');
+
+const { createGovernor, parseGovernorConfig, parseAvailableMemory, parsePressure, readMachinePressure } = require('../src/strategy-runner/governor');
+const { createRunner } = require('../src/strategy-runner/run-job');
+const { createRunnerClient } = require('../src/strategy-runner/client');
+const { HOLD, PROCESS, RUNNER_ENTRY, SERVER_DIR, evaluate, job, startRunnerProcess, tempDir } = require('./helpers/strategy-runner');
+
+const MB = 1024 * 1024;
+const GB = 1024 * MB;
+const MINUTE = 60_000;
+
+/** Regulador con lecturas y reloj simulados. Una muestra cada 2 s, como en marcha. */
+function simulate({ config = {}, ...initial } = {}) {
+  const machine = { available: 8 * GB, own: 0, cpu: 20, memory: 0, ...initial };
+  let time = 0;
+  const governor = createGovernor({
+    readMemory: () => machine.available,
+    readOwnMemory: () => machine.own,
+    readPressure: () => ({ cpu: machine.cpu, memory: machine.memory }),
+    now: () => time,
+    config: { maxSlots: 2, ...config },
+  });
+  const events = { changes: [], shed: 0 };
+  governor.onChange(({ mode }) => events.changes.push(mode));
+  governor.onShed(() => { events.shed += 1; });
+  governor.sample();
+  events.changes.length = 0; // la primera lectura no es un cambio
+  return {
+    governor,
+    machine,
+    events,
+    /** Avanza el reloj; `each` puede mover las lecturas antes de cada muestra. */
+    advance(ms, each) {
+      for (const end = time + ms; time < end;) {
+        time += 2_000;
+        each?.();
+        governor.sample();
+      }
+      return governor.mode();
+    },
+  };
+}
+
+test('la presión habitual de producción, en torno al 20 %, es normal', () => {
+  for (const cpu of [0, 20, 39]) {
+    const { governor, advance } = simulate({ cpu });
+    assert.equal(advance(MINUTE), 'normal');
+    assert.equal(governor.slots(), 2);
+  }
+});
+
+test('la presión de CPU pasa a ahorro y a espera en la siguiente lectura, con su motivo', () => {
+  const { governor, machine, events, advance } = simulate();
+  machine.cpu = 40;
+  assert.equal(advance(2_000), 'ahorro');
+  assert.equal(governor.slots(), 1);
+  assert.match(governor.status().reason, /CPU.*40 %/);
+  machine.cpu = 70;
+  assert.equal(advance(2_000), 'espera');
+  assert.equal(governor.slots(), 0);
+  assert.match(governor.status().reason, /CPU.*70 %/);
+  assert.deepEqual(events.changes, ['ahorro', 'espera']);
+});
+
+test('volver a un modo más rápido exige 15 s seguidos de margen, y de uno en uno', () => {
+  const { machine, events, advance } = simulate({ cpu: 80 });
+  machine.cpu = 10;
+  assert.equal(advance(16_000), 'espera'); // 14 s desde la primera lectura buena
+  machine.cpu = 75; // un pico: la cuenta empieza de nuevo
+  advance(2_000);
+  machine.cpu = 10;
+  assert.equal(advance(16_000), 'espera');
+  assert.equal(advance(2_000), 'ahorro');
+  assert.equal(advance(14_000), 'ahorro');
+  assert.equal(advance(4_000), 'normal');
+  assert.deepEqual(events.changes, ['ahorro', 'normal']);
+});
+
+test('alrededor de un umbral no va y viene', () => {
+  const { machine, events, advance } = simulate();
+  let high = false;
+  advance(5 * MINUTE, () => { high = !high; machine.cpu = high ? 42 : 36; });
+  machine.cpu = 36; // por debajo del umbral, sin margen
+  assert.equal(advance(5 * MINUTE), 'ahorro');
+  assert.deepEqual(events.changes, ['ahorro']);
+});
+
+test('la memoria decide según los backtests que caben sobre la reserva', () => {
+  const reserve = 512 * MB;
+  const modeWith = (available, own = 0) => simulate({ available, own }).governor.mode();
+  assert.equal(modeWith(reserve + (2 * 320 * MB)), 'normal');
+  assert.equal(modeWith(reserve + (2 * 320 * MB) - 1), 'ahorro');
+  assert.equal(modeWith(reserve + (320 * MB)), 'ahorro');
+  assert.equal(modeWith(reserve + (320 * MB) - 1), 'espera');
+  // Lo que ya ocupan los backtests no los frena a ellos mismos...
+  assert.equal(modeWith(reserve + (520 * MB), 120 * MB), 'normal');
+  assert.equal(modeWith(reserve + (200 * MB), 120 * MB), 'ahorro');
+  // ...salvo que la reserva ya esté tocada.
+  assert.equal(modeWith(reserve - 1, 2 * GB), 'espera');
+  assert.match(simulate({ available: 300 * MB }).governor.status().reason, /memoria/i);
+});
+
+test('la máquina paginando sin parar también es falta de memoria', () => {
+  assert.equal(simulate({ memory: 5 }).governor.mode(), 'ahorro');
+  assert.equal(simulate({ memory: 20 }).governor.mode(), 'espera');
+});
+
+test('sin lecturas, o sin una de ellas, ahorro; y se sigue pudiendo frenar con la otra', () => {
+  const none = createGovernor({
+    readMemory: () => { throw new Error('ENOENT'); }, readPressure: () => null, now: () => 0, config: { maxSlots: 2 },
+  });
+  none.sample();
+  assert.equal(none.mode(), 'ahorro');
+  assert.equal(none.slots(), 1);
+  assert.match(none.status().reason, /no se puede leer/i);
+  assert.equal(simulate({ available: null }).governor.mode(), 'ahorro');
+  assert.equal(simulate({ available: null, cpu: 90 }).governor.mode(), 'espera');
+  assert.equal(simulate({ cpu: null }).governor.mode(), 'ahorro');
+  assert.equal(simulate({ cpu: null, available: 100 * MB }).governor.mode(), 'espera');
+});
+
+test('horas de presión de CPU ajena: turnos de un minuto cada cinco', () => {
+  const { governor, machine, events, advance } = simulate({ cpu: 95 });
+  let active = 0;
+  const count = () => { active += governor.slots(); };
+  advance(4 * MINUTE, count);
+  assert.equal(active, 0);
+  advance(116 * MINUTE, count);
+  assert.equal(governor.mode(), 'espera');
+  const share = active / (120 * 30); // 30 lecturas por minuto
+  assert.ok(share > 0.14 && share < 0.18, `activo un ${share}`);
+  assert.equal(events.shed, 0);
+  // Falta memoria: no hay turnos, y el que hubiera se corta.
+  advance(6 * MINUTE, () => { if (governor.slots()) machine.available = 300 * MB; });
+  assert.equal(governor.slots(), 0);
+});
+
+test('si la memoria baja durante 30 s en espera, se suelta un backtest cada vez', () => {
+  const { machine, events, advance } = simulate({ available: 500 * MB });
+  const falling = () => { machine.available -= 2 * MB; };
+  advance(28_000, falling);
+  assert.equal(events.shed, 0);
+  advance(2_000, falling);
+  assert.equal(events.shed, 1);
+  advance(28_000, falling);
+  assert.equal(events.shed, 1);
+  advance(2_000, falling);
+  assert.equal(events.shed, 2);
+  advance(MINUTE); // estable: nadie más
+  assert.equal(events.shed, 2);
+});
+
+test('si la memoria se recupera a medias, la cuenta de 30 s vuelve a empezar', () => {
+  const { machine, events, advance } = simulate({ available: 500 * MB });
+  advance(20_000, () => { machine.available -= 2 * MB; });
+  machine.available = 505 * MB;
+  advance(28_000, () => { machine.available -= 2 * MB; });
+  assert.equal(events.shed, 0);
+});
+
+test('diez minutos sin memoria devuelven el backtest: congelado la sigue ocupando', () => {
+  const { events, advance } = simulate({ available: 400 * MB });
+  advance(10 * MINUTE - 2_000);
+  assert.equal(events.shed, 0);
+  advance(2_000);
+  assert.equal(events.shed, 1);
+  const cpuOnly = simulate({ cpu: 95 });
+  cpuOnly.advance(60 * MINUTE);
+  assert.equal(cpuOnly.events.shed, 0);
+});
+
+test('lecturas de /proc: memoria, presión y, sin ella, carga entre núcleos', () => {
+  assert.equal(parseAvailableMemory('MemTotal: 16 kB\nMemAvailable:    2048 kB\n'), 2 * MB);
+  assert.equal(parseAvailableMemory('MemTotal: 16 kB\n'), null);
+  const text = 'some avg10=12.50 avg60=1.00 avg300=1.00 total=1\nfull avg10=3.25 avg60=0.00 avg300=0.00 total=0\n';
+  assert.equal(parsePressure(text, 'some'), 12.5);
+  assert.equal(parsePressure(text, 'full'), 3.25);
+  assert.equal(parsePressure('', 'some'), null);
+  const reader = (files) => (file) => {
+    if (!(file in files)) throw new Error('ENOENT');
+    return files[file];
+  };
+  assert.deepEqual(readMachinePressure({ readFile: reader({ '/proc/pressure/cpu': text, '/proc/pressure/memory': text }), cores: 4 }), { cpu: 12.5, memory: 3.25 });
+  // 4 tareas para 4 núcleos, 50 %: ahorro. 6 o más, espera.
+  const load = (value) => readMachinePressure({ readFile: reader({ '/proc/loadavg': `${value} 1.00 1.00 1/2 3` }), cores: 4 });
+  assert.deepEqual(load('4.00'), { cpu: 50, memory: 0 });
+  assert.deepEqual(load('20.00'), { cpu: 100, memory: 0 });
+  assert.equal(readMachinePressure({ readFile: reader({}), cores: 4 }).cpu, null);
+});
+
+test('configuración por entorno: valores por defecto, propios y no válidos', () => {
+  assert.equal(parseGovernorConfig({ STRATEGY_RUNNER_GOVERNOR: 'off' }), null);
+  const defaults = parseGovernorConfig({});
+  assert.deepEqual([defaults.reserveBytes, defaults.cpuSave, defaults.cpuWait], [512 * MB, 40, 70]);
+  const own = parseGovernorConfig({ STRATEGY_RUNNER_RESERVE: '1g', STRATEGY_RUNNER_CPU_SAVE: '25', STRATEGY_RUNNER_CPU_WAIT: '60' });
+  assert.deepEqual([own.reserveBytes, own.cpuSave, own.cpuWait], [GB, 25, 60]);
+  for (const [name, values] of Object.entries({
+    STRATEGY_RUNNER_GOVERNOR: ['quizá', '0'],
+    STRATEGY_RUNNER_RESERVE: ['0', '0m', '512', 'mucha'],
+    STRATEGY_RUNNER_CPU_SAVE: ['0', '70', '101', 'x'],
+    STRATEGY_RUNNER_CPU_WAIT: ['0', '40', '101', 'x'],
+  })) {
+    for (const value of values) {
+      const { status, stderr } = spawnSync(process.execPath, [RUNNER_ENTRY], {
+        encoding: 'utf8', env: { STRATEGY_RUNNER_LANES: 'interactive,batch', STRATEGY_RUNNER_SOCKET: '/no/existe/r.sock', [name]: value },
+      });
+      assert.equal(status, 1);
+      assert.match(stderr, new RegExp(`no pudo arrancar: ${name} `), `${name}=${value}`);
+    }
+  }
+});
+
+// ── Con procesos de verdad ────────────────────────────────────────────
+
+/** Regulador manual: el test decide los huecos. */
+function manualGovernor(slots) {
+  let change = () => {};
+  let shed = () => {};
+  return {
+    slots: () => slots,
+    onChange: (fn) => { change = fn; },
+    onShed: (fn) => { shed = fn; },
+    set(value) { slots = value; change(); },
+    shed: () => shed(),
+  };
+}
+
+const raw = ({ payload, ...rest }, extra) => {
+  const body = Buffer.from(JSON.stringify(payload));
+  return { ...rest, bytes: body.length, readBody: async () => body, ...extra };
+};
+const batch = (body, overrides) => raw(job(body, { lane: 'batch', ...overrides }));
+const spin = (ms, result = HOLD) => `const end = Date.now() + ${ms}; while (Date.now() < end) {} ${result}`;
+/** Trabaja una cantidad fija de CPU: congelarlo no la acorta. */
+const WORK = `let x = 1; for (let i = 0; i < 1.5e8; i += 1) x = (x * 31 + i) % 1000003; return signal.hold({ x });`;
+
+const processState = (pid) => {
+  try { return fs.readFileSync(`/proc/${pid}/stat`, 'utf8').match(/\) (\w)/)[1]; } catch { return 'muerto'; }
+};
+async function waitFor(check, what, ms = 8_000) {
+  for (const end = Date.now() + ms; Date.now() < end; await sleep(20)) {
+    const value = check();
+    if (value) return value;
+  }
+  throw new Error(`No llegó a ocurrir: ${what}`);
+}
+const frozen = (runner, count = 1) => waitFor(() => {
+  const pids = runner.batchPids();
+  return pids.filter((pid) => processState(pid) === 'T').length === count && pids;
+}, `${count} congelados`);
+const running = (runner, count = 1) => waitFor(() => runner.batchPids().length === count && runner.batchPids(), `${count} en marcha`);
+
+test('un hijo congelado no gasta plazo y da el mismo resultado', async () => {
+  const governor = manualGovernor(1);
+  const runner = createRunner({ governor });
+  const plain = String(await runner.run(batch(WORK)));
+  const deadline = 4_000;
+  const pending = runner.run(batch(WORK, { timeoutMs: deadline }));
+  await running(runner);
+  const started = Date.now();
+  for (let i = 0; i < 2; i += 1) {
+    governor.set(0);
+    await frozen(runner);
+    await sleep(2_200);
+    governor.set(1);
+    await sleep(50);
+  }
+  assert.equal(String(await pending), plain);
+  assert.ok(Date.now() - started > deadline, 'la prueba debe durar más que el plazo');
+});
+
+test('el plazo sigue valiendo: solo cuenta el tiempo activo', async () => {
+  const governor = manualGovernor(1);
+  const runner = createRunner({ governor });
+  const pending = assert.rejects(runner.run(batch('while (true) {}', { timeoutMs: 600 })), { code: 'VALIDATION_ERROR', message: /timeout/ });
+  await running(runner);
+  governor.set(0);
+  const [pid] = await frozen(runner);
+  await sleep(1_000);
+  assert.equal(processState(pid), 'T');
+  governor.set(1);
+  await pending;
+});
+
+test('congelado al compilar tampoco vence el plazo interno del módulo', async () => {
+  const governor = manualGovernor(1);
+  const runner = createRunner({ governor });
+  // El plazo de vm es reloj de pared y solo cubre la compilación, que dura ms: cerrando
+  // la función que envuelve al módulo, aquí dura lo bastante para congelarla.
+  const request = batch(HOLD, { timeoutMs: 4_000 });
+  const body = Buffer.from(JSON.stringify({ ...job(HOLD).payload, source: `}), (() => { let x = 1; for (let i = 0; i < 1.5e8; i += 1) x = (x * 31 + i) % 1000003; })(), (function (module, exports) { ${evaluate(HOLD)}` }));
+  const pending = runner.run({ ...request, bytes: body.length, readBody: async () => body });
+  await running(runner);
+  await sleep(400);
+  governor.set(0);
+  await frozen(runner);
+  await sleep(4_500);
+  governor.set(1);
+  assert.match(String(await pending), /hold/);
+});
+
+test('congelado durante el arranque, espera a seguir', async () => {
+  const governor = manualGovernor(1);
+  const runner = createRunner({ governor });
+  const pending = runner.run(batch(HOLD));
+  await waitFor(() => runner.batchPids().length, 'arranque');
+  governor.set(0);
+  await frozen(runner);
+  governor.set(1);
+  assert.match(String(await pending), /hold/);
+});
+
+test('en espera no empieza ningún batch; live e interactive siguen', async () => {
+  const governor = manualGovernor(1);
+  const runner = createRunner({ governor });
+  const first = runner.run(batch(spin(300)));
+  await running(runner);
+  governor.set(0);
+  await frozen(runner);
+  let done = false;
+  const second = runner.run(batch(HOLD)).then(() => { done = true; });
+  for (const lane of ['live', 'interactive']) {
+    const started = Date.now();
+    assert.match(String(await runner.run(raw(job(HOLD, { lane })))), /hold/);
+    assert.ok(Date.now() - started < 5_000);
+  }
+  assert.equal(done, false);
+  governor.set(1);
+  await Promise.all([first, second]);
+});
+
+test('al pasar de dos huecos a uno se congela el más reciente', async () => {
+  const governor = manualGovernor(2);
+  const { LANES } = require('../src/strategy-runner/run-job');
+  const runner = createRunner({ governor, lanes: { ...LANES, batch: { ...LANES.batch, slots: 2 } } });
+  const order = [];
+  const jobs = [runner.run(batch(spin(1_200))).then(() => order.push('primero'))];
+  const [oldest] = await running(runner);
+  jobs.push(runner.run(batch(spin(1_200))).then(() => order.push('segundo')));
+  await running(runner, 2);
+  governor.set(1);
+  const pids = await frozen(runner);
+  assert.notEqual(processState(oldest), 'T');
+  assert.equal(processState(pids[1]), 'T');
+  // Al terminar el primero, el congelado ocupa su hueco sin esperar a otro cambio.
+  await Promise.all(jobs);
+  assert.deepEqual(order, ['primero', 'segundo']);
+});
+
+test('soltar un batch: muere el más reciente con un código propio y libera el hueco', async () => {
+  const governor = manualGovernor(2);
+  const { LANES } = require('../src/strategy-runner/run-job');
+  const runner = createRunner({ governor, lanes: { ...LANES, batch: { ...LANES.batch, slots: 2 } } });
+  const first = runner.run(batch(spin(800)));
+  await running(runner);
+  const second = assert.rejects(runner.run(batch(spin(800))), { code: 'RUNNER_REQUEUE', status: 503 });
+  await running(runner, 2);
+  governor.set(0);
+  const [, newest] = await frozen(runner, 2);
+  governor.shed();
+  await second;
+  assert.equal(processState(newest), 'muerto');
+  governor.set(2);
+  assert.match(String(await first), /hold/);
+  assert.match(String(await runner.run(batch(HOLD))), /hold/);
+  governor.shed(); // sin nadie en marcha no hace nada
+});
+
+test('si el cliente aborta con el hijo congelado, muere y libera el hueco', async () => {
+  const governor = manualGovernor(1);
+  const runner = createRunner({ governor });
+  const abort = new AbortController();
+  const pending = assert.rejects(runner.run({ ...batch('while (true) {}'), signal: abort.signal }), { code: 'RUNNER_UNAVAILABLE' });
+  await running(runner);
+  governor.set(0);
+  const [pid] = await frozen(runner);
+  abort.abort();
+  await pending; // sin descongelar
+  assert.equal(processState(pid), 'muerto');
+  governor.set(1);
+  assert.match(String(await runner.run(batch(HOLD))), /hold/);
+});
+
+test('si el kernel mata a un congelado, vuelve a la cola: no es culpa del script', async () => {
+  const governor = manualGovernor(1);
+  const runner = createRunner({ governor });
+  const pending = assert.rejects(runner.run(batch(spin(800))), { code: 'RUNNER_REQUEUE' });
+  await running(runner);
+  await sleep(300);
+  governor.set(0);
+  const [pid] = await frozen(runner);
+  process.kill(pid, 'SIGKILL');
+  await pending;
+});
+
+// ── El servidor del ejecutor ──────────────────────────────────────────
+
+/** Ejecutor con las lecturas de /proc sustituidas por ficheros del test. */
+async function governedRunner(t, lanes, files) {
+  const dir = tempDir(t);
+  const proc = path.join(dir, 'proc');
+  fs.mkdirSync(proc);
+  const write = ({ available = 8 * GB, cpu = 5 }) => {
+    const put = (name, text) => {
+      fs.writeFileSync(path.join(proc, `${name}.tmp`), text);
+      fs.renameSync(path.join(proc, `${name}.tmp`), path.join(proc, name));
+    };
+    put('meminfo', `MemAvailable: ${Math.round(available / 1024)} kB\n`);
+    put('pressure_cpu', `some avg10=${cpu}.00 avg60=0.00 avg300=0.00 total=0\n`);
+    put('pressure_memory', 'full avg10=0.00 avg60=0.00 avg300=0.00 total=0\n');
+  };
+  write(files);
+  const preload = path.join(dir, 'proc.js');
+  fs.writeFileSync(preload, `const fs = require('node:fs'); const real = fs.readFileSync;
+    const map = { '/proc/meminfo': 'meminfo', '/proc/pressure/cpu': 'pressure_cpu', '/proc/pressure/memory': 'pressure_memory' };
+    fs.readFileSync = (file, ...rest) => real(map[file] ? ${JSON.stringify(proc)} + '/' + map[file] : file, ...rest);`);
+  const runner = await startRunnerProcess(t, { lanes, env: { STRATEGY_RUNNER_GOVERNOR: 'on', NODE_OPTIONS: `--require ${preload}` } });
+  return { ...runner, write };
+}
+
+const childrenOf = (pid) => fs.readFileSync(`/proc/${pid}/task/${pid}/children`, 'utf8').trim().split(' ').filter(Boolean);
+
+test('/health cuenta el modo y el motivo, y el cliente los lee', async (t) => {
+  const runner = await governedRunner(t, 'interactive,batch', { cpu: 80 });
+  const status = await runner.getRunnerStatus();
+  assert.equal(status.mode, 'espera');
+  assert.match(status.reason, /CPU/);
+  runner.write({ cpu: 5 });
+  await runner.runJob(job(HOLD, { lane: 'interactive' }));
+});
+
+test('un ejecutor solo de live no se regula', async (t) => {
+  const runner = await governedRunner(t, 'live', { cpu: 100, available: 10 * MB });
+  assert.deepEqual(await runner.getRunnerStatus(), { mode: null, reason: null });
+  assert.equal((await runner.runJob(job(HOLD))).signal.type, 'hold');
+});
+
+test('getRunnerStatus: en embedded y con un ejecutor anterior no hay modo; sin ejecutor, falla', async (t) => {
+  assert.deepEqual(await createRunnerClient({ mode: 'embedded' }).getRunnerStatus(), { mode: null, reason: null });
+  const socketPath = path.join(tempDir(t), 'runner.sock');
+  await assert.rejects(createRunnerClient({ mode: 'socket', socketPath }).getRunnerStatus(), { code: 'RUNNER_UNAVAILABLE' });
+  const old = http.createServer((_req, res) => res.end('{"ok":true}')).listen(socketPath);
+  t.after(() => old.close());
+  await once(old, 'listening');
+  assert.deepEqual(await createRunnerClient({ mode: 'socket', socketPath }).getRunnerStatus(), { mode: null, reason: null });
+});
+
+test('por el socket: cae la memoria, el batch se congela y vuelve con RUNNER_REQUEUE', async (t) => {
+  const runner = await governedRunner(t, 'interactive,batch', {});
+  const pending = assert.rejects(
+    runner.runJob(job('while (true) {}', { lane: 'batch', timeoutMs: 20_000 })),
+    (error) => error.code === 'RUNNER_REQUEUE' && error.status === 503,
+  );
+  const [pid] = await waitFor(() => { const list = childrenOf(runner.child.pid); return list.length && list; }, 'hijo');
+  let available = 500 * MB;
+  const drop = setInterval(() => { available -= 5 * MB; runner.write({ available }); }, 1_000);
+  t.after(() => clearInterval(drop));
+  await waitFor(() => processState(pid) === 'T', 'congelado');
+  await pending;
+  assert.equal(processState(pid), 'muerto');
+});
+
+test('al parar el ejecutor o irse el cliente, un hijo congelado muere', async (t) => {
+  const launch = async () => {
+    const runner = await governedRunner(t, 'interactive,batch', {});
+    const req = http.request({
+      socketPath: runner.socketPath, agent: false, method: 'POST', path: '/jobs?type=validate&lane=batch&timeoutMs=60000',
+      headers: { authorization: `Bearer ${fs.readFileSync(path.join(path.dirname(runner.socketPath), 'token'), 'utf8')}` },
+    });
+    req.on('error', () => {});
+    req.end(JSON.stringify(job('while (true) {}').payload));
+    const [pid] = await waitFor(() => { const list = childrenOf(runner.child.pid); return list.length && list; }, 'hijo');
+    runner.write({ cpu: 90 });
+    await waitFor(() => processState(pid) === 'T', 'congelado');
+    return { req, pid, runner };
+  };
+  const gone = await launch();
+  gone.req.destroy();
+  await waitFor(() => processState(gone.pid) === 'muerto', 'muerte por cliente ido');
+  const { pid, runner } = await launch();
+  runner.child.kill('SIGTERM');
+  await once(runner.child, 'exit');
+  await waitFor(() => ['muerto', 'Z'].includes(processState(pid)), 'muerte por parada');
+});
+
+test('los dos compose pasan los ajustes al ejecutor de backtests y la imagen lleva el regulador', () => {
+  const names = ['STRATEGY_RUNNER_GOVERNOR', 'STRATEGY_RUNNER_RESERVE', 'STRATEGY_RUNNER_CPU_SAVE', 'STRATEGY_RUNNER_CPU_WAIT'];
+  for (const file of ['docker-compose.yml', 'docker-compose.prod.yml']) {
+    const text = fs.readFileSync(path.join(SERVER_DIR, '..', file), 'utf8');
+    const [, batchService, liveService] = text.split(/^ {2}strategy-runner(?:-live)?:/m);
+    for (const name of names) {
+      assert.match(batchService, new RegExp(`${name}: \\$\\{${name}:-`), `${file}: ${name}`);
+      assert.ok(!liveService.split(/^ {2}server:/m)[0].includes(name), `${file}: ${name} en live`);
+    }
+  }
+  const stage = fs.readFileSync(path.join(SERVER_DIR, 'Dockerfile'), 'utf8').split(/^FROM /m).find((text) => /AS runner$/m.test(text.split('\n')[0]));
+  assert.ok(stage.includes('src/strategy-runner/governor.js'));
+});
+
+test('un script no alcanza el regulador: sus señales siguen bloqueadas', async () => {
+  const { signal } = await createRunnerClient({ mode: 'embedded' }).runJob(job(`${PROCESS} return signal.hold({ kill: typeof P.kill });`));
+  assert.equal(signal.kill, 'undefined');
+});
