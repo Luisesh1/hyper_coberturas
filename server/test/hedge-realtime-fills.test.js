@@ -8,12 +8,15 @@ process.env.WS_RECONNECT_DELAY_MS = '50';
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const http = require('http');
+const { EventEmitter } = require('events');
 const WebSocket = require('ws');
 
 const config = require('../src/config');
 const hedgeRegistry = require('../src/services/hedge.registry');
 const botRegistry = require('../src/services/bot.registry');
 const hlRegistry = require('../src/services/hyperliquid.registry');
+const accountsService = require('../src/services/hyperliquid-accounts.service');
+const botFills = require('../src/services/lab/bot-fills.service');
 const hlWsClient = require('../src/websocket/hyperliquidWs');
 const { createWsServer } = require('../src/websocket/wsServer');
 const HedgeService = require('../src/services/hedge.service');
@@ -91,11 +94,15 @@ class FakeExchange {
       getAllMids: async () => ({ BTC: String(this.mid) }),
       getAssetMeta: async () => ({ index: 0, szDecimals: 2 }),
       updateLeverage: async () => ({}),
-      cancelOrder: async (_asset, oid) => {
-        if (!this.orders.delete(Number(oid))) throw new Error('Order was never placed, already canceled, or filled');
-      },
+      // Como el cliente real: si la orden ya no existe, el error va en la respuesta y no se lanza.
+      cancelOrder: async (_asset, oid) => ({
+        status: 'ok', response: { data: { statuses: [this.orders.delete(Number(oid)) ? 'success' : { error: 'Order was never placed, already canceled, or filled.' }] } },
+      }),
       placeTriggerEntry: async (order) => this._place('entry', order),
-      placeSL: async (order) => this._place('sl', order),
+      placeSL: async (order) => {
+        if (this.slRejections > 0) { this.slRejections -= 1; throw new Error('SL rechazado'); }
+        return this._place('sl', order);
+      },
       placeOrder: async (order) => ({ oid: this._place('ioc', order) }),
     };
   }
@@ -103,13 +110,16 @@ class FakeExchange {
 
 /** WebSocket con las formas de mensaje de la documentación pública. */
 class FakeHyperliquidWs {
-  constructor() { this.received = []; this.snapshot = []; }
+  constructor() { this.received = []; this.snapshot = []; this.active = new Set(); }
 
   async start() {
     this.server = new WebSocket.Server({ host: '127.0.0.1', port: 0 });
     this.server.on('connection', (socket) => socket.on('message', (raw) => {
       const { method, subscription } = JSON.parse(raw);
+      const key = JSON.stringify(subscription).toLowerCase();
+      if (method === 'unsubscribe') this.active.delete(key);
       if (method !== 'subscribe') return;
+      this.active.add(key);
       this.received.push(subscription);
       socket.send(JSON.stringify({ channel: 'subscriptionResponse', data: { method, subscription } }));
       if (subscription.type === 'userFills') {
@@ -127,6 +137,8 @@ class FakeHyperliquidWs {
     this.sendRaw(JSON.stringify({ channel: 'user', data: { fills } }));
     this.sendRaw(JSON.stringify({ channel: 'userFills', data: { user: user.toLowerCase(), fills } }));
   }
+
+  isActive(type, user) { return this.active.has(JSON.stringify({ type, user }).toLowerCase()); }
 
   dropConnections() { this.server.clients.forEach((socket) => socket.terminate()); }
   subscriptionsOf(type) { return this.received.filter((item) => item.type === type).length; }
@@ -151,7 +163,7 @@ function createHedgeService(exchange, hedges = [buildHedge()], { accountId = 10,
   return service;
 }
 
-async function withRealtime(fn, { snapshot = [], szi = 0 } = {}) {
+async function withRealtime(fn, { snapshot = [], szi = 0, hedges } = {}) {
   const originals = [
     [hedgeRegistry, 'onCreate'], [hedgeRegistry, 'get'], [hedgeRegistry, 'getAll'], [botRegistry, 'onCreate'], [hlRegistry, 'get'],
   ].map(([target, key]) => [target, key, target[key]]);
@@ -160,7 +172,8 @@ async function withRealtime(fn, { snapshot = [], szi = 0 } = {}) {
   hedgeRegistry.onCreate = (callback) => { onCreate = callback; };
   hedgeRegistry.get = (_userId, accountId) => services.get(accountId) || null;
   hedgeRegistry.getAll = () => [...services.values()];
-  botRegistry.onCreate = () => {};
+  let addBot;
+  botRegistry.onCreate = (callback) => { addBot = callback; };
   hlRegistry.get = (_userId, accountId) => ({ address: services.get(accountId).account.address });
 
   const hl = new FakeHyperliquidWs();
@@ -171,19 +184,21 @@ async function withRealtime(fn, { snapshot = [], szi = 0 } = {}) {
   const register = async (service) => { services.set(service.accountId, service); await onCreate(service); };
   const exchange = new FakeExchange();
   exchange.szi = szi;
-  const service = createHedgeService(exchange);
+  const service = createHedgeService(exchange, hedges);
   try {
     await register(service);
     hlWsClient.connect();
     await until(() => hl.subscriptionsOf('allMids') === 1, 'conexión');
-    await fn({ hl, exchange, service, register, hedge: service.hedges.get(1) });
+    await fn({ hl, exchange, service, register, addBot, hedge: service.hedges.get(1) ?? buildHedge() });
   } finally {
+    services.forEach((item) => item.stopMonitor());
     hlWsClient.ws?.removeAllListeners('close'); // que el cierre no programe otra conexión
     hlWsClient.disconnect();
     hlWsClient.isConnected = false;
     hlWsClient._reconnectAttempts = 0;
     hlWsClient.subscriptions = [];
     hlWsClient.subscribers.clear();
+    hlWsClient.beforeUserSubscribe = null;
     hl.server.clients.forEach((socket) => socket.terminate());
     hl.server.close();
     wss.close();
@@ -281,7 +296,7 @@ test('mensajes inesperados y errores al tratarlos no rompen el socket, la cobert
     await sleep(50);
     assert.equal(hedge.status, 'entry_pending'); // no pasa a `error`: el monitor la recoge
     delete service._onEntryFill;
-    hedge._fillHandledAt = null;
+    hedge._ordersChangedAt = null;
     await service._monitorPositions();
     assert.equal(hedge.status, 'open_protected');
     assert.equal(exchange.count('sl'), 1);
@@ -462,7 +477,7 @@ test('el monitor vuelve a vigilar la cobertura pasado el margen', async () => {
     exchange.orders.clear(); // alguien borró el SL
     await service._monitorPositions();
     assert.equal(exchange.count('sl'), 1);
-    hedge._fillHandledAt -= 60_000;
+    hedge._ordersChangedAt -= 60_000;
     await service._monitorPositions();
     assert.equal(exchange.count('sl'), 2);
   });
@@ -531,5 +546,281 @@ test('un fallo al suscribir no impide crear la cobertura', async () => {
     } finally {
       hlWsClient.subscribe = subscribe;
     }
+  });
+});
+
+// --- Reparación del SL ---
+
+test('si el SL falla tras la entrada, el siguiente ciclo del monitor lo repara', async () => {
+  await withRealtime(async ({ exchange, service, hedge }) => {
+    exchange.slRejections = 1;
+    service.onFill(exchange.fill(ENTRY_OID));
+    await until(() => hedge.error?.startsWith('SL pendiente'), 'SL rechazado');
+    assert.equal(hedge.status, 'entry_filled_pending_sl');
+    await service._monitorPositions();
+    assert.equal(hedge.status, 'open_protected');
+    assert.equal(exchange.count('sl'), 1);
+  });
+});
+
+test('si el SL falla mientras el monitor leía las órdenes, ese mismo ciclo lo repara', async () => {
+  await withRealtime(async ({ exchange, service, hedge }) => {
+    exchange.slRejections = 1;
+    const { tick, release } = await monitorWithOldOrders({
+      exchange, service, fill: () => exchange.fill(ENTRY_OID), settled: () => hedge.error?.startsWith('SL pendiente'),
+    });
+    release();
+    await tick;
+    assert.equal(hedge.status, 'open_protected');
+    assert.equal(exchange.count('sl'), 1);
+  });
+});
+
+// --- Ritmo de re-entrada ---
+
+function withMinCycle(t, ms) {
+  const original = config.intervals.hedgeMinCycleMs;
+  config.intervals.hedgeMinCycleMs = ms;
+  t.after(() => { config.intervals.hedgeMinCycleMs = original; });
+}
+
+test('por defecto, unos 3 ciclos por minuto', () => {
+  assert.equal(config.intervals.hedgeMinCycleMs, 20_000);
+});
+
+test('tras un ciclo corto la nueva entrada espera su turno, y ni el monitor la adelanta ni se duplica', async (t) => {
+  withMinCycle(t, 600);
+  await withRealtime(async ({ exchange, service }) => {
+    const hedge = protectedHedge(exchange);
+    hedge.entryPlacedAt = Date.now();
+    service.hedges.set(1, hedge);
+    service.onFill(exchange.fill(150));
+    await until(() => hedge.cycles.length === 1, 'ciclo cerrado');
+    await service._monitorPositions();
+    await sleep(100);
+    assert.equal(hedge.status, 'waiting');
+    assert.equal(exchange.count('entry'), 0);
+    assert.doesNotThrow(() => JSON.stringify(hedge), 'se envía al navegador');
+    await until(() => hedge.status === 'entry_pending', 'entrada a su hora, sin esperar al monitor');
+    await service._monitorPositions();
+    await sleep(50);
+    assert.equal(exchange.count('entry'), 1);
+  });
+});
+
+test('el monitor no repone la entrada recién puesta a su hora por mirar órdenes anteriores', async (t) => {
+  withMinCycle(t, 300);
+  await withRealtime(async ({ exchange, service }) => {
+    const hedge = protectedHedge(exchange);
+    hedge.entryPlacedAt = Date.now();
+    service.hedges.set(1, hedge);
+    service.onFill(exchange.fill(150));
+    await until(() => hedge.cycles.length === 1, 'ciclo cerrado');
+    let release;
+    const { getOpenOrders } = service.hl;
+    service.hl.getOpenOrders = () => new Promise((resolve) => { release = () => resolve([]); });
+    const tick = service._monitorPositions();
+    service.hl.getOpenOrders = getOpenOrders;
+    await until(() => hedge.status === 'entry_pending', 'entrada a su hora');
+    release();
+    await tick;
+    assert.equal(exchange.count('entry'), 1);
+  });
+});
+
+test('la espera no retrasa proteger una posición que aparece', async (t) => {
+  withMinCycle(t, 60_000);
+  await withRealtime(async ({ exchange, service }) => {
+    const hedge = protectedHedge(exchange);
+    hedge.entryPlacedAt = Date.now();
+    service.hedges.set(1, hedge);
+    service.onFill(exchange.fill(150));
+    await until(() => hedge.cycles.length === 1, 'ciclo cerrado');
+    hedge._flatAt = null; // ya no es la lectura atrasada de justo después del cierre
+    exchange.szi = -1;
+    await service._monitorPositions();
+    await service._monitorPositions();
+    assert.equal(hedge.status, 'open_protected');
+    assert.deepEqual(exchange.sent.map(({ kind }) => kind), ['sl']);
+  });
+});
+
+test('cancelar o detener durante la espera no deja una entrada pendiente de salir', async (t) => {
+  withMinCycle(t, 200);
+  for (const stop of [(service) => service.cancelHedge(1), (service) => service.stopMonitor()]) {
+    await withRealtime(async ({ exchange, service }) => {
+      const hedge = protectedHedge(exchange);
+      hedge.entryPlacedAt = Date.now();
+      service.hedges.set(1, hedge);
+      service.onFill(exchange.fill(150));
+      await until(() => hedge.cycles.length === 1, 'ciclo cerrado');
+      await stop(service);
+      await sleep(350);
+      assert.equal(exchange.count('entry'), 0);
+    });
+  }
+});
+
+test('con 0 no hay espera, y el primer alta nunca espera', async (t) => {
+  withMinCycle(t, 0);
+  await withRealtime(async ({ exchange, service }) => {
+    const hedge = protectedHedge(exchange);
+    hedge.entryPlacedAt = Date.now();
+    service.hedges.set(1, hedge);
+    service.onFill(exchange.fill(150));
+    await until(() => hedge.status === 'entry_pending', 'entrada inmediata');
+    config.intervals.hedgeMinCycleMs = 60_000;
+    service.hedges.clear();
+    exchange.orders.clear();
+    const created = await service.createHedge({ asset: 'BTC', entryPrice: 70_000, exitPrice: 71_000, size: 1, leverage: 5 });
+    assert.equal(created.status, 'entry_pending');
+    assert.equal(exchange.count('entry'), 2);
+  });
+});
+
+// --- Lecturas atrasadas tras el SL ---
+
+for (const via of ['WebSocket', 'monitor']) {
+  test(`una posición atrasada justo después del SL (${via}) no se adopta ni registra otro ciclo`, async () => {
+    await withRealtime(async ({ exchange, service }) => {
+      const hedge = protectedHedge(exchange);
+      service.hedges.set(1, hedge);
+      const fill = exchange.fill(150);
+      const { _finalizeCycle } = service;
+      service._finalizeCycle = (...args) => { exchange.stale.szi = -1; return _finalizeCycle.apply(service, args); };
+      if (via === 'monitor') await service._monitorPositions(); else service.onFill(fill);
+      await until(() => hedge.cycles.length === 1, 'ciclo cerrado');
+      await sleep(50);
+      assert.equal(hedge.status, 'waiting');
+      exchange.stale = {};
+      await until(() => hedge.status === 'entry_pending', 'entrada al volver a mirar');
+      assert.equal(hedge.cycles.length, 1);
+      assert.deepEqual(exchange.sent.map(({ kind }) => kind), ['entry']);
+    });
+  });
+}
+
+test('si la posición sigue ahí pasado el margen, es real y se protege', async () => {
+  await withRealtime(async ({ exchange, service }) => {
+    const hedge = protectedHedge(exchange);
+    service.hedges.set(1, hedge);
+    const fill = exchange.fill(150);
+    const { _finalizeCycle } = service;
+    service._finalizeCycle = (...args) => { exchange.szi = -1; return _finalizeCycle.apply(service, args); };
+    service.onFill(fill);
+    await until(() => hedge.cycles.length === 1, 'ciclo cerrado');
+    await sleep(50);
+    hedge._flatAt -= 60_000;
+    await service._monitorPositions();
+    await service._monitorPositions();
+    assert.equal(hedge.status, 'open_protected');
+    assert.equal(hedge.cycles.length, 1);
+    assert.equal(exchange.count('entry'), 0);
+  });
+});
+
+// --- Direcciones ---
+
+test('parar un bot no corta las ejecuciones de las coberturas de su misma wallet', async (t) => {
+  const { getAccount } = accountsService;
+  const { requestSync, ingestFills } = botFills;
+  t.after(() => Object.assign(accountsService, { getAccount }) && Object.assign(botFills, { requestSync, ingestFills }));
+  Object.assign(accountsService, { getAccount: async () => ({ address: ADDRESS }) });
+  Object.assign(botFills, { requestSync: () => {}, ingestFills: async () => {} });
+  for (const botFirst of [false, true]) {
+    await withRealtime(async ({ hl, exchange, service, hedge, addBot, register }) => {
+      const startBot = async () => {
+        const bot = Object.assign(new EventEmitter(), { userId: 1, bot: { accountId: 10, status: 'active' } });
+        addBot(bot);
+        await until(() => hl.isActive('userFills', ADDRESS), 'bot suscrito');
+        await sleep(20);
+        return bot;
+      };
+      let bot;
+      if (botFirst) {
+        bot = await startBot();
+        service.hedges.set(1, hedge);
+        await register(service);
+        service.emit('created', hedge);
+      } else {
+        bot = await startBot();
+      }
+      bot.bot.status = 'paused';
+      bot.emit('status', bot.bot);
+      await sleep(50);
+      assert.equal(hl.isActive('userFills', ADDRESS), true);
+      hl.sendFills([exchange.fill(ENTRY_OID)]);
+      await until(() => hedge.status === 'open_protected', 'SL colocado');
+    }, { hedges: botFirst ? [] : undefined });
+  }
+});
+
+test('dos cuentas con la misma dirección reciben sus ejecuciones', async () => {
+  await withRealtime(async ({ hl, exchange, hedge, register }) => {
+    const twinExchange = new FakeExchange();
+    const twin = createHedgeService(twinExchange, [buildHedge({ entryOid: 555 })], { accountId: 20 });
+    await register(twin);
+    hl.sendFills([exchange.fill(ENTRY_OID)]);
+    await until(() => hedge.status === 'open_protected', 'SL de la primera');
+    assert.equal(twinExchange.sent.length, 0);
+  });
+});
+
+test('al cambiar la dirección de una cuenta se libera la anterior, también con el cupo lleno', async () => {
+  await withRealtime(async ({ hl, exchange, service, register }) => {
+    for (let n = 30; n < 39; n += 1) {
+      await register(createHedgeService(exchange, [buildHedge()], { accountId: n, address: `0x${String(n).padStart(40, '0')}` }));
+    }
+    assert.equal(hl.isActive('userFills', OTHER_ADDRESS), false);
+    service.account.address = OTHER_ADDRESS;
+    await register(service);
+    await until(() => hl.isActive('userFills', OTHER_ADDRESS), 'la nueva dirección entra');
+    assert.equal(hl.isActive('userFills', ADDRESS), false);
+    assert.equal(new Set(hlWsClient.subscriptions.filter(({ user }) => user).map(({ user }) => user)).size, 10);
+  });
+});
+
+// --- Lecturas atrasadas tras una entrada ---
+
+test('una entrada recién puesta que las órdenes aún no muestran no se repite', async () => {
+  await withRealtime(async ({ exchange, service }) => {
+    const hedge = protectedHedge(exchange);
+    service.hedges.set(1, hedge);
+    service.onFill(exchange.fill(150));
+    await until(() => hedge.status === 'entry_pending', 'nueva entrada');
+    hedge._ordersChangedAt -= 8_000;
+    hedge._stopPlacedAt -= 8_000;
+    exchange.stale.orders = [];
+    await service._monitorPositions();
+    assert.equal(exchange.count('entry'), 1);
+    hedge._stopPlacedAt -= 8_000; // ya no puede ser un retraso: desapareció de verdad
+    await service._monitorPositions();
+    assert.equal(exchange.count('entry'), 2);
+  });
+});
+
+test('una lectura sin posición justo después de confirmar la entrada no cierra el ciclo ni re-entra', async () => {
+  await withRealtime(async ({ exchange, service, hedge }) => {
+    service.onFill(exchange.fill(ENTRY_OID));
+    await until(() => hedge.status === 'open_protected', 'SL colocado');
+    hedge._ordersChangedAt -= 6_000;
+    exchange.stale.szi = 0;
+    await service._monitorPositions();
+    assert.equal(hedge.status, 'open_protected');
+    assert.equal(hedge.cycles.length, 0);
+    hedge._openConfirmedAt -= 60_000; // cerrada por fuera de verdad
+    await service._monitorPositions();
+    assert.equal(hedge.cycles.length, 1);
+  });
+});
+
+test('una IOC de rescate sin ejecutar se repone en el siguiente ciclo, como siempre', async () => {
+  await withRealtime(async ({ exchange, service, hedge }) => {
+    hedge._stopPlacedAt = Date.now() - 1_000;
+    hedge.entryPlacedAt = Date.now() - 20_000;
+    await service._reconcileTriggeredEntry(hedge, { currentPrice: 69_900 });
+    assert.equal(exchange.count('ioc'), 1);
+    await service._monitorPositions();
+    assert.equal(exchange.count('entry'), 1);
   });
 });

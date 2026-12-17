@@ -8,6 +8,7 @@
  */
 
 const logger = require('./logger.service');
+const config = require('../config');
 const { getTrackedPositionSize } = require('./hedge.state');
 
 const cycleMethods = {
@@ -39,6 +40,7 @@ const cycleMethods = {
   },
 
   async _finalizeCycle(hedge, cycle) {
+    hedge._nextEntryAt = (hedge.entryPlacedAt || hedge.openedAt || 0) + config.intervals.hedgeMinCycleMs;
     hedge.cycles.push(cycle);
     await this._resetAfterCycle(hedge, cycle.closePrice ?? null, cycle.closedAt);
     await this.repo.saveHedgeWithCycle(hedge, cycle);
@@ -47,7 +49,9 @@ const cycleMethods = {
     await this._placeEntryOrder(hedge);
   },
 
-  async _onSlFill(hedge, fill) {
+  /** `flat`: quien llama acaba de leer que ya no hay posición. */
+  async _onSlFill(hedge, fill, { flat = false } = {}) {
+    hedge._flatAt = flat ? Date.now() : null;
     const closeTime = fill.time || Date.now();
     hedge.status = 'closing';
     hedge.closingStartedAt = Date.now();

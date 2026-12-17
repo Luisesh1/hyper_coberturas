@@ -17,10 +17,13 @@ const CLOSING_TIMEOUT_MS = config.intervals.hedgeClosingTimeoutMs;
 // mismo tope que el SL: absorbe fallos transitorios (red, 429, margen que se
 // libera) sin reintentar para siempre un rechazo permanente.
 const MAX_ENTRY_RETRIES = 8;
-// Margen tras tratar una ejecución recibida por WebSocket: las órdenes abiertas
-// leídas antes, o justo después, pueden no mostrar aún el SL o la entrada nuevos,
-// y el monitor los repondría.
-const FILL_SETTLE_MS = 5_000;
+// Margen tras colocar un SL fuera del monitor: las órdenes abiertas leídas justo
+// después pueden no mostrarlo aún, y el monitor lo repondría.
+const SL_SETTLE_MS = 5_000;
+// Lo mismo para una entrada que no aparece: reponerla antes podría duplicarla.
+const ENTRY_VISIBLE_MS = 15_000;
+// Y para una posición que falta justo después de confirmar la entrada.
+const POSITION_VISIBLE_MS = 10_000;
 
 const monitorMethods = {
   _startMonitor() {
@@ -33,9 +36,21 @@ const monitorMethods = {
 
   stopMonitor() {
     this._stopped = true;
+    this._entryTimers.forEach((timer) => clearTimeout(timer));
+    this._entryTimers.clear();
     if (this._monitorInterval) {
       clearInterval(this._monitorInterval);
       this._monitorInterval = null;
+    }
+  },
+
+  async _readOpenOrders() {
+    try {
+      const openOrders = await this.hl.getOpenOrders();
+      return { openOrders, openOidSet: new Set((openOrders || []).map((order) => Number(order.oid))), openOrdersAvailable: true };
+    } catch (err) {
+      logger.warn('hedge_open_orders_unavailable', { userId: this.userId, error: err.message });
+      return { openOrders: [], openOidSet: new Set(), openOrdersAvailable: false };
     }
   },
 
@@ -54,21 +69,15 @@ const monitorMethods = {
     if (activeHedges.length === 0) return;
 
     const readAt = Date.now();
-    let openOrders = [];
-    let openOidSet = new Set();
-    let openOrdersAvailable = true;
-    try {
-      openOrders = await this.hl.getOpenOrders();
-      openOidSet = new Set((openOrders || []).map((order) => Number(order.oid)));
-    } catch (err) {
-      logger.warn('hedge_open_orders_unavailable', { userId: this.userId, error: err.message });
-      openOrdersAvailable = false;
-    }
+    const orders = await this._readOpenOrders();
 
     for (const hedge of activeHedges) {
       await this._hedgeMutex.runExclusive(hedge.id, async () => {
-        if (hedge._fillHandledAt && readAt - hedge._fillHandledAt < FILL_SETTLE_MS) return;
+        const changedAt = hedge._ordersChangedAt || 0;
+        if (hedge.status === 'open_protected' && hedge.slOid && readAt - changedAt < SL_SETTLE_MS) return;
         try {
+          // Lo demás no espera: se repara ya, con órdenes leídas después del cambio.
+          const { openOrders, openOidSet, openOrdersAvailable } = readAt > changedAt ? orders : await this._readOpenOrders();
           hedge.lastReconciledAt = Date.now();
 
           if (hedge.status === 'cancel_pending') {
@@ -166,6 +175,7 @@ const monitorMethods = {
     if (openOrdersAvailable && !openOidSet.has(Number(hedge.entryOid))) {
       const recovered = await this._recoverEntryFromExchange(hedge);
       if (!recovered) {
+        if (Date.now() - hedge._stopPlacedAt < ENTRY_VISIBLE_MS) return;
         logger.warn('hedge_entry_vanished', { hedgeId: hedge.id });
         hedge.entryOid = null;
         await this._placeEntryOrder(hedge, { openOrders, openOrdersAvailable });
@@ -194,8 +204,9 @@ const monitorMethods = {
       return;
     }
     if (!pos || parseFloat(pos.szi) === 0) {
-      const recovered = await this._recoverExitFromExchange(hedge);
+      const recovered = await this._recoverExitFromExchange(hedge, { flat: true });
       if (!recovered) {
+        if (Date.now() - hedge._openConfirmedAt < POSITION_VISIBLE_MS) return;
         await this._completeCycleWithoutExitFill(hedge);
       }
       return;
@@ -278,7 +289,7 @@ const monitorMethods = {
       return;
     }
     if (!pos || parseFloat(pos.szi) === 0) {
-      const recovered = await this._recoverExitFromExchange(hedge);
+      const recovered = await this._recoverExitFromExchange(hedge, { flat: true });
       if (!recovered) {
         await this._completeCycleWithoutExitFill(hedge);
       }
@@ -303,8 +314,9 @@ const monitorMethods = {
       return;
     }
     if (!pos || parseFloat(pos.szi) === 0) {
-      const recovered = await this._recoverExitFromExchange(hedge);
+      const recovered = await this._recoverExitFromExchange(hedge, { flat: true });
       if (!recovered) {
+        if (Date.now() - hedge._openConfirmedAt < POSITION_VISIBLE_MS) return;
         await this._completeCycleWithoutExitFill(hedge);
       }
       return;
