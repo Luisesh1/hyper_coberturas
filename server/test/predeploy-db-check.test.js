@@ -12,16 +12,17 @@ const DATABASE_URL = process.env.TEST_DATABASE_URL;
 const skip = !DATABASE_URL && 'TEST_DATABASE_URL no definido';
 const SCRIPT = path.resolve(__dirname, '../src/scripts/predeploy-db-check.js');
 
-/** Igual que en produccion: el archivo entra por stdin de `node -`. */
-function runCheck(env) {
+/** Igual que en produccion: el archivo entra por stdin de `node -`. `onOutput` recibe toda la salida hasta el momento. */
+function runCheck(env, onOutput = () => {}) {
   return new Promise((resolve) => {
     const child = spawn(process.execPath, ['-'], {
       cwd: path.resolve(__dirname, '..'),
       env: { PATH: process.env.PATH, PREDEPLOY_POLL_SECONDS: '0.1', ...env },
     });
     let out = '';
-    child.stdout.on('data', (d) => { out += d; });
-    child.stderr.on('data', (d) => { out += d; });
+    const read = (d) => { out += d; onOutput(out); };
+    child.stdout.on('data', read);
+    child.stderr.on('data', read);
     child.on('close', (code) => resolve({ code, out }));
     child.stdin.end(fs.readFileSync(SCRIPT));
   });
@@ -123,8 +124,11 @@ test('espera un momento y despliega si el volcado termina a tiempo', { skip }, a
   const db = await withDatabase(t);
   const dump = await db.connect('pg_dump');
   await dump.query('SELECT 1');
-  setTimeout(() => dump.end().catch(() => {}), 700);
-  const result = await runCheck({ DATABASE_URL: db.url, PREDEPLOY_WAIT_SECONDS: '10' });
+  let ended = null;
+  // Termina cuando la comprobacion ya lo ha visto, tarde lo que tarde en arrancar.
+  const result = await runCheck({ DATABASE_URL: db.url, PREDEPLOY_WAIT_SECONDS: '10' }, (out) => {
+    if (out.includes('Base ocupada')) ended ??= dump.end().catch(() => {});
+  });
   assert.equal(result.code, 0, result.out);
   assert.match(result.out, /Base ocupada/);
   assert.match(result.out, /predeploy_db_check=pass/);
