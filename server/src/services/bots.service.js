@@ -9,6 +9,7 @@ const strategyEngine = require('./strategy-engine.service');
 const marketDataService = require('./market-data.service');
 const versionsService = require('./lab/strategy-versions.service');
 const botFills = require('./lab/bot-fills.service');
+const { getActivationBlock } = require('./bot-activation');
 const botRegistry = require('./bot.registry');
 const { readPendingChanges } = require('./lab/pending-changes');
 const { matchManagedPosition, publicManagedPosition, readPosition } = require('./bot-managed-position');
@@ -30,6 +31,7 @@ function parseJson(value, fallback) {
  * `hasPendingChanges`: si «Actualizar bot» cambiaría algo; null si no se ha podido saber.
  * `pendingStop`: 'paused' o 'stopped' si se pidió y aún no se ha podido guardar. `status`
  * sigue diciendo 'active', pero el bot ya no evalúa ni abre nada.
+ * `activationBlock`: { code, message } si este servidor no deja activarlo, o null.
  */
 function mapBot(row, hasPendingChanges = null) {
   if (!row) return null;
@@ -58,6 +60,7 @@ function mapBot(row, hasPendingChanges = null) {
     stopLossPct: row.stop_loss_pct != null ? Number(row.stop_loss_pct) : null,
     takeProfitPct: row.take_profit_pct != null ? Number(row.take_profit_pct) : null,
     status: row.status,
+    activationBlock: getActivationBlock(),
     pendingStop: botRegistry.getPendingStop(row.user_id, row.id),
     lastCandleAt: row.last_candle_at ? Number(row.last_candle_at) : null,
     lastSignalHash: row.last_signal_hash || null,
@@ -157,8 +160,8 @@ async function normalizeInput(userId, input = {}, current = null) {
     throw new ValidationError('marginMode debe ser cross o isolated');
   }
 
-  const stopLossPct = input.stopLossPct ?? current?.stopLossPct ?? null;
-  const takeProfitPct = input.takeProfitPct ?? current?.takeProfitPct ?? null;
+  // null o vacío lo quita; si no viene, se queda el que tenía.
+  const { stopLossPct = current?.stopLossPct, takeProfitPct = current?.takeProfitPct } = input;
   const normalizedStopLoss = stopLossPct == null || stopLossPct === '' ? null : Number(stopLossPct);
   const normalizedTakeProfit = takeProfitPct == null || takeProfitPct === '' ? null : Number(takeProfitPct);
   if (normalizedStopLoss != null && (!Number.isFinite(normalizedStopLoss) || normalizedStopLoss <= 0)) {
@@ -287,9 +290,11 @@ async function updateBot(userId, botId, input) {
   const { strategy, ...bot } = await normalizeInput(userId, input, current);
   const usesDraft = !current.version || bot.strategyId !== current.strategyId;
   const changesParams = !isDeepStrictEqual(bot.params, current.params);
-  const withoutPosition = usesDraft || changesParams || bot.accountId !== current.accountId || bot.asset !== current.asset;
+  // Las órdenes de SL/TP de una posición abierta ya están puestas: cambiarlo aquí no las tocaría.
+  const changesProtection = bot.stopLossPct !== current.stopLossPct || bot.takeProfitPct !== current.takeProfitPct;
+  const withoutPosition = usesDraft || changesParams || changesProtection || bot.accountId !== current.accountId || bot.asset !== current.asset;
   if (withoutPosition) {
-    await assertNoPosition(userId, row, 'cambiar la versión, los parámetros, la cuenta o el activo');
+    await assertNoPosition(userId, row, 'cambiar la versión, los parámetros, el SL/TP, la cuenta o el activo');
   }
 
   const emptyWallet = bot.accountId === current.accountId ? null : await checkWallet(userId, bot.accountId);

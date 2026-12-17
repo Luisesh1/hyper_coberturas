@@ -9,6 +9,9 @@ const { AppError, ValidationError } = require('../errors/app-error');
 const ACTIVATION_LIMITS = "SET LOCAL lock_timeout = '2s'; SET LOCAL statement_timeout = '2s'";
 const TIMEOUT_CODES = ['55P03', '57014']; // lock_not_available, query_canceled
 const NO_VERSION = 'El bot no tiene una versión de estrategia asignada. Pulsa «Actualizar bot» para guardar la actual y asignársela antes de activarlo.';
+const ASSET_TAKEN = 'Ya existe otro bot activo para esa cuenta y asset';
+/** Con qué opera un bot, además de su versión, cuenta y activo. */
+const SETTINGS = ['timeframe', 'params_json', 'leverage', 'margin_mode', 'size', 'stop_loss_pct', 'take_profit_pct'];
 /** Deshace la transacción en curso sin ser un fallo. */
 const SUPERSEDED = new Error('La activación ya no procede');
 
@@ -131,7 +134,7 @@ async function updateWithUsableStrategy(userId, botId, strategyId, run, { limits
   return db.transaction(async (client) => {
     if (limits) await client.query(limits);
     const { rows } = await client.query(
-      `SELECT strategy_id, strategy_version_id, hyperliquid_account_id, asset, status, updated_at
+      `SELECT strategy_id, strategy_version_id, hyperliquid_account_id, asset, status, updated_at, ${SETTINGS.join(', ')}
          FROM bot_instances WHERE user_id = $1 AND id = $2 AND archived_at IS NULL FOR NO KEY UPDATE`,
       [userId, botId]
     );
@@ -264,7 +267,8 @@ async function archive(userId, botId, { expectedUpdatedAt, now }) {
 /**
  * Falla si la estrategia está archivada, si el bot no tiene versión, si su cuenta
  * no se puede reservar para bots, si ya no es
- * lo que se comprobó contra el exchange (`expected`) o si hay que esperar
+ * lo que se comprobó contra el exchange (`expected`, y sus `settings` si vienen), si otro
+ * bot se activó a la vez en el mismo activo o si hay que esperar
  * demasiado. Si al ir a confirmar `isCurrent()` es false (se pidió una pausa), no escribe nada. Esa
  * pausa, si ya se está guardando, espera a la fila y queda siempre la última.
  */
@@ -274,7 +278,8 @@ async function activateRuntime(userId, botId, run, isCurrent = () => true, expec
     accountId = bot.hyperliquid_account_id;
     if (bot.strategy_version_id == null) throw new ValidationError(NO_VERSION);
     if (expected && (bot.strategy_version_id !== expected.strategyVersionId
-      || bot.hyperliquid_account_id !== expected.accountId || bot.asset !== expected.asset)) throw changedMeanwhile('activaba');
+      || bot.hyperliquid_account_id !== expected.accountId || bot.asset !== expected.asset
+      || (expected.settings && SETTINGS.some((name) => bot[name] !== expected.settings[name])))) throw changedMeanwhile('activaba');
   };
   try {
     return await updateWithUsableStrategy(userId, botId, null, async (client) => {
@@ -285,6 +290,7 @@ async function activateRuntime(userId, botId, run, isCurrent = () => true, expec
     }, { limits: ACTIVATION_LIMITS, check });
   } catch (error) {
     if (error === SUPERSEDED) return { rows: [] };
+    if (error.constraint === 'bot_instances_active_asset_unique') throw new ValidationError(ASSET_TAKEN);
     if (!TIMEOUT_CODES.includes(error.code)) throw error;
     throw new AppError('No se pudo activar el bot a tiempo porque él o su estrategia se están guardando. Vuelve a intentarlo.', {
       status: 409, code: 'BOT_BUSY', cause: error,
@@ -438,6 +444,7 @@ async function listRuns(userId, botId, { limit = 500 } = {}) {
 }
 
 module.exports = {
+  ASSET_TAKEN,
   NO_VERSION,
   appendRun,
   archive,

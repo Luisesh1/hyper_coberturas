@@ -179,10 +179,12 @@ test('POST /api/bots/:id/activate usa el registry y devuelve el bot actualizado'
   const originalActivate = botRegistry.activate;
   const originalGetBot = botsService.getBot;
   let activatedBotId = null;
+  let options = null;
 
   authService.validateSessionToken = async () => buildSessionUser();
-  botRegistry.activate = async (_userId, botId) => {
+  botRegistry.activate = async (_userId, botId, given) => {
     activatedBotId = botId;
+    options = given;
   };
   botsService.getBot = async () => buildBot({ status: 'active', runtime: { ...buildBot().runtime, state: 'healthy', consecutiveFailures: 0 } });
 
@@ -192,12 +194,14 @@ test('POST /api/bots/:id/activate usa el registry y devuelve el bot actualizado'
   try {
     const res = await fetch(`${baseUrl}/api/bots/21/activate`, {
       method: 'POST',
-      headers: { Authorization: `Bearer ${buildToken()}` },
+      headers: { Authorization: `Bearer ${buildToken()}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ updatedAt: 1710000600000 }),
     });
     const json = await res.json();
 
     assert.equal(res.status, 200);
     assert.equal(activatedBotId, 21);
+    assert.deepEqual(options, { updatedAt: 1710000600000 });
     assert.equal(json.data.status, 'active');
     assert.equal(json.data.runtime.state, 'healthy');
   } finally {
@@ -205,5 +209,25 @@ test('POST /api/bots/:id/activate usa el registry y devuelve el bot actualizado'
     botRegistry.activate = originalActivate;
     botsService.getBot = originalGetBot;
     server.close();
+  }
+});
+
+test('un id que no es un número válido recibe 400 en todas las rutas de un bot', async (t) => {
+  const { validateSessionToken } = authService;
+  // Otro usuario: el límite de operaciones por minuto es de cada uno.
+  authService.validateSessionToken = async () => buildSessionUser({ id: 91, userId: 91 });
+  const server = http.createServer(app);
+  const baseUrl = await listen(server);
+  t.after(() => { authService.validateSessionToken = validateSessionToken; server.close(); });
+  const routes = [
+    ['GET', ''], ['PUT', ''], ['DELETE', ''], ['GET', '/runs'], ['POST', '/duplicate'],
+    ['POST', '/update-version'], ['POST', '/activate'], ['POST', '/pause'], ['POST', '/stop'],
+  ];
+  const ids = ['abc', '99999999999', '2147483648', '1.5', '-1', '0'];
+  for (const [index, [method, suffix]] of routes.entries()) {
+    const id = ids[index % ids.length];
+    const res = await fetch(`${baseUrl}/api/bots/${id}${suffix}`, { method, headers: { Authorization: `Bearer ${buildToken({ userId: 91 })}` } });
+    const body = await res.json();
+    assert.deepEqual([res.status, body.error], [400, 'El identificador del bot no es válido'], `${method} ${id}${suffix}`);
   }
 });

@@ -63,3 +63,10 @@
 .tone_healthy {
   color: var(--green);
 }
+
+.note {
+  margin: 10px 0 0;
+  color: var(--text-secondary);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-normal);
+}

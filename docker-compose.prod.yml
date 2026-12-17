@@ -238,6 +238,9 @@ services:
     environment:
       # Fondeo cross-chain del asistente LP: off | read | execute.
       CROSS_CHAIN_FUNDING: ${CROSS_CHAIN_FUNDING:-execute}
+      # Activar bots con dinero real: solo `true` lo permite (DEPLOYMENT.md, 3.3).
+      # Se ajusta en el .env de la raiz; anula lo que diga server/.env.
+      BOTS_LIVE_ACTIVATION_ENABLED: ${BOTS_LIVE_ACTIVATION_ENABLED:-false}
       NODE_ENV: production
       STRATEGY_RUNNER_MODE: socket
       STRATEGY_RUNNER_SOCKET: /run/strategy/runner.sock

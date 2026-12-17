@@ -475,7 +475,8 @@ export const botsApi = {
   duplicate: (id) => request('POST', `/bots/${id}/duplicate`, {}),
   // Guarda el borrador actual de su estrategia como versión y se la asigna al bot.
   updateVersion: (id) => request('POST', `/bots/${id}/update-version`, {}),
-  activate: (id) => request('POST', `/bots/${id}/activate`, {}),
+  // `updatedAt`: el del bot que se le enseñó al usuario; si ya cambió, el servidor lo rechaza.
+  activate: (id, updatedAt) => request('POST', `/bots/${id}/activate`, { updatedAt }),
   pause: (id) => request('POST', `/bots/${id}/pause`, {}),
   stop: (id) => request('POST', `/bots/${id}/stop`, {}),
   getRuns: (id) => request('GET', `/bots/${id}/runs`),

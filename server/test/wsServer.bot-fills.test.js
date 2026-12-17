@@ -4,12 +4,13 @@ const assert = require('node:assert/strict');
 const http = require('http');
 const { EventEmitter } = require('events');
 
+const db = require('../src/db');
 const hedgeRegistry = require('../src/services/hedge.registry');
 const botRegistry = require('../src/services/bot.registry');
 const botFills = require('../src/services/lab/bot-fills.service');
 const accountsService = require('../src/services/hyperliquid-accounts.service');
 const hlWsClient = require('../src/websocket/hyperliquidWs');
-const { createWsServer } = require('../src/websocket/wsServer');
+const { createWsServer, loadActiveUsers } = require('../src/websocket/wsServer');
 
 const addressOf = (accountId) => `0x${String(accountId).padStart(40, 'a')}`;
 
@@ -122,4 +123,16 @@ test('los bots no ocupan el sitio de las coberturas: como mucho tres wallets, y 
   const busy = setup(t, { subscriptions: hedges });
   await busy.bot(1, 1);
   assert.deepEqual([busy.followed(), busy.synced.length], [[], 1]);
+});
+
+test('el arranque no espera al repaso de ejecuciones: las coberturas van detrás', async (t) => {
+  const { query } = db;
+  const { syncOpenPositions } = botFills;
+  t.after(() => { db.query = query; botFills.syncOpenPositions = syncOpenPositions; });
+  db.query = async () => ({ rows: [] });
+  let asked = 0;
+  botFills.syncOpenPositions = () => { asked += 1; return new Promise(() => {}); }; // una consulta colgada
+  const late = new Promise((resolve) => { setTimeout(resolve, 1_000, 'sigue esperando').unref(); });
+  assert.equal(await Promise.race([loadActiveUsers({}).then(() => 'listo'), late]), 'listo');
+  assert.equal(asked, 1);
 });

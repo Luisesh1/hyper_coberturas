@@ -18,7 +18,7 @@ import { BotActionBar } from './components/BotActionBar';
 import { BotLiveStatus } from './components/BotLiveStatus';
 import { BotRunLogs } from './components/BotRunLogs';
 import { TIMEFRAMES } from '../../config/timeframes';
-import { START_LABEL, positionLabel, saveBlock, statusLabel, versionLabel } from './botView';
+import { START_LABEL, positionLabel, protectionHint, saveBlock, statusLabel, versionLabel } from './botView';
 import styles from './BotsPage.module.css';
 
 const NEW_BOT = 'nuevo';
@@ -102,9 +102,10 @@ function BotsPage({ selectedAsset }) {
   });
   const { selected, selectedId, select } = botForm;
 
-  // La ficha abierta la manda la URL: así funcionan recargar y «atrás».
+  // La ficha abierta la manda la URL: así funcionan recargar y «atrás». Si la última
+  // recarga falló, se abre de la lista que hay: nunca se queda la ficha de otro bot.
   useEffect(() => {
-    if (isLoading || loadError || route.value === null) return;
+    if (isLoading || route.value === null) return;
     if (route.value === NEW_BOT) {
       if (selectedId !== null) select(null);
       return;
@@ -113,7 +114,8 @@ function BotsPage({ selectedAsset }) {
     const bot = bots.find((b) => sameId(b.id, route.value));
     if (bot && archivedIds.current.has(Number(bot.id))) return; // la lista aún no lo sabe
     if (bot) select(bot);
-    else route.clear();
+    else if (!loadError) route.clear();
+    else if (selectedId !== null) select(null); // puede existir: se abrirá al reintentar
   }, [isLoading, loadError, bots, route, selectedId, select]);
 
   // En el teléfono la ficha sustituye a la lista: se empieza a leer por arriba.
@@ -148,13 +150,20 @@ function BotsPage({ selectedAsset }) {
 
   const handleAction = async (act) => {
     let question = CONFIRM[act]?.(selected);
+    let updatedAt;
     if (act === 'activate') {
       const saved = await botForm.readSaved();
       if (!saved) return;
+      if (saved.status === 'active') {
+        addNotification('info', `El bot #${saved.id} ya estaba activo.`);
+        await loadData();
+        return;
+      }
+      updatedAt = saved.updatedAt;
       question = describeActivation(saved);
     }
     if (question && !(await confirm(question))) return;
-    await botForm.action(act);
+    await botForm.action(act, updatedAt);
   };
 
   const handleSave = async (e) => {
@@ -172,7 +181,9 @@ function BotsPage({ selectedAsset }) {
   const chosenAccount = accountOf(form.accountId);
   // La URL pide un bot que aún no está en el formulario: lo que se escribiera se perdería.
   const isOpening = route.value !== null && route.value !== NEW_BOT && !sameId(selectedId, route.value);
-  const status = selected && <BotLiveStatus bot={selected} runs={botForm.runs} />;
+  const shown = isOpening ? null : selected; // mientras tanto, nada del bot anterior
+  const status = shown && <BotLiveStatus bot={shown} runs={botForm.runs} />;
+  const slHint = protectionHint(shown);
   const openAccounts = () => navigate('/config?section=accounts');
 
   return (
@@ -211,23 +222,23 @@ function BotsPage({ selectedAsset }) {
         <div ref={detailRef} className={styles.main}>
           <button type="button" className={styles.back} onClick={route.close} aria-label="Volver a la lista de bots">‹ Bots</button>
 
-          {selected && (
+          {shown && (
             <section className={styles.card}>
               <div className={styles.cardHeader}>
-                <h2 className={styles.cardTitle}>#{selected.id} · {selected.strategyName} {versionLabel(selected)}</h2>
-                <span className={`${styles.statusBadge} ${styles[`status_${selected.status}`]}`}>{statusLabel(selected.status)}</span>
+                <h2 className={styles.cardTitle}>#{shown.id} · {shown.strategyName} {versionLabel(shown)}</h2>
+                <span className={`${styles.statusBadge} ${styles[`status_${shown.status}`]}`}>{statusLabel(shown.status)}</span>
               </div>
-              <p className={styles.sub}>Opera {selected.asset} en {formatAccountIdentity(selected.account)}</p>
+              <p className={styles.sub}>Opera {shown.asset} en {formatAccountIdentity(shown.account)}</p>
               <BotNotices
-                bot={selected}
-                account={accountOf(selected.accountId)}
+                bot={shown}
+                account={accountOf(shown.accountId)}
                 error={botForm.actionError}
                 isActing={botForm.isActing}
                 onUpdate={() => handleAction('updateVersion')}
                 onRecheck={loadData}
                 onOpenAccounts={openAccounts}
               />
-              <BotActionBar bot={selected} account={accountOf(selected.accountId)} isDirty={botForm.isDirty} isActing={botForm.isActing} onAction={handleAction} />
+              <BotActionBar bot={shown} account={accountOf(shown.accountId)} isDirty={botForm.isDirty} isActing={botForm.isActing} onAction={handleAction} />
             </section>
           )}
 
@@ -285,15 +296,16 @@ function BotsPage({ selectedAsset }) {
               </label>
               <label className={styles.field}>
                 <span>Stop loss, %</span>
-                <input inputMode="decimal" value={form.stopLossPct} onChange={(e) => update('stopLossPct', e.target.value)} placeholder="1.5" />
+                <input inputMode="decimal" value={form.stopLossPct} aria-describedby={slHint ? 'bot-sltp-hint' : undefined} onChange={(e) => update('stopLossPct', e.target.value)} placeholder="1.5" />
                 {errors.stopLossPct && <span className={styles.fieldError}>{errors.stopLossPct}</span>}
               </label>
               <label className={styles.field}>
                 <span>Take profit, %</span>
-                <input inputMode="decimal" value={form.takeProfitPct} onChange={(e) => update('takeProfitPct', e.target.value)} placeholder="3" />
+                <input inputMode="decimal" value={form.takeProfitPct} aria-describedby={slHint ? 'bot-sltp-hint' : undefined} onChange={(e) => update('takeProfitPct', e.target.value)} placeholder="3" />
                 {errors.takeProfitPct && <span className={styles.fieldError}>{errors.takeProfitPct}</span>}
               </label>
             </div>
+            {slHint && <p id="bot-sltp-hint" className={styles.hint}>{slHint}</p>}
 
             <div className={styles.accountField}>
               <AccountAutocomplete
@@ -346,7 +358,7 @@ function BotsPage({ selectedAsset }) {
             </div>
           </form>}
 
-          {selected && (
+          {shown && (
             <div className={styles.bottomGrid}>
               {!isNarrow && status}
               <BotRunLogs runs={botForm.runs} />

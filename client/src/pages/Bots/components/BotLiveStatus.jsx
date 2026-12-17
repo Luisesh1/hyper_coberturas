@@ -31,7 +31,7 @@ function computePerformance(runs = []) {
 }
 
 function formatSignedUsd(value) {
-  const numeric = Number(value);
+  const numeric = value == null ? NaN : Number(value);
   if (!Number.isFinite(numeric)) return '—';
   const sign = numeric > 0 ? '+' : numeric < 0 ? '-' : '';
   return `${sign}$${formatNumber(Math.abs(numeric), 2)}`;
@@ -54,9 +54,9 @@ export function BotLiveStatus({ bot, runs = [] }) {
     { label: 'Versión', value: versionLabel(bot) },
     { label: 'Posición', value: bot.managedPosition ? `${SIDES[bot.managedPosition.side] || bot.managedPosition.side} ${bot.managedPosition.size}` : 'Ninguna' },
     { label: 'Funcionamiento', value: runtimeLabel(bot.runtime?.state), tone: bot.runtime?.state },
-    { label: 'Resultado real', value: formatSignedUsd(performance.netPnl), tone: pnlTone },
+    { label: 'Resultado por señal', value: formatSignedUsd(performance.netPnl), tone: pnlTone },
     { label: 'Ganadas', value: performance.winRate != null ? `${formatNumber(performance.winRate, 2)}%` : '—', tone: winRateTone },
-    { label: 'Operaciones cerradas', value: String(performance.tradeCount || 0) },
+    { label: 'Cierres por señal', value: String(performance.tradeCount || 0) },
     { label: 'Media por operación', value: formatSignedUsd(performance.avgTrade) },
     { label: 'Mejor / peor', value: performance.tradeCount ? `${formatSignedUsd(performance.bestTrade)} / ${formatSignedUsd(performance.worstTrade)}` : '—' },
     { label: 'Última evaluación', value: formatDate(bot.lastEvaluatedAt) },
@@ -79,6 +79,7 @@ export function BotLiveStatus({ bot, runs = [] }) {
           </div>
         ))}
       </div>
+      <p className={styles.note}>Resultado, ganadas, media y mejor/peor salen de los cierres por señal del historial reciente: no incluyen lo cerrado por stop loss, por take profit o a mano, ni descuentan comisiones.</p>
     </div>
   );
 }

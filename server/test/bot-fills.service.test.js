@@ -729,6 +729,47 @@ test('con el bot en pausa: se guarda y baja su registro; al activar no toma como
   assert.equal(await s.record(), null);
 });
 
+/** Pausa el bot y reinicia: su runtime deja de estar cargado. */
+async function unload(s) {
+  await s.runtime.pause();
+  await botRegistry.destroy(1, s.id);
+}
+
+/** El registro, en cuanto deje de ser `previous` (o al agotarse la espera). */
+async function nextRecord(s, previous) {
+  for (let i = 0; i < 100; i += 1) {
+    const record = await s.record();
+    if (record?.size !== previous) return record;
+    await new Promise((resolve) => { setTimeout(resolve, 20); });
+  }
+  return s.record();
+}
+
+test('en pausa y sin cargar tras reiniciar: un SL o un cierre a mano se ven, sin cargarlo', { skip }, async (t) => {
+  const s = await setup(t, { stopLossPct: 2 });
+  await s.step('long');
+  await s.push(s.market.fills[0]);
+  await unload(s);
+  await s.push(s.trade(-0.4));
+  assert.equal((await nextRecord(s, 1)).size, 0.6);
+  assert.deepEqual((await botsService.getBot(1, s.id)).managedPosition.size, 0.6);
+  await s.push(s.trade(-0.6, { oid: s.market.slOid, price: 98 }));
+  assert.equal(await nextRecord(s, 0.6), null);
+  const bot = await botsService.getBot(1, s.id);
+  assert.deepEqual([bot.managedPosition, bot.status, botRegistry.get(1, s.id)], [null, 'paused', null]);
+  assert.deepEqual(await botsService.deleteBot(1, s.id), { removed: true });
+});
+
+test('un bot activo sin cargar no se toca: lo revisa al cargarse', { skip }, async (t) => {
+  const s = await setup(t);
+  await s.step('long');
+  await botRegistry.destroy(1, s.id);
+  await s.push(s.market.fills[0], s.trade(-1));
+  await new Promise((resolve) => { setTimeout(resolve, 200); });
+  assert.equal((await s.record()).size, 1);
+  assert.equal(botRegistry.get(1, s.id), null, 'ni arranca');
+});
+
 test('repaso: una vez por cuenta a la vez, desde el último, y sin gastar el peso de las coberturas', { skip }, async (t) => {
   const s = await setup(t);
   assert.equal(await s.sync(), true);
