@@ -32,11 +32,12 @@ async function backtestStrategy({ source, baseContext, customIndicators = [], tr
 }
 
 /**
- * El ejecutor se despliega aparte: uno anterior ignora `warmupBars` y evaluaría
- * también el calentamiento. Antes que dar ese resultado por bueno, se reintenta.
+ * El ejecutor se despliega aparte. Uno que no dice su versión es anterior al
+ * calentamiento: lo evaluaría también. Antes que dar ese resultado por bueno, se
+ * reintenta.
  */
 function assertWarmupApplied(result, candleCount, warmupBars) {
-  if (result.candles.length !== candleCount - warmupBars) {
+  if (!result.engineVersion || result.candles.length !== candleCount - warmupBars) {
     throw new RunnerUnavailableError(undefined, { cause: 'versión anterior' });
   }
 }
@@ -85,7 +86,7 @@ async function simulateBacktest({
       ...(deterministic ? { deterministic } : {}),
     },
   }, lease);
-  if (warmupBars) assertWarmupApplied(result, baseContext.market.candles.length, warmupBars);
+  if (deterministic) assertWarmupApplied(result, baseContext.market.candles.length, warmupBars);
   return result;
 }
 

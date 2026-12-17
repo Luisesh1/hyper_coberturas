@@ -16,7 +16,7 @@ const strategyEngine = require('../src/services/strategy-engine.service');
 const engineCore = require('../src/services/strategy-engine.core');
 const { withBacktestBudget } = require('../src/services/backtest-budget');
 const { RunnerUnavailableError, ValidationError } = require('../src/errors/app-error');
-const { getCandleSet, loadCandleSet } = require('../src/services/lab/candle-sets.service');
+const { _limits: loadLimits, getCandleSet, loadCandleSet } = require('../src/services/lab/candle-sets.service');
 const { ENGINE_VERSION, simulate } = require('../src/services/lab/simulation.service');
 const { createSchema } = require('./helpers/pg-schema');
 
@@ -44,8 +44,9 @@ function candle(bar) {
  * mucho `cap` por respuesta, las más nuevas o las más antiguas. Incluye la vela
  * que contiene `startTime`, así que las páginas pueden solaparse.
  */
-function stubExchange(t, { first, last, holes = () => false, cap = 5000, keep = 'newest', fail }) {
+function stubExchange(t, { first, last, holes = () => false, cap = 5000, keep = 'newest', fail, onRequest, edit }) {
   hlWeightBudget.events.length = 0;
+  hyperliquid._resetQueue();
   const requests = [];
   let active = 0;
   let maxActive = 0;
@@ -56,12 +57,13 @@ function stubExchange(t, { first, last, holes = () => false, cap = 5000, keep = 
     maxActive = Math.max(maxActive, active);
     await new Promise(setImmediate);
     active -= 1;
+    onRequest?.(req);
     if (fail) return { data: fail };
     let rows = [];
     const from = Math.max(first, Math.floor((req.startTime - T0) / HOUR));
     const to = Math.min(last, Math.floor((req.endTime - T0) / HOUR));
     for (let bar = from; bar <= to; bar += 1) {
-      const c = candle(bar);
+      const c = { ...candle(bar), ...edit?.(bar) };
       if (!holes(bar)) {
         rows.push({
           t: c.time, T: c.closeTime, s: req.coin, i: req.interval, o: String(c.open), h: String(c.high), l: String(c.low), c: String(c.close), v: String(c.volume), n: c.trades,
@@ -133,18 +135,118 @@ test('una respuesta que no es una lista es un fallo, no el final de la historia'
   await assert.rejects(load({ from: at(400), to: at(500) }), { code: 'EXTERNAL_SERVICE_ERROR' });
 });
 
+/** Esperas cortas durante un caso. `wait`: lo que puede durar una carga. */
+function fastLimits(t, wait, provider = {}) {
+  const saved = [[hyperliquid._limits, { ...hyperliquid._limits }], [loadLimits, { ...loadLimits }]];
+  t.after(() => {
+    saved.forEach(([target, original]) => Object.assign(target, original));
+    hlWeightBudget.events.length = 0;
+    hyperliquid._resetQueue();
+  });
+  Object.assign(hyperliquid._limits, { pollMs: 5, retryMs: 5, quotaPauseMs: 20, ...provider });
+  Object.assign(loadLimits, { interactive: wait, batch: wait });
+}
+const httpError = (status, headers = {}) => Object.assign(new Error(`HTTP ${status}`), { response: { status, data: 'x', headers } });
+const PERIOD = { from: at(1_000), to: at(1_100) };
+
 test('cede el cupo de la API a las coberturas: espera, y si no baja, lo dice', async (t) => {
-  const exchange = stubExchange(t, { first: 0, last: 100 });
-  const original = { ...hyperliquid._limits };
-  t.after(() => { Object.assign(hyperliquid._limits, original); hlWeightBudget.events.length = 0; });
-  Object.assign(hyperliquid._limits, { pollMs: 5, maxWaitMs: 60 });
+  const exchange = stubExchange(t, { first: 0, last: 2_000 });
+  stubStorage(t);
+  fastLimits(t, 60);
   hlWeightBudget.record('meta', { weightOverride: 590 });
-  await assert.rejects(history(0, 100), { status: 429 });
+  await assert.rejects(load(PERIOD), { status: 429 });
   assert.equal(exchange.requests.length, 0);
-  Object.assign(hyperliquid._limits, { maxWaitMs: 5_000 });
-  const pending = history(0, 100);
+  fastLimits(t, 5_000);
+  const pending = load(PERIOD);
   setTimeout(() => { hlWeightBudget.events.length = 0; }, 30);
-  assert.equal((await pending).length, 101);
+  assert.equal((await pending).candles.length, 400);
+});
+
+test('el plazo es uno por carga, también con varias a la vez', async (t) => {
+  stubExchange(t, { first: 0, last: 20_000 });
+  stubStorage(t);
+  fastLimits(t, 150);
+  hlWeightBudget.record('meta', { weightOverride: 1_200 });
+  const started = Date.now();
+  const results = await Promise.all(range(1, 5).map(() => load(PERIOD).then(() => 0, () => Date.now() - started)));
+  assert.ok(results.every((ms) => ms >= 140 && ms < 400), String(results));
+});
+
+test('la gráfica pasa delante de los experimentos, también del que ya espera cupo', async (t) => {
+  const exchange = stubExchange(t, { first: 0, last: 20_000 });
+  stubStorage(t);
+  fastLimits(t, 5_000);
+  hlWeightBudget.record('meta', { weightOverride: 1_200 });
+  const jobs = ['EXP1', 'EXP2'].map((asset) => load({ ...PERIOD, asset }));
+  await new Promise((resolve) => setTimeout(resolve, 15));
+  jobs.push(load({ ...PERIOD, asset: 'CHART', lane: 'interactive' }));
+  await new Promise((resolve) => setTimeout(resolve, 15));
+  hlWeightBudget.events.length = 0;
+  await Promise.all(jobs);
+  assert.deepEqual(exchange.requests.map(({ coin }) => coin), ['CHART', 'EXP1', 'EXP2']);
+});
+
+test('los experimentos dejan cupo para la gráfica', async (t) => {
+  const exchange = stubExchange(t, { first: 0, last: 20_000 });
+  stubStorage(t);
+  fastLimits(t, 60);
+  hlWeightBudget.record('meta', { weightOverride: 475 });
+  await assert.rejects(load(PERIOD), { status: 429 });
+  assert.equal((await load({ ...PERIOD, lane: 'interactive' })).candles.length, 400);
+  assert.equal(exchange.requests.length, 1);
+});
+
+test('tras un 429 se vuelve a esperar cupo: nada de reintentos por debajo', async (t) => {
+  let used = [];
+  const exchange = stubExchange(t, {
+    first: 0,
+    last: 20_000,
+    onRequest: () => {
+      used.push(hlWeightBudget.getSnapshot().used);
+      if (used.length === 1) {
+        hlWeightBudget.record('meta', { weightOverride: 1_200 });
+        throw httpError(429);
+      }
+    },
+  });
+  stubStorage(t);
+  fastLimits(t, 100);
+  await assert.rejects(load(PERIOD), { status: 429 });
+  assert.equal(exchange.requests.length, 1, 'el segundo intento esperó un cupo que no llegó');
+
+  used = [];
+  hlWeightBudget.events.length = 0;
+  hyperliquid._resetQueue();
+  fastLimits(t, 5_000);
+  const pending = load(PERIOD);
+  setTimeout(() => { hlWeightBudget.events.length = 0; }, 60);
+  assert.equal((await pending).candles.length, 400);
+  assert.equal(used.length, 2);
+});
+
+test('si el 429 no cesa, lo dice; respeta Retry-After y cada intento cuenta en el cupo', async (t) => {
+  const exchange = stubExchange(t, { first: 0, last: 20_000, onRequest: () => { throw httpError(429, { 'retry-after': '0.04' }); } });
+  stubStorage(t);
+  fastLimits(t, 5_000, { quotaPauseMs: 60_000 });
+  const started = Date.now();
+  await assert.rejects(load(PERIOD), { status: 429 });
+  assert.equal(exchange.requests.length, 4);
+  assert.equal(hlWeightBudget.getSnapshot().used, 80);
+  assert.ok(Date.now() - started >= 115);
+});
+
+test('un fallo pasajero del exchange se reintenta sin parar a las demás cargas', async (t) => {
+  let failures = 0;
+  const exchange = stubExchange(t, {
+    first: 0,
+    last: 20_000,
+    onRequest: ({ coin }) => { if (coin === 'BTC' && failures < 2) { failures += 1; throw httpError(502); } },
+  });
+  stubStorage(t);
+  fastLimits(t, 5_000, { retryMs: 40 });
+  const [btc] = await Promise.all([load(PERIOD), load({ ...PERIOD, asset: 'ETH' })]);
+  assert.equal(btc.candles.length, 400);
+  assert.deepEqual(exchange.requests.map(({ coin }) => coin), ['BTC', 'ETH', 'BTC', 'BTC']);
 });
 
 test('el peso extra de una respuesta grande queda apuntado', async (t) => {
@@ -196,6 +298,100 @@ test('si la fuente acaba antes de lo pedido también es partial', async (t) => {
   stubStorage(t);
   const set = await load({ from: at(1_000), to: at(1_500) });
   assert.deepEqual([set.partial, set.actualTo], [true, at(1_301) - 1]);
+});
+
+test('las velas que faltan en el periodo se cuentan y marcan el resultado como parcial', async (t) => {
+  stubStorage(t);
+  const missing = async (exchange, options = {}) => {
+    stubExchange(t, { first: 0, last: 20_000, ...exchange });
+    const set = await load({ from: at(1_000), to: at(1_500), ...options });
+    return [set.candles.length - 300, set.missingCandles, set.partial];
+  };
+  assert.deepEqual(await missing({}), [500, 0, false]);
+  assert.deepEqual(await missing({ holes: (bar) => (bar >= 1_000 && bar < 1_200) || (bar >= 1_300 && bar < 1_350) }), [250, 250, true]);
+  assert.deepEqual(await missing({ edit: (bar) => (bar >= 1_100 && bar < 1_119 ? { high: 1, low: 2 } : {}) }), [481, 19, true], 'ilegibles');
+  assert.deepEqual(await missing({ holes: (bar) => bar === 1_499 }), [499, 1, true], 'la última, ya cerrada');
+  assert.deepEqual(await missing({ holes: (bar) => bar === 1_499 }, { now: at(1_500), to: at(1_500) }), [499, 1, true], 'recién cerrada');
+  assert.deepEqual(await missing({ first: 900 }), [300, 200, true], 'historia corta');
+  assert.deepEqual(await missing({}, { from: at(1_000) + 1, to: at(1_500) + 1 }), [499, 0, false], 'sin alinear');
+});
+
+test('Yahoo: los cierres de la bolsa no son huecos; una semana sin velas, sí', async (t) => {
+  stubStorage(t);
+  const DAY = 24 * HOUR;
+  const open = (day) => T0 + (day * DAY) + (14.5 * HOUR); // T0 es miércoles
+  const isTrading = (day) => ![3, 4].includes(day % 7) && day !== 16; // fin de semana y un festivo
+  const serve = (isServed) => t.mock.method(marketData.PROVIDERS.yahoo, 'fetchCandleHistory', async ({ startTime, endTime }) => range(0, 60)
+    .filter((day) => isTrading(day) && isServed(day) && open(day) >= startTime && open(day) <= endTime)
+    .map((day) => ({ ...candle(day), time: open(day), closeTime: open(day) })));
+  const options = { datasource: 'yahoo', timeframe: '1d', warmupBars: 0, from: T0, to: open(40) };
+  serve(() => true);
+  const whole = await load(options);
+  assert.deepEqual([whole.missingCandles, whole.partial], [0, false]);
+  serve((day) => day < 20 || day > 28);
+  const broken = await load(options);
+  assert.ok(broken.missingCandles >= 7, String(broken.missingCandles));
+  assert.equal(broken.partial, true);
+});
+
+test('semanas y meses: no se pierde la primera y cada mes dura lo suyo', async (t) => {
+  stubStorage(t);
+  const serve = (times, closeOf) => t.mock.method(marketData.PROVIDERS.binance, 'fetchCandleHistory', async ({ startTime, endTime }) => times
+    .filter((time) => time >= startTime && time <= endTime).map((time) => ({ ...candle(0), time, closeTime: closeOf(time) })));
+  const WEEK = 168 * HOUR;
+  const monday = Date.UTC(2025, 0, 6);
+  serve(range(0, 9).map((n) => monday + (n * WEEK)), (time) => time + WEEK - 1);
+  const weeks = await load({ datasource: 'binance', timeframe: '1w', warmupBars: 0, from: monday, to: monday + (5 * WEEK) });
+  assert.deepEqual([weeks.candles.length, weeks.actualFrom, weeks.missingCandles, weeks.partial], [5, monday, 0, false]);
+
+  const month = (n) => Date.UTC(2025, n, 1);
+  const nextMonth = (time) => new Date(time).setUTCMonth(new Date(time).getUTCMonth() + 1) - 1;
+  serve(range(0, 11).filter((n) => n !== 4).map(month), nextMonth);
+  const months = { datasource: 'binance', timeframe: '1M', warmupBars: 0 };
+  const first = await load({ ...months, from: month(0), to: month(4), now: month(20) });
+  assert.deepEqual([first.candles.length, first.missingCandles, first.partial], [4, 0, false]);
+  const second = await load({ ...months, from: month(0), to: month(8), now: month(20) });
+  assert.deepEqual([second.candles.length, second.missingCandles, second.partial], [7, 1, true]);
+});
+
+test('una vela repetida con otros valores da la misma huella llegue en el orden que llegue', async (t) => {
+  stubStorage(t);
+  const rows = range(700, 1_099).map(candle);
+  const other = { ...rows[350], close: rows[350].close + 0.5, volume: 9 };
+  const prints = [];
+  for (const list of [[...rows, other], [other, ...rows]]) {
+    t.mock.method(marketData.PROVIDERS.binance, 'fetchCandleHistory', async () => list);
+    const set = await load({ ...PERIOD, datasource: 'binance', asset: prints.length ? 'btcusdt' : 'BTCUSDT' });
+    assert.equal(set.candles[350].volume, 9);
+    prints.push(set.fingerprint);
+  }
+  assert.equal(prints[0], prints[1]);
+});
+
+test('sin guardar: las mismas velas y huella, y nada en la base', async (t) => {
+  stubExchange(t, { first: 0, last: 20_000 });
+  const saved = stubStorage(t);
+  const { id, ...set } = await load({ ...PERIOD, save: false });
+  assert.equal(id, null);
+  assert.equal(saved.size, 0);
+  const { id: savedId, ...same } = await load(PERIOD);
+  assert.equal(savedId, 1);
+  assert.deepEqual(same, set);
+});
+
+test('Yahoo 4h: en el límite de su historia no sale una vela con parte de sus horas', async (t) => {
+  const asked = [];
+  const library = require.resolve('yahoo-finance2');
+  const providerPath = require.resolve('../src/services/marketdata-providers/yahoo.provider');
+  const originals = [library, providerPath].map((file) => [file, require.cache[file]]);
+  t.after(() => originals.forEach(([file, cached]) => { require.cache[file] = cached; }));
+  class FakeYahoo {
+    async chart(_symbol, { period1 }) { asked.push(period1.getTime()); return { quotes: [] }; }
+  }
+  require.cache[library] = { ...require.cache[library], exports: { default: FakeYahoo } };
+  delete require.cache[providerPath];
+  await require(providerPath).fetchCandleHistory({ symbol: 'SPY', timeframe: '4h', startTime: 0, endTime: Date.now() });
+  assert.equal(asked[0] % (4 * HOUR), 0);
 });
 
 test('un hueco en el calentamiento se compensa con velas más antiguas', async (t) => {
@@ -321,8 +517,8 @@ test('el conjunto guardado en Postgres se recupera idéntico', { skip }, async (
   const b = await load({ from: at(1_000), to: at(1_500) });
   assert.deepEqual(b, a);
   const stored = await getCandleSet(a.id);
-  const { partial, ...rest } = a;
-  assert.equal(partial, false);
+  const { partial, missingCandles, ...rest } = a;
+  assert.deepEqual([partial, missingCandles], [false, 0]);
   assert.deepEqual(stored, rest);
   const run = (candleSet) => simulate({ version: version(CROSS), config: CONFIG, candleSet, lane: 'batch', withBenchmarks: false });
   assert.equal(JSON.stringify(await run(stored)), JSON.stringify(await run(a)));
@@ -416,6 +612,136 @@ test('misma huella, versión y configuración: resultado idéntico aunque use el
   assert.equal(JSON.stringify(await sim(source, { withBenchmarks: true, lane: 'interactive' })), first);
 });
 
+test('el reloj real no es accesible por ningún camino normal, tampoco desde un indicador', async () => {
+  const probes = `[
+    Date.now(), new Date().getTime(), Date.parse(Date()), new (new Date().constructor)().getTime(), new Date().constructor.now(),
+    Date.prototype.constructor.now(), new (class extends Date {})().getTime(), Object.getPrototypeOf(Date).now,
+    Object.getPrototypeOf(Date.prototype).constructor.now, (delete globalThis.Date, Date.now()), (delete globalThis.Intl, 1),
+    Intl.DateTimeFormat('en', F).format(), new Intl.DateTimeFormat('en', F).format(undefined),
+    [1].map(Intl.DateTimeFormat('en', F).format).length,
+    new (new Intl.DateTimeFormat().constructor)('en', F).format(), Intl.DateTimeFormat.prototype.constructor('en', F).format(),
+    JSON.stringify(new Intl.DateTimeFormat('en', F).formatToParts()), new Date().toLocaleString('en', F),
+  ]`;
+  const setup = "const F = { dateStyle: 'short', timeStyle: 'long', timeZone: 'UTC' };";
+  const source = `${setup} module.exports.evaluate = async (ctx) => {
+    const own = ${probes};
+    return { type: 'hold', own, custom: ctx.indicators.custom('reloj', []) };
+  };`;
+  const indicator = { slug: 'reloj', scriptSource: `${setup} module.exports.compute = () => ${probes};` };
+  const run = () => engineCore.runBacktest({
+    source, customIndicators: [indicator], baseContext: { market: { candles: candleSet(320).candles } }, warmupBars: 300, deterministic: true,
+  });
+  const first = await run();
+  await new Promise((resolve) => setTimeout(resolve, 1_100)); // Intl solo llega al segundo
+  assert.equal(JSON.stringify(await run()), JSON.stringify(first));
+  const { closeTime, meta } = first.signals[5];
+  assert.deepEqual(meta.own, meta.custom);
+  const { own } = meta;
+  for (const i of [0, 1, 3, 4, 5, 6, 9]) assert.equal(own[i], closeTime, `prueba ${i}`);
+  assert.deepEqual([own[7], own[8]], [null, null]);
+  for (const i of [11, 12, 14, 15, 17]) assert.equal(own[i], own[11], `prueba ${i}`);
+  assert.equal(own[11], new Intl.DateTimeFormat('en', { dateStyle: 'short', timeStyle: 'long', timeZone: 'UTC' }).format(closeTime));
+});
+
+test('Date e Intl simulados se comportan como los de verdad con una fecha dada', async () => {
+  const checks = `(() => {
+    const d = new Date(Date.UTC(2025, 1, 3, 4, 5, 6));
+    const f = new Intl.DateTimeFormat('es', { dateStyle: 'full', timeZone: 'UTC' });
+    class Day extends Date { twice() { return this.getTime() * 2; } }
+    return [d.toISOString(), JSON.stringify(d), d + 1, d - 1, d instanceof Date, Object.prototype.toString.call(d), Date.length, Date.name,
+      new Date(d).getTime(), new Date('2025-02-03').getTime(), Date.parse('2025-02-03'), new Day(5).twice(), new Day(5) instanceof Date,
+      f.format(d), f.formatToParts(d), f.formatRange(d, new Date(9e11)), f.format === f.format, f instanceof Intl.DateTimeFormat,
+      f.resolvedOptions().timeZone, Intl.DateTimeFormat.supportedLocalesOf(['es']), new Intl.NumberFormat('es').format(1234.5),
+      Object.keys(Date), Object.keys(d), Object.keys(Math), Math.max(1, 2), Math.PI, String(Math), String(Intl)];
+  })()`;
+  const source = `module.exports.evaluate = async () => ({ type: 'hold', out: ${checks} });`;
+  const run = async (deterministic) => (await engineCore.runBacktest({
+    source, baseContext: { market: { candles: candleSet(301).candles } }, deterministic,
+  })).signals[0].meta.out;
+  assert.deepEqual(await run(true), await run(false));
+});
+
+test('los bots y la pantalla siguen viendo el reloj, el azar y los objetos de siempre', async () => {
+  const source = 'module.exports.evaluate = async () => ({ type: "hold", Date, Math, Intl, now: Date.now() });';
+  const exports = engineCore.compileModule(source, { filename: 'x' });
+  const seen = await exports.evaluate();
+  assert.equal(seen.Date, Date);
+  assert.equal(seen.Math, Math);
+  assert.ok(Math.abs(seen.now - Date.now()) < 5_000);
+  const before = Date.now();
+  const { signal } = await engineCore.runValidation({ source, context: { market: { candles: [] } } });
+  assert.ok(signal.now >= before);
+  const result = await engineCore.runBacktest({ source: HOLD, baseContext: { market: { candles: candleSet(310).candles } } });
+  assert.equal('engineVersion' in result, false);
+});
+
+// ── Copia de las velas ───────────────────────────────────────────────────────
+
+test('candles() rápido da lo mismo que la copia por JSON, con cualquier forma de vela y límite', () => {
+  const standard = candleSet(330).candles;
+  const shapes = [
+    standard,
+    standard.map(({ trades: _trades, ...rest }) => rest),
+    standard.map((c, i) => (i % 2 ? c : { ...c, volume: NaN, trades: undefined, close: -0 })),
+    standard.map((c) => ({ ...c, extra: { deep: [1] } })),
+    standard.map(({ time, ...rest }) => ({ ...rest, time })),
+  ];
+  const limits = [undefined, 0, null, 1, 2, 60, 329, 330, 331, 1e9, Infinity, -1, -5, -999, 2.7, 0.4, '7', 'x', NaN, true, [3]];
+  for (const candles of shapes) {
+    const at329 = engineCore.createBacktestMarket(candles);
+    for (const index of [0, 1, 150, 329]) {
+      const fast = at329(index);
+      const slow = engineCore.buildRuntimeContext({ market: { candles: candles.slice(0, index + 1) } }).ctx.market;
+      for (const limit of limits) {
+        assert.equal(JSON.stringify(fast.candles({ limit })), JSON.stringify(slow.candles({ limit })), `${index} ${limit}`);
+        assert.deepStrictEqual(fast.candles({ limit }), slow.candles({ limit }));
+      }
+      assert.deepStrictEqual(fast.candles(), slow.candles());
+      assert.deepStrictEqual(fast.currentCandle(), slow.currentCandle());
+      assert.equal(fast.lastPrice(), slow.lastPrice());
+    }
+  }
+});
+
+test('una estrategia que estropea las velas que recibe no cambia las del motor', async () => {
+  const set = candleSet(400);
+  const run = (vandalism) => engineCore.runBacktest({
+    source: `const kept = [];
+      module.exports.evaluate = async (ctx) => {
+        const seen = JSON.stringify([ctx.market.candles(), ctx.market.currentCandle(), ctx.market.lastPrice()]).length;
+        const all = ctx.market.candles();
+        const last = all[all.length - 1];
+        const side = last.close > all[all.length - 4].close ? 'long' : 'short';
+        ${vandalism}
+        return signal[side]({ tag: seen });
+      };`,
+    baseContext: { market: { candles: set.candles } },
+    warmupBars: 300,
+    stopLossPct: 1,
+    overlayRequests: [{ slug: 'ema' }],
+  });
+  const original = JSON.stringify(set.candles);
+  const clean = JSON.stringify(await run(''));
+  const dirty = await run(`
+    kept.push(all);
+    for (const list of kept) for (const c of list) { c.close = 1; c.low = -5; delete c.high; c.time = 0; }
+    const now = ctx.market.currentCandle(); now.close = 1; now.closeTime = 3;
+    all.length = 0;`);
+  assert.equal(JSON.stringify(dirty), clean);
+  assert.equal(JSON.stringify(set.candles), original);
+});
+
+test('en pantalla hay un máximo menor de velas, y se dice antes de pedirlas o ejecutarlas', async (t) => {
+  const exchange = stubExchange(t, { first: 0, last: 20_000 });
+  stubStorage(t);
+  const tooMany = { status: 400, message: /4000 velas como máximo.*Acorta el periodo/ };
+  await assert.rejects(load({ from: at(1_000), to: at(5_001), lane: 'interactive' }), tooMany);
+  assert.equal(exchange.requests.length, 0);
+  await assert.rejects(sim(HOLD, { candleSet: candleSet(4_301), lane: 'interactive' }), tooMany);
+  const result = await sim(CROSS, { candleSet: candleSet(4_300), lane: 'interactive' });
+  assert.equal(result.equitySeries.length, 4_000);
+});
+
 test('20.000 velas evaluadas más el calentamiento caben en el ejecutor y en la reserva', async (t) => {
   const started = Date.now();
   const result = await sim(CROSS, { candleSet: candleSet(20_300), overlayRequests: [{ slug: 'ema', params: { period: 20 } }] });
@@ -471,10 +797,15 @@ test('distingue «sin pérdidas», «sin operaciones» y «sin dato», también 
   const winner = await roundTrip(open, { stopLossPct: null, takeProfitPct: 0.1, feeBps: 0, slippageBps: 0 });
   assert.equal(winner.trades, 1);
   assert.ok(winner.grossProfit > 0);
-  assert.deepEqual([winner.profitFactor, winner.undefinedMetrics], [null, { profitFactor: 'no_losses' }]);
+  assert.deepEqual([winner.profitFactor, winner.avgLoss, winner.winRateShort], [null, null, null]);
+  assert.deepEqual(winner.undefinedMetrics, { profitFactor: 'no_losses', avgLoss: 'no_losses', winRateShort: 'no_short_trades' });
 
   const idle = await roundTrip(HOLD);
-  assert.deepEqual([idle.trades, idle.profitFactor, idle.undefinedMetrics], [0, null, { profitFactor: 'no_trades' }]);
+  assert.equal(idle.trades, 0);
+  for (const key of ['profitFactor', 'winRate', 'expectancy', 'avgTrade', 'bestTrade', 'worstTrade']) {
+    assert.deepEqual([idle[key], idle.undefinedMetrics[key]], [null, 'no_trades'], key);
+  }
+  assert.deepEqual([idle.netPnl, idle.maxDrawdown, idle.feePaid], [0, 0, 0]);
 
   const normal = await roundTrip(CROSS);
   assert.ok(normal.grossLoss > 0 && normal.profitFactor > 0);
@@ -499,4 +830,10 @@ test('un fallo de la estrategia sí invalida la prueba', async () => {
 test('un ejecutor antiguo que ignora el calentamiento no da un resultado por bueno', async () => {
   const result = await engineCore.runBacktest({ source: HOLD, baseContext: { market: { candles: candleSet(400).candles } } });
   assert.throws(() => strategyEngine.assertWarmupApplied(result, 400, 300), { code: 'RUNNER_UNAVAILABLE' });
+  assert.throws(() => strategyEngine.assertWarmupApplied(result, 400, 0), { code: 'RUNNER_UNAVAILABLE' });
+});
+
+test('engineVersion es la del ejecutor que hizo el trabajo', async (t) => {
+  t.mock.method(strategyEngine, 'simulateBacktest', async () => ({ metrics: {}, trades: [], equitySeries: [], overlays: [], engineVersion: 'legacy-0' }));
+  assert.equal((await sim(HOLD)).engineVersion, 'legacy-0');
 });

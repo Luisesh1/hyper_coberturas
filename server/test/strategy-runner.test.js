@@ -433,6 +433,14 @@ test('la imagen del ejecutor lleva todo lo que sus hijos pueden leer', () => {
   const local = [...runJobSource.matchAll(/allow-fs-read=\$\{require\.resolve\('\.\.\/([^']+)'\)/g)].map(([, file]) => `src/${file}.js`);
   assert.ok(local.includes('src/services/lab/indicator-usage.js'));
   for (const file of local) assert.ok(stage.includes(file), file);
+  // Lo que cargan el motor y el ejecutor: sin ello, la imagen no arranca.
+  for (const file of ['src/services/strategy-engine.core.js', 'src/strategy-runner/run-job.js', 'src/strategy-runner/child.js']) {
+    const code = fs.readFileSync(path.join(SERVER_DIR, file), 'utf8');
+    for (const [, target] of code.matchAll(/require\('(\.[^']+)'\)/g)) {
+      const needed = `${path.join(path.dirname(file), target)}.js`;
+      assert.ok(stage.includes(needed), `${file} necesita ${needed}`);
+    }
+  }
   assert.match(stage, /node_modules\/acorn node_modules\/acorn/);
 });
 

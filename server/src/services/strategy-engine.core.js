@@ -1,5 +1,6 @@
 const vm = require('node:vm');
 const { BUILTIN_INDICATORS } = require('./indicator-library');
+const { ENGINE_VERSION } = require('../strategy-runner/engine-version');
 
 const DEFAULT_PRECISION = 8;
 
@@ -53,18 +54,68 @@ function createContext(extra = {}) {
   });
 }
 
+/** Descriptores de propiedades como las nativas: no salen al enumerar. */
+const hidden = (values) => Object.fromEntries(Object.entries(values)
+  .map(([key, value]) => [key, { value, writable: true, configurable: true, enumerable: false }]));
+
 /**
- * `Date` y `Math` para que un script dé siempre lo mismo con las mismas velas:
- * la hora actual es la que se fije en cada vela, y el azar sale de una semilla.
+ * Copia de una clase con su propio prototipo: desde ella no se llega a la original.
+ * `construct(args, newTarget)` crea la instancia; `members` sustituye métodos.
+ */
+function isolateClass(Original, { construct, call, statics = {}, members = {} }) {
+  function Copy(...args) {
+    return new.target ? construct(args, new.target) : call(args, Copy);
+  }
+  const { prototype: _prototype, ...originalStatics } = Object.getOwnPropertyDescriptors(Original);
+  Object.defineProperties(Copy, { ...originalStatics, ...hidden(statics) });
+  Copy.prototype = Object.create(Object.prototype, Object.getOwnPropertyDescriptors(Original.prototype));
+  Object.defineProperties(Copy.prototype, { ...hidden({ constructor: Copy }), ...members });
+  return Copy;
+}
+
+/**
+ * `Date`, `Math` e `Intl` para que un script dé siempre lo mismo con las mismas
+ * velas: la hora actual es la que se fije en cada vela, y el azar sale de una
+ * semilla. Solo para simulaciones: los bots y la pantalla de backtesting usan los
+ * de siempre.
  */
 function createDeterministicGlobals() {
   let now = 0;
   let seed = 0x9e3779b9;
-  const LabDate = new Proxy(Date, {
-    construct: (target, args, newTarget) => Reflect.construct(target, args.length ? args : [now], newTarget),
-    apply: () => new Date(now).toString(),
-    get: (target, key) => (key === 'now' ? () => now : Reflect.get(target, key)),
+  const LabDate = isolateClass(Date, {
+    construct: (args, newTarget) => Reflect.construct(Date, args.length ? args : [now], newTarget),
+    call: () => new Date(now).toString(),
+    statics: { now: () => now },
   });
+
+  const RealFormat = Intl.DateTimeFormat;
+  const { get: getFormat } = Object.getOwnPropertyDescriptor(RealFormat.prototype, 'format');
+  const formats = new WeakMap();
+  const LabFormat = isolateClass(RealFormat, {
+    construct: (args, newTarget) => Reflect.construct(RealFormat, args, newTarget),
+    call: (args, Copy) => new Copy(...args),
+    members: {
+      // Como el original: la misma función en cada lectura, ligada a su formato.
+      format: {
+        configurable: true,
+        get() {
+          if (!formats.has(this)) {
+            const format = getFormat.call(this);
+            formats.set(this, (date) => format(date === undefined ? now : date));
+          }
+          return formats.get(this);
+        },
+      },
+      formatToParts: {
+        configurable: true,
+        writable: true,
+        value: function formatToParts(date) {
+          return RealFormat.prototype.formatToParts.call(this, date === undefined ? now : date);
+        },
+      },
+    },
+  });
+
   // mulberry32
   const random = () => {
     seed = (seed + 0x6d2b79f5) | 0;
@@ -72,17 +123,25 @@ function createDeterministicGlobals() {
     mixed = (mixed + Math.imul(mixed ^ (mixed >>> 7), 61 | mixed)) ^ mixed;
     return ((mixed ^ (mixed >>> 14)) >>> 0) / 4294967296;
   };
-  const LabMath = Object.defineProperties({}, { ...Object.getOwnPropertyDescriptors(Math), random: { value: random } });
-  return { globals: { Date: LabDate, Math: LabMath }, setNow: (time) => { now = time; } };
+  const copyWith = (original, changes) => Object.defineProperties({}, {
+    ...Object.getOwnPropertyDescriptors(original), ...hidden(changes),
+  });
+  return {
+    globals: { Date: LabDate, Math: copyWith(Math, { random }), Intl: copyWith(Intl, { DateTimeFormat: LabFormat }) },
+    setNow: (time) => { now = time; },
+  };
 }
 
-function compileModule(source, { filename, timeout = 1000, extraContext = {} } = {}) {
+function compileModule(source, { filename, timeout = 1000, extraContext = {}, lockedGlobals = {} } = {}) {
   const module = { exports: {} };
   const context = createContext({
     module,
     exports: module.exports,
     ...extraContext,
+    ...lockedGlobals,
   });
+  // Borrar una global del sandbox dejaría ver la original del contexto.
+  for (const name of Object.keys(lockedGlobals)) Object.defineProperty(context, name, { configurable: false });
   const wrapped = `(function (module, exports) {\n${source}\n})`;
   const script = new vm.Script(wrapped, { filename });
   const factory = script.runInContext(context, { timeout });
@@ -90,13 +149,13 @@ function compileModule(source, { filename, timeout = 1000, extraContext = {} } =
   return module.exports;
 }
 
-function compileIndicators(indicators = [], timeout = 1000, extraContext = {}) {
+function compileIndicators(indicators = [], timeout = 1000, lockedGlobals = {}) {
   const custom = new Map();
   for (const indicator of indicators) {
     const exports = compileModule(indicator.scriptSource, {
       filename: `indicator:${indicator.slug}`,
       timeout,
-      extraContext,
+      lockedGlobals,
     });
     if (typeof exports.compute !== 'function') {
       throw new Error(`El indicador ${indicator.slug} debe exportar compute(input, params)`);
@@ -106,7 +165,59 @@ function compileIndicators(indicators = [], timeout = 1000, extraContext = {}) {
   return custom;
 }
 
-function buildRuntimeContext(baseContext = {}, customIndicators = new Map()) {
+function defaultMarket(baseContext) {
+  return {
+    candles({ limit } = {}) {
+      if (!limit) return clone(baseContext.market.candles);
+      return clone(baseContext.market.candles.slice(-Number(limit)));
+    },
+    currentCandle() {
+      const candles = baseContext.market.candles || [];
+      return clone(candles[candles.length - 1] || null);
+    },
+    lastPrice() {
+      const candles = baseContext.market.candles || [];
+      return candles.length ? Number(candles[candles.length - 1].close) : null;
+    },
+  };
+}
+
+const CANDLE_KEYS = 'time,closeTime,open,high,low,close,volume,trades';
+const copyStandardCandle = (c) => ({
+  time: c.time, closeTime: c.closeTime, open: c.open, high: c.high, low: c.low, close: c.close, volume: c.volume, trades: c.trades,
+});
+const copyFlatCandle = (c) => ({ ...c });
+const isFlat = (candle) => candle !== null && typeof candle === 'object' && !Array.isArray(candle)
+  && Object.values(candle).every((value) => value === null || typeof value !== 'object');
+
+/**
+ * El mercado que ve la estrategia en cada vela de un backtest. Da lo mismo que
+ * defaultMarket, sin pasar por JSON en cada llamada: pasa una vez y luego copia
+ * objeto a objeto. Cada llamada entrega objetos nuevos, así que cambiarlos no
+ * altera los datos del motor ni lo que se vea después.
+ */
+function createBacktestMarket(candles) {
+  const source = clone(candles);
+  let copy = clone;
+  if (source.every(isFlat)) {
+    copy = source.every((candle) => Object.keys(candle).join() === CANDLE_KEYS) ? copyStandardCandle : copyFlatCandle;
+  }
+  return (index) => ({
+    candles({ limit } = {}) {
+      const count = index + 1;
+      // El mismo principio que slice(-limit).
+      const offset = limit ? Math.trunc(-Number(limit)) || 0 : 0;
+      const start = offset < 0 ? Math.max(0, count + offset) : Math.min(offset, count);
+      const result = [];
+      for (let i = start; i < count; i += 1) result[i - start] = copy(source[i]);
+      return result;
+    },
+    currentCandle: () => copy(source[index]),
+    lastPrice: () => Number(candles[index].close),
+  });
+}
+
+function buildRuntimeContext(baseContext = {}, customIndicators = new Map(), market = defaultMarket(baseContext)) {
   const signal = buildSignalHelpers();
   const indicators = {
     ...BUILTIN_INDICATORS,
@@ -123,20 +234,7 @@ function buildRuntimeContext(baseContext = {}, customIndicators = new Map()) {
     ctx: {
       ...clone(restContext),
       indicators,
-      market: {
-        candles({ limit } = {}) {
-          if (!limit) return clone(baseContext.market.candles);
-          return clone(baseContext.market.candles.slice(-Number(limit)));
-        },
-        currentCandle() {
-          const candles = baseContext.market.candles || [];
-          return clone(candles[candles.length - 1] || null);
-        },
-        lastPrice() {
-          const candles = baseContext.market.candles || [];
-          return candles.length ? Number(candles[candles.length - 1].close) : null;
-        },
-      },
+      market,
       account: {
         ...clone(baseContext.account),
         currentPosition: clone(baseContext.account?.position || null),
@@ -472,7 +570,7 @@ async function runIndicatorValidation(payload) {
  * evalúa. No salen en el resultado ni en las métricas. `entryIndex` y
  * `candleIndex` cuentan desde la primera vela recibida, también con calentamiento:
  * es la posición que la estrategia ve en ctx.market.candles().
- * `deterministic`: ver createDeterministicGlobals.
+ * `deterministic`: ver createDeterministicGlobals. El resultado dice además qué motor lo hizo.
  */
 async function runBacktest(payload) {
   const candles = Array.isArray(payload.baseContext?.market?.candles)
@@ -487,7 +585,8 @@ async function runBacktest(payload) {
   const exports = compileModule(payload.source, {
     filename: 'strategy:backtest',
     timeout: payload.timeout,
-    extraContext: { signal, ...clock?.globals },
+    extraContext: { signal },
+    lockedGlobals: clock?.globals,
   });
   if (typeof exports.evaluate !== 'function') {
     throw new Error('La estrategia debe exportar async function evaluate(ctx)');
@@ -717,6 +816,7 @@ async function runBacktest(payload) {
     return trade;
   }
 
+  const marketAt = createBacktestMarket(candles);
   for (let index = warmupBars; index < candles.length; index += 1) {
     const candle = candles[index];
     clock?.setNow(candle.closeTime);
@@ -734,16 +834,14 @@ async function runBacktest(payload) {
       }
     }
 
-    const slice = candles.slice(0, index + 1);
     const positionForCtx = position
       ? { ...position, entryBarsAgo: index - Number(position.entryIndex) }
       : null;
     const runtime = buildRuntimeContext({
       ...payload.baseContext,
-      market: { candles: slice },
       account: { position: positionForCtx },
       params,
-    }, customIndicators);
+    }, customIndicators, marketAt(index));
     const currentSignal = readSignal(await exports.evaluate(runtime.ctx));
     const signalType = signalToSide(currentSignal.type) || (currentSignal.type === 'close' ? 'close' : 'hold');
     const signalMeta = { ...currentSignal, candleIndex: index };
@@ -813,6 +911,7 @@ async function runBacktest(payload) {
       stopTpMode: 'intrabar_next_candle',
       sameCandleConflictPolicy: 'stop_first',
     },
+    ...(payload.deterministic && { engineVersion: ENGINE_VERSION }),
   };
 }
 
@@ -820,6 +919,7 @@ module.exports = {
   buildRuntimeContext,
   compileIndicators,
   compileModule,
+  createBacktestMarket,
   runBacktest,
   runIndicatorValidation,
   runValidation,

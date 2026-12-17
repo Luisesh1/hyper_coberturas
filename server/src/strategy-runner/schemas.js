@@ -148,6 +148,7 @@ const resultSchemas = {
     assumptions: strict({
       entryMode: text.nullish(), stopTpMode: text.nullish(), sameCandleConflictPolicy: text.nullish(),
     }),
+    engineVersion: text.min(1).optional(),
   }),
 };
 
