@@ -87,7 +87,7 @@ async function runOverSocket(socketPath, { type, lane, timeoutMs, body, signal }
     throw new RunnerUnavailableError(undefined, { status: response.status }, reason);
   }
   if (response.status === 200) return response.data;
-  assertSafeResult(response.data, 'validate');
+  await assertSafeResult(response.data, 'validate', { signal });
   const message = String(parseResult(response.data)?.error?.message || 'Error al ejecutar script');
   // runJob ya comprobó el tipo: el ejecutor es de una versión anterior (a medio desplegar).
   if (message.startsWith(UNSUPPORTED_TYPE)) throw new RunnerUnavailableError(undefined, { cause: 'versión anterior' });
@@ -106,12 +106,13 @@ async function engineVersionOverSocket(socketPath) {
 /**
  * Lo que el hijo dice de sí mismo: `{ ok, result }` o `{ ok, error }`. Con un
  * resultado máximo, cada paso tarda cientos de ms: entre uno y otro se cede el
- * turno a las coberturas, que corren en este mismo proceso.
+ * turno a las coberturas, que corren en este mismo proceso, y se mira si se ha abortado.
  */
-async function readResult(line, type, lease) {
-  const memory = assertSafeResult(line, type, lease?.remaining);
+async function readResult(line, type, { lease, signal }) {
+  const memory = await assertSafeResult(line, type, { maxMemory: lease?.remaining, signal });
   lease?.spend(memory);
   await yieldLoop();
+  signal?.throwIfAborted();
   const message = parseResult(line);
   if (message?.ok === false && typeof message.error?.message === 'string') {
     throw new ValidationError(message.error.message.slice(0, MAX_ERROR_LENGTH) || 'Error al ejecutar script');
@@ -120,6 +121,7 @@ async function readResult(line, type, lease) {
     throw new ValidationError('El script devolvió un resultado que no se puede leer');
   }
   await yieldLoop();
+  signal?.throwIfAborted();
   const parsed = resultSchemas[type].safeParse(message.result);
   if (!parsed.success) {
     const [issue] = parsed.error.issues;
@@ -153,7 +155,7 @@ function createRunnerClient({ mode, socketPath, liveSocketPath, batchSlots }) {
       throw new ValidationError('Los datos del script superan el máximo de 32 MB');
     }
     try {
-      return await readResult(await execute({ type, lane, timeoutMs, body, signal }), type, lease);
+      return await readResult(await execute({ type, lane, timeoutMs, body, signal }), type, { lease, signal });
     } catch (error) {
       throw signal?.aborted ? new JobAbortedError() : error;
     }
