@@ -123,10 +123,21 @@ async function analyzeIndicatorUsage(source, { timeoutMs = DEFAULT_TIMEOUT_MS } 
   }
 }
 
+/** Si el ejecutor atiende trabajos: le pide uno mínimo. No lanza. */
+async function isRunnerUp() {
+  try {
+    await analyzeIndicatorUsage('');
+    return true;
+  } catch (error) {
+    return error.code !== 'RUNNER_UNAVAILABLE';
+  }
+}
+
 module.exports = {
   analyzeIndicatorUsage,
   assertWarmupApplied,
   backtestStrategy,
+  isRunnerUp,
   simulateBacktest,
   validateIndicator,
   validateStrategy,

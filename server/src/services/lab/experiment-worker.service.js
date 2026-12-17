@@ -15,6 +15,7 @@ const defaultVersions = require('./strategy-versions.service');
 const defaultCandleSets = require('./candle-sets.service');
 const defaultSimulation = require('./simulation.service');
 const defaultEvents = require('./lab-events');
+const strategyEngine = require('../strategy-engine.service');
 const { AppError, JobAbortedError } = require('../../errors/app-error');
 
 const TIMINGS = {
@@ -26,7 +27,7 @@ const TIMINGS = {
   heartbeatMaxMs: 10_000,
   saveRetryMs: [1_000, 5_000],
   stopTimeoutMs: 5_000,
-  // Con las esperas de arriba, algo más de una hora.
+  // Con las esperas de arriba, algo más de una hora, sin contar lo que el ejecutor esté caído.
   maxFreeRetries: 20,
   // También puede ser culpa del script, y cada vez lo ejecuta entero: unos 2 minutos y medio.
   maxOutdatedRetries: 5,
@@ -91,6 +92,7 @@ function createExperimentWorker({
   candleSets = defaultCandleSets,
   simulation = defaultSimulation,
   events = defaultEvents,
+  isRunnerUp = strategyEngine.isRunnerUp,
   config = defaultConfig.lab,
   logger = defaultLogger,
   timings,
@@ -106,6 +108,7 @@ function createExperimentWorker({
   let pausedUntil = 0;
   let pauseCode = null;
   let pauses = 0;
+  let isRunnerInDoubt = false; // no ha respondido a una prueba: antes de reclamar otra se le pregunta
   let loading = Promise.resolve();
 
   const sleep = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });
@@ -215,13 +218,14 @@ function createExperimentWorker({
     const isExhausted = isFree ? run.requeues >= maxFree : run.attempts >= maxAttempts;
     const failure = publicError(error);
     if (policy === 'final' || isExhausted) {
-      if (isFree) failure.message += ` Se reintentó ${run.requeues} veces. Vuelve a lanzarla más tarde.`;
+      if (isFree) failure.message = `${failure.message.replace(/([^.!?…])$/, '$1.')} Se reintentó ${run.requeues} veces. Vuelve a lanzarla más tarde.`;
       const isSaved = await save(() => repository.finishRun(run.id, run.leaseToken, { status: 'failed', error: failure }));
       if (isSaved) await publish(run, { status: 'failed', errorCode: failure.code });
       return;
     }
     // Antes de devolverla: si no, se reclamaría otra al instante.
     if (policy === 'shared') pause(error.code);
+    if (policy === 'shared' && error.code === 'RUNNER_UNAVAILABLE') isRunnerInDoubt = true;
     const retries = isFree ? run.requeues : run.attempts - 1;
     await giveBack(run, { refund: isFree, retryAfter: Date.now() + backoff(retries), waiting: failure.code });
   }
@@ -281,6 +285,21 @@ function createExperimentWorker({
     }
   }
 
+  /**
+   * Con el ejecutor caído no se reclama, y así un corte largo no gasta reintentos de
+   * nadie. Si responde, el siguiente fallo sí cuenta: puede ser solo de esa prueba.
+   */
+  async function waitForRunner() {
+    if (!isRunnerInDoubt) return true;
+    if (!await isRunnerUp()) {
+      pause('RUNNER_UNAVAILABLE');
+      return false;
+    }
+    isRunnerInDoubt = false;
+    pauses = 0;
+    return true;
+  }
+
   /** Reclama hasta llenar los huecos. */
   async function fill() {
     while (started && jobs.size < concurrency && Date.now() >= pausedUntil) {
@@ -288,7 +307,7 @@ function createExperimentWorker({
       // tiene en marcha. Si tampoco puede ahora, lanza y no recupera nada.
       await Promise.all([...jobs.values()].map(renew));
       await recover();
-      if (!started) return;
+      if (!await waitForRunner() || !started) return;
       // null también puede ser «todo está bloqueado ahora»: se vuelve a mirar.
       const run = await repository.claimNextRun({ leaseMs, maxAttempts });
       if (!run) return;
