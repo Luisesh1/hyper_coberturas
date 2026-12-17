@@ -95,7 +95,7 @@ function fakeWorker(_t, { config, timings, ...overrides } = {}) {
             `INSERT INTO candle_sets(fingerprint,asset,timeframe,datasource,from_ms,to_ms,candle_count,created_at,last_used_at)
              VALUES ($1,$2,$3,$4,$5,$6,1,1,1) ON CONFLICT (fingerprint) DO UPDATE SET last_used_at = 1 RETURNING id`,
             [`${asset}:${from}:${to}`, asset, timeframe, datasource, from, to]);
-          return { id, candles: [], warmupBars: 300, actualFrom: from, actualTo: to - 1, partial: false };
+          return { id, candles: [], warmupBars: 300, actualFrom: from, actualTo: to - 1, partial: false, ...sim.extra };
         } finally {
           loading -= 1;
         }
