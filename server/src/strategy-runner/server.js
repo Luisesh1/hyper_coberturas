@@ -11,6 +11,7 @@ const fs = require('node:fs');
 const http = require('node:http');
 const path = require('node:path');
 const { randomBytes, timingSafeEqual } = require('node:crypto');
+const { ENGINE_VERSION } = require('./engine-version');
 const { createGovernor, parseGovernorConfig, readProcessMemory } = require('./governor');
 const { LANES, MAX_REQUEST_BYTES, createRunner, lanesWithBatchSlots } = require('./run-job');
 
@@ -57,7 +58,7 @@ function isAuthorized(req, token) {
 
 async function handle(req, res, { token, runner, governor }) {
   const [pathname, query] = req.url.split('?', 2);
-  if (req.method === 'GET' && pathname === '/health') return reply(res, 200, { ok: true, ...governor?.status() });
+  if (req.method === 'GET' && pathname === '/health') return reply(res, 200, { ok: true, engineVersion: ENGINE_VERSION, ...governor?.status() });
   if (req.method !== 'POST' || pathname !== '/jobs') return reject(res, 404, 'No encontrado');
   if (!isAuthorized(req, token)) return reject(res, 401, 'No autorizado');
 

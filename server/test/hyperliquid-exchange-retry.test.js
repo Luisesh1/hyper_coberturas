@@ -143,3 +143,26 @@ test('exchangeRejected solo se marca cuando es seguro que la orden no entro', as
     }
   }
 });
+
+test('placeTriggerEntry solo distingue el rechazo por precio de disparo no válido', async () => {
+  const order = { assetIndex: 0, isBuy: false, size: '1', triggerPx: '9' };
+  const rejected = (error) => ({ status: 'ok', response: { data: { statuses: [{ error }] } } });
+  const cases = [
+    [rejected('Invalid TP/SL price.'), 'INVALID_TRIGGER_PRICE'],
+    [rejected('Invalid TP/SL price. asset=0'), 'INVALID_TRIGGER_PRICE'],
+    [rejected('Insufficient margin to place order.'), undefined],
+    [rejected('Order price too far from oracle'), undefined],
+    [{ status: 'err', response: 'Order has invalid price' }, undefined],
+  ];
+  for (const [response, code] of cases) {
+    const { restore } = stubPost([response]);
+    try {
+      await assert.rejects(buildService().placeTriggerEntry(order), (err) => {
+        assert.equal(err.code, code, err.message);
+        return true;
+      });
+    } finally {
+      restore();
+    }
+  }
+});

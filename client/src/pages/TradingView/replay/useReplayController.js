@@ -11,13 +11,17 @@ const HTF_BASE_LIMIT = 400;     // velas HTF "frozen" antes del anchor
 const LTF_FETCH_LIMIT = 500;    // tamaño de cada fetch de buffer LTF
 const LTF_PREFETCH_AT = 100;    // umbral: si quedan menos, prefetch más
 const BASE_TICK_MS = 1000;      // 1× = 1 sub-vela/s
+// Repintar con indicadores cuesta más que los 62 ms que hay por sub-vela a 16×: a esa velocidad van de dos en dos.
+const PAIRED_SPEED = 16;
+const barsPerTick = (speed) => (speed >= PAIRED_SPEED ? 2 : 1);
 
 // Hook que orquesta el modo replay sobre el gráfico actual.
 //
 // Mantiene su propio estado (active/paused/speed/...) y mutaciones sobre
 // `candlesRef.current` para que la página principal siga reutilizando sus
 // indicadores y scroll sin saber del replay. Al detener, restaura desde un
-// snapshot y notifica al padre vía `onStopped` para que refresque datos vivos.
+// snapshot y notifica al padre vía `onStopped({ isRestored })` para que refresque datos
+// vivos. `isRestored`: el gráfico ya muestra las velas de antes del replay.
 export function useReplayController({
   asset,
   timeframe,            // HTF mostrada
@@ -27,6 +31,7 @@ export function useReplayController({
   indicatorsRef,
   chartRef,
   onError,
+  onStarted,            // justo antes de pintar las velas del replay
   onStopped,
   onTick,               // (htfInProgress) => void: notifica al padre cada tick
 }) {
@@ -54,7 +59,7 @@ export function useReplayController({
   useEffect(() => { speedRef.current = speed; }, [speed]);
   useEffect(() => { subTfRef.current = subTf; }, [subTf]);
 
-  const computeTickInterval = () => Math.max(50, Math.round(BASE_TICK_MS / speedRef.current));
+  const computeTickInterval = () => Math.max(50, Math.round((BASE_TICK_MS * barsPerTick(speedRef.current)) / speedRef.current));
 
   // -- Prefetch (declarado antes de doTick porque doTick lo invoca) --
   const prefetchMoreLtf = useCallback(async () => {
@@ -83,8 +88,8 @@ export function useReplayController({
     }
   }, [asset, onError]);
 
-  // -- Tick: avanza una sub-vela y actualiza chart + indicadores --
-  const doTick = useCallback(() => {
+  // -- Tick: avanza `count` sub-velas y actualiza chart + indicadores una sola vez --
+  const doTick = useCallback((count = 1) => {
     const buf = ltfBufferRef.current;
     const cursor = ltfCursorRef.current;
     if (cursor >= buf.length) {
@@ -92,29 +97,30 @@ export function useReplayController({
       return;
     }
 
-    const ltf = buf[cursor];
-    ltfCursorRef.current = cursor + 1;
-
-    const prevHtf = htfInProgressRef.current;
-    const updatedHtf = foldLtfIntoHtf(ltf, prevHtf, timeframe);
-    htfInProgressRef.current = updatedHtf;
+    const next = buf.slice(cursor, cursor + count);
+    ltfCursorRef.current = cursor + next.length;
+    const ltf = next[next.length - 1];
 
     // Mutación en sitio del array, igual que el live polling.
     const arr = candlesRef.current;
-    const last = arr[arr.length - 1];
-    if (last && last.time === updatedHtf.time) {
-      arr[arr.length - 1] = { ...updatedHtf };
-    } else {
-      arr.push({ ...updatedHtf });
+    let updatedHtf = htfInProgressRef.current;
+    for (const bar of next) {
+      updatedHtf = foldLtfIntoHtf(bar, updatedHtf, timeframe);
+      const last = arr[arr.length - 1];
+      if (last && last.time === updatedHtf.time) {
+        arr[arr.length - 1] = { ...updatedHtf };
+      } else {
+        arr.push({ ...updatedHtf });
+      }
+      candleSeriesRef.current?.update({
+        time: Math.floor(updatedHtf.time / 1000),
+        open: updatedHtf.open,
+        high: updatedHtf.high,
+        low: updatedHtf.low,
+        close: updatedHtf.close,
+      });
     }
-
-    candleSeriesRef.current?.update({
-      time: Math.floor(updatedHtf.time / 1000),
-      open: updatedHtf.open,
-      high: updatedHtf.high,
-      low: updatedHtf.low,
-      close: updatedHtf.close,
-    });
+    htfInProgressRef.current = updatedHtf;
 
     indicatorsControllerRef.current?.render(indicatorsRef.current, arr);
 
@@ -132,7 +138,7 @@ export function useReplayController({
       tickTimerRef.current = null;
     }
     if (!pausedRef.current) {
-      tickTimerRef.current = setInterval(() => doTick(), computeTickInterval());
+      tickTimerRef.current = setInterval(() => doTick(barsPerTick(speedRef.current)), computeTickInterval());
     }
   }, [doTick]);
 
@@ -156,6 +162,7 @@ export function useReplayController({
     setPaused(true);
     setProgress({ ltfTime: null, htfBucket: null });
 
+    const isRestored = !silent && !!baseSnapshotRef.current;
     if (!silent) {
       if (baseSnapshotRef.current && candlesRef.current) {
         candlesRef.current.length = 0;
@@ -167,15 +174,16 @@ export function useReplayController({
         candleSeriesRef.current?.setData(data);
         indicatorsControllerRef.current?.render(indicatorsRef.current, baseSnapshotRef.current);
       }
-      onStopped?.();
+      onStopped?.({ isRestored });
     }
     baseSnapshotRef.current = null;
   }, [candlesRef, candleSeriesRef, indicatorsControllerRef, indicatorsRef, onStopped]);
 
+  // true si empezó, false si falló; undefined si otra sesión ocupó su lugar.
   const start = useCallback(async ({ anchor: anchorMs, subTf: chosenSubTf }) => {
     if (!asset?.symbol || !chosenSubTf) {
       onError?.('Replay: selecciona una sub-temporalidad válida.');
-      return;
+      return false;
     }
     const bucketStart = alignToTimeframe(anchorMs, timeframe);
     const session = ++sessionRef.current;
@@ -199,19 +207,20 @@ export function useReplayController({
           startTime: bucketStart,
         }),
       ]);
-      if (session !== sessionRef.current) return;
+      if (session !== sessionRef.current) return undefined;
 
       if (!Array.isArray(htfBase) || htfBase.length === 0) {
         onError?.('Replay: no se recibió histórico para esa fecha.');
         setLoading(false);
-        return;
+        return false;
       }
       if (!Array.isArray(ltfChunk) || ltfChunk.length === 0) {
         onError?.('Replay: no hay sub-velas disponibles desde el anchor.');
         setLoading(false);
-        return;
+        return false;
       }
 
+      onStarted?.();
       baseSnapshotRef.current = candlesRef.current.slice();
 
       candlesRef.current.length = 0;
@@ -242,13 +251,16 @@ export function useReplayController({
       setActive(true);
       setPaused(true);
       setProgress({ ltfTime: null, htfBucket: bucketStart });
+      return true;
     } catch (err) {
+      if (session !== sessionRef.current) return undefined;
       onError?.(`Replay: ${err.message}`);
       sessionRef.current += 1;
+      return false;
     } finally {
       setLoading(false);
     }
-  }, [asset, timeframe, candlesRef, candleSeriesRef, indicatorsControllerRef, indicatorsRef, chartRef, onError]);
+  }, [asset, timeframe, candlesRef, candleSeriesRef, indicatorsControllerRef, indicatorsRef, chartRef, onError, onStarted]);
 
   const play = useCallback(() => {
     if (!active) return;
@@ -272,25 +284,27 @@ export function useReplayController({
     doTick();
   }, [active, doTick, pause]);
 
-  const reset = useCallback(() => {
+  const reset = useCallback(async () => {
     if (!active || anchor == null) return;
     const a = anchor;
     const s = subTf;
     stop({ silent: true });
-    start({ anchor: a, subTf: s });
-  }, [active, anchor, subTf, start, stop]);
+    // Si no se puede volver, el gráfico sigue con las velas del replay: hay que cargar las del presente.
+    if (await start({ anchor: a, subTf: s }) === false) onStopped?.({ isRestored: false });
+  }, [active, anchor, subTf, start, stop, onStopped]);
 
   // Si cambia la HTF mostrada, resetea sub-TF default y aborta replay.
+  // También si se estaba preparando: sus velas serían de la anterior.
   // Nota: `active` y `stop` se omiten de deps a propósito — sólo queremos
   // disparar este efecto cuando cambia la HTF, no cuando se inicia replay.
   useEffect(() => {
     setSubTf(defaultLowerTimeframe(timeframe));
-    if (active) stop({ silent: true });
+    if (active || loading) stop({ silent: true });
   }, [timeframe]);
 
   // Si cambia asset, aborta replay (mismo motivo que arriba).
   useEffect(() => {
-    if (active) stop({ silent: true });
+    if (active || loading) stop({ silent: true });
   }, [asset?.symbol, asset?.datasource]);
 
   // Cleanup al desmontar.

@@ -457,7 +457,7 @@ test('simular usa el carril de pantalla con cualquier fuente y no guarda nada', 
       coverage: { warmupBars: 300, missingCandles: 4 }, fingerprint: 'f', engineVersion: 'e-1',
       metrics: SIMULATED.metrics, operations: SIMULATED.operations, equitySeries: SIMULATED.equitySeries, overlays: [],
     });
-    assert.deepEqual(sim.loads.at(-1), { asset, timeframe: '1h', datasource, from: BASE.from, to: BASE.to, lane: 'interactive', save: false });
+    assert.deepEqual(sim.loads.at(-1), { asset, timeframe: '1h', datasource, from: BASE.from, to: BASE.to, lane: 'interactive', userId: 1, save: false });
   }
   const [{ lane, withBenchmarks, overlayRequests, version }] = sim.calls;
   assert.deepEqual([lane, withBenchmarks, overlayRequests, version.params], ['interactive', false, overlays, { period: 14, fast: 3 }]);
@@ -598,8 +598,7 @@ test('con el ejecutor de verdad, irse libera el hueco antes de que venza el plaz
   assert.ok(Date.now() - left < 7_000, `tardó ${Date.now() - left} ms`);
 });
 
-// Hasta que loadCandleSet acepte `save: false` (tarea 2), guarda las velas. Al unirla, quitar el `todo`.
-test('con la carga de velas de verdad tampoco se guarda ninguna', { skip, todo: 'loadCandleSet aún ignora save: false' }, async (t) => {
+test('con la carga de velas de verdad tampoco se guarda ninguna', { skip }, async (t) => {
   const { api, pool, body } = await realSimulation(t, TRADES);
   const before = await countRows(pool);
   assert.equal((await api(1, 'POST', '/simulate', body)).status, 200);

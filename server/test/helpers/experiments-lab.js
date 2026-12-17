@@ -69,10 +69,11 @@ const RESULT = {
 
 /**
  * Trabajador con dobles. `sim.run(input, call)` decide cada simulación; por defecto,
- * RESULT. `sim.isUp`: si el ejecutor responde al preguntarle. `sim.hang` la deja en marcha hasta que se aborta.
+ * RESULT. `sim.engineVersion`: la del ejecutor. `sim.isUp`: si responde al preguntarle.
+ * `sim.hang` la deja en marcha hasta que se aborta.
  */
 function fakeWorker(_t, { config, timings, ...overrides } = {}) {
-  const sim = { isUp: true, probes: 0, calls: [], aborted: 0, loads: 0, maxLoads: 0, events: [] };
+  const sim = { isUp: true, probes: 0, calls: [], aborted: 0, loads: 0, maxLoads: 0, events: [], engineVersion: 'legacy-1' };
   sim.hang = ({ signal }) => new Promise((_resolve, reject) => {
     signal.addEventListener('abort', () => { sim.aborted += 1; reject(new JobAbortedError()); });
   });
@@ -80,7 +81,7 @@ function fakeWorker(_t, { config, timings, ...overrides } = {}) {
   let loading = 0;
   const worker = singleton.createExperimentWorker({
     simulation: {
-      ENGINE_VERSION: 'legacy-1',
+      getEngineVersion: async () => sim.engineVersion,
       simulate: (input) => { sim.calls.push(input); return sim.run(input, sim.calls.length); },
     },
     candleSets: {

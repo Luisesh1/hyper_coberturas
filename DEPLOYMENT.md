@@ -739,9 +739,30 @@ tambien estaba parado, arrancarlo con `up -d server` y comprobar `curl http://lo
 # Reiniciar solo el backend (sin reconstruir)
 docker compose -f docker-compose.prod.yml restart server
 
-# Reiniciar nginx (ej: despues de cambiar config)
-docker compose -f docker-compose.prod.yml restart nginx
+# Aplicar un cambio de nginx/ (la configuracion va dentro de la imagen, no montada:
+# `restart` o `nginx -s reload` seguirian usando la anterior)
+docker compose -f docker-compose.prod.yml build nginx
+docker compose -f docker-compose.prod.yml up -d --no-deps nginx
 ```
+
+El despliegue automatico ya lo hace: reconstruye la imagen y el `up -d` recrea nginx.
+
+#### Cabeceras de seguridad y CSP
+
+Estan en `nginx/security-headers.conf` (y `security-headers-https.conf` para el bloque TLS).
+Toda `location` con un `add_header` propio tiene que incluir ese archivo, o pierde todas las
+demas. `connect-src` lleva hosts exactos: al cambiar un RPC del cliente, o al definir un
+`VITE_UNI_RPC_*`, hay que anadir su host ahi o el navegador lo bloquea.
+
+Comprobar despues de desplegar, desde fuera (el proxy de delante puede quitar o anadir cabeceras):
+
+```bash
+curl -sI https://<dominio>/ | grep -iE 'content-security|x-frame|x-content|referrer|permissions'
+```
+
+Un navegador con la PWA instalada sirve `index.html` desde su cache **con las cabeceras de
+cuando lo guardo**: no aplica una CSP nueva hasta que acepta una version nueva del cliente. Un
+despliegue que solo cambia nginx no le llega; para forzarlo, borrar los datos del sitio.
 
 ### 6.4 Acceder a la base de datos
 

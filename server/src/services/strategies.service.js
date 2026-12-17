@@ -167,6 +167,7 @@ async function buildValidationContext(userId, strategy, overrides = {}) {
     startTime: overrides.startTime || overrides.from,
     endTime: overrides.endTime || overrides.to,
     force: !!overrides.force,
+    turn: overrides.turn,
   });
   const indicators = await indicatorsRepository.listByUser(userId);
   const position = overrides.position && typeof overrides.position === 'object' ? overrides.position : null;
@@ -272,9 +273,14 @@ async function deleteStrategy(userId, strategyId) {
   return { archived: true };
 }
 
-async function validateStrategy(userId, strategyId, overrides = {}) {
+/** Evalúa una sola vez, con las últimas velas: no atiende a un periodo (`from`, `to`). */
+async function validateStrategy(userId, strategyId, {
+  asset, timeframe, datasource, params, limit, position, force,
+} = {}) {
   const strategy = await getStrategy(userId, strategyId);
-  const validationContext = await buildValidationContext(userId, strategy, overrides);
+  const validationContext = await buildValidationContext(userId, strategy, {
+    asset, timeframe, datasource, params, limit, position, force,
+  });
   const result = await strategyEngine.validateStrategy({
     source: strategy.scriptSource,
     context: validationContext.context,
@@ -288,6 +294,7 @@ async function validateStrategy(userId, strategyId, overrides = {}) {
   };
 }
 
+/** Como validateStrategy, con el código aún sin guardar. */
 async function validateDraftStrategy(userId, input = {}) {
   const { strategy } = await resolveRuntimeStrategy(userId, {
     strategyId: input.strategyId,
@@ -298,8 +305,6 @@ async function validateDraftStrategy(userId, input = {}) {
     timeframe: input.timeframe,
     params: input.params,
     limit: input.limit,
-    from: input.from,
-    to: input.to,
     force: true,
   });
   const result = await strategyEngine.validateStrategy({

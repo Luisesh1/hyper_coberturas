@@ -26,12 +26,10 @@ const ALERT = {
 };
 const EVENT = { evalTime: T0 + 5 * H + 3000, time: T0 + 4 * H, score: 1, threshold: 1, suppressed: false, rules: [] };
 const candles = Array.from({ length: 24 }, (_, i) => ({ time: T0 + i * H }));
-const NO_REPLAY = { active: false, progress: { ltfTime: null }, subTf: '1m', anchor: null };
-
-function setup(replay = NO_REPLAY, notify = vi.fn()) {
+function setup(cutoffMs = Infinity, notify = vi.fn()) {
   const candlesRef = { current: candles };
   const candleSeriesRef = { current: {} };
-  const props = { asset: ASSET, timeframe: '1h', candlesRef, candleSeriesRef, candleCount: candles.length, replay, notify };
+  const props = { asset: ASSET, timeframe: '1h', candlesRef, candleSeriesRef, candleCount: candles.length, cutoffMs, replayAnchor: null, notify };
   const hook = renderHook((p) => useChartAlertMarkers(p), { initialProps: props });
   return { hook, props };
 }
@@ -62,25 +60,31 @@ describe('useChartAlertMarkers', () => {
   });
 
   it('en replay con el instante anterior al disparo → setMarkers([])', async () => {
-    const replay = { active: true, progress: { ltfTime: T0 + 4 * H }, subTf: '15m', anchor: T0 };
-    const { hook } = setup(replay);
+    const { hook } = setup(T0 + 4 * H + 900_000 - 1);
     await waitFor(() => expect(hook.result.current.statusByAlert.a1?.state).toBe('ready'));
     expect(lastMarkers()).toEqual([]);
     expect(hook.result.current.countsByAlert).toEqual({ a1: 0 });
   });
 
   it('el replay avanza más allá del disparo → aparece la marca', async () => {
-    const replay = { active: true, progress: { ltfTime: T0 + 4 * H }, subTf: '15m', anchor: T0 };
-    const { hook, props } = setup(replay);
+    const { hook, props } = setup(T0 + 4 * H + 900_000 - 1);
     await waitFor(() => expect(hook.result.current.statusByAlert.a1?.state).toBe('ready'));
-    hook.rerender({ ...props, replay: { ...replay, progress: { ltfTime: T0 + 5 * H } } });
+    hook.rerender({ ...props, cutoffMs: T0 + 5 * H + 900_000 - 1 });
     await waitFor(() => expect(lastMarkers()).toHaveLength(1));
+  });
+
+  it('un disparo justo al cierre de la última sub-vela enseñada ya se conoce', async () => {
+    alertsApi.backtest.mockResolvedValue({ alertId: 'a1', baseTimeframe: '1h', events: [{ ...EVENT, evalTime: T0 + 5 * H }], insufficient: 0 });
+    const { hook, props } = setup(T0 + 5 * H - 1);
+    await waitFor(() => expect(hook.result.current.countsByAlert).toEqual({ a1: 1 }));
+    hook.rerender({ ...props, cutoffMs: T0 + 5 * H - 2 });
+    expect(hook.result.current.countsByAlert).toEqual({ a1: 0 });
   });
 
   it('avisa si el guardado de la selección falla', async () => {
     settingsApi.saveChartAlertMarkers.mockRejectedValue(new Error('boom'));
     const notify = vi.fn();
-    const { hook } = setup(NO_REPLAY, notify);
+    const { hook } = setup(Infinity, notify);
     await waitFor(() => expect(hook.result.current.selection.loading).toBe(false));
     act(() => { hook.result.current.selection.toggleHidden('a1'); });
     await waitFor(() => expect(notify).toHaveBeenCalledWith('error', expect.stringContaining('boom')));

@@ -49,8 +49,16 @@ function TradeList({
                   onClick={() => setFocusedTradeId(rowId)}
                 >
                   <td>
-                    <span className={trade.side === 'long' ? styles.dotLong : styles.dotShort} />
-                    {trade.side}
+                    {/* Con el teclado, Intro llega como clic y lo recoge la fila. */}
+                    <button
+                      type="button"
+                      className={styles.rowBtn}
+                      aria-pressed={active}
+                      aria-label={`${trade.side}, entrada ${formatDate(trade.entryTime)}, PnL ${pnl >= 0 ? '+' : ''}${formatNumber(pnl, 2)}. Resaltar en la gráfica`}
+                    >
+                      <span className={trade.side === 'long' ? styles.dotLong : styles.dotShort} />
+                      {trade.side}
+                    </button>
                   </td>
                   <td>
                     <strong>{formatNumber(trade.entryPrice, 2)}</strong>

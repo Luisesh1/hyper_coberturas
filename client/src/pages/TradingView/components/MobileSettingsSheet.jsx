@@ -38,6 +38,7 @@ export default function MobileSettingsSheet({
   overlaysHidden,
   onToggleOverlays,
   onRefresh,
+  replayActive = false,
   loading,
   candleCount,
   hasDrawings,
@@ -54,10 +55,10 @@ export default function MobileSettingsSheet({
           <span className={styles.rowBtnText}>Leyenda sobre el gráfico</span>
           <span className={styles.rowBtnMeta}>{overlaysHidden ? 'Oculta' : 'Visible'}</span>
         </button>
-        <button type="button" className={styles.rowBtn} onClick={onRefresh} disabled={loading}>
+        <button type="button" className={styles.rowBtn} onClick={onRefresh} disabled={loading || replayActive}>
           <RefreshIcon />
           <span className={styles.rowBtnText}>{loading ? 'Cargando…' : 'Recargar datos'}</span>
-          <span className={styles.rowBtnMeta}>{candleCount} velas</span>
+          <span className={styles.rowBtnMeta}>{replayActive ? 'Sal del replay' : `${candleCount} velas`}</span>
         </button>
         {hasDrawings && (
           <button type="button" className={styles.rowBtn} onClick={onClearDrawings}>

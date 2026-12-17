@@ -26,6 +26,16 @@ const KeyedMutex = require('../utils/keyed-mutex');
 const leverageMutex = require('./leverage.mutex');
 
 const ENTRY_RESCUE_GRACE_MS = 15_000;
+// Esperas antes de cada intento de confirmar por HTTP una ejecución recibida por WebSocket.
+const FILL_CHECK_DELAYS_MS = [0, 500, 1_500];
+// Margen en el que una posición que reaparece tras confirmar que no la había se
+// toma por una lectura atrasada, y espera antes de volver a mirar.
+const FLAT_TRUST_MS = 10_000;
+const FLAT_RECHECK_MS = 2_000;
+// Entrada rechazada con el precio en su sitio: espera entre intentos, porque
+// Hyperliquid limita las acciones firmadas de cada dirección.
+const TRIGGER_RETRY_MS = 60_000;
+const FRESH_PRICE_MS = 5_000;
 const MARKET_ORDER_SLIPPAGE = config.trading.marketOrderSlippage || 0.002;
 
 function getOrderCoin(order) {
@@ -64,6 +74,10 @@ class HedgeService extends EventEmitter {
     this.hedges = new Map();
     this._hedgeMutex = new KeyedMutex();
     this._monitorInterval = null;
+    this._stopped = false;
+    this._fillChecks = new Map(); // oid -> comprobación en curso
+    this._entryTimers = new Map(); // id -> entrada que espera su turno
+    this._lastPrices = new Map(); // activo -> último precio del WebSocket
   }
 
   async init() {
@@ -439,14 +453,18 @@ class HedgeService extends EventEmitter {
     label,
   }) {
     const hedge = this.getById(id);
-    if (['open', 'open_protected', 'entry_filled_pending_sl', 'closing'].includes(hedge.status)) {
-      throw new Error(`La cobertura #${id} ya esta abierta y no se puede mover como pendiente`);
-    }
-    if (hedge.status === 'cancel_pending' || hedge.status === 'cancelled') {
-      throw new Error(`La cobertura #${id} no esta disponible para retarget`);
-    }
 
     return this._hedgeMutex.runExclusive(id, async () => {
+      // Dentro del mutex: la entrada pudo ejecutarse mientras se esperaba.
+      if (['open', 'open_protected', 'entry_filled_pending_sl', 'closing'].includes(hedge.status)) {
+        const err = new Error(`La cobertura #${id} ya esta abierta y no se puede mover como pendiente`);
+        err.code = 'HEDGE_ALREADY_OPEN';
+        throw err;
+      }
+      if (hedge.status === 'cancel_pending' || hedge.status === 'cancelled') {
+        throw new Error(`La cobertura #${id} no esta disponible para retarget`);
+      }
+
       const nextEntryPrice = parseFloat(entryPrice);
       const nextExitPrice = parseFloat(exitPrice);
       const nextLabel = label || hedge.label;
@@ -469,6 +487,7 @@ class HedgeService extends EventEmitter {
 
       hedge.entryOid = null;
       hedge.entryPrice = nextEntryPrice;
+      hedge._triggerRejection = null; // otro nivel: se intenta ya
       hedge.dynamicAnchorPrice = nextEntryPrice;
       hedge.exitPrice = nextExitPrice;
       hedge.label = nextLabel;
@@ -608,8 +627,13 @@ class HedgeService extends EventEmitter {
     const isBuy = hedge.direction !== 'long';
     const sizeEpsilon = Math.pow(10, -(hedge.szDecimals ?? 4));
     const trackedSize = getTrackedPositionSize(hedge);
+    // El SL que cerró el último ciclo puede seguir en una lectura atrasada. Sin hora
+    // de ejecución no consta que se ejecutara: puede seguir puesto y sí vale.
+    const lastCycle = hedge.cycles?.at(-1);
+    const executedOid = lastCycle?.exitFillTime ? Number(lastCycle.exitFillOid) : null;
 
     return openOrders.find((order) => {
+      if (executedOid && Number(order.oid) === executedOid) return false;
       if (getOrderCoin(order) !== hedge.asset) return false;
       if (!isReduceOnlyOrder(order)) return false;
 
@@ -833,6 +857,7 @@ class HedgeService extends EventEmitter {
         });
         hedge.entryOid = oid || null;
         hedge.entryPlacedAt = Date.now();
+        hedge._stopPlacedAt = null; // una IOC nunca aparece entre las órdenes abiertas
         await this._emitUpdated(hedge);
         logger.info('hedge_ioc_sent', { hedgeId: hedge.id, oid: oid ?? null, source });
         return { acted: true, reason: 'forced_ioc' };
@@ -847,22 +872,109 @@ class HedgeService extends EventEmitter {
     }
   }
 
+  /** Qué orden viva de la cobertura es `oid`: 'entry', 'sl' o null si ya no espera nada de ella. */
+  _fillRole(hedge, oid) {
+    if (Number(hedge.entryOid) === oid && hedge.status === 'entry_pending') return 'entry';
+    if (Number(hedge.slOid) === oid && ['open_protected', 'closing', 'entry_filled_pending_sl'].includes(hedge.status)) return 'sl';
+    return null;
+  }
+
+  /**
+   * Ejecución recibida por WebSocket. Solo adelanta lo que haría el monitor, y
+   * solo si la posición leída en el exchange la confirma entera; lo demás
+   * (parciales, lecturas fallidas o atrasadas, órdenes desconocidas) es del monitor.
+   */
   onFill(fill) {
     const oid = Number(fill?.oid);
     if (!oid) return;
+    const hedge = [...this.hedges.values()].find((item) => this._fillRole(item, oid));
+    if (!hedge) return;
 
-    for (const hedge of this.hedges.values()) {
-      if (hedge.entryOid === oid && hedge.status === 'entry_pending') {
-        this._hedgeMutex.runExclusive(hedge.id, () => this._onEntryFill(hedge, fill))
-          .catch((err) => this._setError(hedge, err));
-        return;
-      }
-      if (hedge.slOid === oid && ['open_protected', 'closing', 'entry_filled_pending_sl'].includes(hedge.status)) {
-        this._hedgeMutex.runExclusive(hedge.id, () => this._onSlFill(hedge, fill))
-          .catch((err) => this._setError(hedge, err));
-        return;
-      }
+    const running = this._fillChecks.get(oid);
+    if (running) {
+      running.attempt = 0; // otro trade de la misma orden: se vuelve a mirar
+      return;
     }
+    const check = { attempt: 0 };
+    this._fillChecks.set(oid, check);
+    this._confirmFill(hedge, oid, fill, check)
+      // Como en el monitor: un fallo no pasa la cobertura a `error`, que la dejaría sin vigilar.
+      .catch((err) => logger.error('hedge_fill_failed', { hedgeId: hedge.id, oid, error: err.message }))
+      .finally(() => this._fillChecks.delete(oid));
+  }
+
+  async _confirmFill(hedge, oid, fill, check) {
+    while (check.attempt < FILL_CHECK_DELAYS_MS.length) {
+      const delayMs = FILL_CHECK_DELAYS_MS[check.attempt++];
+      if (delayMs) await new Promise((resolve) => setTimeout(resolve, delayMs));
+      if (await this._hedgeMutex.runExclusive(hedge.id, () => this._handleFill(hedge, oid, fill))) return;
+    }
+  }
+
+  /** Con el mutex tomado. Devuelve false si conviene volver a mirar. */
+  async _handleFill(hedge, oid, fill) {
+    const role = this._fillRole(hedge, oid);
+    if (this._stopped || !role) return true; // ya lo trató el monitor, o un trade repetido o tardío
+    if (this._isEntryTransitionInProgress(hedge)) return false;
+
+    const { ok, pos } = await this._readPosition(hedge);
+    if (!ok) return false;
+    const szi = parseFloat(pos?.szi || 0);
+    if (role === 'sl') {
+      if (szi !== 0) return false;
+    } else if (szi === 0 || (szi > 0) !== (hedge.direction === 'long') || this._isPartialPositionSize(hedge, szi)) {
+      return false;
+    }
+
+    try {
+      if (role === 'sl') await this._onSlFill(hedge, fill, { flat: true });
+      else {
+        hedge._openConfirmedAt = Date.now();
+        await this._onEntryFill(hedge, fill, pos);
+      }
+    } finally {
+      hedge._ordersChangedAt = Date.now();
+    }
+    return true;
+  }
+
+  /** Deja la cobertura en `waiting` y coloca la entrada a su hora, sin depender del ciclo del monitor. */
+  _scheduleEntry(hedge, at) {
+    clearTimeout(this._entryTimers.get(hedge.id));
+    this._entryTimers.delete(hedge.id);
+    if (this._stopped) return;
+    hedge._nextEntryAt = at;
+    this._entryTimers.set(hedge.id, setTimeout(() => {
+      this._entryTimers.delete(hedge.id);
+      this._hedgeMutex.runExclusive(hedge.id, async () => {
+        // `_nextEntryAt` se borra al intentar colocarla: si ya no está, se adelantó el monitor.
+        if (this._stopped || hedge.status !== 'waiting' || !hedge._nextEntryAt) return;
+        try {
+          await this._placeEntryOrder(hedge);
+        } finally {
+          hedge._ordersChangedAt = Date.now();
+        }
+      }).catch((err) => logger.warn('hedge_scheduled_entry_failed', { hedgeId: hedge.id, error: err.message }));
+    }, Math.max(0, at - Date.now())));
+  }
+
+  /**
+   * Tras un rechazo por el precio, por qué no toca aún reintentar (o null). Cada
+   * intento firma dos acciones, y Hyperliquid las limita por dirección.
+   */
+  async _triggerRetryBlockedBy(hedge) {
+    if (Date.now() < hedge._triggerRejection.retryAt) return 'trigger_retry_wait';
+    const last = this._lastPrices.get(hedge.asset);
+    let price = last && Date.now() - last.at < FRESH_PRICE_MS ? last.price : null;
+    if (price == null) {
+      const mids = await this.hl.getAllMids().catch((err) => { logger.warn('getAllMids failed', { hedgeId: hedge.id, asset: hedge.asset, error: err.message }); return null; });
+      // `hedge.asset` va en mayúsculas y Hyperliquid no siempre (`kPEPE`).
+      price = parseFloat(Object.entries(mids || {}).find(([coin]) => coin.toUpperCase() === hedge.asset)?.[1]);
+    }
+    if (!(price > 0)) return 'price_unavailable';
+    if (!this._isEntryConditionMet(hedge, price)) return null;
+    hedge._triggerRejection.retryAt = 0;
+    return 'price_past_entry';
   }
 
   async _placeEntryOrder(hedge, { openOrders = null, openOrdersAvailable = true } = {}) {
@@ -875,6 +987,20 @@ class HedgeService extends EventEmitter {
 
     hedge._entryPlacementInProgress = true;
     try {
+      // Ritmo entre ciclos: solo espera una entrada nueva. Una posición abierta o
+      // una entrada que ya existe se adoptan abajo sin esperar.
+      if (hedge._nextEntryAt > Date.now() && !this._findMatchingEntryOrder(hedge, openOrders || [])) {
+        const { pos: current } = await this._readPosition(hedge);
+        if (!current || this._isLateRead(hedge)) {
+          this._scheduleEntry(hedge, hedge._nextEntryAt);
+          return { placed: false, reason: 'min_cycle_wait' };
+        }
+      }
+      if (hedge._triggerRejection && !this._findMatchingEntryOrder(hedge, openOrders || [])) {
+        const reason = await this._triggerRetryBlockedBy(hedge);
+        if (reason && !(await this._readPosition(hedge)).pos) return { placed: false, reason };
+      }
+
       await this._ensureEntryConfig(hedge);
 
       const { ok: posOk, pos } = await this._readPosition(hedge);
@@ -884,6 +1010,11 @@ class HedgeService extends EventEmitter {
         throw new Error('No se pudo leer la posicion en HL; entrada no colocada');
       }
       if (pos && parseFloat(pos.szi) !== 0) {
+        if (this._isLateRead(hedge)) {
+          logger.warn('hedge_reentry_late_position', { hedgeId: hedge.id });
+          this._scheduleEntry(hedge, Date.now() + FLAT_RECHECK_MS);
+          return { placed: false, reason: 'position_unconfirmed' };
+        }
         hedge.positionSize = Math.abs(parseFloat(pos.szi));
         hedge.dynamicAnchorPrice = this._getDynamicAnchorPrice(hedge);
         if (await this._handleUnexpectedPositionSize(hedge, hedge.positionSize, 'place_entry_order')) {
@@ -906,6 +1037,7 @@ class HedgeService extends EventEmitter {
         }
         hedge.unrealizedPnl = parseFloat(pos.unrealizedPnl || hedge.unrealizedPnl || 0);
         hedge.error = null;
+        hedge._triggerRejection = null;
         await this._emitUpdated(hedge);
         return { placed: false, reason: 'position_open' };
       }
@@ -916,12 +1048,15 @@ class HedgeService extends EventEmitter {
           hedge.entryOid = Number(matchingEntry.oid);
           hedge.status = 'entry_pending';
           hedge.error = null;
+          hedge._triggerRejection = null;
           hedge.entryPlacedAt = hedge.entryPlacedAt || Date.now();
           await this._emitUpdated(hedge);
           return { placed: false, reason: 'existing_order' };
         }
       }
 
+      hedge._nextEntryAt = null;
+      hedge._flatAt = null;
       hedge.positionKey = this._nextPositionKey(hedge);
       hedge.entryOid = null;
       hedge.slOid = null;
@@ -947,16 +1082,25 @@ class HedgeService extends EventEmitter {
         isBuy: hedge.direction === 'long',
         size: formatSize(hedge.size, hedge.szDecimals),
         triggerPx: formatPrice(hedge.entryPrice),
+      }).catch((err) => {
+        if (err.code === 'INVALID_TRIGGER_PRICE') {
+          // El primer intento sale sin mirar el precio; los demás, solo si parecía bueno.
+          const previous = hedge._triggerRejection;
+          hedge._triggerRejection = { notified: !!previous?.notified, retryAt: previous ? Date.now() + TRIGGER_RETRY_MS : 0 };
+        }
+        throw err;
       });
 
       hedge.entryOid      = entryOid;
       hedge.slOid         = null;
       hedge.slPlacedAt    = null;
       hedge.entryPlacedAt = Date.now();
+      hedge._stopPlacedAt = hedge.entryPlacedAt;
       logger.info('hedge_entry_placed', { hedgeId: hedge.id, direction: hedge.direction, oid: entryOid, price: hedge.entryPrice });
 
       hedge.status = 'entry_pending';
       hedge.error  = null;
+      hedge._triggerRejection = null;
       await this._emitUpdated(hedge);
       return { placed: true, reason: 'new_order' };
     } finally {
@@ -1026,7 +1170,8 @@ class HedgeService extends EventEmitter {
     }
   }
 
-  async _onEntryFill(hedge, fill) {
+  /** `confirmedPos`: posición recién leída, si quien llama ya la tiene. */
+  async _onEntryFill(hedge, fill, confirmedPos = null) {
     const fillPrice = parseFloat(fill.px);
     const fillSize = Math.abs(parseFloat(fill.sz ?? fill.origSz ?? 0));
     hedge.openedAt      = fill.time || Date.now();
@@ -1050,7 +1195,7 @@ class HedgeService extends EventEmitter {
     // allSettled: si una falla no dejamos la otra pendiente sin observar.
     const [midsResult, posResult] = await Promise.allSettled([
       this.hl.getAllMids(),
-      this.hl.getPosition(hedge.asset),
+      confirmedPos || this.hl.getPosition(hedge.asset),
     ]);
     const mids = midsResult.status === 'fulfilled' ? midsResult.value : null;
     if (midsResult.status === 'rejected') {
@@ -1219,6 +1364,11 @@ class HedgeService extends EventEmitter {
     }
   }
 
+  /** ¿Se acaba de confirmar, con su ejecución, que esta cobertura quedó sin posición? */
+  _isLateRead(hedge) {
+    return !!hedge._flatAt && Date.now() - hedge._flatAt < FLAT_TRUST_MS;
+  }
+
   async _getRecentFills() {
     const fills = await this.hl.getUserFills();
     return Array.isArray(fills) ? fills : [];
@@ -1259,11 +1409,11 @@ class HedgeService extends EventEmitter {
     return false;
   }
 
-  async _recoverExitFromExchange(hedge) {
+  async _recoverExitFromExchange(hedge, { flat = false } = {}) {
     const fills = await this._getRecentFills().catch(() => []);
     const fill = fills.find((item) => Number(item.oid) === Number(hedge.slOid));
     if (fill) {
-      await this._onSlFill(hedge, fill);
+      await this._onSlFill(hedge, fill, { flat });
       this.notifier.reconciled(hedge);
       return true;
     }
@@ -1357,6 +1507,7 @@ class HedgeService extends EventEmitter {
    * Fire-and-forget: no bloquea el event loop.
    */
   onPriceUpdate(asset, price) {
+    this._lastPrices.set(String(asset).toUpperCase(), { price, at: Date.now() });
     for (const hedge of this.hedges.values()) {
       if (hedge.asset !== asset) continue;
       if (!['entry_pending', 'open_protected'].includes(hedge.status)) continue;
