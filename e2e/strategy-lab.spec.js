@@ -1,0 +1,233 @@
+const { test, expect } = require('@playwright/test');
+const { SIZES, createState, expectFits, mockApi, shot } = require('./helpers/lab-mock');
+const { finish } = require('./helpers/lab-experiments');
+
+// El Laboratorio: crear, probar, comparar, decidir y cargar una versión en una cuenta.
+// Vistas y diálogos a 1280, 390 y 320 px, en los dos temas.
+
+const LEGACY = [{
+  id: 1, strategyId: 11, strategyName: 'Squeeze con EMA 55', asset: 'BTC', timeframe: '15m', timestamp: 1765000000000, config: {},
+  result: { config: { asset: 'BTC', timeframe: '15m' }, metrics: { netPnl: 12.4, trades: 2, winRate: 50, maxDrawdown: 3 }, trades: [], signals: [] },
+}];
+
+for (const size of SIZES) {
+  for (const theme of ['dark', 'light']) {
+    test.describe(`${size.name} px, tema ${theme}`, () => {
+      const id = `${size.name}-${theme}`;
+      const isPhone = size.touch;
+      let page;
+      let state;
+      let errors;
+      test.beforeEach(async ({ browser }) => {
+        const context = await browser.newContext({ viewport: size.viewport, hasTouch: size.touch });
+        page = await context.newPage();
+        errors = [];
+        page.on('pageerror', (error) => errors.push(error.message));
+        state = createState();
+        await mockApi(page, state, theme);
+      });
+      test.afterEach(async () => {
+        expect(errors).toEqual([]);
+        await page.context().close();
+      });
+      const check = async (name) => { await expectFits(page, size); await shot(page, `${name}-${id}`); };
+      const openExperiment = async (number) => {
+        await page.getByRole('button', { name: new RegExp(`Prueba ${number}\\b`) }).click();
+        await expect(page.getByRole('heading', { name: new RegExp(`^Prueba ${number} `) })).toBeVisible();
+      };
+
+      test('estrategias: la lista enseña qué opera, la última prueba y los backtests de antes', async () => {
+        await page.addInitScript((runs) => localStorage.setItem('hl_backtesting_runs_v2:11', JSON.stringify(runs)), LEGACY);
+        await page.goto('/laboratorio');
+        await expect(page.getByRole('link', { name: /Squeeze con EMA 55/ }).first()).toBeVisible();
+        await expect(page.getByText('Real', { exact: true }).first()).toBeVisible();
+        await check('estrategias');
+        await page.getByText(/Backtests anteriores, guardados en este navegador/).click();
+        await expect(page.getByText(/no guardaron el código/)).toBeVisible();
+        await check('backtests-de-antes');
+        await page.getByRole('button', { name: '+ Nueva estrategia' }).click();
+        await page.getByLabel('Nombre').fill('Rebote en soporte');
+        await check('nueva-estrategia');
+        await page.getByRole('button', { name: 'Crear y abrir el código' }).click();
+        await expect(page).toHaveURL(/\/laboratorio\/21\/codigo$/);
+        await expect(page.getByRole('heading', { name: 'Rebote en soporte' })).toBeVisible();
+      });
+
+      test('código: ensayo sin guardar, aviso al salir y versión con reintento', async () => {
+        await page.goto('/laboratorio');
+        await page.getByRole('link', { name: /Squeeze con EMA 55/ }).first().click();
+        await expect(page.getByRole('heading', { name: 'Squeeze con EMA 55' })).toBeVisible();
+        await check('codigo');
+        if (isPhone) {
+          await page.getByRole('button', { name: 'Editar a pantalla completa' }).click();
+          await expect(page.getByRole('dialog').locator('.cm-content')).toBeVisible();
+          await check('codigo-editor');
+        }
+        await (isPhone ? page.getByRole('dialog') : page).locator('.cm-content').click();
+        await page.keyboard.press('Control+End');
+        await page.keyboard.type('\n// mío');
+        if (isPhone) await page.getByRole('button', { name: 'Listo' }).click();
+        await expect(page.getByText(/con cambios sin guardar/)).toBeVisible();
+
+        await page.getByRole('button', { name: 'Ensayar' }).click();
+        await expect(page.getByTestId('backtest-chart')).toBeVisible();
+        await expect(page.getByText(/No se ha podido dibujar rsi: faltan velas/)).toBeVisible();
+        await check('ensayo');
+
+        await page.goBack();
+        await expect(page.getByRole('dialog', { name: 'Hay cambios sin guardar' })).toBeVisible();
+        await check('salir-sin-guardar');
+        await page.getByRole('button', { name: 'Seguir aquí' }).click();
+        await expect(page.getByText(/con cambios sin guardar/)).toBeVisible();
+
+        await page.getByRole('button', { name: 'Guardar versión' }).click();
+        const dialog = page.getByRole('dialog');
+        await dialog.getByLabel(/Qué cambia/).fill('Más margen en el stop');
+        await dialog.getByRole('button', { name: 'Guardar versión' }).click();
+        await expect(dialog.getByRole('alert')).toContainText('no está disponible');
+        await expect(dialog.getByLabel(/Qué cambia/)).toHaveValue('Más margen en el stop');
+        await check('guardar-version-fallo');
+        await dialog.getByRole('button', { name: 'Reintentar' }).click();
+        await expect(dialog).toBeHidden();
+        await expect(page.getByText('Igual que la v4')).toBeVisible();
+      });
+
+      test('versiones: árbol, diferencias y una comparación enorme', async () => {
+        await page.goto('/laboratorio/11/versiones?version=103');
+        await expect(page.getByRole('heading', { name: 'Versión 3' })).toBeVisible();
+        await expect(page.getByText('2 líneas nuevas, 1 quitada')).toBeVisible();
+        await check('versiones');
+        await page.getByLabel('Comparar con').selectOption({ label: 'v1' });
+        await expect(page.getByText('20,500 líneas nuevas, 20,500 quitadas')).toBeVisible();
+        expect(await page.locator('[data-line]').count()).toBeLessThanOrEqual(400);
+        await expectFits(page, size);
+        await page.reload();
+        await expect(page.getByRole('heading', { name: 'Versión 3' })).toBeVisible();
+      });
+
+      test('pruebas: resultado, periodo real, precio y fallo', async () => {
+        state.isBusyOnce = true; // abrir un resultado con el servidor ocupado: espera y lo abre solo
+        await page.goto('/laboratorio/11/experimentos');
+        await expect(page.getByRole('region', { name: 'Cola' })).toContainText('En marcha');
+        if (isPhone) await check('pruebas-lista');
+        await openExperiment(34);
+        await expect(page.getByText('+$943.20').first()).toBeVisible();
+        await expect(page.getByText('Ganó', { exact: false }).first()).toBeVisible({ timeout: 10_000 });
+        await check('prueba');
+        await page.getByRole('button', { name: 'Ver en el precio' }).click();
+        await expect(page.getByTestId('backtest-chart')).toBeVisible();
+        await check('prueba-precio');
+        await page.reload();
+        await expect(page.getByRole('heading', { name: /^Prueba 34 / })).toBeVisible();
+
+        if (isPhone) await page.getByRole('button', { name: /Todas las pruebas/ }).click();
+        await openExperiment(33);
+        await expect(page.getByText(/no cubre todo el periodo/)).toBeVisible();
+        await expect(page.getByText(/Faltan 12 velas/)).toBeVisible();
+        await expect(page.getByText('Resultado reutilizado.')).toBeVisible();
+        await expect(page.getByRole('button', { name: 'Calcular de nuevo' })).toBeVisible();
+        await check('prueba-parcial');
+        if (isPhone) await page.goBack();
+        await openExperiment(31);
+        await expect(page.getByRole('alert')).toContainText('fast is not defined');
+        await check('prueba-fallida');
+      });
+
+      test('comparar: dice qué cambia y cuándo no se puede comparar', async () => {
+        await page.goto('/laboratorio/11/experimentos');
+        await page.getByRole('checkbox', { name: 'Comparar la prueba 34' }).check();
+        await page.getByRole('checkbox', { name: 'Comparar la prueba 32' }).check();
+        await page.getByRole('button', { name: 'Comparar', exact: true }).click();
+        await expect(page.getByText('Cambia la versión, stop loss.')).toBeVisible();
+        await expect(page.getByText('Mejor', { exact: true }).first()).toBeVisible();
+        await check('comparar');
+        state.differences = { ...state.differences, period: true, data: true };
+        await page.reload();
+        await expect(page.getByText(/No cubren el mismo periodo\. No usan los mismos precios\./)).toBeVisible();
+        await expect(page.getByText('Mejor', { exact: true })).toHaveCount(0);
+        await check('comparar-distinto-periodo');
+      });
+
+      test('probar, seguir la cola por WebSocket y decidir', async () => {
+        await page.goto('/laboratorio/11/experimentos');
+        await page.getByRole('button', { name: '+ Nueva prueba' }).click();
+        await page.getByLabel(/Qué quieres comprobar/).fill('Aguanta el último mes');
+        await check('nueva-prueba');
+        await page.getByRole('dialog').getByRole('button', { name: 'Probar', exact: true }).click();
+        await expect(page.getByRole('heading', { name: /^Prueba 36 / })).toBeVisible();
+        await expect(page.getByText(/Está en la cola/)).toBeVisible();
+        await check('prueba-en-cola');
+        finish(state, 36, { netPnl: 77 });
+        await expect(page.getByText('+$77.00').first()).toBeVisible();
+
+        await page.getByRole('button', { name: 'Anotar decisión' }).click();
+        await page.getByText('Seguir con esta versión').click();
+        await page.getByLabel('¿Por qué?').fill('Cae la mitad que la anterior');
+        await check('decision');
+        await page.getByRole('button', { name: 'Guardar decisión' }).click();
+        await expect(page.getByRole('dialog')).toBeHidden();
+        await expect(page.getByText(/Cae la mitad que la anterior/).first()).toBeVisible();
+      });
+
+      test('despliegue: carga la versión, enseña los bots y explica por qué no se archiva', async () => {
+        state.saveVersionFailures = 0;
+        await page.goto('/laboratorio/11/despliegue');
+        await expect(page.getByRole('link', { name: 'Abrir el bot #13' })).toBeVisible();
+        await check('despliegue');
+        await page.getByRole('button', { name: 'Más acciones' }).click();
+        await expect(page.getByRole('button', { name: 'Archivar estrategia' })).toBeDisabled();
+        await check('archivar-bloqueado');
+        await page.keyboard.press('Escape');
+        await page.getByRole('button', { name: 'Cargar la v3 en una cuenta' }).click();
+        await page.getByRole('dialog').getByRole('button', { name: 'Seguir' }).click();
+        await expect(page).toHaveURL(/\/laboratorio\/bots\?bot=nuevo&estrategia=11/);
+        await expect(page.getByLabel(/^Estrategia/)).toHaveValue('11');
+        await check('bot-desde-version');
+      });
+
+      test('indicadores: se edita y se avisa antes de perderlo', async () => {
+        await page.goto('/laboratorio/indicadores');
+        if (isPhone) await check('indicadores-lista');
+        await page.getByRole('button', { name: /Compresión de volatilidad/ }).click();
+        await expect(page.getByLabel('Nombre', { exact: true })).toHaveValue('Compresión de volatilidad');
+        await check('indicador');
+        await page.getByLabel('Nombre', { exact: true }).fill('Otro nombre');
+        if (isPhone) await page.goBack();
+        else await page.getByRole('link', { name: 'Estrategias', exact: true }).click();
+        await expect(page.getByRole('dialog', { name: 'Hay cambios sin guardar' })).toBeVisible();
+      });
+
+      test('un fallo al cargar no dice que no hay nada', async () => {
+        await page.route(/\/api\/strategies$/, (route) => route.fulfill({ status: 503, contentType: 'application/json', body: '{"success":false,"error":"x"}' }));
+        await page.goto('/laboratorio');
+        await expect(page.getByRole('alert').first()).toContainText('No se han podido cargar las estrategias');
+        await expect(page.getByText(/Aún no tienes/)).toHaveCount(0);
+        await check('fallo-al-cargar');
+      });
+    });
+  }
+}
+
+test('las direcciones de antes llevan al mismo sitio y conservan la selección', async ({ page }) => {
+  await mockApi(page, createState());
+  for (const [from, to] of [
+    ['/estrategias', /\/laboratorio$/], ['/backtesting', /\/laboratorio$/], ['/bots', /\/laboratorio\/bots$/],
+    ['/bots?bot=12', /\/laboratorio\/bots\?bot=12$/],
+  ]) {
+    await page.goto(from);
+    await expect(page).toHaveURL(to);
+  }
+  await expect(page.getByRole('heading', { name: /#12/ })).toBeVisible();
+});
+
+test('se puede ir de la lista al código y a las pruebas solo con el teclado', async ({ page }) => {
+  await mockApi(page, createState());
+  await page.goto('/laboratorio');
+  const card = page.getByRole('link', { name: /Squeeze con EMA 55/ }).first();
+  await card.focus();
+  await page.keyboard.press('Enter');
+  await expect(page.getByRole('heading', { name: 'Squeeze con EMA 55' })).toBeVisible();
+  await page.getByRole('link', { name: /^Pruebas/ }).focus();
+  await page.keyboard.press('Enter');
+  await expect(page).toHaveURL(/experimentos/);
+});

@@ -49,11 +49,12 @@ export function ExperimentsView({ strategy, versions, experiments, decisions, on
 
   // En el teléfono el detalle sustituye a la lista: se empieza a leer por arriba.
   const top = useRef(null);
+  const isShown = experiments.isLoaded && (items.length > 0 || askedId !== null);
   useEffect(() => {
-    if (!isDetailOnly) return;
+    if (!isDetailOnly || !isShown) return;
     const header = document.querySelector('header')?.offsetHeight || 0;
     window.scrollTo?.({ top: Math.max(0, top.current.getBoundingClientRect().top + window.scrollY - header - 60) });
-  }, [isDetailOnly, askedId, compared]);
+  }, [isDetailOnly, isShown, askedId, compared]);
 
   const setCompared = (value) => setParams((prev) => {
     const next = new URLSearchParams(prev);
@@ -97,7 +98,7 @@ export function ExperimentsView({ strategy, versions, experiments, decisions, on
       {isEmpty && !askedId && (
         <EmptyState icon="▷" title="Todavía sin pruebas" description="Una prueba calcula cómo le habría ido a una versión con precios pasados. Se guarda para compararla y decidir." action="Nueva prueba" onAction={start} />
       )}
-      {(items.length > 0 || askedId) && experiments.isLoaded && (
+      {isShown && (
         <div ref={top} className={styles.grid}>
           {!isDetailOnly && (
             <div className={ui.stack}>

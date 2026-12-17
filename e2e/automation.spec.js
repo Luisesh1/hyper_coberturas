@@ -123,99 +123,7 @@ function buildApiMockState() {
     }],
   };
 
-  const backtestResponse = {
-    config: {
-      strategyId: 11,
-      asset: 'BTC',
-      timeframe: '15m',
-      limit: 500,
-      sizeUsd: 100,
-      leverage: 10,
-      marginMode: 'cross',
-    },
-    metrics: {
-      trades: 3,
-      winRate: 66.67,
-      netPnl: 42.15,
-      maxDrawdown: 11.2,
-      profitFactor: 1.9,
-      avgTrade: 14.05,
-    },
-    candles: [
-      { time: 1710000000000, closeTime: 1710000900000, open: 100, high: 103, low: 99, close: 102, volume: 10 },
-      { time: 1710000900000, closeTime: 1710001800000, open: 102, high: 106, low: 101, close: 105, volume: 12 },
-      { time: 1710001800000, closeTime: 1710002700000, open: 105, high: 107, low: 104, close: 106, volume: 11 },
-      { time: 1710002700000, closeTime: 1710003600000, open: 106, high: 108, low: 103, close: 104, volume: 13 },
-    ],
-    trades: [
-      {
-        side: 'long',
-        entryTime: 1710000900000,
-        exitTime: 1710002700000,
-        entryPrice: 102,
-        exitPrice: 106,
-        qty: 0.98,
-        sizeUsd: 100,
-        pnl: 3.92,
-        reason: 'signal_reverse',
-      },
-      {
-        side: 'short',
-        entryTime: 1710002700000,
-        exitTime: 1710003600000,
-        entryPrice: 106,
-        exitPrice: 104,
-        qty: 0.94,
-        sizeUsd: 100,
-        pnl: 1.88,
-        reason: 'end_of_range',
-      },
-    ],
-    signals: [
-      { closeTime: 1710000900000, type: 'long', action: 'open_long', price: 102 },
-      { closeTime: 1710002700000, type: 'short', action: 'reverse', price: 106 },
-      { closeTime: 1710003600000, type: 'hold', action: 'hold', price: 104 },
-    ],
-    positionSegments: [
-      { side: 'long', entryTime: 1710000900000, exitTime: 1710002700000, entryPrice: 102, exitPrice: 106, pnl: 3.92, reason: 'signal_reverse' },
-      { side: 'short', entryTime: 1710002700000, exitTime: 1710003600000, entryPrice: 106, exitPrice: 104, pnl: 1.88, reason: 'end_of_range' },
-    ],
-    equitySeries: [
-      { time: 1710000900000, value: 0 },
-      { time: 1710001800000, value: 2.5 },
-      { time: 1710002700000, value: 3.92 },
-      { time: 1710003600000, value: 5.8 },
-    ],
-    drawdownSeries: [
-      { time: 1710000900000, value: 0 },
-      { time: 1710001800000, value: 0 },
-      { time: 1710002700000, value: 1.2 },
-      { time: 1710003600000, value: 0.3 },
-    ],
-    overlays: [{
-      id: 'overlay-ema-9',
-      kind: 'builtin',
-      slug: 'ema',
-      pane: 'price',
-      series: [{
-        id: 'ema:value',
-        label: 'ema',
-        points: [
-          { time: 1710000900000, value: 101.5 },
-          { time: 1710001800000, value: 103.2 },
-          { time: 1710002700000, value: 104.0 },
-          { time: 1710003600000, value: 104.1 },
-        ],
-      }],
-    }],
-    assumptions: {
-      entryMode: 'close_with_slippage',
-      stopTpMode: 'intrabar_next_candle',
-      sameCandleConflictPolicy: 'stop_first',
-    },
-  };
-
-  return { strategies, indicators, bots, runsByBot, backtestResponse };
+  return { strategies, indicators, bots, runsByBot };
 }
 
 function buildLowPriceCandles() {
@@ -328,18 +236,6 @@ async function mockApi(page) {
       });
     }
 
-    const backtestMatch = pathname.match(/^\/api\/strategies\/(\d+)\/backtest$/);
-    if (backtestMatch && method === 'POST') {
-      return json({
-        metrics: { trades: 8, winRate: 62.5, netPnl: 12.5, maxDrawdown: 3.1, profitFactor: 1.8 },
-        trades: [{ side: 'long', entryPrice: 100, exitPrice: 105, pnl: 5 }],
-      });
-    }
-
-    if (pathname === '/api/backtesting/simulate' && method === 'POST') {
-      return json(state.backtestResponse);
-    }
-
     if (pathname === '/api/indicators' && method === 'POST') {
       const body = route.request().postDataJSON();
       const indicator = { id: 8, ...body };
@@ -425,23 +321,10 @@ test.beforeEach(async ({ page }) => {
   await mockApi(page);
 });
 
-test('Strategy Studio permite validar y backtestear una estrategia', async ({ page }) => {
-  await page.goto('/estrategias');
-
-  await expect(page.getByText('Strategy Studio', { exact: true })).toBeVisible();
-  await expect(page.getByText('Trend Rider')).toBeVisible();
-  await page.getByRole('button', { name: /Trend Rider/i }).click();
-  await page.getByRole('button', { name: 'Validar' }).click();
-  await expect(page.getByText('Signal: long')).toBeVisible();
-  await page.getByRole('button', { name: 'Backtest', exact: true }).click();
-  await expect(page.getByRole('button', { name: /Resumen 3 trades/i })).toBeVisible();
-  await expect(page.getByText('Volume Z-Score')).toBeVisible();
-});
-
 test('Bots permite activar y pausar una instancia existente', async ({ page }) => {
-  await page.goto('/bots');
+  await page.goto('/laboratorio/bots');
 
-  await expect(page.getByText('Bot Control Room')).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Laboratorio' })).toBeVisible();
   await expect(page.getByText('#21 · BTC')).toBeVisible();
   await page.getByRole('button', { name: /#21 · BTC/i }).click();
   await page.getByRole('button', { name: 'Activar' }).click();
@@ -452,7 +335,7 @@ test('Bots permite activar y pausar una instancia existente', async ({ page }) =
 });
 
 test('Bots muestra runtime en recovery y permite filtrar incidentes', async ({ page }) => {
-  await page.goto('/bots');
+  await page.goto('/laboratorio/bots');
 
   await expect(page.getByText('en recovery')).toBeVisible();
   await expect(page.getByText('retrying')).toBeVisible();
@@ -465,20 +348,6 @@ test('Bots muestra runtime en recovery y permite filtrar incidentes', async ({ p
   await expect(page.locator('strong').filter({ hasText: 'market_data_failed' }).last()).toBeVisible();
   await page.getByRole('button', { name: 'Solo errores' }).click();
   await expect(page.getByText('Sin velas recientes')).toBeVisible();
-});
-
-test('Backtesting permite correr una simulacion e inspeccionar trades', async ({ page }) => {
-  await page.goto('/backtesting');
-
-  await expect(page.getByText('Backtesting Lab')).toBeVisible();
-  await page.getByRole('combobox', { name: 'Estrategia' }).first().selectOption('11');
-  await page.getByRole('button', { name: 'Simular backtest' }).click();
-  await expect(page.getByTestId('backtest-chart')).toBeVisible();
-  await expect(page.getByText('signal_reverse')).toBeVisible();
-  await page.getByText('signal_reverse').click();
-  await expect(page.locator('tr').filter({ hasText: 'signal_reverse' })).toBeVisible();
-  await page.getByRole('button', { name: 'win' }).click();
-  await expect(page.getByRole('button', { name: 'win' })).toHaveClass(/filterBtnActive/);
 });
 
 test('TradingView ajusta decimales para activos de precio bajo', async ({ page }) => {

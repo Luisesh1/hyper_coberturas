@@ -213,6 +213,22 @@ describe('pruebas', () => {
     expect(within(screen.getByRole('region', { name: 'Cola' })).getByText('En marcha')).toBeTruthy();
   });
 
+  it('en el teléfono, recargar con una prueba o una comparación abierta la vuelve a enseñar', async () => {
+    const original = window.matchMedia;
+    window.matchMedia = (query) => ({ ...original(query), matches: true });
+    try {
+      labApi.listExperiments.mockResolvedValue(page([experiment(32), experiment(31)]));
+      const router = renderLab('/laboratorio/7/experimentos?prueba=31');
+      expect(await screen.findByRole('heading', { name: 'Prueba 31 · v2' })).toBeTruthy();
+      expect(screen.queryByText('Resultados')).toBeNull();
+      labApi.compareRuns.mockReturnValue(new Promise(() => {}));
+      await act(() => router.navigate('/laboratorio/7/experimentos?comparar=331,332'));
+      expect(screen.getByRole('heading', { name: 'Comparar pruebas' })).toBeTruthy();
+    } finally {
+      window.matchMedia = original;
+    }
+  });
+
   it('cuenta el periodo real, lo que falta, por qué falta una cifra y si se reutilizó', async () => {
     const full = run(331);
     const partial = { ...full, partial: true, actualFrom: full.from + 400 * 3_600_000, coverage: { warmupBars: 300, missingCandles: 4 }, reusedFromRunId: 300, metrics: { ...full.metrics, profitFactor: null, undefinedMetrics: { profitFactor: 'no_losses' } } };
