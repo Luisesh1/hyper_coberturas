@@ -87,10 +87,10 @@ async function validateIndicator({ slug, source, input, params, lane = 'interact
  * los bots. Si no se puede analizar, lanza: devolver null haría que el mismo
  * código diera un resultado u otro según la carga.
  */
-async function analyzeIndicatorUsage(source) {
+async function analyzeIndicatorUsage(source, { timeoutMs = DEFAULT_TIMEOUT_MS } = {}) {
   try {
     const { slugs } = await runJob({
-      type: 'analyze', lane: 'interactive', timeoutMs: DEFAULT_TIMEOUT_MS, payload: { source },
+      type: 'analyze', lane: 'interactive', timeoutMs, payload: { source },
     });
     return slugs;
   } catch (error) {

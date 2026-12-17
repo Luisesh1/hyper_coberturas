@@ -129,18 +129,46 @@ const declarations = (length) => {
   for (let size = 0; size < length; size += names.at(-1).length + 1) names.push(`v_${names.length.toString(36)}`);
   return names.join(',');
 };
-// Del tamaño máximo. Analizarlas pasa del plazo: acorn es cuadrático en las declaraciones.
+// Del tamaño máximo. acorn es cuadrático en las declaraciones: según la máquina,
+// analizarlas cuesta de 0,5 s a varios, así que pueden caber en el plazo real.
 const SLOW = {
   'lista let': `${HOLD}\nlet ${declarations(149_000)};`,
   'bloques anidados': `${HOLD}\n${'{'.repeat(1_000)}var ${declarations(145_000)};${'}'.repeat(1_000)}`,
 };
 
 const tooHard = (error) => error.status === 400 && /No se pudo analizar el código.*simplifícalo/.test(error.message);
+/** Cortado por el plazo, no por quedarse sin pila o sin memoria. */
+const pastDeadline = (error) => tooHard(error) && /excedió el timeout/.test(error.details.cause);
 
-test('analizar un código hecho para atascar no detiene el hilo principal y no da ningún resultado', async () => {
+/**
+ * Analiza los códigos de SLOW con un plazo muy por debajo de lo que cuestan en
+ * cualquier máquina; los demás, con el real.
+ */
+function shortenDeadline(t) {
+  const original = strategyEngine.analyzeIndicatorUsage;
+  const slow = new Set(Object.values(SLOW));
+  strategyEngine.analyzeIndicatorUsage = (source) => original(source, slow.has(source) ? { timeoutMs: 50 } : undefined);
+  t.after(() => { strategyEngine.analyzeIndicatorUsage = original; });
+}
+
+test('el análisis pide siempre el plazo de una validación', async (t) => {
+  const client = require('../src/strategy-runner/client');
+  const path = require.resolve('../src/services/strategy-engine.service');
+  const cached = require.cache[path];
+  const { runJob } = client;
+  t.after(() => { client.runJob = runJob; require.cache[path] = cached; });
+  const jobs = [];
+  client.runJob = async (job) => { jobs.push(job); return { slugs: [] }; };
+  delete require.cache[path];
+  await require(path).analyzeIndicatorUsage(HOLD);
+  assert.deepEqual(jobs, [{ type: 'analyze', lane: 'interactive', timeoutMs: 1_500, payload: { source: HOLD } }]);
+});
+
+test('analizar un código hecho para atascar no detiene el hilo principal y no da ningún resultado', async (t) => {
+  shortenDeadline(t);
   const hostile = { ...SLOW, 'pila agotada': `${HOLD}\nx = ${'['.repeat(140_000)}` };
   for (const [name, source] of Object.entries(hostile)) {
-    const { ms } = await blockedBy(() => assert.rejects(slugsOf(source), tooHard, name));
+    const { ms } = await blockedBy(() => assert.rejects(slugsOf(source), name in SLOW ? pastDeadline : tooHard, name));
     assert.ok(ms < 400, `${name}: ${ms} ms`);
   }
   // Dudosos por su propio texto: siempre se fijan todos.
@@ -180,9 +208,6 @@ test('un código normal del tamaño máximo se analiza dentro del plazo', async 
   }
   assert.ok(analyzed, 'ningún intento cabe en el plazo');
   assert.ok(blocked < inline / 2, `detuvo el hilo principal ${blocked} ms; analizarlo en él cuesta ${inline} ms`);
-
-  // Y el plazo existe: sin él, este código del mismo tamaño acabaría por analizarse.
-  await assert.rejects(slugsOf(SLOW['lista let']), tooHard);
 });
 
 test('el análisis nunca crea un RegExp con texto del código', () => {
@@ -450,6 +475,7 @@ test('un indicador literal que no existe se avisa al guardar', { skip }, async (
 
 test('guardar un código hostil no afecta al servidor, deja libre el ejecutor y no guarda nada', { skip }, async (t) => {
   const pool = await setup(t);
+  shortenDeadline(t);
   const regex = (length) => `/${'\\p{RGI_Emoji}'.repeat(Math.floor(length / 13))}/v`;
   const sources = { ...SLOW };
   for (const length of [20_000, 80_000, 149_000]) {
@@ -465,7 +491,9 @@ test('guardar un código hostil no afecta al servidor, deja libre el ejecutor y 
       if (isolated || name in SLOW) {
         const saving = versions.saveVersion(1, 2, { content: { scriptSource } });
         const next = versions.saveVersion(1, 1);
-        await assert.rejects(saving, (error) => tooHard(error) || error.reason === 'killed' || /timeout|memoria/.test(error.message), name);
+        await assert.rejects(saving, (error) => (name in SLOW
+          ? pastDeadline(error)
+          : tooHard(error) || error.reason === 'killed' || /timeout|memoria/.test(error.message)), name);
         assert.equal((await next).number, 1, `${name}: el trabajo siguiente termina`);
       } else {
         assert.deepEqual(await slugsOf(scriptSource), [], name);
