@@ -262,5 +262,6 @@ module.exports = {
   getVersion,
   hashContent,
   listVersions,
+  normalizeParams,
   saveVersion,
 };

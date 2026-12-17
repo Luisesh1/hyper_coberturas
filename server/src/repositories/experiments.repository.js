@@ -1,6 +1,7 @@
 const { randomUUID } = require('crypto');
 const db = require('../db');
-const { NotFoundError } = require('../errors/app-error');
+const { setImmediate: yieldLoop } = require('node:timers/promises');
+const { NotFoundError, ValidationError } = require('../errors/app-error');
 const { cleanText, toCleanJson } = require('../utils/pg-text');
 
 /**
@@ -22,6 +23,10 @@ const DEFAULT_MAX_ATTEMPTS = 3;
 const FINAL = ['completed', 'failed'];
 const CLAIM_WAIT = "SET LOCAL lock_timeout = '1s'";
 const LOCK_NOT_AVAILABLE = '55P03';
+const MB = 1024 * 1024;
+// Operaciones y curva de una ejecución. 20.000 operaciones sencillas son unos 9 MB.
+const MAX_DETAIL_BYTES = 16 * MB;
+const MAX_METRICS_BYTES = 1 * MB;
 
 const EXPERIMENT_COLUMNS = `e.id, e.user_id, e.strategy_id, e.strategy_version_id, e.hypothesis, e.kind,
   e.config_json, e.status, e.created_at, e.started_at, e.finished_at`;
@@ -86,6 +91,15 @@ const SQL = {
      WHERE r.id = expired.id
      RETURNING r.id, r.experiment_id, r.user_id, r.status`,
 };
+
+/** Condición SQL: el experimento `alias` respalda a un bot sin archivar. */
+const isEvidence = (alias) => `EXISTS (
+  SELECT 1 FROM bot_instances b
+   WHERE b.archived_at IS NULL AND b.strategy_id = ${alias}.strategy_id
+     AND (b.strategy_version_id = ${alias}.strategy_version_id OR EXISTS (
+       SELECT 1 FROM strategy_decisions d
+        WHERE d.strategy_id = b.strategy_id AND d.strategy_version_id = b.strategy_version_id
+          AND ${alias}.id = ANY(d.experiment_ids))))`;
 
 const toMs = (value) => (value == null ? null : Number(value));
 
@@ -346,6 +360,35 @@ async function claimNextRun({ now, leaseMs = DEFAULT_LEASE_MS, maxAttempts = DEF
   });
 }
 
+/** Si hay reservas vencidas que recuperar. Barata: no toma candados. */
+async function hasExpiredRuns({ now = Date.now() } = {}) {
+  const { rows } = await db.query(
+    "SELECT EXISTS (SELECT 1 FROM experiment_runs WHERE status = 'running' AND lease_until <= $1) AS any", [now]
+  );
+  return rows[0].any;
+}
+
+/**
+ * Una ejecución terminada del mismo usuario que daría el mismo resultado que
+ * `run`: misma versión, parámetros, configuración, velas y motor. El periodo pedido
+ * no se mira: con las mismas velas se evalúa lo mismo. No valen las podadas ni las
+ * que se quedaron sin alguna comparativa. null si no hay.
+ */
+async function findReusableRun(run, { candleSetId, engineVersion }) {
+  const { rows } = await db.query(
+    `SELECT ${RUN_DETAIL} FROM ${RUN_FROM}
+      WHERE e.user_id = $1 AND e.strategy_id = $2 AND e.strategy_version_id = $3
+        AND r.candle_set_id = $4 AND r.engine_version = $5 AND r.status = 'completed' AND r.id <> $6
+        AND r.params_json = $7::jsonb
+        AND e.config_json - '{from,to,repeat}'::text[] = $8::jsonb - '{from,to,repeat}'::text[]
+        AND r.operations_json IS NOT NULL AND r.equity_json IS NOT NULL
+        AND r.metrics_json #> '{benchmarks,error}' IS NULL
+      ORDER BY r.id DESC LIMIT 1`,
+    [run.userId, run.strategyId, run.versionId, candleSetId, engineVersion, run.id, toCleanJson(run.params), toCleanJson(run.config)]
+  );
+  return mapRun(rows[0]);
+}
+
 /** false: ya no es suya (cancelada o recuperada por otro intento); hay que dejar de trabajar en ella. */
 async function renewLease(runId, token, { now = Date.now(), leaseMs = DEFAULT_LEASE_MS } = {}) {
   const { rowCount } = await db.query(
@@ -355,8 +398,26 @@ async function renewLease(runId, token, { now = Date.now(), leaseMs = DEFAULT_LE
   return rowCount === 1;
 }
 
+/** Serializa el resultado, cediendo el turno entre partes, y rechaza el que no cabe. */
+async function serializeResult({ metrics, operations, equitySeries }) {
+  const json = [];
+  for (const part of [metrics, operations, equitySeries]) {
+    json.push(toCleanJson(part ?? undefined));
+    await yieldLoop();
+  }
+  const [metricsBytes, ...detailBytes] = json.map((text) => Buffer.byteLength(text ?? ''));
+  const detail = detailBytes[0] + detailBytes[1];
+  if (detail > MAX_DETAIL_BYTES || metricsBytes > MAX_METRICS_BYTES) {
+    throw new ValidationError(
+      `El resultado ocupa ${Math.ceil((detail + metricsBytes) / MB)} MB y el máximo es ${MAX_DETAIL_BYTES / MB}. Prueba con un periodo más corto o con menos operaciones.`
+    );
+  }
+  return json;
+}
+
 /**
  * Guarda el resultado y cierra la ejecución. `status`: 'completed' o 'failed'.
+ * ValidationError si es demasiado grande: no se guarda nada y sigue reservada.
  * false si la reserva ya no es suya: no se ha guardado nada.
  */
 async function finishRun(runId, token, {
@@ -364,6 +425,7 @@ async function finishRun(runId, token, {
 }) {
   if (!FINAL.includes(status)) throw new Error(`Estado final no válido: ${status}`);
   const failure = status === 'failed' ? { code: error?.code || 'RUN_FAILED', message: error?.message ?? null } : {};
+  const [metricsJson, operationsJson, equityJson] = await serializeResult({ metrics, operations, equitySeries });
   return db.transaction(async (client) => {
     const { rows: [run] } = await client.query(
       `UPDATE experiment_runs
@@ -375,7 +437,7 @@ async function finishRun(runId, token, {
         RETURNING experiment_id`,
       [
         runId, token, status, now,
-        toCleanJson(metrics ?? undefined), toCleanJson(operations ?? undefined), toCleanJson(equitySeries ?? undefined),
+        metricsJson, operationsJson, equityJson,
         candleSetId, engineVersion, actualFrom, actualTo, partial,
         failure.code, cleanText(failure.message),
       ]
@@ -387,18 +449,19 @@ async function finishRun(runId, token, {
 }
 
 /**
- * Devuelve la ejecución a la cola sin gastar el intento: el ejecutor no estaba
- * disponible, o el servidor se apaga. No espera: quien llama decide cuándo
+ * Devuelve la ejecución a la cola. Por defecto sin gastar el intento: el ejecutor no
+ * estaba disponible, o el servidor se apaga. `refund: false` lo da por gastado; quien
+ * llama mira antes si quedan. No espera: quien llama decide cuándo
  * volver a reclamar. false si la reserva ya no es suya.
  */
-async function releaseRun(runId, token, { now = Date.now() } = {}) {
+async function releaseRun(runId, token, { refund = true, now = Date.now() } = {}) {
   return db.transaction(async (client) => {
     const { rows: [run] } = await client.query(
       `UPDATE experiment_runs
-          SET status = 'pending', attempts = attempts - 1, lease_token = NULL, lease_until = NULL, started_at = NULL
+          SET status = 'pending', attempts = attempts - $3::int, lease_token = NULL, lease_until = NULL, started_at = NULL
         WHERE id = $1 AND lease_token = $2 AND status = 'running'
         RETURNING experiment_id`,
-      [runId, token]
+      [runId, token, refund ? 1 : 0]
     );
     if (!run) return false;
     await syncExperiment(client, run.experiment_id, now);
@@ -429,18 +492,47 @@ async function cancelExperiment(userId, id, { now = Date.now() } = {}) {
   });
 }
 
+// ── Poda ─────────────────────────────────────────────────────────────────────
+
+/**
+ * Vacía operaciones y curva de hasta `limit` ejecuciones acabadas antes de
+ * `before`. Métricas y filas se quedan. Conserva las que son evidencia de un bot sin
+ * archivar: las de su versión y las citadas en decisiones sobre ella. Devuelve
+ * cuántas ha vaciado.
+ */
+async function pruneRunDetails({ before, limit }) {
+  const { rowCount } = await db.query(
+    `WITH old AS (
+       SELECT r.id FROM experiment_runs r
+         JOIN experiments e ON e.id = r.experiment_id
+        WHERE r.finished_at < $1 AND r.status IN ('completed', 'failed', 'cancelled')
+          AND (r.operations_json IS NOT NULL OR r.equity_json IS NOT NULL)
+          AND NOT ${isEvidence('e')}
+        ORDER BY r.id LIMIT $2
+        FOR UPDATE OF r SKIP LOCKED
+     )
+     UPDATE experiment_runs r SET operations_json = NULL, equity_json = NULL FROM old WHERE r.id = old.id`,
+    [before, limit]
+  );
+  return rowCount;
+}
+
 module.exports = {
   SQL,
   cancelExperiment,
   claimNextRun,
   createExperiment,
+  findReusableRun,
   finishRun,
   getExperiment,
   getRun,
   getRuns,
+  hasExpiredRuns,
+  isEvidence,
   listExperiments,
   listRuns,
   lockUserQueue,
+  pruneRunDetails,
   recoverExpiredRuns,
   releaseRun,
   renewLease,

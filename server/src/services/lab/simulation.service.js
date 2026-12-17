@@ -53,7 +53,7 @@ function describeMetrics(engineMetrics) {
  * Comparativas, de una en una. Que falle una no invalida la prueba ni la otra:
  * queda en `error`, el primer fallo.
  */
-async function runBenchmarks(run, { version, params, actualFrom }) {
+async function runBenchmarks(run, { version, params, actualFrom, signal }) {
   const inputs = {
     buyHold: { source: BUY_AND_HOLD_SOURCE, params: { startTime: actualFrom }, customIndicators: [] },
     noCosts: { source: version.scriptSource, params, feeBps: 0, slippageBps: 0 },
@@ -64,6 +64,7 @@ async function runBenchmarks(run, { version, params, actualFrom }) {
       const { metrics, equitySeries } = await run(input);
       benchmarks[key] = { metrics: describeMetrics(metrics), equitySeries };
     } catch (error) {
+      if (signal?.aborted) throw error;
       benchmarks.error ??= { code: error.code || 'INTERNAL_ERROR', message: error.message };
     }
   }
@@ -76,6 +77,8 @@ async function runBenchmarks(run, { version, params, actualFrom }) {
  * el periodo no se lee de ahí, lo fija `candleSet` (loadCandleSet o getCandleSet).
  * `lane`: 'interactive' o 'batch'. `withBenchmarks: false` ahorra dos ejecuciones.
  *
+ * `signal`: al abortarlo, el ejecutor mata la ejecución en marcha (JobAbortedError).
+ *
  * `operations` tiene la forma común (ver operations.js).
  *
  * Si no hay memoria, BacktestBusyError; si el ejecutor no responde,
@@ -83,7 +86,7 @@ async function runBenchmarks(run, { version, params, actualFrom }) {
  * estrategia o de los datos.
  */
 async function simulate({
-  version, config, candleSet, lane, overlayRequests = [], withBenchmarks = true, timeoutMs,
+  version, config, candleSet, lane, overlayRequests = [], withBenchmarks = true, timeoutMs, signal,
 }) {
   if (!Object.hasOwn(LANES, lane)) throw new ValidationError('Una simulación usa el carril interactive o batch');
   const { onScreen, waitMs, timeoutMs: laneTimeoutMs } = LANES[lane];
@@ -108,6 +111,7 @@ async function simulate({
       timeoutMs: timeoutMs ?? laneTimeoutMs,
       lane,
       lease,
+      signal,
     });
     const result = await run({
       source: version.scriptSource, params, overlayRequests: normalizeOverlayRequests(overlayRequests),
@@ -120,7 +124,7 @@ async function simulate({
       engineVersion: ENGINE_VERSION,
       actualFrom,
       actualTo,
-      ...(withBenchmarks && { benchmarks: await runBenchmarks(run, { version, params, actualFrom }) }),
+      ...(withBenchmarks && { benchmarks: await runBenchmarks(run, { version, params, actualFrom, signal }) }),
     };
   });
 }

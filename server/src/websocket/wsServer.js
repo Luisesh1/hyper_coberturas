@@ -4,7 +4,7 @@
  * Servidor WebSocket con autenticación JWT por usuario.
  * - Autentica la conexión por query param ?token=...
  * - Asocia cada socket con su userId
- * - Retransmite hedge_event solo al usuario propietario
+ * - Retransmite hedge_event, bot_event y lab_event solo al usuario propietario
  * - Suscribe userEvents de Hyperliquid por wallet de cada usuario activo
  * - Suscribe userFills por wallet de cada bot vivo, si hay sitio, para registrar sus ejecuciones
  */
@@ -21,6 +21,7 @@ const authService   = require('../services/auth.service');
 const db            = require('../db');
 const config        = require('../config');
 const logger        = require('../services/logger.service');
+const labEvents     = require('../services/lab/lab-events');
 const devLogSink    = require('../services/dev-log-sink.service');
 const optionsAccountStream = require('../services/options/options-account-stream.service');
 
@@ -265,6 +266,9 @@ function createWsServer(httpServer) {
     botRuntime.on('status', () => followBotFills(botRuntime));
     botRuntime.on('destroyed', () => followBotFills(botRuntime));
   });
+
+  const stopLabEvents = labEvents.subscribe((userId, payload) => broadcastToUser(wss, userId, payload));
+  wss.on('close', stopLabEvents);
 
   // Suscribir feed global de precios
   hlWsClient.subscribe({ type: 'allMids' });

@@ -244,6 +244,20 @@ validaciones del editor. El de los bots en real (`strategy-runner-live`) no camb
   texto no es un numero o un tamano, es `docker compose` quien falla, y en todas sus
   ordenes, hasta corregir el `.env`.
 
+**Experimentos del Laboratorio.** Tambien van en el `.env` de la raiz, pero los lee el
+servidor: para aplicarlos hay que recrear el contenedor `server`. Un valor fuera de rango se
+ignora y queda el valor por defecto.
+
+| Variable | Por defecto | Valores |
+|---|---|---|
+| `LAB_CONCURRENCY` | `STRATEGY_RUNNER_BATCH_SLOTS` | Experimentos a la vez: `1` o `2`. Mas que los huecos del ejecutor no acelera nada y ocupa memoria del servidor. |
+| `LAB_MAX_PENDING_PER_USER` | `20` | Experimentos en cola por usuario. |
+| `LAB_MAX_COMBINATIONS` | `200` | Combinaciones por barrido (aun sin uso). |
+| `LAB_MAX_CANDLES` | `20000` | Velas por prueba, hasta `20000`. |
+| `LAB_LEASE_MS` | `60000` | Tras una caida, lo que tarda en recuperarse una prueba. Desde `15000`. |
+| `LAB_MAX_ATTEMPTS` | `3` | Intentos antes de darla por fallida, hasta `10`. |
+| `LAB_RETENTION_DAYS` | `180` | Dias que se guardan velas y operaciones. Metricas y decisiones, siempre. |
+
 En una maquina mas pequena, bajar primero la CPU (`STRATEGY_RUNNER_CPUS=0.5`) y
 despues la memoria (`STRATEGY_RUNNER_MEMORY=512m`), siempre con un solo backtest a la
 vez. Con 512 MB cabe uno de 20.000 velas; dos scripts que apuren su memoria a la vez, no:
