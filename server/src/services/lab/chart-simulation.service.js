@@ -15,9 +15,9 @@ const active = new Set();
 /**
  * Una a la vez por usuario: con otra en marcha, 409. Al abortar `signal` se para la
  * ejecución. Las velas que ya se estén pidiendo no se pueden parar, y ocupan el hueco
- * hasta que llegan: gastan el cupo de la API que usan las coberturas.
+ * hasta que llegan: gastan el cupo de la API que usan las coberturas. `onLease`: ver withBacktestBudget.
  */
-async function simulateForChart(userId, input, { signal } = {}) {
+async function simulateForChart(userId, input, { signal, onLease } = {}) {
   const { versionId, config, params, overlays } = parse(simulateSchema, input);
   if (active.has(userId)) {
     throw new AppError('Ya tienes una simulación en marcha. Espera a que acabe.', { status: 409, code: 'SIMULATION_RUNNING' });
@@ -39,7 +39,7 @@ async function simulateForChart(userId, input, { signal } = {}) {
 
     // Sin comparativas: son dos ejecuciones más en el único hueco de pantalla, y la gráfica no las pinta.
     const { metrics, operations, equitySeries, overlays: lines, engineVersion } = await simulation.simulate({
-      version: { ...version, params: allParams }, config: runConfig, candleSet, lane: 'interactive', overlayRequests: overlays, withBenchmarks: false, signal,
+      version: { ...version, params: allParams }, config: runConfig, candleSet, lane: 'interactive', overlayRequests: overlays, withBenchmarks: false, signal, onLease,
     });
     const { id: _id, candles: _candles, fingerprint, actualFrom, actualTo, partial, ...coverage } = candleSet;
     return {

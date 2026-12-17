@@ -26,7 +26,7 @@ const createLimiter = rateLimit({
 // conexiones (10 en total) a las coberturas. Aquí esperan sin ocupar ninguna.
 const creations = new KeyedLimiter({ maxConcurrent: 3 });
 
-const WAITING_CODES = new Set(['RUNNER_UNAVAILABLE', 'BACKTEST_BUSY', 'EXTERNAL_SERVICE_ERROR']);
+const WAITING_CODES = new Set(['RUNNER_UNAVAILABLE', 'RUNNER_REQUEUE', 'BACKTEST_BUSY']);
 
 /** Por qué no avanza la cola en este proceso, o null. Un código interno no se enseña. */
 function describeQueue() {
@@ -90,7 +90,7 @@ router.post('/simulate', asyncHandler(async (req, res) => {
   res.on('close', () => { if (!res.writableFinished) controller.abort(); });
   if (res.destroyed) controller.abort();
   try {
-    await respondWithBacktest(res, userId, () => chartSimulation.simulateForChart(userId, req.body, { signal: controller.signal }));
+    await respondWithBacktest(res, userId, (onLease) => chartSimulation.simulateForChart(userId, req.body, { signal: controller.signal, onLease }));
   } catch (error) {
     if (!controller.signal.aborted) throw error;
   }

@@ -169,7 +169,7 @@ test('la lista pagina por cursor, filtra y dice por qué espera la cola', { skip
   assert.equal((await api(1, 'GET', '/experiments?strategyId=1&status=completed')).data.items.length, 0);
 
   const worker = require('../src/services/lab/experiment-worker.service');
-  for (const [code, shown] of [['RUNNER_UNAVAILABLE', 'RUNNER_UNAVAILABLE'], ['57P01', 'INTERNAL_ERROR']]) {
+  for (const [code, shown] of [['RUNNER_UNAVAILABLE', 'RUNNER_UNAVAILABLE'], ['RUNNER_REQUEUE', 'RUNNER_REQUEUE'], ['57P01', 'INTERNAL_ERROR']]) {
     const mock = t.mock.method(worker, 'status', () => ({ running: 2, waiting: { code, until: 9 } }));
     assert.deepEqual((await api(1, 'GET', '/experiments?status=pending')).data.queue, { waiting: { code: shown, until: 9 } });
     mock.mock.restore();
@@ -409,6 +409,21 @@ test('simular usa el carril de pantalla con cualquier fuente y no guarda nada', 
   const [{ lane, withBenchmarks, overlayRequests, version }] = sim.calls;
   assert.deepEqual([lane, withBenchmarks, overlayRequests, version.params], ['interactive', false, overlays, { period: 14, fast: 3 }]);
   assert.deepEqual(await countRows(pool), before);
+});
+
+test('la memoria de la simulación sigue reservada hasta que el resultado se ha enviado', { skip }, async (t) => {
+  const { api } = await start(t);
+  const sim = fakeSimulation(t);
+  const released = [];
+  let sizeWhenSent = 0;
+  const lease = {
+    resize(bytes) { sizeWhenSent = bytes; assert.equal(released.length, 0); },
+    forbidDiscard() {}, allowDiscard() {}, release() { released.push(true); },
+  };
+  sim.run = async ({ onLease }) => { onLease(lease); return SIMULATED; };
+  assert.equal((await api(1, 'POST', '/simulate', SIMULATION)).status, 200);
+  assert.ok(sizeWhenSent > 100);
+  await until(() => released.length === 1);
 });
 
 test('una a la vez por usuario: la segunda da 409, y la de otro usuario entra', { skip }, async (t) => {
