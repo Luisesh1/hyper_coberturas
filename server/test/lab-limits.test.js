@@ -11,6 +11,7 @@ const http = require('node:http');
 
 const { createResultReads } = require('../src/services/lab/result-reads');
 const { resolveRunConfig } = require('../src/services/lab/run-config');
+const { CANDLE_LIMITS } = require('../src/services/lab/candle-sets.service');
 const { createExperimentSchema, decisionSchema, listExperimentsSchema, pageSchema, parse, simulateSchema } = require('../src/schemas/lab.schema');
 
 const DATABASE_URL = process.env.TEST_DATABASE_URL;
@@ -87,22 +88,39 @@ const fieldsOf = (fn) => {
   return assert.fail('debía fallar');
 };
 
+/** Cuántos objetos y listas de dentro se leen. Contar es lo mismo en una máquina cargada; medir ms, no. */
+function countReads(items) {
+  const state = { reads: 0 };
+  state.list = new Proxy(items, {
+    get(target, key, receiver) {
+      if (typeof key === 'string' && /^\d+$/.test(key)) state.reads += 1;
+      return Reflect.get(target, key, receiver);
+    },
+    getOwnPropertyDescriptor(target, key) {
+      if (/^\d+$/.test(String(key))) state.reads += 1;
+      return Reflect.getOwnPropertyDescriptor(target, key);
+    },
+  });
+  return state;
+}
+
 test('un cuerpo hinchado se rechaza sin recorrerlo entero', () => {
-  const ones = Array(120_000).fill(1);
-  const overlay = (i) => ({ id: `l${i}`, kind: 'builtin', slug: 'ema', params: { a: ones } });
+  const COUNT = 60_000; // lo que cabe en los 256 KB que admite la API
   const cases = [
-    [createExperimentSchema, { versionId: 1, config: CONFIG, params: { a: ones } }, 'params'],
-    [createExperimentSchema, { versionId: 1, config: CONFIG, params: { a: Object.fromEntries(ones.map((_, i) => [`k${i}`, 1])) } }, 'params'],
-    [createExperimentSchema, { versionId: 1, config: CONFIG, params: { a: ones.map(() => []) } }, 'params'],
-    [simulateSchema, { versionId: 1, config: CONFIG, overlays: Array.from({ length: 10 }, (_, i) => overlay(i)) }, 'overlays.0.params'],
-    [simulateSchema, { versionId: 1, config: CONFIG, overlays: ones }, 'overlays'],
-    [decisionSchema, { versionId: 1, decision: 'continuar', reason: 'porque sí', experimentIds: ones.map(() => 'x') }, 'experimentIds'],
+    [createExperimentSchema, (list) => ({ versionId: 1, config: CONFIG, params: { a: list } }), 'params', () => 1],
+    [createExperimentSchema, (list) => ({ versionId: 1, config: CONFIG, params: { a: list } }), 'params', () => []],
+    [simulateSchema, (list) => ({ versionId: 1, config: CONFIG, overlays: [{ id: 'l', kind: 'builtin', slug: 'ema', params: { a: list } }] }), 'overlays.0.params', () => 1],
+    [simulateSchema, (list) => ({ versionId: 1, config: CONFIG, overlays: list }), 'overlays', () => 1],
+    [decisionSchema, (list) => ({ versionId: 1, decision: 'continuar', reason: 'porque sí', experimentIds: list }), 'experimentIds', () => 1],
   ];
-  for (const [schema, body, field] of cases) {
-    const started = performance.now();
-    assert.ok(fieldsOf(() => parse(schema, body)).includes(field), field);
-    const ms = performance.now() - started;
-    assert.ok(ms < 150, `${field}: ${ms} ms`);
+  // Un objeto con tantas claves ocupa más: 20.000 rondan los 200 KB.
+  const object = countReads(Object.fromEntries(Array.from({ length: 20_000 }, (_, i) => [i, 1])));
+  assert.deepEqual(fieldsOf(() => parse(createExperimentSchema, { versionId: 1, config: CONFIG, params: { a: object.list } })), ['params']);
+  assert.equal(object.reads, 20_000, 'solo se cuentan sus claves, una vez');
+  for (const [schema, build, field, item] of cases) {
+    const watched = countReads(Array.from({ length: COUNT }, item));
+    assert.ok(fieldsOf(() => parse(schema, build(watched.list))).includes(field), field);
+    assert.equal(watched.reads, 0, `${field}: se leyeron ${watched.reads} de ${COUNT}`);
   }
 });
 
@@ -119,6 +137,12 @@ test('lo que depende de dos campos se comprueba antes de contar, señalando uno'
   ];
   for (const [schema, body, field] of cases) assert.deepEqual(fieldsOf(() => parse(schema, body)), [field]);
   parse(createExperimentSchema, { versionId: 1, config: { ...CONFIG, timeframe: '1m', to: CONFIG.from + (20_000 * 60_000) } });
+});
+
+test('en pantalla el máximo es el de la carga de velas, y sugiere lanzar un experimento', () => {
+  const ask = (candles) => parse(simulateSchema, { versionId: 1, config: { ...CONFIG, timeframe: '1m', to: CONFIG.from + (candles * 60_000) } });
+  ask(CANDLE_LIMITS.interactive);
+  assert.throws(() => ask(CANDLE_LIMITS.interactive + 1), /4000 velas como máximo.*4001\. Acorta el periodo o ejecútalo como experimento/);
 });
 
 test('un motivo necesita 3 caracteres que se vean', () => {

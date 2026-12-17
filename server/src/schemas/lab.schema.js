@@ -5,6 +5,7 @@
  */
 const { z } = require('zod');
 const config = require('../config');
+const { CANDLE_LIMITS } = require('../services/lab/candle-sets.service');
 const { PROVIDERS, TIMEFRAME_TO_MS } = require('../services/market-data.service');
 const { ValidationError } = require('../errors/app-error');
 
@@ -16,7 +17,6 @@ const MAX_PARAMS_BYTES = 64 * 1024;
 const MAX_PARAMS_DEPTH = 32;
 const MAX_PARAMS_VALUES = 5_000;
 const MAX_ROW_ID = 2_147_483_647; // integer de Postgres
-const MAX_SIMULATED_CANDLES = 4_000; // TAREA 2: CANDLE_LIMITS.interactive
 const MAX_OVERLAYS = 10;
 const MAX_EVIDENCE = 50;
 const MIN_REASON = 3;
@@ -114,12 +114,12 @@ const oneOf = (values) => z.enum(values, { error: ({ input }) => (input === unde
 const isPath = (asset) => /\.\.|(^|\/)\.?(\/|$)/.test(asset);
 
 /** Lo que depende de varios campos del periodo. */
-function checkPeriod({ from, to, timeframe }, maxCandles, ctx) {
+function checkPeriod({ from, to, timeframe }, maxCandles, ctx, hint = '') {
   const fail = (field, message) => ctx.addIssue({ code: 'custom', path: ['config', field], message });
   const candles = Math.floor((to - from) / TIMEFRAME_TO_MS[timeframe]);
   if (from >= to) fail('to', 'debe ser posterior a from');
   else if (from >= Date.now()) fail('from', 'el periodo pedido aún no ha empezado');
-  else if (candles > maxCandles) fail('from', `se admiten ${maxCandles} velas como máximo y el periodo pedido tiene ${candles}`);
+  else if (candles > maxCandles) fail('from', `se admiten ${maxCandles} velas como máximo y el periodo pedido tiene ${candles}${hint}`);
 }
 
 const runConfig = ({ asset, datasource }) => z.strictObject({
@@ -192,7 +192,7 @@ const simulateSchema = z.strictObject({
     params,
     pane: oneOf(['price', 'separate']).optional(),
   }), 'debe ser una lista', (list) => list.max(MAX_OVERLAYS, `admite ${MAX_OVERLAYS} líneas como máximo`)).default([]),
-}).superRefine((input, ctx) => checkPeriod(input.config, MAX_SIMULATED_CANDLES, ctx));
+}).superRefine((input, ctx) => checkPeriod(input.config, CANDLE_LIMITS.interactive, ctx, '. Acorta el periodo o ejecútalo como experimento'));
 
 module.exports = {
   compareRunsSchema,

@@ -23,7 +23,7 @@ test('backtests hostiles simultáneos no agotan la memoria del servidor ni frena
     strategies.resolveRuntimeStrategy = async () => ({ strategy: { name: 'x', assetUniverse: ['BTC'], timeframe: '15m', scriptSource: source }, mode: 'draft' });
     strategies.buildValidationContext = async () => ({ customIndicators: [], context: { market: { candles }, account: {}, params: {} } });
     (async () => {
-      const run = () => backtesting.simulateBacktest(1, { draftStrategy: {} }, { timeoutMs: 60000 })
+      const run = () => backtesting.simulateBacktest(1, { draftStrategy: {}, datasource: 'yahoo', from: 1, to: candles.length * 15 * 60000 }, { timeoutMs: 60000 })
         .then(() => ({ code: 'ok' }), (error) => ({ code: error.code, status: error.status, message: error.message }));
       const started = Date.now();
       let finished = false;
