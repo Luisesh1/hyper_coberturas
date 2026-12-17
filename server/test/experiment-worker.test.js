@@ -4,6 +4,9 @@
  */
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const path = require('node:path');
+const { execFile } = require('node:child_process');
+const { promisify } = require('node:util');
 
 const config = require('../src/config');
 const db = require('../src/db');
@@ -404,7 +407,7 @@ test('un corte de Hyperliquid se reintenta esperando cada vez más, sin gastar i
 });
 
 test('los reintentos gratis tienen un máximo, que sobrevive a un reinicio, y después lo explica', { skip }, async (t) => {
-  for (const error of [new RunnerUnavailableError(), new ExternalServiceError('No se pudieron obtener las velas')]) {
+  for (const error of [new RunnerUnavailableError(), new ExternalServiceError('Sin velas.')]) {
     await t.test(error.code, async (st) => {
       await setup(st, DATABASE_URL);
       let calls = 0;
@@ -422,9 +425,53 @@ test('los reintentos gratis tienen un máximo, que sobrevive a un reinicio, y de
       await untilStatus(1, id, 'failed');
       const run = await onlyRun(1, id);
       assert.deepEqual([calls, run.error.code], [5, error.code]);
-      assert.match(run.error.message, /se reintentó 4 veces/i);
+      assert.match(run.error.message, /[^.]\. Se reintentó 4 veces\. /);
     });
   }
+});
+
+test('mientras el ejecutor no responde no se reclama nada: un corte largo no agota los reintentos', { skip }, async (t) => {
+  const pool = await setup(t, DATABASE_URL);
+  const { worker, sim } = fakeWorker(t, { timings: { maxFreeRetries: 1, pauseMinMs: 5, pauseMaxMs: 10 } });
+  sim.isUp = false;
+  sim.run = async () => { if (!sim.isUp) throw new RunnerUnavailableError(); return RESULT; };
+  const ids = [[1, (await enqueue(1)).id], [2, (await enqueue(2)).id]];
+  worker.start();
+  await until(() => sim.probes >= 20);
+  const { rows } = await pool.query('SELECT max(requeues) AS requeues, sum(requeues)::int AS total FROM experiment_runs');
+  assert.ok(rows[0].requeues <= 1 && rows[0].total === sim.calls.length, JSON.stringify(rows));
+  assert.ok(sim.calls.length <= 2, `${sim.calls.length} intentos durante el corte`);
+  const { code } = await until(() => worker.status().waiting);
+  assert.equal(code, 'RUNNER_UNAVAILABLE');
+  sim.isUp = true;
+  for (const [userId, id] of ids) await untilStatus(userId, id, 'completed');
+});
+
+test('si el ejecutor responde y solo falla una prueba, esa se agota y las demás acaban', { skip }, async (t) => {
+  await setup(t, DATABASE_URL);
+  const { worker, sim } = fakeWorker(t, { config: { concurrency: 1 }, timings: { maxFreeRetries: 3, pauseMinMs: 5, pauseMaxMs: 100_000 } });
+  let failures = 0;
+  sim.run = async ({ config: { asset: name } }) => {
+    if (name !== 'MALA') return RESULT;
+    failures += 1;
+    throw new RunnerUnavailableError();
+  };
+  const bad = await enqueue(1, asset('MALA'));
+  const others = [[1, (await enqueue(1)).id], [2, (await enqueue(2)).id]];
+  worker.start();
+  for (const [userId, id] of others) await untilStatus(userId, id, 'completed');
+  await untilStatus(1, bad.id, 'failed');
+  assert.equal(failures, 4);
+  assert.equal((await onlyRun(1, bad.id)).error.code, 'RUNNER_UNAVAILABLE');
+});
+
+test('isRunnerUp distingue un ejecutor que atiende de uno caído', async () => {
+  assert.equal(await strategyEngine.isRunnerUp(), true);
+  const script = "require('./src/services/strategy-engine.service').isRunnerUp().then((up) => { console.log(`up=${up}`); process.exit(0); });";
+  const { stdout } = await promisify(execFile)(process.execPath, ['-e', script], {
+    cwd: path.join(__dirname, '..'), env: { ...process.env, STRATEGY_RUNNER_MODE: 'socket', STRATEGY_RUNNER_SOCKET: '/no-existe/runner.sock' },
+  });
+  assert.match(stdout, /up=false/);
 });
 
 test('un ejecutor desactualizado se reintenta pocas veces: también puede ser el script', { skip }, async (t) => {

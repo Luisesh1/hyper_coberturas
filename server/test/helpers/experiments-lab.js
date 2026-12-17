@@ -69,10 +69,10 @@ const RESULT = {
 
 /**
  * Trabajador con dobles. `sim.run(input, call)` decide cada simulación; por defecto,
- * RESULT. `sim.hang` la deja en marcha hasta que se aborta.
+ * RESULT. `sim.isUp`: si el ejecutor responde al preguntarle. `sim.hang` la deja en marcha hasta que se aborta.
  */
 function fakeWorker(_t, { config, timings, ...overrides } = {}) {
-  const sim = { calls: [], aborted: 0, loads: 0, maxLoads: 0, events: [] };
+  const sim = { isUp: true, probes: 0, calls: [], aborted: 0, loads: 0, maxLoads: 0, events: [] };
   sim.hang = ({ signal }) => new Promise((_resolve, reject) => {
     signal.addEventListener('abort', () => { sim.aborted += 1; reject(new JobAbortedError()); });
   });
@@ -102,6 +102,7 @@ function fakeWorker(_t, { config, timings, ...overrides } = {}) {
       },
     },
     events: { publish: (event, experiment, run) => sim.events.push({ event, id: experiment.id, userId: experiment.userId, status: experiment.status, run }) },
+    isRunnerUp: async () => { sim.probes += 1; return sim.isUp; },
     config: { ...LAB, ...config },
     logger: { info() {}, warn() {}, error() {} },
     timings: { ...FAST, ...timings },
