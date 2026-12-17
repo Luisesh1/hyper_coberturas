@@ -1,3 +1,4 @@
+import { useEffect, useRef, useState } from 'react';
 import { NO_CUTOFF } from '../../../features/strategy-trades/tradeModel';
 import { CloseIcon, EyeIcon, EyeOffIcon, PlusIcon } from '../components/icons';
 import {
@@ -28,11 +29,30 @@ function Note({ layer, asset, timeframe, cutoffMs, mobile }) {
   );
 }
 
+function statusText({ origin, status }) {
+  const isSimulation = origin === 'simulation';
+  if (status === 'loading') return isSimulation ? 'calculando' : 'cargando';
+  if (status === 'error') return isSimulation ? 'no se pudo calcular' : 'no se pudo abrir';
+  return status === 'stopped' ? 'cálculo detenido' : 'ya está en la gráfica';
+}
+
+/** Anuncia los cambios de estado, sin números: los del replay cambian a cada paso. Siempre presente, o no se leería el primero. */
+function Announcements({ layers }) {
+  const known = useRef(new Map(layers.map(({ id, status }) => [id, status])));
+  const [text, setText] = useState('');
+  useEffect(() => {
+    const changed = layers.filter(({ id, status }) => known.current.get(id) !== status);
+    known.current = new Map(layers.map(({ id, status }) => [id, status]));
+    if (changed.length) setText(changed.map((layer) => `${layerName(layer)}: ${statusText(layer)}.`).join(' '));
+  }, [layers]);
+  return <p role="status" className={styles.srOnly}>{text}</p>;
+}
+
 /**
  * Leyenda de las estrategias de la gráfica. Cada una abre sus ajustes; en escritorio lleva además el
  * ojo y la ✕. `timeframe`: la de la gráfica, si solo hay una. `cutoffMs`: en replay no cuenta lo que aún no se ve.
  */
-export default function StrategyChips({
+function Chips({
   layers, asset, timeframe, cutoffMs = NO_CUTOFF, mobile = false, onOpen, onToggle, onRemove, onAdd,
 }) {
   if (!layers.length) return null;
@@ -71,4 +91,8 @@ export default function StrategyChips({
       </button>
     </div>
   );
+}
+
+export default function StrategyChips(props) {
+  return <><Chips {...props} /><Announcements layers={props.layers} /></>;
 }

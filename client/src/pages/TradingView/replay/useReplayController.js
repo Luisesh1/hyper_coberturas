@@ -31,6 +31,7 @@ export function useReplayController({
   indicatorsRef,
   chartRef,
   onError,
+  onStarted,            // justo antes de pintar las velas del replay
   onStopped,
   onTick,               // (htfInProgress) => void: notifica al padre cada tick
 }) {
@@ -219,6 +220,7 @@ export function useReplayController({
         return false;
       }
 
+      onStarted?.();
       baseSnapshotRef.current = candlesRef.current.slice();
 
       candlesRef.current.length = 0;
@@ -258,7 +260,7 @@ export function useReplayController({
     } finally {
       setLoading(false);
     }
-  }, [asset, timeframe, candlesRef, candleSeriesRef, indicatorsControllerRef, indicatorsRef, chartRef, onError]);
+  }, [asset, timeframe, candlesRef, candleSeriesRef, indicatorsControllerRef, indicatorsRef, chartRef, onError, onStarted]);
 
   const play = useCallback(() => {
     if (!active) return;
@@ -292,16 +294,17 @@ export function useReplayController({
   }, [active, anchor, subTf, start, stop, onStopped]);
 
   // Si cambia la HTF mostrada, resetea sub-TF default y aborta replay.
+  // También si se estaba preparando: sus velas serían de la anterior.
   // Nota: `active` y `stop` se omiten de deps a propósito — sólo queremos
   // disparar este efecto cuando cambia la HTF, no cuando se inicia replay.
   useEffect(() => {
     setSubTf(defaultLowerTimeframe(timeframe));
-    if (active) stop({ silent: true });
+    if (active || loading) stop({ silent: true });
   }, [timeframe]);
 
   // Si cambia asset, aborta replay (mismo motivo que arriba).
   useEffect(() => {
-    if (active) stop({ silent: true });
+    if (active || loading) stop({ silent: true });
   }, [asset?.symbol, asset?.datasource]);
 
   // Cleanup al desmontar.

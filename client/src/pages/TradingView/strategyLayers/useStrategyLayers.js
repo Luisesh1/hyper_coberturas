@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { readSession } from '../../../services/sessionStore';
 import { describeError, loadLayer, loadLayerName, saveAsExperiment } from './layerApi';
 import {
-  addLayer, assetKeyOf, countCandles, hyperliquidAsset, layerName, MAX_SIMULATED_CANDLES, plural,
+  addLayer, assetKeyOf, countCandles, hyperliquidAsset, isSamePeriod, layerName, MAX_SIMULATED_CANDLES, plural,
 } from './layerModel';
 import { formatTradeTime } from '../../../features/strategy-trades/tradeFormat';
 
@@ -17,8 +17,11 @@ const currentUser = () => {
 /** Solo para pruebas. */
 export function forgetLayers() { memory.owner = null; memory.layers = []; }
 
+/** Las capas guardadas, solo si son de `user`. Sin saber quién es, no se guardan ni se leen. */
+const layersOf = (user) => (user != null && memory.owner === user ? memory.layers : []);
+
 /** Sin petición en marcha, una capa vuelve a lo último que tenía. */
-const settled = (layer) => ({ ...layer, status: layer.operations ? 'ready' : 'stopped', isWaiting: false });
+const settled = (layer) => ({ ...layer, status: layer.operations ? 'ready' : 'stopped', isWaiting: false, pending: null });
 
 /**
  * Capas de estrategias de una página y sus peticiones.
@@ -27,22 +30,39 @@ const settled = (layer) => ({ ...layer, status: layer.operations ? 'ready' : 'st
  * origen tiene su turno. Lo que esté en marcha se corta al quitar la capa, al salir y, si es una
  * simulación, al cambiar de activo. Mover la gráfica o cambiar de temporalidad no pide nada.
  *
- * `addSimulation`, `addExperiment` -> `{ layer, isNew }` o `{ error }`, y avisan del error.
+ * `addSimulation`, `addExperiment` -> `{ layer, isNew }` o `{ error }`, y avisan del error. Una capa que ya
+ * está se vuelve a pedir si falló o si cambia el periodo; si no, se avisa (salvo con `isQuiet`).
  */
 export function useStrategyLayers({ asset, notify }) {
-  const [layers, setLayers] = useState(() => (memory.owner === currentUser() ? memory.layers : []));
+  const [owner] = useState(() => ({ id: currentUser() })); // de quién son las capas de esta página
+  const [layers, setLayers] = useState(() => layersOf(owner.id));
   const layersRef = useRef(layers);
   const jobs = useRef(new Map()); // id -> AbortController
   const turns = useRef({});
   const notifyRef = useRef(notify);
   notifyRef.current = notify;
 
-  const commit = useCallback((next) => {
+  const isOpen = useRef(true);
+  const tell = useCallback((type, text) => {
+    if (currentUser() === owner.id) notifyRef.current?.(type, text);
+  }, [owner]);
+
+  // Una respuesta que llega tarde no escribe nada: ni tras cerrar la página ni para otro usuario.
+  const commit = useCallback((change) => {
+    if (!isOpen.current) return;
+    const user = currentUser();
+    const next = user === owner.id ? change : [];
+    if (user !== owner.id) {
+      owner.id = user;
+      jobs.current.forEach((controller) => controller.abort());
+      jobs.current.clear();
+    } else if (user != null) {
+      memory.owner = user;
+      memory.layers = next;
+    }
     layersRef.current = next;
-    memory.owner = currentUser();
-    memory.layers = next;
     setLayers(next);
-  }, []);
+  }, [owner]);
   const find = (id) => layersRef.current.find((layer) => layer.id === id);
   const patch = useCallback((id, changes) => {
     commit(layersRef.current.map((layer) => (layer.id === id ? { ...layer, ...changes } : layer)));
@@ -64,13 +84,15 @@ export function useStrategyLayers({ asset, notify }) {
   }, []);
 
   /** `period`: otro inicio o final. Hasta que llegue el resultado se sigue viendo el anterior. */
-  const start = useCallback((id, period = {}) => {
+  const start = useCallback((id, period) => {
     stop(id);
+    const layer = find(id);
+    if (!layer) return;
     const controller = new AbortController();
     const { signal } = controller;
     jobs.current.set(id, controller);
-    const layer = find(id);
-    patch(id, { status: 'loading', isWaiting: false, error: null });
+    // Con un resultado a la vista, el periodo nuevo no es el suyo hasta que termine.
+    patch(id, { status: 'loading', isWaiting: false, error: null, ...(layer.operations ? { pending: period ?? null } : period) });
 
     const run = async () => {
       if (signal.aborted) return;
@@ -79,17 +101,20 @@ export function useStrategyLayers({ asset, notify }) {
           signal, onWait: () => { if (!find(id)?.isWaiting) patch(id, { isWaiting: true }); },
         });
         if (signal.aborted) return;
-        patch(id, { ...result, status: 'ready', isWaiting: false });
+        patch(id, { ...result, status: 'ready', isWaiting: false, pending: null });
+        if (signal.aborted) return; // cambió la sesión
         if (!layer.versionId) nameLayer(id);
         if (layer.operations) {
-          notifyRef.current?.('success', `Calculada desde el ${formatTradeTime(result.actualFrom ?? result.from)}: de ${layer.operations.length} a ${plural(result.operations.length, 'operación', 'operaciones')}.`);
+          // Sin contar operaciones: en replay diría cuántas habrá.
+          tell('success', `Calculada desde el ${formatTradeTime(result.actualFrom ?? result.from)}.`);
         }
       } catch (error) {
         if (signal.aborted) return;
         const text = describeError(error);
         if (layer.operations) {
           patch(id, settled(find(id)));
-          notifyRef.current?.('error', `No se pudo calcular de nuevo. ${text} Se mantiene el resultado anterior.`);
+          if (signal.aborted) return;
+          tell('error', `No se pudo calcular de nuevo. ${text} Se mantiene el resultado anterior.`);
         } else patch(id, { status: 'error', isWaiting: false, error: text });
       } finally {
         if (jobs.current.get(id) === controller) jobs.current.delete(id);
@@ -98,29 +123,34 @@ export function useStrategyLayers({ asset, notify }) {
     turns.current[layer.origin] = (turns.current[layer.origin] ?? Promise.resolve()).then(run);
 
     if (layer.versionId) nameLayer(id);
-  }, [nameLayer, patch, stop]);
+  }, [nameLayer, patch, stop, tell]);
 
-  const add = useCallback((spec) => {
+  const add = useCallback((spec, { isQuiet = false } = {}) => {
     const result = addLayer(layersRef.current, spec, lastId += 1);
     if (result.error) {
-      notifyRef.current?.('alert', result.error);
+      tell('alert', result.error);
       return { error: result.error };
     }
     commit(result.layers);
-    if (result.isNew) start(result.layer.id);
-    return { layer: result.layer, isNew: result.isNew };
-  }, [commit, start]);
+    const { layer, isNew } = result;
+    const hasFailed = layer.status === 'error' || layer.status === 'stopped';
+    const period = layer.origin === 'simulation' ? { from: spec.from, to: spec.to } : undefined;
+    if (isNew) start(layer.id);
+    else if (hasFailed || (period && !isSamePeriod(layer, period))) start(layer.id, period);
+    else if (!isQuiet) tell('alert', `${layerName(layer)} ya está en la gráfica con esos datos.`);
+    return { layer, isNew };
+  }, [commit, start, tell]);
 
-  const addSimulation = useCallback((spec) => {
+  const addSimulation = useCallback((spec, options) => {
     const candles = countCandles(spec.from, spec.to, spec.timeframe);
     if (candles > MAX_SIMULATED_CANDLES) {
       const error = `Una simulación en pantalla admite ${plural(MAX_SIMULATED_CANDLES, 'vela', 'velas')} y ese periodo tiene ${plural(candles, 'vela', 'velas')}. Elige uno más corto o guárdala como prueba.`;
-      notifyRef.current?.('alert', error);
+      tell('alert', error);
       return { error };
     }
-    return add({ ...spec, origin: 'simulation' });
-  }, [add]);
-  const addExperiment = useCallback((spec) => add({ ...spec, origin: 'experiment' }), [add]);
+    return add({ ...spec, origin: 'simulation' }, options);
+  }, [add, tell]);
+  const addExperiment = useCallback((spec, options) => add({ ...spec, origin: 'experiment' }, options), [add]);
 
   const remove = useCallback((id) => {
     stop(id);
@@ -129,7 +159,7 @@ export function useStrategyLayers({ asset, notify }) {
   const toggleVisible = useCallback((id) => patch(id, { visible: !find(id)?.visible }), [patch]);
   const setOption = useCallback((id, option, value) => patch(id, { [option]: value }), [patch]);
   const retry = useCallback((id) => start(id), [start]);
-  const extendRange = useCallback((id, from) => start(id, { from }), [start]);
+  const extendRange = useCallback((id, from) => start(id, { from, to: find(id)?.to }), [start]);
 
   const save = useCallback(async (id) => {
     const layer = find(id);
@@ -137,11 +167,11 @@ export function useStrategyLayers({ asset, notify }) {
     if (!target) return;
     try {
       const experiment = await saveAsExperiment(layer, target);
-      notifyRef.current?.('success', `${layerName(layer)}: prueba ${experiment.id} en la cola, sobre ${target} con datos de Hyperliquid.`);
+      tell('success', `${layerName(layer)}: prueba ${experiment.id} en la cola, sobre ${target} con datos de Hyperliquid.`);
     } catch (error) {
-      notifyRef.current?.('error', `No se pudo guardar como prueba. ${describeError(error)}`);
+      tell('error', `No se pudo guardar como prueba. ${describeError(error)}`);
     }
-  }, []);
+  }, [tell]);
 
   // Al cambiar de activo, la simulación que esté en marcha ya no es para esta gráfica.
   const assetKey = assetKeyOf(asset);
@@ -156,13 +186,18 @@ export function useStrategyLayers({ asset, notify }) {
 
   // Al salir se corta todo; lo que quedó a medias se vuelve a pedir al entrar en la otra vista.
   useEffect(() => {
+    isOpen.current = true;
     const running = jobs.current;
-    for (const layer of layersRef.current) if (layer.status === 'loading' && !running.has(layer.id)) start(layer.id);
+    for (const layer of layersRef.current) {
+      if (layer.status !== 'loading') nameLayer(layer.id); // solo pide el nombre si falta
+      else if (!running.has(layer.id)) start(layer.id, layer.pending ?? undefined);
+    }
     return () => {
+      isOpen.current = false;
       running.forEach((controller) => controller.abort());
       running.clear();
     };
-  }, [start]);
+  }, [start, nameLayer]);
 
   return useMemo(() => ({
     layers, addSimulation, addExperiment, remove, toggleVisible, setOption, retry, extendRange, save,

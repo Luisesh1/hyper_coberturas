@@ -194,6 +194,112 @@ describe('useStrategyLayers', () => {
     expect(layer(view).from).toBe(-50 * H);
   });
 
+  it('el aviso al recalcular no dice cuántas operaciones hay: en replay contaría el futuro', async () => {
+    const view = mount();
+    act(() => { view.result.current.addSimulation(spec(1)); });
+    await flush();
+    labApi.simulate.mockImplementation(async ({ config }) => answer(config, 1_727));
+    act(() => view.result.current.extendRange(layer(view).id, -50 * H));
+    await flush();
+    const [type, text] = notify.mock.lastCall;
+    expect(type).toBe('success');
+    expect(text).toContain('Calculada desde el');
+    expect(text).not.toMatch(/operaci|1[.,\s]?727/);
+  });
+
+  it('repetir una versión con otro periodo la calcula otra vez, aunque estén las tres capas', async () => {
+    const view = mount();
+    act(() => { [1, 2, 3].forEach((id) => view.result.current.addSimulation(spec(id))); });
+    await flush();
+    labApi.simulate.mockClear();
+    act(() => { view.result.current.addSimulation(spec(1, { from: -50 * H })); });
+    expect(layer(view).status).toBe('loading');
+    // Pedir lo mismo mientras se calcula no lo lanza dos veces.
+    act(() => { view.result.current.addSimulation(spec(1, { from: -50 * H })); });
+    await flush();
+    expect(labApi.simulate).toHaveBeenCalledTimes(1);
+    expect(view.result.current.layers).toHaveLength(3);
+    expect(layer(view)).toMatchObject({ status: 'ready', from: -50 * H });
+  });
+
+  it('repetirla igual no pide nada y avisa de que ya está', async () => {
+    const view = mount();
+    act(() => { view.result.current.addSimulation(spec(1)); });
+    await flush();
+    act(() => view.result.current.toggleVisible(layer(view).id));
+    // La misma última vela, unos minutos después.
+    act(() => { view.result.current.addSimulation(spec(1, { to: 100 * H + 60_000 })); });
+    await flush();
+    expect(labApi.simulate).toHaveBeenCalledTimes(1);
+    expect(layer(view).visible).toBe(true);
+    expect(notify).toHaveBeenLastCalledWith('alert', expect.stringContaining('ya está en la gráfica'));
+  });
+
+  it('repetirla tras un error la calcula otra vez, y reintentar usa el último periodo pedido', async () => {
+    labApi.simulate.mockRejectedValue(failure('INTERNAL_ERROR', 500));
+    const view = mount();
+    act(() => { view.result.current.addSimulation(spec(1)); });
+    await flush();
+    act(() => { view.result.current.addSimulation(spec(1)); });
+    await flush();
+    expect(labApi.simulate).toHaveBeenCalledTimes(2);
+    act(() => { view.result.current.addSimulation(spec(1, { from: 20 * H })); });
+    await flush();
+    act(() => view.result.current.retry(layer(view).id));
+    await flush();
+    expect(labApi.simulate.mock.calls.map(([{ config }]) => config.from)).toEqual([0, 0, 20 * H, 20 * H]);
+  });
+
+  it('una prueba que falló se vuelve a pedir al añadirla otra vez', async () => {
+    labApi.getRun.mockRejectedValue(failure('INTERNAL_ERROR', 500));
+    const view = mount();
+    act(() => { view.result.current.addExperiment({ runId: 5 }); });
+    await flush();
+    act(() => { view.result.current.addExperiment({ runId: 5 }); });
+    await flush();
+    expect(labApi.getRun).toHaveBeenCalledTimes(2);
+  });
+
+  it('el nombre que llega tarde a una página cerrada no resucita la capa; la otra vista lo pide', async () => {
+    const names = [];
+    strategiesApi.getVersion.mockImplementation(() => new Promise((resolve) => { names.push(() => resolve({ id: 1, strategyId: 1, number: 6 })); }));
+    strategiesApi.list.mockResolvedValue([{ id: 1, name: 'Cruce' }]);
+    const first = mount();
+    act(() => { first.result.current.addSimulation(spec(1, { number: undefined, name: undefined })); });
+    await flush();
+    first.unmount();
+    const second = mount();
+    expect(names).toHaveLength(2);
+    names[1]();
+    await flush();
+    expect(layer(second)).toMatchObject({ name: 'Cruce', number: 6 });
+    act(() => second.result.current.remove(layer(second).id));
+    names[0]();
+    await flush();
+    second.unmount();
+    expect(mount().result.current.layers).toEqual([]);
+  });
+
+  it('si cambia la sesión, lo que llegue tarde no pasa al otro usuario', async () => {
+    let resolve;
+    labApi.simulate.mockImplementation(({ config }) => new Promise((done) => { resolve = () => done(answer(config)); }));
+    const view = mount();
+    act(() => { view.result.current.addSimulation(spec(1)); });
+    await flush();
+    session.user = { id: 2 };
+    resolve();
+    await flush();
+    expect(view.result.current.layers).toEqual([]);
+    view.unmount();
+    expect(mount().result.current.layers).toEqual([]);
+    session.user = null; // sin saber de quién son, no se guardan
+    const anonymous = mount();
+    act(() => { anonymous.result.current.addSimulation(spec(1)); });
+    await flush();
+    anonymous.unmount();
+    expect(mount().result.current.layers).toEqual([]);
+  });
+
   it('las capas siguen al pasar a la otra vista, pero no son de otro usuario', async () => {
     const first = mount();
     act(() => { first.result.current.addSimulation(spec(1)); });

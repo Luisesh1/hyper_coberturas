@@ -50,7 +50,7 @@ const result = (config, extra) => ({
   partial: false, coverage: { warmupBars: 200, missingCandles: 0 }, operations: operations(config), ...extra,
 });
 
-async function mockApi(page, { onSimulate } = {}) {
+async function mockApi(page, { onSimulate, onRun, onCandles } = {}) {
   const state = { simulations: [] };
   await page.addInitScript(() => {
     localStorage.setItem('hl_token', 'test-token');
@@ -64,6 +64,7 @@ async function mockApi(page, { onSimulate } = {}) {
     const json = (data) => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ success: true, data }) });
     if (pathname === '/api/market/candles') {
       const number = (name) => Number(q.get(name)) || 0;
+      if (onCandles) await onCandles(q);
       return json(candles(q.get('timeframe'), { startTime: number('startTime'), endTime: number('endTime'), limit: number('limit') || 300 }));
     }
     if (pathname === '/api/settings/chart-indicators') return json({ indicators: [] });
@@ -71,6 +72,7 @@ async function mockApi(page, { onSimulate } = {}) {
     if (pathname === '/api/strategies') return json([{ id: 1, name: NAME }]);
     if (pathname === '/api/strategies/1/versions') return json([{ id: 7, strategyId: 1, number: 3, changeNote: 'Stop más ceñido' }]);
     if (/\/versions\/7$/.test(pathname)) return json({ id: 7, strategyId: 1, number: 3 });
+    if (/\/lab\/runs\/12$/.test(pathname) && onRun) await onRun();
     if (/\/lab\/runs\/12$/.test(pathname)) return json(result(RUN, { id: 12, experimentId: 5, status: 'completed' }));
     if (/\/lab\/experiments$/.test(pathname)) {
       return json({
@@ -104,6 +106,27 @@ async function simulate(page) {
   await strategiesButton(page).click();
   await expect(page.getByTestId('simulation-range')).toContainText(/(499|500) velas/);
   await page.getByRole('button', { name: 'Simular en esta gráfica' }).click();
+}
+const stepButton = (page) => page.getByRole('button', { name: 'Avanzar 1 sub-vela' });
+/** Empieza a mitad de una vela, hace unos 8 días. */
+async function startReplay(page) {
+  const start = NOW - 200 * HOUR;
+  const local = new Date(start + 23 * 60_000 - new Date(start).getTimezoneOffset() * 60_000).toISOString().slice(0, 16);
+  await page.getByRole('button', { name: /Replay/ }).click();
+  await page.locator('input[type="datetime-local"]').fill(local);
+  await page.getByRole('button', { name: 'Iniciar replay' }).click();
+  await expect(stepButton(page)).toBeVisible();
+  return start;
+}
+/** Navega sin recargar, como un enlace de la propia web. */
+const follow = (page, url) => page.evaluate((to) => {
+  window.history.pushState({}, '', to);
+  window.dispatchEvent(new PopStateEvent('popstate'));
+}, url);
+function gate() {
+  let open;
+  const opened = new Promise((resolve) => { open = resolve; });
+  return { open, opened };
 }
 async function openSettings(page) {
   await legend(page).getByRole('button', { name: new RegExp(NAME) }).first().click();
@@ -233,17 +256,11 @@ for (const { name, isMobile, use } of SIZES) {
       await openChart(page);
       await simulate(page);
       await expect.poll(() => countOf(page)).toBeGreaterThan(70);
-      // A mitad de una vela, hace unos 8 días.
-      const start = NOW - 200 * HOUR;
-      const local = new Date(start + 23 * 60_000 - new Date(start).getTimezoneOffset() * 60_000).toISOString().slice(0, 16);
-      await page.getByRole('button', { name: /Replay/ }).click();
-      await page.locator('input[type="datetime-local"]').fill(local);
-      await page.getByRole('button', { name: 'Iniciar replay' }).click();
-      await expect(page.getByRole('button', { name: 'Avanzar 1 sub-vela' })).toBeVisible();
+      const start = await startReplay(page);
 
       const known = (cutoff) => operations(state.simulations[0]).filter(({ entry }) => entry.time <= cutoff).length;
       await expect.poll(() => countOf(page)).toBe(known(start - 1));
-      const step = page.getByRole('button', { name: 'Avanzar 1 sub-vela' });
+      const step = stepButton(page);
       let cutoff = start - 1;
       const advance = async (times) => {
         for (let i = 0; i < times; i += 1) {
@@ -271,6 +288,54 @@ for (const { name, isMobile, use } of SIZES) {
       await page.getByRole('button', { name: 'Salir del modo replay' }).click();
       await expect.poll(() => countOf(page)).toBe(known(Infinity));
       expect(state.simulations).toHaveLength(1);
+    });
+
+    test('Replay: ni una carga ni un enlace que llegan tarde lo interrumpen', async ({ page }) => {
+      const errors = [];
+      page.on('pageerror', (error) => errors.push(error.message));
+      const [run, reload] = [gate(), gate()];
+      let isHeld = false;
+      let heldLoads = 0;
+      await mockApi(page, {
+        onRun: () => run.opened,
+        // Solo la carga de la gráfica: las del replay piden desde o hasta una fecha.
+        onCandles: async (q) => {
+          if (!isHeld || q.get('startTime') || q.get('endTime')) return;
+          heldLoads += 1;
+          await reload.opened;
+        },
+      });
+      await openChart(page, '?symbol=ETH&datasource=hyperliquid&tf=1h&layer=experiment:12');
+      await expect(legend(page)).toContainText('Cargando');
+      await expect(strategiesButton(page)).toBeEnabled();
+      if (!isMobile) {
+        await expect(page.getByRole('button', { name: 'Refrescar' })).toBeEnabled();
+        isHeld = true;
+        await page.getByRole('button', { name: 'Refrescar' }).click();
+        await expect.poll(() => heldLoads).toBeGreaterThan(0);
+      }
+      await startReplay(page);
+      if (!isMobile) await expect(page.getByRole('button', { name: 'Refrescar' })).toBeDisabled();
+      reload.open();
+      run.open();
+      await expect(page.getByText(/El enlace no mueve la gráfica con el replay en marcha/)).toBeVisible();
+      for (let i = 0; i < 6; i += 1) await stepButton(page).click();
+      await expect(stepButton(page)).toBeEnabled();
+      expect(errors).toEqual([]);
+      await page.getByRole('button', { name: 'Salir del modo replay' }).click();
+      await expect(stepButton(page)).toHaveCount(0);
+    });
+
+    test('otro enlace con otro periodo calcula de nuevo la misma simulación', async ({ page }) => {
+      const state = await mockApi(page);
+      const link = (days) => `/trading-view?layer=simulation:7&symbol=ETH&datasource=hyperliquid&tf=1h&from=${NOW - days * 24 * HOUR}&to=${NOW - 24 * HOUR}`;
+      await page.goto(link(11));
+      await expect.poll(() => countOf(page).catch(() => 0)).toBeGreaterThan(30);
+      const before = await countOf(page);
+      await follow(page, link(16));
+      await expect.poll(() => countOf(page)).toBeGreaterThan(before);
+      expect(state.simulations.map(({ from }) => from)).toEqual([NOW - 11 * 24 * HOUR, NOW - 16 * 24 * HOUR]);
+      await expect(page.getByText(/Calculada desde el/)).not.toContainText(/operaci/);
     });
 
     test('Multi‑TF: la misma simulación en todos los gráficos y una sola tarjeta', async ({ page }) => {
@@ -302,7 +367,7 @@ test('cambiar de activo con una simulación en marcha la descarta', async ({ pag
   await openChart(page);
   await simulate(page);
   await expect(legend(page)).toContainText('Calculando');
-  await page.evaluate(() => { window.history.pushState({}, '', '/trading-view?symbol=BTC&datasource=hyperliquid'); window.dispatchEvent(new PopStateEvent('popstate')); });
+  await follow(page, '/trading-view?symbol=BTC&datasource=hyperliquid');
   await expect(legend(page)).toContainText('Opera ETH: aquí no se pinta');
   release();
   await page.waitForTimeout(300);

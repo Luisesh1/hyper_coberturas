@@ -71,6 +71,23 @@ describe('RangeDialog', () => {
   });
 });
 
+describe('avisos para lectores de pantalla', () => {
+  it('dicen que se calcula, que falló y que terminó, sin contar operaciones', () => {
+    const props = { asset: ETH, timeframe: '1h', onOpen: () => {} };
+    const { rerender } = render(<StrategyChips layers={[]} {...props} />);
+    const status = screen.getByRole('status');
+    const show = (layer) => rerender(<StrategyChips layers={[{ ...LAYER, ...layer }]} {...props} />);
+    show({ status: 'loading' });
+    expect(status.textContent).toBe('Cruce v3: calculando.');
+    show({ status: 'error' });
+    expect(status.textContent).toBe('Cruce v3: no se pudo calcular.');
+    show({});
+    expect(status.textContent).toBe('Cruce v3: ya está en la gráfica.');
+    show({ operations: [] });
+    expect(status.textContent).toBe('Cruce v3: ya está en la gráfica.');
+  });
+});
+
 describe('StrategyChips', () => {
   const chips = (layer, props) => render(<StrategyChips layers={[{ ...LAYER, ...layer }]} asset={ETH} timeframe="1h" onOpen={() => {}} {...props} />);
   it.each([
