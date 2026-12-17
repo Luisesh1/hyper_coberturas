@@ -108,7 +108,8 @@ function Results({ strategyId, version, experiments }) {
           </Link>
         );
       })}
-      {experiments.nextCursor && <button type="button" className="btn btn-ghost" disabled={experiments.isLoadingMore} onClick={experiments.loadMore}>Buscar en las anteriores</button>}
+      {experiments.moreError && <LoadError what="No se han podido cargar más pruebas" error={experiments.moreError} onRetry={experiments.loadMore} />}
+      {experiments.nextCursor && !experiments.moreError && <button type="button" className="btn btn-ghost" disabled={experiments.isLoadingMore} onClick={experiments.loadMore}>Buscar en las anteriores</button>}
     </div>
   );
 }

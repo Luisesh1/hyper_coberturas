@@ -32,6 +32,7 @@ export function useExperiments(strategyId = null) {
   const [state, setState] = useState({ items: [], nextCursor: null, waiting: null, isLoaded: false });
   const [error, setError] = useState(null);
   const [isLoadingMore, setIsLoadingMore] = useState(false);
+  const [moreError, setMoreError] = useState(null);
   const isMounted = useRef(true);
   const known = useRef(state.items);
   known.current = state.items;
@@ -111,6 +112,7 @@ export function useExperiments(strategyId = null) {
   const loadMore = useCallback(async () => {
     if (!state.nextCursor) return;
     setIsLoadingMore(true);
+    setMoreError(null);
     try {
       const page = await labApi.listExperiments({ strategyId, cursor: state.nextCursor });
       if (!isMounted.current) return;
@@ -118,12 +120,14 @@ export function useExperiments(strategyId = null) {
         const seen = new Set(prev.items.map(({ id }) => id));
         return { ...prev, nextCursor: page.nextCursor, items: [...prev.items, ...page.items.filter(({ id }) => !seen.has(id))] };
       });
+    } catch (err) {
+      if (isMounted.current) setMoreError(err);
     } finally {
       if (isMounted.current) setIsLoadingMore(false);
     }
   }, [strategyId, state.nextCursor]);
 
   return useMemo(() => ({
-    ...state, error, isLoading: !state.isLoaded && !error, isLoadingMore, reload: load, loadMore, put, refresh,
-  }), [state, error, isLoadingMore, load, loadMore, put, refresh]);
+    ...state, error, isLoading: !state.isLoaded && !error, isLoadingMore, moreError, reload: load, loadMore, put, refresh,
+  }), [state, error, isLoadingMore, moreError, load, loadMore, put, refresh]);
 }

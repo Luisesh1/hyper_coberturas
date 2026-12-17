@@ -15,43 +15,69 @@ export const RANGES = [
   { id: '250', label: '250 velas', candles: 250 },
   { id: '500', label: '500 velas', candles: 500 },
   { id: '1000', label: '1,000 velas', candles: 1000 },
-  { id: 'max', label: 'Todo lo que hay', candles: MAX_CANDLES },
+  { id: 'max', label: 'Todo lo que hay', trialLabel: '4,650 velas', candles: MAX_CANDLES }, // Binance y Yahoo tienen más
   { id: 'custom', label: 'Elegir fechas', candles: null },
 ];
+export const SOURCE_LABELS = { hyperliquid: 'Hyperliquid', binance: 'Binance Spot', yahoo: 'Yahoo' };
 export const PRESETS = {
   rapido: { range: '250', stopLossPct: '', takeProfitPct: '' },
   completo: { range: 'max', stopLossPct: '1.5', takeProfitPct: '3', feeBps: '4.5', slippageBps: '2' },
 };
 
-// Lo que se recuerda entre estrategias. El activo, la temporalidad y las fechas, no.
+// Lo que se recuerda entre estrategias. El activo, la temporalidad y el periodo, de cada una.
 const SHARED = ['datasource', 'sizingMode', 'sizeUsd', 'pctEquity', 'leverage', 'marginMode', 'stopLossPct', 'takeProfitPct', 'feeBps', 'slippageBps', 'range', 'overlays'];
+const OWN = ['asset', 'timeframe', 'range', 'from', 'to'];
+const MAX_REMEMBERED = 50;
 const pick = (source, keys) => Object.fromEntries(keys.filter((key) => source?.[key] !== undefined).map((key) => [key, source[key]]));
 
-function readStored() {
+function readStorage() {
   try {
     const stored = JSON.parse(localStorage.getItem(STORAGE_KEY));
-    if (stored && typeof stored === 'object') return pick(stored, SHARED);
-  } catch { /* se empieza de nuevo */ }
-  // De la pantalla anterior, salvo los costes: allí empezaban en cero.
-  return pick(loadStoredForm(), SHARED.filter((key) => !['feeBps', 'slippageBps', 'range'].includes(key)));
+    return stored && typeof stored === 'object' ? stored : null;
+  } catch {
+    return null; // se empieza de nuevo
+  }
+}
+
+/** Lo recordado de la pantalla anterior, salvo los costes: allí empezaban en cero. */
+function readLegacy(strategy) {
+  const form = loadStoredForm();
+  const shared = pick(form, SHARED.filter((key) => !['feeBps', 'slippageBps', 'range'].includes(key)));
+  if (!form || !strategy?.id || String(form.strategyId) !== String(strategy.id)) return shared;
+  return { ...shared, ...pick({ ...form, range: form.rangeMode }, OWN) };
+}
+
+// Si la estrategia cambia de activo o de temporalidad, lo recordado deja de valer.
+const basisOf = (strategy) => `${strategy?.assetUniverse}|${strategy?.timeframe}`;
+
+function readStored(strategy) {
+  const stored = readStorage();
+  if (!stored) return readLegacy(strategy);
+  const own = stored.byStrategy?.[strategy?.id];
+  return { ...pick(stored, SHARED), ...(own?.basis === basisOf(strategy) && pick(own, OWN)) };
 }
 
 export function initialRunForm(strategy) {
-  return {
+  const form = {
     datasource: 'hyperliquid', sizingMode: 'usd', sizeUsd: '100', pctEquity: '10', leverage: '10', marginMode: 'cross',
     stopLossPct: '', takeProfitPct: '', feeBps: '4.5', slippageBps: '2', range: '1000', overlays: [],
-    ...readStored(),
     asset: cleanAsset(strategy?.assetUniverse?.find((asset) => asset !== '*') || 'BTC'), // «*»: vale para cualquiera
     timeframe: TIMEFRAME_VALUES.includes(strategy?.timeframe) ? strategy.timeframe : '15m',
     from: '', to: '',
+    ...readStored(strategy),
   };
+  return { ...form, timeframe: TIMEFRAME_VALUES.includes(form.timeframe) ? form.timeframe : '15m' };
 }
-export function rememberRunForm(form) {
+export function rememberRunForm(form, strategy) {
   try {
+    const { range: previous, byStrategy = {} } = readStorage() || {};
     const shared = pick(form, SHARED);
-    // Unas fechas concretas no se recuerdan, así que «Elegir fechas» tampoco.
-    if (shared.range === 'custom') delete shared.range;
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(shared));
+    // Unas fechas concretas solo sirven en su estrategia.
+    if (shared.range === 'custom') { if (previous) shared.range = previous; else delete shared.range; }
+    const { [strategy?.id]: _replaced, ...others } = byStrategy;
+    const own = strategy?.id ? { [strategy.id]: { ...pick(form, OWN), basis: basisOf(strategy), at: Date.now() } } : {};
+    const recent = Object.entries(others).sort(([, a], [, b]) => (b.at || 0) - (a.at || 0)).slice(0, MAX_REMEMBERED - 1);
+    localStorage.setItem(STORAGE_KEY, JSON.stringify({ ...shared, byStrategy: { ...Object.fromEntries(recent), ...own } }));
   } catch { /* sin sitio en el navegador: solo se pierde la comodidad */ }
 }
 

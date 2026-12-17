@@ -9,6 +9,7 @@ const BY_CODE = {
   RUNNER_UNAVAILABLE: 'El servicio que ejecuta las estrategias no responde. Vuelve a intentarlo en unos minutos.',
   NOT_FOUND: 'Ya no existe o está archivado.',
   INTERNAL_ERROR: 'Ha fallado algo en el servidor. Vuelve a intentarlo.',
+  STRATEGY_CHANGED: 'El borrador se guardó desde otro sitio después de abrirlo aquí. En «Código», pulsa «Guardar borrador» para elegir con cuál te quedas.',
   PAYLOAD_TOO_LARGE: 'Es demasiado grande para enviarlo. Acorta el texto o los parámetros.',
 };
 

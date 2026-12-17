@@ -339,25 +339,6 @@ describe('pruebas', () => {
 });
 
 describe('despliegue', () => {
-  it('carga la versión elegida: si el borrador es otro, lo guarda antes y lo iguala', async () => {
-    strategiesApi.getVersion.mockImplementation(async (id) => ({ id, number: id - 40, scriptSource: `module.exports = ${id}`, params: {}, indicators: [] }));
-    strategiesApi.saveVersion.mockResolvedValue(version(3, 2));
-    const router = renderLab('/laboratorio/7/despliegue?version=41');
-    await click('Cargar la v1 en una cuenta');
-    await click('Seguir');
-    await waitFor(() => expect(url(router)).toBe('/laboratorio/bots?bot=nuevo&estrategia=7'));
-    expect(strategiesApi.saveVersion.mock.invocationCallOrder[0]).toBeLessThan(strategiesApi.update.mock.invocationCallOrder[0]);
-    expect(strategiesApi.update).toHaveBeenCalledWith(7, expect.objectContaining({ scriptSource: 'module.exports = 41' }));
-  });
-
-  it('no carga una versión cuyos indicadores han cambiado: el bot usaría otros', async () => {
-    strategiesApi.getVersion.mockResolvedValue({ id: 42, number: 2, scriptSource: strategy().scriptSource, params: { fast: 9 }, indicators: [{ slug: 'mio', scriptSource: 'viejo' }] });
-    const router = renderLab('/laboratorio/7/despliegue');
-    await click('Cargar la v2 en una cuenta');
-    expect((await screen.findByRole('alert')).textContent).toMatch(/@mio/);
-    expect(url(router)).toBe('/laboratorio/7/despliegue');
-  });
-
   it('con un bot activo no se puede archivar y dice cuál es', async () => {
     botsApi.list.mockResolvedValue([{ id: 12, strategyId: 7, status: 'active', version: { id: 42, number: 2 }, account: { alias: 'Bots' }, asset: 'BTC', timeframe: '1h', leverage: 3, sizeUsd: 10 }]);
     renderLab('/laboratorio/7/despliegue');

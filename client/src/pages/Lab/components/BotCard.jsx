@@ -9,8 +9,8 @@ import styles from './BotCard.module.css';
 
 const TONES = { active: 'ok', paused: 'warn', error: 'bad' };
 
-/** Un bot de la estrategia. Todo se maneja en su ficha, con sus avisos y confirmaciones. */
-export function BotCard({ bot, account }) {
+/** Un bot de la estrategia. Lo demás se maneja en su ficha, con sus avisos y confirmaciones. `children`: más botones. */
+export function BotCard({ bot, account, error = null, children }) {
   const problem = describeMixedAccount(bot, account) || describeError(bot, account) || describePendingStop(bot);
   return (
     <article className={`${styles.card} ${isReal(bot) ? styles.real : ''}`}>
@@ -25,7 +25,8 @@ export function BotCard({ bot, account }) {
       {bot.managedPosition && <p>Posición registrada: {positionLabel({ asset: bot.asset, ...bot.managedPosition })}</p>}
       {problem && <p className={ui.error}>⚠ {problem}</p>}
       {bot.hasPendingChanges === true && <p className={ui.muted}>El borrador tiene cambios que este bot aún no usa.</p>}
-      <div className={ui.actions}><Link className="btn btn-secondary" to={botPath(bot.id)} aria-label={`Abrir el bot #${bot.id}`}>Abrir bot</Link></div>
+      {error && <p className={ui.error} role="alert">⚠ {error}</p>}
+      <div className={ui.actions}><Link className="btn btn-secondary" to={botPath(bot.id)} aria-label={`Abrir el bot #${bot.id}`}>Abrir bot</Link>{children}</div>
     </article>
   );
 }

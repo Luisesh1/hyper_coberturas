@@ -72,6 +72,7 @@ export function RunResult({ run, experiment }) {
           )}
           {showPrice && <RunPrice run={full} focused={focused} />}
           <OperationList rows={rows} selectedId={focused?.id} onSelect={select} />
+          <p className={ui.muted}>Los indicadores en la gráfica, el registro de señales y los supuestos del cálculo solo están en «Ensayo rápido», en la pestaña Código.</p>
         </>
       )}
     </div>

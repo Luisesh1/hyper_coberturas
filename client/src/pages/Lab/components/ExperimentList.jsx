@@ -1,3 +1,4 @@
+import { LoadError } from './LoadError';
 import { Tag } from './Tag';
 import ui from '../Lab.module.css';
 import { formatShortDay, plural, signedUsd, toneOf } from '../lib/labFormat';
@@ -33,7 +34,8 @@ export function ExperimentList({ experiments, versionName, selectedId, picked, o
         <div className={ui.cardHead}><h2 className={ui.cardTitle}>Resultados</h2>{canCompare && <span className={ui.muted}>Marca 2 o 3 para comparar</span>}</div>
         {!results.length && <p className={ui.muted}>Aparecerán aquí al terminar.</p>}
         <ul className={styles.list}>{results.map(card)}</ul>
-        {experiments.nextCursor && (
+        {experiments.moreError && <LoadError what="No se han podido cargar más pruebas" error={experiments.moreError} onRetry={experiments.loadMore} />}
+        {experiments.nextCursor && !experiments.moreError && (
           <button type="button" className={`btn btn-ghost ${styles.more}`} disabled={experiments.isLoadingMore} onClick={experiments.loadMore}>
             {experiments.isLoadingMore ? 'Cargando…' : 'Ver pruebas anteriores'}
           </button>

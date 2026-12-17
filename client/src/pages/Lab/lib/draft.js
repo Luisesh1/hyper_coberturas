@@ -44,7 +44,7 @@ const sorted = (value) => {
 export const sameJson = (a, b) => JSON.stringify(sorted(a ?? {})) === JSON.stringify(sorted(b ?? {}));
 
 /** Los indicadores propios de la versión que hoy tienen otro código, o ya no existen. */
-export const changedIndicators = (version, indicators) => (version.indicators || [])
+const changedIndicators = (version, indicators) => (version.indicators || [])
   .filter(({ slug, scriptSource }) => indicators.find((item) => item.slug === slug)?.scriptSource !== scriptSource)
   .map(({ slug }) => slug);
 

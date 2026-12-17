@@ -1,6 +1,7 @@
 import { useCallback, useEffect } from 'react';
 import { ConfirmDialog } from '../../../components/shared/ConfirmDialog';
 import { SkeletonCardList } from '../../../components/shared/Skeleton';
+import { UnsavedOffer } from '../../../components/shared/UnsavedOffer';
 import { BUILTIN_OVERLAYS } from '../../../components/Backtesting/backtesting-utils';
 import { useTradingContext } from '../../../context/TradingContext';
 import { useConfirmAction } from '../../../hooks/useConfirmAction';
@@ -32,7 +33,7 @@ export default function IndicatorsView() {
   const editor = useIndicatorForm({ indicators: list, onReload: reload, addNotification });
   const { selectedId, select } = editor;
   const guard = useLeaveGuard({
-    when: editor.isDirty, message: `Perderás lo que has escrito en «${editor.form.name || 'Nuevo indicador'}».`, onLeave: () => select(null),
+    when: editor.isDirty, message: `Perderás lo que has escrito en «${editor.form.name || 'Nuevo indicador'}».`, onLeave: () => { editor.copy.forget(); select(null); },
     isInside: (next) => next.pathname === LAB_INDICATORS && new URLSearchParams(next.search).get('indicador') === route.value,
   });
 
@@ -77,6 +78,7 @@ export default function IndicatorsView() {
         {isDetail && (
           <div className={ui.stack}>
             {isNarrow && <button type="button" className={`btn btn-ghost ${styles.back}`} onClick={route.close}>‹ Indicadores</button>}
+            {!isOpening && <UnsavedOffer copy={editor.copy} />}
             {isOpening ? <SkeletonCardList count={1} height={320} /> : (
               <IndicatorEditor
                 key={selectedId ?? NEW} form={editor.form} errors={editor.errors} saveError={editor.saveError} isDirty={editor.isDirty} isSaving={editor.isSaving}

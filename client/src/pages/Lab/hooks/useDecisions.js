@@ -7,11 +7,15 @@ export function useDecisions(strategyId) {
   const request = useRequest(useCallback(() => labApi.listDecisions(strategyId), [strategyId]));
   const { data, error, isLoading, retry, setData } = request;
   const [isLoadingMore, setIsLoadingMore] = useState(false);
+  const [moreError, setMoreError] = useState(null);
   const loadMore = useCallback(async () => {
     setIsLoadingMore(true);
+    setMoreError(null);
     try {
       const page = await labApi.listDecisions(strategyId, { cursor: data.nextCursor });
       setData((prev) => ({ items: [...prev.items, ...page.items.filter(({ id }) => !prev.items.some((item) => item.id === id))], nextCursor: page.nextCursor }));
+    } catch (err) {
+      setMoreError(err);
     } finally {
       setIsLoadingMore(false);
     }
@@ -22,5 +26,5 @@ export function useDecisions(strategyId) {
     else retry();
     return saved;
   }, [strategyId, data, setData, retry]);
-  return { items: data?.items || [], nextCursor: data?.nextCursor ?? null, isLoaded: Boolean(data), error, isLoading, retry, isLoadingMore, loadMore, record };
+  return { items: data?.items || [], nextCursor: data?.nextCursor ?? null, isLoaded: Boolean(data), error, isLoading, retry, isLoadingMore, moreError, loadMore, record };
 }

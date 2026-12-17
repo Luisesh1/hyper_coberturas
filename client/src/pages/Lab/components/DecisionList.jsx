@@ -28,9 +28,10 @@ export function DecisionList({ decisions, strategyId, version, onDecide }) {
           )}
         </article>
       ))}
+      {decisions.moreError && <LoadError what="No se han podido cargar más decisiones" error={decisions.moreError} onRetry={decisions.loadMore} />}
       <div className={ui.actions}>
-        <button type="button" className="btn btn-secondary" onClick={() => onDecide({ versionId: version.id, experimentIds: [] })}>Anotar decisión</button>
-        {decisions.nextCursor && <button type="button" className="btn btn-ghost" disabled={decisions.isLoadingMore} onClick={decisions.loadMore}>Buscar en las anteriores</button>}
+        <button type="button" className="btn btn-secondary" onClick={() => onDecide({ versionId: version.id })}>Anotar decisión</button>
+        {decisions.nextCursor && !decisions.moreError && <button type="button" className="btn btn-ghost" disabled={decisions.isLoadingMore} onClick={decisions.loadMore}>Buscar en las anteriores</button>}
       </div>
     </div>
   );

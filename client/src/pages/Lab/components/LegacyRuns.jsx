@@ -20,11 +20,11 @@ export function LegacyRuns({ strategies = [], strategyId = null }) {
   const visible = strategyId === null ? groups : groups.filter((group) => Number(group.strategyId) === Number(strategyId));
   if (!visible.length) return null;
 
-  const nameOf = (group) => strategies.find(({ id }) => Number(id) === group.strategyId)?.name || group.runs[0].strategyName || 'Sin estrategia';
+  const nameOf = (group) => strategies.find(({ id }) => Number(id) === group.strategyId)?.name || group.runs[0]?.strategyName || 'Sin estrategia';
   const remove = async (group) => {
     const ok = await confirm({
       title: 'Borrar los backtests anteriores',
-      message: `Se borrarán de este navegador ${plural(group.runs.length, 'backtest', 'backtests')} de «${nameOf(group)}». No hay otra copia: descárgalos antes si los quieres conservar.`,
+      message: group.isUnreadable ? `Se borrará de este navegador lo que hay guardado de «${nameOf(group)}», que no se puede leer.` : `Se borrarán de este navegador ${plural(group.runs.length, 'backtest', 'backtests')} de «${nameOf(group)}». No hay otra copia: descárgalos antes si los quieres conservar.`,
       confirmLabel: 'Borrar',
     });
     if (!ok) return;
@@ -44,10 +44,11 @@ export function LegacyRuns({ strategies = [], strategyId = null }) {
             <div className={ui.spread}>
               <h3 className={ui.cardTitle}>{nameOf(group)}</h3>
               <div className={ui.row}>
-                <button type="button" className="btn btn-secondary" onClick={() => download(`backtests-${group.strategyId || 'sin-estrategia'}.json`, group.runs)}>Descargar</button>
+                <button type="button" className="btn btn-secondary" disabled={group.isUnreadable} onClick={() => download(`backtests-${group.strategyId || 'sin-estrategia'}.json`, group.runs)}>Descargar</button>
                 <button type="button" className="btn btn-danger" onClick={() => remove(group)}>Borrar</button>
               </div>
             </div>
+            {group.isUnreadable && <p className={ui.error}>Lo que hay guardado de esta estrategia no se puede leer. No se ha borrado.</p>}
             {group.runs.map((run) => <LegacyRun key={run.id} run={run} others={group.runs.filter(({ id }) => id !== run.id)} />)}
           </section>
         ))}

@@ -7,7 +7,10 @@ import { TradingPanel } from './components/TradingPanel/TradingPanel';
 import { HedgePanel } from './components/HedgePanel/HedgePanel';
 import { Notifications } from './components/Layout/Notifications';
 import { ThemeToggle } from './components/Layout/ThemeToggle';
+import { ConfirmDialog } from './components/shared/ConfirmDialog';
 import { ErrorBoundary } from './components/shared/ErrorBoundary';
+import { useConfirmAction } from './hooks/useConfirmAction';
+import { hasUnsaved } from './lib/unsavedCopies';
 import { useTradingContext } from './context/TradingContext';
 import LoginPage from './pages/LoginPage';
 import { BacktestingRedirect, BotsRedirect, StrategiesRedirect } from './pages/Lab/LegacyRedirects';
@@ -73,6 +76,16 @@ function AppContent() {
   useLabNotifications();
   const navigate = useNavigate();
   const location = useLocation();
+
+  const { dialog, confirm } = useConfirmAction();
+  const askLogout = async () => {
+    if (hasUnsaved() && !(await confirm({
+      title: 'Hay cambios sin guardar',
+      message: 'Si cierras la sesión ahora, no se guardan. Este navegador intentará conservar una copia para ofrecértela cuando vuelvas a entrar.',
+      confirmLabel: 'Cerrar sesión',
+    }))) return;
+    logout();
+  };
 
   const navItems = isSuperuser ? [...BASE_NAV, ...SUPER_NAV] : BASE_NAV;
   // Rutas que quieren solo el navbar + su contenido edge-to-edge (sin sidebar,
@@ -162,7 +175,7 @@ function AppContent() {
             {user?.name || user?.username}
             {isSuperuser && <span className={styles.roleBadge}>SU</span>}
           </span>
-          <button className={styles.logoutBtn} onClick={logout} title="Cerrar sesión">↩</button>
+          <button className={styles.logoutBtn} onClick={askLogout} title="Cerrar sesión">↩</button>
           <span className={styles.version}>v1.0</span>
         </div>
       </header>
@@ -211,6 +224,7 @@ function AppContent() {
       </main>
 
       <Notifications />
+      <ConfirmDialog {...dialog} />
 
       {IS_DEV && DevLogPanel && (
         <Suspense fallback={null}>

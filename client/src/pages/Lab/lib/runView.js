@@ -52,7 +52,6 @@ export function lastStretch(series, share = 0.3) {
   return start && end.time > start.time ? { from, value: end.value - start.value } : null;
 }
 
-const HOURS = 3_600_000;
 /** Lo que hay que saber antes de fiarse de las cifras: `[{ id, tone, title, text }]`. */
 export function runNotices(run, config = {}) {
   const notices = [];
@@ -79,7 +78,6 @@ export function runNotices(run, config = {}) {
   }
   return notices;
 }
-export const hasRecentEnd = (run, now = Date.now()) => now - (run.actualTo || run.to) < 48 * HOURS;
 
 export const NO_FUNDING = 'Cálculo con precios pasados: no incluye el funding y no dice lo que pasará.';
 

@@ -12,9 +12,19 @@ describe('con qué se prueba', () => {
     localStorage.setItem('hl_backtesting_config', JSON.stringify({ sizeUsd: '750', leverage: '3', feeBps: '0', asset: 'SOL', overlays: [{ id: 'a' }] }));
     expect(initialRunForm(strategy)).toMatchObject({ sizeUsd: '750', leverage: '3', feeBps: '4.5', asset: 'ETH', overlays: [{ id: 'a' }] });
   });
-  it('recuerda lo último salvo las fechas', () => {
-    rememberRunForm({ ...initialRunForm(strategy), sizeUsd: '20', range: 'custom', from: '2026-01-01T00:00' });
-    expect(initialRunForm(strategy)).toMatchObject({ sizeUsd: '20', range: '1000', from: '' });
+  it('recuerda el activo, la temporalidad y las fechas de cada estrategia, y lo demás para todas', () => {
+    const own = { ...strategy, id: 7 };
+    const dates = { range: 'custom', from: '2026-01-01T00:00', to: '2026-02-01T00:00' };
+    rememberRunForm({ ...initialRunForm(own), sizeUsd: '20', asset: 'SOL', timeframe: '4h', ...dates }, own);
+    expect(initialRunForm(own)).toMatchObject({ sizeUsd: '20', asset: 'SOL', timeframe: '4h', ...dates });
+    expect(initialRunForm({ ...strategy, id: 8 })).toMatchObject({ sizeUsd: '20', asset: 'ETH', timeframe: '1h', range: '1000', from: '' });
+    // La estrategia pasa a otra temporalidad: lo recordado era para la de antes.
+    expect(initialRunForm({ ...own, timeframe: '1d' })).toMatchObject({ asset: 'ETH', timeframe: '1d', sizeUsd: '20' });
+  });
+  it('sigue con lo último de la pantalla anterior si era de esta estrategia', () => {
+    localStorage.setItem('hl_backtesting_config', JSON.stringify({ strategyId: '7', asset: 'SOL', timeframe: '5m', rangeMode: 'custom', from: '2026-01-01T00:00', to: '2026-01-03T00:00' }));
+    expect(initialRunForm({ ...strategy, id: 7 })).toMatchObject({ asset: 'SOL', timeframe: '5m', range: 'custom', from: '2026-01-01T00:00' });
+    expect(initialRunForm({ ...strategy, id: 8 })).toMatchObject({ asset: 'ETH', timeframe: '1h', range: '1000' });
   });
   it('envía el periodo en ms y solo el tamaño elegido', () => {
     const config = toConfig({ ...initialRunForm(strategy), range: '500', sizingMode: 'pct_equity', stopLossPct: '1.5' }, NOW);

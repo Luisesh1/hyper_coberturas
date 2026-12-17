@@ -7,14 +7,15 @@ import ui from '../Lab.module.css';
 import { BacktestResult } from './BacktestResult';
 import OverlayManager from './OverlayManager';
 import { PresetButtons, RunConfigFields } from './RunConfigFields';
+import { TrialRuns, trialName } from './TrialRuns';
 
 const errorText = (error) => (error.code ? describeLabError(error) : describeBacktestError(error.message));
 
 /** Probar el código tal como está escrito, sin guardarlo. No cuenta para decidir: para eso están las pruebas. */
-export function TrialPanel({ strategy, trial, indicators, onCheck }) {
+export function TrialPanel({ strategy, trial, saved, indicators, onCheck }) {
   const [form, setForm] = useState(() => initialRunForm(strategy));
   const [errors, setErrors] = useState({});
-  const change = (next) => { setForm(next); setErrors({}); rememberRunForm(next); };
+  const change = (next) => { setForm(next); setErrors({}); rememberRunForm(next, strategy); };
 
   const run = () => {
     const problems = checkRunForm(form);
@@ -37,7 +38,7 @@ export function TrialPanel({ strategy, trial, indicators, onCheck }) {
       <div className={ui.cardHead}>
         <div>
           <h2 className={ui.cardTitle}>Ensayo rápido</h2>
-          <p className={ui.muted}>Calcula con lo que hay escrito, aunque no esté guardado. No queda en las pruebas.</p>
+          <p className={ui.muted}>Calcula con lo que hay escrito, aunque no esté guardado. No queda en las pruebas: solo en este navegador.</p>
         </div>
         <div className={ui.actions}>
           {trial.isRunning
@@ -64,9 +65,14 @@ export function TrialPanel({ strategy, trial, indicators, onCheck }) {
         {trial.result && (
           <>
             {trial.isStale && <Notice tone="warn">Has cambiado el código o los parámetros después de este ensayo. Vuelve a ensayar para ver el efecto.</Notice>}
-            <BacktestResult key={trial.key} result={trial.result} />
+            {!saved.isSaved && <Notice tone="warn">Este ensayo no cabe en este navegador: al salir de la estrategia se perderá. Borra los backtests anteriores que ya no necesites.</Notice>}
+            <BacktestResult
+              key={trial.key} result={trial.result}
+              others={saved.runs.filter(({ id }) => id !== saved.latestId).map((run) => ({ id: `trial:${run.id}`, label: trialName(run), result: run.result }))}
+            />
           </>
         )}
+        <TrialRuns runs={saved.runs} />
       </div>
     </section>
   );

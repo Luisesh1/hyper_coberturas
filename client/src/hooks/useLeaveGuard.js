@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef } from 'react';
 import { useBlocker } from 'react-router-dom';
+import { markUnsaved } from '../lib/unsavedCopies';
 
 const ALLOW_MS = 1_000;
 
@@ -27,9 +28,10 @@ export function useLeaveGuard({ when, message, isInside, onLeave }) {
 
   useEffect(() => {
     if (!when) return undefined;
+    const unmark = markUnsaved(); // para «Cerrar sesión»
     const warn = (event) => { event.preventDefault(); event.returnValue = ''; };
     window.addEventListener('beforeunload', warn);
-    return () => window.removeEventListener('beforeunload', warn);
+    return () => { unmark(); window.removeEventListener('beforeunload', warn); };
   }, [when]);
 
   const allow = useCallback((navigate) => {

@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import ModalShell from '../../../components/shared/ModalShell/ModalShell';
 import { Notice } from '../../../components/shared/Notice';
+import { describeLabError } from '../lib/labErrors';
 import ui from '../../../styles/modal-controls.module.css';
 import styles from './SaveVersionDialog.module.css';
 
@@ -18,7 +19,7 @@ export function SaveVersionDialog({ strategyName, isDirty, note, onNoteChange, o
     try {
       await onSubmit();
     } catch (err) {
-      setError(err.message);
+      setError(describeLabError(err));
       setIsSaving(false);
     }
   };

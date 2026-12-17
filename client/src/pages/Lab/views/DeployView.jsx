@@ -1,16 +1,14 @@
 import { useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { ConfirmDialog } from '../../../components/shared/ConfirmDialog';
-import { Notice } from '../../../components/shared/Notice';
 import { ReasonedAction } from '../../../components/shared/ReasonedAction';
 import { SkeletonCardList } from '../../../components/shared/Skeleton';
 import { useTradingContext } from '../../../context/TradingContext';
 import { useConfirmAction } from '../../../hooks/useConfirmAction';
-import { strategiesApi } from '../../../services/api';
+import { botsApi } from '../../../services/api';
 import { isUsableByBots } from '../../../utils/accountPurpose';
-import { stringifyJson } from '../../../utils/json';
+import { updateBlock } from '../../Bots/botView';
 import { botPath, strategyPath } from '../labRoutes';
-import { changedIndicators, matchesVersion } from '../lib/draft';
 import { describeLabError } from '../lib/labErrors';
 import { plural, signedUsd } from '../lib/labFormat';
 import ui from '../Lab.module.css';
@@ -21,48 +19,41 @@ import styles from './DeployView.module.css';
 
 const ACCOUNTS = '/config?section=accounts';
 
-export function DeployView({ strategy, versions, bots, allBots, experiments, decisions, draft, base, indicators, onSaveVersion }) {
+export function DeployView({ strategy, versions, bots, allBots, experiments, decisions }) {
   const navigate = useNavigate();
-  const { accounts = [], accountsError, isLoadingAccounts } = useTradingContext();
+  const { accounts = [], accountsError, isLoadingAccounts, addNotification } = useTradingContext();
   const [params, setParams] = useSearchParams();
   const { dialog, confirm } = useConfirmAction();
-  const [isPreparing, setIsPreparing] = useState(false);
-  const [error, setError] = useState(null);
+  const [changingId, setChangingId] = useState(null);
+  const [failure, setFailure] = useState(null); // { botId, error }
   const list = versions.data || [];
   const version = list.find(({ id }) => String(id) === params.get('version')) || list[0] || null;
   const accountOf = (id) => accounts.find((account) => Number(account.id) === Number(id)) || null;
 
-  // Un bot nuevo usa el borrador guardado: para cargar esta versión, el borrador tiene que ser igual a ella.
-  const load = async () => {
-    setIsPreparing(true);
-    setError(null);
+  // El bot se crea o cambia con esta versión: el borrador ni se lee ni se toca.
+  const load = () => navigate(botPath('nuevo', { estrategia: String(strategy.id), version: String(version.id) }));
+  const change = async (bot) => {
+    const hasOwnParams = Object.keys(bot.params || {}).length > 0;
+    const ok = await confirm({
+      title: `Cambiar el bot #${bot.id}`,
+      message: `Pasará ${bot.version ? `de la v${bot.version.number} ` : ''}a la v${version.number}, con la misma cuenta y el mismo tamaño. No se activará solo.${hasOwnParams ? ' Conserva sus parámetros propios: si cambian algo, se guardará una versión con ellos y el mismo código.' : ''}`,
+      confirmLabel: 'Cambiar', variant: 'info',
+    });
+    if (!ok) return;
+    setChangingId(bot.id);
+    setFailure(null);
     try {
-      const content = await strategiesApi.getVersion(version.id);
-      if (!matchesVersion(draft.saved, content, indicators)) {
-        const changed = changedIndicators(content, indicators);
-        if (changed.length) {
-          setError({ message: `La v${version.number} se guardó con otro código de ${changed.map((slug) => `@${slug}`).join(', ')}, y un bot nuevo usaría el de ahora. Guarda y prueba una versión con los indicadores actuales.` });
-          return;
-        }
-        const ok = await confirm({
-          title: `Cargar la v${version.number}`,
-          message: `Un bot nuevo usa el borrador, así que pasará a ser igual que la v${version.number}. Lo que hay ahora en el borrador se guardará antes como versión: no se pierde.`,
-          confirmLabel: 'Seguir', variant: 'info',
-        });
-        if (!ok) return;
-        await onSaveVersion(`Borrador que había antes de cargar la v${version.number}`);
-        await draft.persist({ ...draft.form, scriptSource: content.scriptSource, defaultParams: stringifyJson(content.params || {}) });
-        base.setBase(version.id);
-      }
-      navigate(botPath('nuevo', { estrategia: String(strategy.id) }));
-    } catch (err) {
-      setError(err);
+      const saved = await botsApi.updateVersion(bot.id, version.id);
+      addNotification('success', `Bot #${bot.id} actualizado a la v${saved.version?.number}`);
+      allBots.retry();
+      if (saved.version?.id !== version.id) versions.retry();
+    } catch (error) {
+      setFailure({ botId: bot.id, error });
     } finally {
-      setIsPreparing(false);
+      setChangingId(null);
     }
   };
 
-  const reason = draft.isDirty ? 'Guarda o descarta antes los cambios del código.' : null;
   return (
     <div className={styles.grid}>
       <section className={ui.card} aria-label="Poner a operar">
@@ -82,9 +73,8 @@ export function DeployView({ strategy, versions, bots, allBots, experiments, dec
                 <DecisionFact strategyId={strategy.id} version={version} decisions={decisions} />
                 <AccountFact accounts={accounts} error={accountsError} isLoading={isLoadingAccounts} />
               </ul>
-              {error && <Notice tone="error" role="alert">{describeLabError(error)}</Notice>}
-              <ReasonedAction className="btn-primary" reason={reason} disabled={isPreparing} onClick={load}>{isPreparing ? 'Preparando…' : `Cargar la v${version.number} en una cuenta`}</ReasonedAction>
-              <p className={ui.muted}>Se abre un bot nuevo para elegir la cuenta y el tamaño. No opera hasta que lo actives y confirmes.</p>
+              <div className={ui.actions}><button type="button" className="btn btn-primary" onClick={load}>Cargar la v{version.number} en una cuenta</button></div>
+              <p className={ui.muted}>Se abre un bot nuevo con esa versión para elegir la cuenta y el tamaño. No opera hasta que lo actives y confirmes.</p>
             </>
           )}
         </div>
@@ -95,7 +85,15 @@ export function DeployView({ strategy, versions, bots, allBots, experiments, dec
           {allBots.isLoading && <SkeletonCardList count={1} height={120} />}
           {allBots.error && <LoadError what="No se han podido cargar los bots" error={allBots.error} onRetry={allBots.retry} />}
           {allBots.data && !bots.length && <p className={ui.muted}>Ningún bot la usa todavía.</p>}
-          {bots.map((bot) => <BotCard key={bot.id} bot={bot} account={accountOf(bot.accountId)} />)}
+          {bots.map((bot) => (
+            <BotCard key={bot.id} bot={bot} account={accountOf(bot.accountId)} error={failure?.botId === bot.id ? describeLabError(failure.error) : null}>
+              {version && bot.version?.id !== version.id && (
+                <ReasonedAction className="btn-secondary" reason={updateBlock(bot)} disabled={changingId !== null} aria-label={`Cambiar el bot #${bot.id} a la v${version.number}`} onClick={() => change(bot)}>
+                  {changingId === bot.id ? 'Cambiando…' : `Cambiar a la v${version.number}`}
+                </ReasonedAction>
+              )}
+            </BotCard>
+          ))}
         </div>
       </section>
       <ConfirmDialog {...dialog} />

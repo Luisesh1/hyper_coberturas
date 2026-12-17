@@ -38,8 +38,17 @@ export function ExperimentsView({ strategy, versions, experiments, decisions, on
   const { items } = experiments;
   const askedId = Number(route.value) || null;
   // En el ordenador siempre hay una abierta: la última terminada, o la primera que haya.
-  const fallback = isNarrow ? null : (items.find(({ status }) => status === 'completed') || items[0])?.id ?? null;
+  // Elegida una vez, no cambia hasta que llegue a la dirección, aunque entretanto termine otra.
+  const first = useRef(null);
+  if (isNarrow || askedId !== null) first.current = null;
+  else first.current ??= (items.find(({ status }) => status === 'completed') || items[0])?.id ?? null;
+  const fallback = first.current;
   const selectedId = askedId ?? fallback;
+  // La elegida por defecto pasa a la dirección: si no, al terminar otra cambiaría lo que se está leyendo.
+  useEffect(() => {
+    if (fallback === null || askedId !== null || compared) return;
+    setParams((prev) => { const next = new URLSearchParams(prev); next.set('prueba', String(fallback)); return next; }, { replace: true });
+  }, [fallback, askedId, compared, setParams]);
   const { selected, error, retry } = useSelected(experiments, strategy.id, selectedId);
   const isDetailOnly = isNarrow && (askedId !== null || Boolean(compared));
   const versionName = (id) => {

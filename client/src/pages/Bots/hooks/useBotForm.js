@@ -1,11 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useUnsavedCopy } from '../../../hooks/useUnsavedCopy';
 import { botsApi } from '../../../services/api';
+import { dropOldestTrial } from '../../Lab/lib/trialRuns';
 import { UNSAVED_REASON } from '../botView';
 import { safeJsonParse, stringifyJson } from '../../../utils/json';
 
+/** `versionId`: solo en un bot nuevo, la versión que se eligió para él; null usa el borrador de la estrategia. */
 function blank(asset = 'BTC', accountId = null) {
   return {
-    id: null, strategyId: '', accountId, asset, timeframe: '15m',
+    id: null, strategyId: '', versionId: null, accountId, asset, timeframe: '15m',
     size: '100', leverage: '10', marginMode: 'cross',
     stopLossPct: '', takeProfitPct: '', params: stringifyJson({}),
   };
@@ -13,7 +16,7 @@ function blank(asset = 'BTC', accountId = null) {
 
 function fromApi(bot) {
   return {
-    id: bot.id, strategyId: String(bot.strategyId), accountId: bot.accountId,
+    id: bot.id, strategyId: String(bot.strategyId), versionId: null, accountId: bot.accountId,
     asset: bot.asset, timeframe: bot.timeframe || '15m',
     size: String(bot.sizeUsd ?? bot.size), leverage: String(bot.leverage),
     marginMode: bot.marginMode,
@@ -112,10 +115,18 @@ export function useBotForm({ bots, selectedAsset, defaultAccountId, canUseAccoun
     setErrors((prev) => { if (!prev[field]) return prev; const n = { ...prev }; delete n[field]; return n; });
   }, []);
 
-  /** Un bot nuevo para `strategy`: se puede cambiar, y por sí solo no cuenta como un cambio sin guardar. */
-  const prefill = useCallback((strategy) => {
+  /** `versionId`: la que se eligió para esa estrategia, o null. */
+  const chooseStrategy = useCallback((strategyId, versionId = null) => {
+    update('strategyId', strategyId);
+    setForm((prev) => ({ ...prev, versionId: prev.id ? null : versionId }));
+  }, [update]);
+
+  /** Un bot nuevo para `strategy` y esa versión: se puede cambiar, y por sí solo no cuenta como un cambio sin guardar. */
+  const prefill = useCallback((strategy, versionId = null) => {
     const fill = (prev) => (prev.id || prev.strategyId ? prev : {
-      ...prev, strategyId: String(strategy.id), asset: strategy.assetUniverse?.[0] || prev.asset, timeframe: strategy.timeframe || prev.timeframe,
+      ...prev, strategyId: String(strategy.id), versionId,
+      asset: strategy.assetUniverse?.find((asset) => asset !== '*') || prev.asset, // «*»: vale para cualquiera
+      timeframe: strategy.timeframe || prev.timeframe,
     });
     setForm(fill);
     setSaved(fill);
@@ -135,6 +146,7 @@ export function useBotForm({ bots, selectedAsset, defaultAccountId, canUseAccoun
         stopLossPct: form.stopLossPct === '' ? null : Number(form.stopLossPct),
         takeProfitPct: form.takeProfitPct === '' ? null : Number(form.takeProfitPct),
         params: safeJsonParse(form.params, {}),
+        ...(!form.id && form.versionId && { strategyVersionId: form.versionId }),
       };
       const result = form.id ? await botsApi.update(form.id, payload) : await botsApi.create(payload);
       await onReload();
@@ -207,6 +219,9 @@ export function useBotForm({ bots, selectedAsset, defaultAccountId, canUseAccoun
     }
   }, [selected]);
 
+  const recover = useCallback((copy) => { setForm((prev) => ({ ...prev, ...copy.form, id: prev.id })); setErrors({}); }, []);
+  const copy = useUnsavedCopy({ scope: `bot:${form.id ?? 'nuevo'}`, form, saved, isDirty, onRecover: recover, makeRoom: dropOldestTrial });
+
   const discard = useCallback(() => {
     setForm(saved);
     setErrors({});
@@ -222,6 +237,6 @@ export function useBotForm({ bots, selectedAsset, defaultAccountId, canUseAccoun
 
   return {
     form, errors, selected, selectedId, runs, isDirty, isSaving, isActing, actionError,
-    select, prefill, update, discard, save, action, readSaved, refreshRuns,
+    copy, select, prefill, chooseStrategy, update, discard, save, action, readSaved, refreshRuns,
   };
 }

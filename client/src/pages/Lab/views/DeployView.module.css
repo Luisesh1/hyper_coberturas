@@ -4,4 +4,5 @@
 .ok, .todo { display: flex; flex: none; align-items: center; justify-content: center; width: 24px; height: 24px; border-radius: 50%; font-size: 0.8rem; font-weight: 700; }
 .ok { background: var(--status-ok-bg); color: var(--status-ok); }
 .todo { background: var(--status-warn-bg); color: var(--status-warn); }
+@media (pointer: coarse), (max-width: 768px) { .facts a { display: inline-flex; align-items: center; min-width: 44px; min-height: 44px; } }
 @media (max-width: 1000px) { .grid { grid-template-columns: minmax(0, 1fr); gap: 12px; } }

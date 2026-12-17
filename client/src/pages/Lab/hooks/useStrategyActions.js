@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import { labApi, strategiesApi } from '../../../services/api';
 import { DRAFT } from '../components/NewExperimentDialog';
 import { LAB, strategyPath } from '../labRoutes';
+import { draftToApi } from '../lib/draft';
 import { repeatConfig } from '../lib/runConfig';
 
 /** Guardar versiones, probar y archivar. Todas lanzan si fallan: el motivo se enseña donde se pidieron. */
@@ -15,7 +16,9 @@ export function useStrategyActions({ strategy, draft, base, versions, experiment
   const saveVersion = useCallback(async (note) => {
     if (draft.isDirty) await draft.persist();
     const known = versions.data || [];
-    const version = await strategiesApi.saveVersion(strategy.id, { parentVersionId: base.version?.id, changeNote: note || undefined });
+    // Se envía lo que se ve: el borrador del servidor puede ser ya el de otra pestaña.
+    const { scriptSource, defaultParams: params } = draftToApi(draft.form);
+    const version = await strategiesApi.saveVersion(strategy.id, { content: { scriptSource, params }, parentVersionId: base.version?.id, changeNote: note || undefined });
     const isNew = !known.some(({ id }) => id === version.id);
     addNotification(isNew ? 'success' : 'info', isNew
       ? `Versión guardada: v${version.number}`
@@ -48,9 +51,10 @@ export function useStrategyActions({ strategy, draft, base, versions, experiment
 
   const archive = useCallback(async () => {
     await strategiesApi.remove(strategy.id);
+    draft.copy.forget();
     addNotification('info', `Estrategia archivada: ${strategy.name}`);
     if (isMounted.current) allowLeave(() => navigate(LAB));
-  }, [strategy, addNotification, allowLeave, navigate]);
+  }, [strategy, draft, addNotification, allowLeave, navigate]);
 
   return { saveVersion, launch, relaunch, archive };
 }

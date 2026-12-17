@@ -1,6 +1,8 @@
 import { useCallback, useMemo, useState } from 'react';
+import { useUnsavedCopy } from '../../../hooks/useUnsavedCopy';
 import { indicatorsApi } from '../../../services/api';
 import { safeJsonParse, stringifyJson } from '../../../utils/json';
+import { dropOldestTrial } from '../lib/trialRuns';
 
 const INDICATOR_TEMPLATE = `module.exports.compute = function compute(input, params = {}) {
   const period = Number(params.period || 7);
@@ -92,5 +94,7 @@ export function useIndicatorForm({ indicators, onReload, addNotification }) {
   }, [selected, addNotification, select, onReload]);
 
   const isDirty = JSON.stringify(form) !== JSON.stringify(saved);
-  return { form, errors, saveError, isDirty, selected, selectedId, isSaving, select, update, save, remove };
+  const recover = useCallback((copy) => { setForm((prev) => ({ ...prev, ...copy.form, id: prev.id })); setErrors({}); }, []);
+  const copy = useUnsavedCopy({ scope: `indicador:${form.id ?? 'nuevo'}`, form, saved, isDirty, onRecover: recover, makeRoom: dropOldestTrial });
+  return { copy, form, errors, saveError, isDirty, selected, selectedId, isSaving, select, update, save, remove };
 }

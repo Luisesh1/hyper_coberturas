@@ -1,11 +1,9 @@
 import { TIMEFRAMES } from '../../../config/timeframes';
 import ui from '../Lab.module.css';
-import { PRESETS, RANGES, candlesIn, periodOf } from '../lib/runConfig';
+import { PRESETS, RANGES, SOURCE_LABELS, candlesIn, periodOf } from '../lib/runConfig';
 import { formatPeriod, formatSpan, plural } from '../lib/labFormat';
 import { Field } from './Field';
 import { Segment } from './Segment';
-
-const SOURCES = [['hyperliquid', 'Hyperliquid'], ['binance', 'Binance Spot'], ['yahoo', 'Yahoo']];
 
 /** Con qué se prueba. `isTrial`: un ensayo admite precios de otros sitios; una prueba, solo Hyperliquid. */
 export function RunConfigFields({ form, onChange, errors = {}, assets = [], isTrial = false }) {
@@ -32,7 +30,7 @@ export function RunConfigFields({ form, onChange, errors = {}, assets = [], isTr
 
       <Field label="Periodo" error={errors.range || (form.range !== 'custom' && (errors.from || errors.to)) || undefined} hint={period && form.range !== 'custom' ? `Del ${formatPeriod(period.from, period.to)}, unos ${formatSpan(period.to - period.from)}.` : undefined}>
         <select value={form.range} onChange={set('range')}>
-          {RANGES.map(({ id, label }) => <option key={id} value={id}>{label}</option>)}
+          {RANGES.map(({ id, label, trialLabel }) => <option key={id} value={id}>{(isTrial && trialLabel) || label}</option>)}
         </select>
       </Field>
       {form.range === 'custom' && (
@@ -77,7 +75,7 @@ export function RunConfigFields({ form, onChange, errors = {}, assets = [], isTr
       {isTrial && (
         <Field label="Origen de los precios" hint={form.datasource === 'hyperliquid' ? undefined : 'Son precios de otro mercado: sirven para orientarse. Las pruebas usan los de Hyperliquid.'}>
           <select value={form.datasource} onChange={set('datasource')}>
-            {SOURCES.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+            {Object.entries(SOURCE_LABELS).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
           </select>
         </Field>
       )}

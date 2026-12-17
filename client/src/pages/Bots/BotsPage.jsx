@@ -12,12 +12,14 @@ import { AccountAutocomplete } from '../../components/shared/AccountAutocomplete
 import { Skeleton } from '../../components/shared/Skeleton';
 import { Notice } from '../../components/shared/Notice';
 import { ReasonedAction } from '../../components/shared/ReasonedAction';
+import { UnsavedOffer } from '../../components/shared/UnsavedOffer';
 import { LabHome } from '../Lab/components/LabHome';
 import { LAB_BOTS } from '../Lab/labRoutes';
 import { useBotForm } from './hooks/useBotForm';
 import { LastExperimentHint } from './components/LastExperimentHint';
 import { BotSidebar } from './components/BotSidebar';
 import { BotNotices } from './components/BotNotices';
+import { BotVersionHint } from './components/BotVersionHint';
 import { BotActionBar } from './components/BotActionBar';
 import { BotLiveStatus } from './components/BotLiveStatus';
 import { BotRunLogs } from './components/BotRunLogs';
@@ -67,9 +69,10 @@ function BotsPage({ selectedAsset }) {
   // Donde no caben lista y ficha, abrir la ficha añade una entrada al historial.
   const isNarrow = window.matchMedia('(max-width: 1100px)').matches;
   const route = useDetailParam('bot', { push: isNarrow });
-  // Para un bot nuevo: la estrategia desde la que se ha llegado.
+  // Para un bot nuevo: la estrategia y la versión desde las que se ha llegado.
   const [searchParams] = useSearchParams();
   const wantedStrategyId = route.value === NEW_BOT ? searchParams.get('estrategia') : null;
+  const wantedVersionId = (wantedStrategyId && Number(searchParams.get('version'))) || null;
 
   const loadData = useCallback(async () => {
     try {
@@ -115,7 +118,7 @@ function BotsPage({ selectedAsset }) {
     when: botForm.isDirty,
     message: 'Si sigues, perderás los ajustes que has escrito.',
     isInside: (next) => next.pathname === LAB_BOTS && (new URLSearchParams(next.search).get('bot') ?? null) === route.value,
-    onLeave: () => select(null),
+    onLeave: () => { botForm.copy.forget(); select(null); },
   });
   allowLeave.current = guard.allow;
 
@@ -139,8 +142,8 @@ function BotsPage({ selectedAsset }) {
   useEffect(() => {
     if (selectedId !== null || !wantedStrategyId) return;
     const strategy = strategies.find(({ id }) => sameId(id, wantedStrategyId));
-    if (strategy) prefill(strategy);
-  }, [wantedStrategyId, strategies, selectedId, prefill]);
+    if (strategy) prefill(strategy, wantedVersionId);
+  }, [wantedStrategyId, wantedVersionId, strategies, selectedId, prefill]);
 
   // En el teléfono la ficha sustituye a la lista: se empieza a leer por arriba.
   const detailRef = useRef(null);
@@ -250,6 +253,8 @@ function BotsPage({ selectedAsset }) {
 
           {isOpening && !loadError && <Skeleton variant="card" height={320} />}
 
+          {!isOpening && route.value !== null && <UnsavedOffer copy={botForm.copy} />}
+
           {!isOpening && <form className={styles.card} onSubmit={handleSave}>
             <div className={styles.cardHeader}>
               <h2 className={styles.cardTitle}>{form.id ? 'Configuración' : 'Nuevo bot'}</h2>
@@ -259,12 +264,13 @@ function BotsPage({ selectedAsset }) {
             <div className={styles.formGrid}>
               <label className={styles.field}>
                 <span>Estrategia *</span>
-                <select value={form.strategyId} onChange={(e) => update('strategyId', e.target.value)}>
+                <select value={form.strategyId} onChange={(e) => botForm.chooseStrategy(e.target.value, sameId(e.target.value, wantedStrategyId) ? wantedVersionId : null)}>
                   <option value="">Selecciona…</option>
                   {selected?.strategy?.archived && <option value={selected.strategyId}>{selected.strategyName} (archivada)</option>}
                   {strategies.map((s) => <option key={s.id} value={s.id}>{s.name} · {s.timeframe}</option>)}
                 </select>
                 {errors.strategyId && <span className={styles.fieldError}>{errors.strategyId}</span>}
+                {form.strategyId && (!form.id || Number(form.strategyId) !== Number(selected?.strategyId)) && <BotVersionHint key={form.versionId} versionId={form.versionId} />}
                 {selectedStrategy && <LastExperimentHint key={selectedStrategy.id} strategyId={selectedStrategy.id} />}
               </label>
               <label className={styles.field}>

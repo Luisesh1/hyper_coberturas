@@ -52,7 +52,7 @@ export function NewExperimentDialog({ strategy, versions, source: initialSource,
     setIsSending(true);
     setError(null);
     try {
-      rememberRunForm(form);
+      rememberRunForm(form, strategy);
       await onLaunch({
         source: isDraft ? DRAFT : Number(source), note: note.trim() || undefined, hypothesis: hypothesis.trim() || undefined, config: toConfig(form),
         ...(changed && Object.keys(changed).length > 0 && { params: changed }),

@@ -17,6 +17,7 @@ import { useExperiments } from '../hooks/useExperiments';
 import { useStrategyActions } from '../hooks/useStrategyActions';
 import { useStrategyDraft } from '../hooks/useStrategyDraft';
 import { useTrial } from '../hooks/useTrial';
+import { useTrialRuns } from '../hooks/useTrialRuns';
 import { archiveReason } from '../lib/botUse';
 import { LAB, isInsideStrategy, isView, strategyPath } from '../labRoutes';
 import ui from '../Lab.module.css';
@@ -66,11 +67,13 @@ function Workspace({ strategy, view, onSaved }) {
   const experiments = useExperiments(strategy.id);
   const decisions = useDecisions(strategy.id);
   const draft = useStrategyDraft({ strategy, onSaved, addNotification });
-  const trial = useTrial(draft.form);
+  const savedTrials = useTrialRuns(strategy.id);
+  const trial = useTrial(draft.form, savedTrials.add);
   const base = useBaseVersion({ strategyId: strategy.id, versions: versions.data, form: draft.form, indicators: indicators.data });
   const guard = useLeaveGuard({
     when: draft.isDirty, isInside: isInsideStrategy(strategy.id),
     message: `Si sales, perderás lo que has cambiado en «${strategy.name}».`,
+    onLeave: draft.copy.forget,
   });
   const actions = useStrategyActions({ strategy, draft, base, versions, experiments, allowLeave: guard.allow, addNotification });
   const [isSavingVersion, setIsSavingVersion] = useState(false);
@@ -97,10 +100,11 @@ function Workspace({ strategy, view, onSaved }) {
   };
   /** Pone una versión en el editor para seguir desde ella. */
   const editFrom = async (version) => {
-    const isLosing = draft.isDirty || base.state === 'changed';
-    if (isLosing && !(await confirm({
+    // Sin saber si ya está en una versión, también se pregunta.
+    const isKept = !draft.isDirty && base.state === 'same';
+    if (!isKept && !(await confirm({
       title: `Editar a partir de la v${version.number}`,
-      message: 'El borrador que tienes ahora no está guardado como versión y se sustituirá. Si lo quieres conservar, cancela y guárdalo antes como versión.',
+      message: `${draft.isDirty || base.state === 'changed' ? 'El borrador que tienes ahora no está guardado como versión y se sustituirá.' : 'No se ha podido comprobar si el borrador que tienes ahora está guardado como versión, y se sustituirá.'} Si lo quieres conservar, cancela y guárdalo antes como versión.`,
       confirmLabel: 'Sustituir el borrador',
     }))) return;
     try {
@@ -121,10 +125,10 @@ function Workspace({ strategy, view, onSaved }) {
         counts={{ versiones: versions.data?.length, experimentos: count ? `${count}${experiments.nextCursor ? '+' : ''}` : null, despliegue: bots.length }}
         menu={[{ label: 'Archivar estrategia', onClick: archive, reason: allBots.data ? archiveReason(bots) : 'Falta saber si algún bot la usa.' }]}
       />
-      {view === 'codigo' && <CodeView strategy={strategy} draft={draft} trial={trial} base={base} indicators={indicators.data || []} bots={bots} onSaveVersion={askVersion} onTry={tryDraft} />}
+      {view === 'codigo' && <CodeView strategy={strategy} draft={draft} trial={trial} savedTrials={savedTrials} base={base} indicators={indicators.data || []} bots={bots} onSaveVersion={askVersion} onTry={tryDraft} />}
       {view === 'versiones' && <VersionsView {...shared} onSaveVersion={askVersion} onEdit={editFrom} />}
       {view === 'experimentos' && <ExperimentsView {...shared} onRelaunch={actions.relaunch} />}
-      {view === 'despliegue' && <DeployView {...shared} allBots={allBots} draft={draft} base={base} indicators={indicators.data || []} onSaveVersion={actions.saveVersion} />}
+      {view === 'despliegue' && <DeployView {...shared} allBots={allBots} />}
 
       {isSavingVersion && (
         <SaveVersionDialog

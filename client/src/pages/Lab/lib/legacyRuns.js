@@ -5,18 +5,28 @@
  */
 const PREFIX = 'hl_backtesting_runs_v2:';
 
-/** `[{ key, strategyId, runs }]`; `strategyId` null si se guardaron sin estrategia. */
+/** `[{ key, strategyId, runs, isUnreadable }]`; `strategyId` null si se guardaron sin estrategia. */
 export function readLegacyRuns() {
   const groups = [];
   try {
     for (let i = 0; i < localStorage.length; i += 1) {
       const key = localStorage.key(i);
       if (!key.startsWith(PREFIX)) continue;
-      const runs = JSON.parse(localStorage.getItem(key));
-      const valid = Array.isArray(runs) ? runs.filter((run) => run?.result) : [];
-      if (valid.length) groups.push({ key, strategyId: Number(key.slice(PREFIX.length)) || null, runs: valid });
+      const strategyId = Number(key.slice(PREFIX.length)) || null;
+      const runs = parseRuns(localStorage.getItem(key));
+      if (!runs || runs.length) groups.push({ key, strategyId, runs: runs || [], isUnreadable: !runs });
     }
-  } catch { /* sin acceso, o algo ilegible: se enseña lo que se haya podido leer */ }
+  } catch { /* el navegador no deja leer nada */ }
   return groups;
+}
+
+/** Los que tienen resultado, o null si lo guardado no se entiende. */
+function parseRuns(text) {
+  try {
+    const runs = JSON.parse(text);
+    return Array.isArray(runs) ? runs.filter((run) => run?.result) : null;
+  } catch {
+    return null;
+  }
 }
 export const deleteLegacyRuns = (key) => localStorage.removeItem(key);

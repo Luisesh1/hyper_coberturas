@@ -1,0 +1,7 @@
+.list { display: flex; flex-direction: column; gap: 8px; }
+.row { display: flex; align-items: flex-start; gap: 8px; min-width: 0; }
+.row > details { flex: 1; }
+.pick { display: flex; flex: none; align-items: center; justify-content: center; width: 40px; min-height: 40px; cursor: pointer; }
+.pick input { width: 20px; height: 20px; margin: 0; accent-color: var(--indigo); }
+.summary { flex: 1; min-width: 0; padding: 8px 0; overflow-wrap: anywhere; }
+@media (pointer: coarse), (max-width: 768px) { .pick { width: 44px; min-height: 44px; } }

@@ -54,7 +54,7 @@ export function ExperimentDetail({ experiment, versionName, versionExists, decis
           {error && <Notice tone="error" role="alert">{describeLabError(error)}</Notice>}
           {!isActive(experiment) && (
             <div className={ui.actions}>
-              {status === 'completed' && <button type="button" className="btn btn-primary" onClick={() => onDecide({ versionId, experimentIds: [id] })}>Anotar decisión</button>}
+              {status === 'completed' && <button type="button" className="btn btn-primary" onClick={() => onDecide({ versionId, experiment })}>Anotar decisión</button>}
               {versionExists && <Link className="btn btn-secondary" to={strategyPath(strategyId, 'versiones', { version: versionId })}>Ir a la {versionName(versionId)}</Link>}
               <button type="button" className="btn btn-secondary" disabled={isSending} onClick={() => act(() => onRelaunch(experiment, { repeat: status === 'completed' }))}>
                 {isSending ? 'Enviando…' : status === 'completed' ? 'Calcular de nuevo' : 'Volver a probar'}
