@@ -25,9 +25,22 @@ const registry = createRegistry({
   },
 });
 
-async function getOrCreate(userId, accountId) {
-  const account = await hyperliquidAccountsService.resolveAccount(userId, accountId);
-  return registry.getOrCreate(userId, account.id);
+/** Sin `origin` ('hedge', 'bot' o 'manual') el cliente solo consulta: no firma nada. */
+async function getOrCreate(userId, accountId, { origin = null } = {}) {
+  const account = await hyperliquidAccountsService.resolveAccount(userId, accountId, {
+    defaultFor: origin === 'hedge' ? 'hedge' : null,
+  });
+  const service = await registry.getOrCreate(userId, account.id);
+  return origin && service ? service.withOrigin(origin) : service;
+}
+
+/** Solo las consultas de ejecuciones de la cuenta: con esto no se puede firmar nada. */
+async function getFillsReader(userId, accountId) {
+  const client = await getOrCreate(userId, accountId);
+  return {
+    getUserFillsByTime: (request) => client.getUserFillsByTime(request),
+    getOrderStatus: (oid) => client.getOrderStatus(oid),
+  };
 }
 
 async function reload(userId, accountId) {
@@ -63,4 +76,4 @@ function getAllEntries() {
   return result;
 }
 
-module.exports = { destroy, get, getAllEntries, getOrCreate, reload };
+module.exports = { destroy, get, getAllEntries, getFillsReader, getOrCreate, reload };

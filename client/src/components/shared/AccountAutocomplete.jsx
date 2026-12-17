@@ -1,5 +1,6 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { formatAccountIdentity, formatUsd } from '../../utils/hyperliquidAccounts';
+import { AccountPurposeTag } from './AccountPurposeTag';
 import styles from './AccountAutocomplete.module.css';
 
 export function AccountAutocomplete({
@@ -9,7 +10,9 @@ export function AccountAutocomplete({
   label = 'Cuenta',
   disabled = false,
   placeholder = 'Selecciona una cuenta',
+  showPurpose = false,
 }) {
+  const id = useId();
   const [isOpen, setIsOpen] = useState(false);
   const rootRef = useRef(null);
 
@@ -38,10 +41,12 @@ export function AccountAutocomplete({
 
   return (
     <div className={styles.wrapper} ref={rootRef}>
-      {label && <span className={styles.label}>{label}</span>}
+      {label && <span id={`${id}-label`} className={styles.label}>{label}</span>}
 
       <button
+        id={`${id}-trigger`}
         type="button"
+        aria-labelledby={label ? `${id}-label ${id}-trigger` : undefined}
         className={`${styles.trigger} ${disabled ? styles.disabled : ''} ${isOpen ? styles.triggerOpen : ''}`}
         onClick={() => !disabled && setIsOpen((v) => !v)}
         disabled={disabled}
@@ -87,6 +92,7 @@ export function AccountAutocomplete({
                   </div>
                   <div className={styles.optionRight}>
                     <span className={styles.optionBalance}>{formatUsd(account.balanceUsd)}</span>
+                    {showPurpose && <AccountPurposeTag purpose={account.purpose} />}
                     {account.isDefault && <span className={styles.defaultBadge}>Default</span>}
                     {isActive && <span className={styles.checkMark}>✓</span>}
                   </div>

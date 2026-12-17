@@ -6,6 +6,7 @@ import { useTradingContext } from '../../context/TradingContext';
 import { EmptyState } from '../../components/shared/EmptyState';
 import { indicatorsApi, strategiesApi } from '../../services/api';
 import BacktestTopBar from './components/BacktestTopBar';
+import { BacktestStatus } from './components/BacktestStatus';
 import BottomPanel from './components/BottomPanel';
 import ConfigDrawer from './components/ConfigDrawer';
 import useBacktestForm from './hooks/useBacktestForm';
@@ -31,6 +32,7 @@ function BacktestingPage() {
   const {
     runs, activeRunId, setActiveRunId, compareTarget, compareResult, toggleCompare,
     selectBenchmark, activeResult, isRunning, pendingJob, execute,
+    runError, clearError, stopWaiting,
   } = useBacktestRuns({ getPayload, selectedStrategy, addNotification });
 
   useEffect(() => {
@@ -59,6 +61,12 @@ function BacktestingPage() {
       setConfigOpen(false);
     }
   }, [execute, form]);
+
+  // En pantallas estrechas el panel tapa la espera y el motivo de un fallo.
+  const waitingJobId = pendingJob?.jobId;
+  useEffect(() => {
+    if ((waitingJobId || runError) && window.innerWidth <= 1100) setConfigOpen(false);
+  }, [waitingJobId, runError]);
 
   const metrics = activeResult?.metrics || null;
 
@@ -93,6 +101,8 @@ function BacktestingPage() {
         onToggleCompare={toggleCompare}
       />
 
+      <BacktestStatus job={pendingJob} error={runError} onStopWaiting={stopWaiting} onDismiss={clearError} />
+
       <div className={styles.workspace}>
         <div className={styles.chartArea}>
           {activeResult ? (
@@ -120,15 +130,21 @@ function BacktestingPage() {
               />
             </>
           ) : (
-            <EmptyState
+            pendingJob || isRunning ? (
+              <EmptyState
+                icon="⏳"
+                title={pendingJob?.status === 'pending' ? 'Tu backtest está en cola' : 'Calculando tu backtest'}
+                description="El resultado aparecerá al terminar. No hace falta volver a pulsar Simular."
+              />
+            ) : <EmptyState
               icon={form.strategyId ? '▶' : '⚙'}
               title={form.strategyId
                 ? `Listo para simular ${selectedStrategy?.name || ''} en ${form.asset} ${form.timeframe}`
-                : 'Configura tu primera simulacion'}
+                : 'Configura tu primera simulación'}
               description={form.strategyId
                 ? 'Presiona Simular o Ctrl+Enter para comenzar.'
-                : 'Selecciona una estrategia en el panel de configuracion para comenzar.'}
-              action={form.strategyId ? 'Simular' : 'Abrir configuracion'}
+                : 'Selecciona una estrategia en el panel de configuración para comenzar.'}
+              action={form.strategyId ? 'Simular' : 'Abrir configuración'}
               onAction={form.strategyId ? handleRun : toggleConfig}
             />
           )}

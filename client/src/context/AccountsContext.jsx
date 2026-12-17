@@ -7,14 +7,17 @@ const AccountsContext = createContext(null);
 export function AccountsProvider({ children }) {
   const { run, loading: isLoadingAccounts } = useAsyncAction();
   const [accounts, setAccounts] = useState([]);
+  const [accountsError, setAccountsError] = useState('');
 
   const refreshAccounts = useCallback(async ({ refreshAccountId } = {}) => {
     return run(async () => {
       const data = await settingsApi.getHyperliquidAccounts(refreshAccountId);
       setAccounts(Array.isArray(data) ? data : []);
+      setAccountsError('');
       return data;
-    }, 'Error al cargar cuentas').catch(() => {
-      setAccounts([]);
+    }, 'Error al cargar cuentas').catch((err) => {
+      // Se conservan las que ya se conocían: no poder leerlas no es no tener ninguna.
+      setAccountsError(err.message);
     });
   }, [run]);
 
@@ -35,12 +38,13 @@ export function AccountsProvider({ children }) {
 
   const value = useMemo(() => ({
     accounts,
+    accountsError,
     defaultAccountId,
     isLoadingAccounts,
     refreshAccounts,
     refreshAccountSummary,
     setAccounts,
-  }), [accounts, defaultAccountId, isLoadingAccounts, refreshAccounts, refreshAccountSummary]);
+  }), [accounts, accountsError, defaultAccountId, isLoadingAccounts, refreshAccounts, refreshAccountSummary]);
 
   return <AccountsContext.Provider value={value}>{children}</AccountsContext.Provider>;
 }

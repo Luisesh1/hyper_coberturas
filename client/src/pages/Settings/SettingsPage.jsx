@@ -18,7 +18,7 @@ import styles from './SettingsPage.module.css';
 const SECTION_KEYS = new Set(['accounts', 'binanceOptions', 'deltaNeutralRisk', 'telegram', 'etherscan', 'alchemy', 'drpc']);
 
 function SettingsPage() {
-  const { accounts, refreshAccounts, addNotification } = useTradingContext();
+  const { accounts, accountsError, refreshAccounts, addNotification } = useTradingContext();
   const { dialog, confirm } = useConfirmAction();
 
   // `?section=binanceOptions` abre directamente esa sección (enlace desde Opciones).
@@ -84,7 +84,7 @@ function SettingsPage() {
   }, [confirm, refreshAccounts, addNotification]);
 
   const sectionStatus = {
-    accounts: { ok: accounts.length > 0, text: accounts.length > 0 ? `${accounts.length} cuentas` : 'Sin configurar' },
+    accounts: { ok: accounts.length > 0, text: accounts.length > 0 ? `${accounts.length} cuentas` : (accountsError ? 'Sin cargar' : 'Sin configurar') },
     deltaNeutralRisk: {
       ok: !!deltaNeutralRiskControls,
       text: deltaNeutralRiskControls
@@ -111,7 +111,7 @@ function SettingsPage() {
           </button>
           <div>
             <span className={styles.eyebrow}>Ajustes</span>
-            <h1 className={styles.title}>Configuracion</h1>
+            <h1 className={styles.title}>Configuración</h1>
           </div>
         </div>
         <div className={styles.stats}>

@@ -2,7 +2,11 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 
 const { LpOrchestratorService: RealLpOrchestratorService } = require('../src/services/lp-orchestrator.service');
+const gasCalibration = require('../src/services/cross-chain/gas-calibration');
 const { makeSegmentFakeRepo } = require('./support/segment-fake-repo');
+
+// Al finalizar una tx se lee su recibo en segundo plano, por el RPC real.
+gasCalibration.observeTxHashes = async () => {};
 
 // Estos tests no cubren los tramos: por defecto un repo de tramos en memoria
 // sin log de rebalanceos y db sin transacciones, para que el corte nunca
@@ -352,6 +356,8 @@ test('posición desaparece → primero queda pending y luego confirma failed + n
     notifier,
     logger: { warn: () => {}, info: () => {}, error: () => {} },
   });
+  // El NFT ya no es de la wallet. Sin esto, se leería por el RPC real.
+  service._inspectPositionOnChain = async () => null;
 
   const firstResult = await service.evaluateOne(1, id);
   assert.equal(firstResult.skipped, 'position_missing_pending');
@@ -979,6 +985,8 @@ test('cerrar y archivar sobre un LP ya cerrado: no manda nada a firmar y cierra 
     logger: { warn: () => {}, info: () => {}, error: () => {} },
     db: fakeDb,
   });
+  // El NFT ya no es de la wallet. Sin esto, se leería por el RPC real.
+  service._inspectPositionOnChain = async () => null;
 
   const result = await service.killLp({ userId: 1, orchestratorId: id, mode: 'keep' });
 

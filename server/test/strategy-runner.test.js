@@ -8,6 +8,7 @@ const { spawn, spawnSync } = require('node:child_process');
 const { once } = require('node:events');
 
 const { createRunnerClient, RunnerUnavailableError } = require('../src/strategy-runner/client');
+const { ValidationError } = require('../src/errors/app-error');
 const { createRunner, assertSafeResult } = require('../src/strategy-runner/run-job');
 const strategyEngine = require('../src/services/strategy-engine.service');
 
@@ -373,6 +374,66 @@ test('el motor reparte los trabajos por carriles y conserva el resultado del bac
   assert.deepEqual(await strategyEngine.simulateBacktest(input), direct);
   assert.deepEqual(await strategyEngine.simulateBacktest({ ...input, lane: 'interactive' }), direct);
   await assert.rejects(strategyEngine.simulateBacktest({ ...input, lane: 'otro' }), { code: 'VALIDATION_ERROR' });
+});
+
+test('analizar un código: ni en el ejecutor de los bots ni con resultados a medias', async (t) => {
+  const runner = await startRunnerProcess(t);
+  const analyze = (overrides) => ({ type: 'analyze', lane: 'interactive', timeoutMs: 10_000, payload: { source: evaluate("ctx.indicators.custom('x'); process.exit(1);") }, ...overrides });
+  assert.deepEqual(await runner.runJob(analyze()), { slugs: ['x'] });
+  assert.deepEqual(await runner.runJob(analyze({ payload: { source: '((' } })), { slugs: null });
+  await assert.rejects(runner.runJob(analyze({ lane: 'live' })), (error) => error.code === 'VALIDATION_ERROR');
+
+  const engineWith = (execute) => {
+    const client = require('../src/strategy-runner/client');
+    const enginePath = require.resolve('../src/services/strategy-engine.service');
+    const [cached, original] = [require.cache[enginePath], client.runJob];
+    delete require.cache[enginePath];
+    client.runJob = execute;
+    try { return require(enginePath); } finally { client.runJob = original; require.cache[enginePath] = cached; }
+  };
+  const jobs = [];
+  await engineWith(async (request) => { jobs.push(request); return { slugs: [] }; }).analyzeIndicatorUsage(HOLD);
+  assert.deepEqual([jobs[0].type, jobs[0].lane], ['analyze', 'interactive']);
+  for (const [error, status] of [
+    [new RunnerUnavailableError(), 503],
+    [new RunnerUnavailableError('', null, 'killed'), 400],
+    [new ValidationError('La ejecución del script excedió el timeout permitido'), 400],
+  ]) {
+    await assert.rejects(engineWith(async () => { throw error; }).analyzeIndicatorUsage(HOLD), (caught) => {
+      assert.equal(caught.status, status);
+      if (status === 400) assert.match(caught.message, /No se pudo analizar el código.*Vuelve a intentarlo o simplifícalo/);
+      return true;
+    });
+  }
+});
+
+test('un ejecutor anterior que no conoce el trabajo cuenta como no disponible, no como error del código', async (t) => {
+  const dir = tempDir(t);
+  const socketPath = path.join(dir, 'runner.sock');
+  fs.writeFileSync(path.join(dir, 'token'), 'x');
+  const old = http.createServer((req, res) => {
+    req.resume().on('end', () => {
+      res.writeHead(422, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: { message: 'Tipo de trabajo no soportado: analyze' } }));
+    });
+  });
+  await new Promise((resolve) => old.listen(socketPath, resolve));
+  t.after(() => old.close());
+  const { runJob } = createRunnerClient({ mode: 'socket', socketPath, liveSocketPath: socketPath });
+  await assert.rejects(
+    runJob({ type: 'analyze', lane: 'interactive', timeoutMs: 1_000, payload: { source: HOLD } }),
+    (error) => error.status === 503 && error.reason === 'unreachable',
+  );
+});
+
+test('la imagen del ejecutor lleva todo lo que sus hijos pueden leer', () => {
+  const dockerfile = fs.readFileSync(path.join(SERVER_DIR, 'Dockerfile'), 'utf8');
+  const stage = dockerfile.split(/^FROM /m).find((text) => /AS runner$/m.test(text.split('\n')[0]));
+  const runJobSource = fs.readFileSync(path.join(SERVER_DIR, 'src/strategy-runner/run-job.js'), 'utf8');
+  const local = [...runJobSource.matchAll(/allow-fs-read=\$\{require\.resolve\('\.\.\/([^']+)'\)/g)].map(([, file]) => `src/${file}.js`);
+  assert.ok(local.includes('src/services/lab/indicator-usage.js'));
+  for (const file of local) assert.ok(stage.includes(file), file);
+  assert.match(stage, /node_modules\/acorn node_modules\/acorn/);
 });
 
 test('config: producción solo arranca en modo socket', () => {

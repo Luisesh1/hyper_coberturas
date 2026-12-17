@@ -179,8 +179,12 @@ test('drain respeta el timeout aunque una evaluacion no termine', async () => {
   const list = [{ id: 1, userId: 1, accountId: 1, inferredAsset: 'ETH' }];
   const { service } = buildService(list);
   await service.evaluateAll();
-  // Diferido que nunca se resuelve: drain debe volver por el temporizador.
+  // Diferido que nunca se resuelve: drain debe volver por el temporizador, que no
+  // mantiene vivo el proceso. Al apagar lo hacen los monitores que aún corren; aquí,
+  // este otro, que también acaba: sin el tope de drain, el test falla.
+  const alive = setTimeout(() => {}, 5_000);
   await service.drain(1);
+  clearTimeout(alive);
   assert.equal(service.queuedEvals.size, 1);
 });
 

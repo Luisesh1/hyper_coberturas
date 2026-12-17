@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { backtestingApi, strategiesApi } from '../../../services/api';
+import { describeBacktestError } from '../../../utils/backtestErrors';
 import { safeJsonParse, stringifyJson } from '../../../utils/json';
 import { STRATEGY_TEMPLATES } from '../strategy-templates';
 
@@ -59,31 +60,47 @@ function buildDraftStrategy(form) {
 
 function validateForm(form, { requireName }) {
   const nextErrors = {};
-  if (requireName && !form.name.trim()) nextErrors.name = 'Nombre requerido';
+  if (requireName && !form.name.trim()) nextErrors.name = 'Escribe un nombre';
   try {
     JSON.parse(form.defaultParams);
   } catch {
-    nextErrors.defaultParams = 'JSON invalido';
+    nextErrors.defaultParams = 'El JSON no es válido';
   }
   if (!form.scriptSource.includes('module.exports')) {
-    nextErrors.scriptSource = 'El script debe exportar una funcion';
+    nextErrors.scriptSource = 'El código debe exportar una función con module.exports';
   }
   return nextErrors;
 }
 
+// Lo que se ejecuta: cambiar el nombre o la descripción no invalida un resultado.
+const RUN_FIELDS = new Set(['scriptSource', 'defaultParams', 'assetUniverse', 'timeframe']);
+
 export function useStrategyForm({ strategies, onReload, addNotification }) {
-  const [form, setForm] = useState(blank());
+  const [form, setForm] = useState(blank);
+  const [saved, setSaved] = useState(null);
   const [selectedId, setSelectedId] = useState(null);
   const [errors, setErrors] = useState({});
+  const [saveError, setSaveError] = useState('');
   const [isSaving, setIsSaving] = useState(false);
+  const [isArchiving, setIsArchiving] = useState(false);
+  const archiving = useRef(false);
   const [isValidating, setIsValidating] = useState(false);
   const [isBacktesting, setIsBacktesting] = useState(false);
   const [validationResult, setValidationResult] = useState(null);
   const [backtestResult, setBacktestResult] = useState(null);
   const [lastValidationAt, setLastValidationAt] = useState(null);
   const [lastBacktestAt, setLastBacktestAt] = useState(null);
-  const savedSnapshot = useRef(null);
   const currentBacktest = useRef(null); // el único cuya respuesta cuenta
+  const currentValidation = useRef(null); // igual
+  const currentForm = useRef(form);
+  currentForm.current = form;
+  const opened = useRef(0); // cambia al abrir otra estrategia o plantilla
+
+  // Al salir de la pantalla, ninguna respuesta pendiente cuenta ya.
+  useEffect(() => () => {
+    currentBacktest.current = null;
+    currentValidation.current = null;
+  }, []);
 
   const selected = useMemo(
     () => strategies.find((s) => Number(s.id) === Number(selectedId)) || null,
@@ -91,9 +108,9 @@ export function useStrategyForm({ strategies, onReload, addNotification }) {
   );
 
   const isDirty = useMemo(() => {
-    if (!savedSnapshot.current) return form.name.trim().length > 0 || form.scriptSource !== DEFAULT_TEMPLATE.scriptSource;
-    return JSON.stringify(form) !== JSON.stringify(savedSnapshot.current);
-  }, [form]);
+    if (!saved) return form.name.trim().length > 0 || form.scriptSource !== DEFAULT_TEMPLATE.scriptSource;
+    return JSON.stringify(form) !== JSON.stringify(saved);
+  }, [form, saved]);
 
   useEffect(() => {
     if (!isDirty) return;
@@ -102,41 +119,46 @@ export function useStrategyForm({ strategies, onReload, addNotification }) {
     return () => window.removeEventListener('beforeunload', handler);
   }, [isDirty]);
 
-  const applyErrors = useCallback((nextErrors) => {
+  const check = useCallback((options) => {
+    const nextErrors = validateForm(form, options);
     setErrors(nextErrors);
     return Object.keys(nextErrors).length === 0;
-  }, []);
+  }, [form]);
+  const validate = useCallback(() => check({ requireName: true }), [check]);
 
-  const resetRuntimeResults = useCallback(() => {
+  const resetRuntimeResults = useCallback((reason) => {
     setValidationResult(null);
     setBacktestResult(null);
-    if (!currentBacktest.current) return;
-    currentBacktest.current = null;
-    setIsBacktesting(false);
-    addNotification('info', 'Backtest descartado: la estrategia cambió mientras se calculaba.');
+    setLastValidationAt(null);
+    setLastBacktestAt(null);
+    if (currentBacktest.current) {
+      currentBacktest.current = null;
+      setIsBacktesting(false);
+      addNotification('info', `Backtest descartado: ${reason}`);
+    }
+    if (currentValidation.current) {
+      currentValidation.current = null;
+      setIsValidating(false);
+      addNotification('info', `Validación descartada: ${reason}`);
+    }
   }, [addNotification]);
+
+  const show = useCallback((nextForm, nextSaved) => {
+    opened.current += 1;
+    setSelectedId(nextForm.id);
+    setForm(nextForm);
+    setSaved(nextSaved);
+    setErrors({});
+    setSaveError('');
+    resetRuntimeResults('has abierto otra estrategia.');
+  }, [resetRuntimeResults]);
 
   const select = useCallback((strategy) => {
     const nextForm = strategy ? fromApi(strategy) : blank();
-    setSelectedId(strategy?.id || null);
-    setForm(nextForm);
-    savedSnapshot.current = strategy ? { ...nextForm } : null;
-    setErrors({});
-    setLastValidationAt(null);
-    setLastBacktestAt(null);
-    resetRuntimeResults();
-  }, [resetRuntimeResults]);
+    show(nextForm, strategy ? nextForm : null);
+  }, [show]);
 
-  const selectTemplate = useCallback((tpl) => {
-    const nextForm = fromTemplate(tpl);
-    setSelectedId(null);
-    setForm(nextForm);
-    savedSnapshot.current = null;
-    setErrors({});
-    setLastValidationAt(null);
-    setLastBacktestAt(null);
-    resetRuntimeResults();
-  }, [resetRuntimeResults]);
+  const selectTemplate = useCallback((tpl) => show(fromTemplate(tpl), null), [show]);
 
   const update = useCallback((field, value) => {
     setForm((prev) => ({ ...prev, [field]: value }));
@@ -146,54 +168,73 @@ export function useStrategyForm({ strategies, onReload, addNotification }) {
       delete next[field];
       return next;
     });
-    resetRuntimeResults();
+    if (RUN_FIELDS.has(field)) resetRuntimeResults('la estrategia cambió mientras se calculaba.');
   }, [resetRuntimeResults]);
 
-  const save = useCallback(async () => {
-    const nextErrors = validateForm(form, { requireName: true });
-    if (!applyErrors(nextErrors)) return;
-
+  /**
+   * Guarda el borrador y lo devuelve; lanza si no se pudo. Lo escrito mientras
+   * tanto se conserva y los cálculos en marcha siguen: el código es el mismo.
+   */
+  const persist = useCallback(async () => {
+    const screen = opened.current;
     setIsSaving(true);
+    setSaveError('');
     try {
-      const payload = {
-        name: form.name,
-        description: form.description,
-        assetUniverse: form.assetUniverse.split(',').map((s) => s.trim()).filter(Boolean),
-        timeframe: form.timeframe,
-        defaultParams: safeJsonParse(form.defaultParams, {}),
-        scriptSource: form.scriptSource,
-        isActiveDraft: form.isActiveDraft,
-      };
-      const saved = form.id
-        ? await strategiesApi.update(form.id, payload)
-        : await strategiesApi.create(payload);
-      const refreshed = await strategiesApi.getById(saved.id);
-      await onReload();
-      select(refreshed);
-      addNotification('success', `Estrategia guardada: ${saved.name}`);
-    } catch (err) {
-      addNotification('error', `Error al guardar: ${err.message}`);
+      const { id, ...payload } = buildDraftStrategy(form);
+      const result = id ? await strategiesApi.update(id, payload) : await strategiesApi.create(payload);
+      if (opened.current === screen) {
+        const stored = fromApi(result);
+        const edited = currentForm.current !== form;
+        setSaved(stored);
+        setSelectedId(stored.id);
+        setForm((prev) => (edited ? { ...prev, id: stored.id } : stored));
+      }
+      return result;
     } finally {
       setIsSaving(false);
     }
-  }, [form, applyErrors, onReload, addNotification, select]);
+  }, [form]);
 
-  const remove = useCallback(async () => {
-    if (!selected) return;
+  /** Guarda el borrador. Si falla, el motivo queda en `saveError` y devuelve null. */
+  const save = useCallback(async () => {
+    if (!validate()) return null;
+    const screen = opened.current;
+    try {
+      const result = await persist();
+      addNotification('success', `Estrategia guardada: ${result.name}`);
+      await onReload();
+      return result;
+    } catch (err) {
+      if (opened.current === screen) setSaveError(err.message);
+      else addNotification('error', `No se ha guardado «${form.name}»: ${err.message}`);
+      return null;
+    }
+  }, [form.name, validate, persist, onReload, addNotification]);
+
+  const archive = useCallback(async () => {
+    if (!selected || archiving.current) return;
+    archiving.current = true;
+    setIsArchiving(true);
     try {
       await strategiesApi.remove(selected.id);
-      addNotification('info', `Estrategia eliminada: ${selected.name}`);
-      select(null);
-      await onReload();
+      addNotification('info', `Estrategia archivada: ${selected.name}`);
+      // Entretanto se pudo abrir otra: esa no se toca.
+      if (Number(currentForm.current.id) === Number(selected.id)) select(null);
     } catch (err) {
-      addNotification('error', `Error al eliminar: ${err.message}`);
+      addNotification('error', `No se ha podido archivar «${selected.name}»: ${err.message}`);
+    } finally {
+      archiving.current = false;
+      setIsArchiving(false);
     }
+    await onReload();
   }, [selected, addNotification, select, onReload]);
 
   const runValidation = useCallback(async () => {
-    const nextErrors = validateForm(form, { requireName: false });
-    if (!applyErrors(nextErrors)) return;
+    if (!check({ requireName: false })) return;
 
+    const run = {};
+    const isCurrent = () => currentValidation.current === run;
+    currentValidation.current = run;
     setIsValidating(true);
     try {
       const draftStrategy = buildDraftStrategy(form);
@@ -205,57 +246,64 @@ export function useStrategyForm({ strategies, onReload, addNotification }) {
         params: draftStrategy.defaultParams,
         limit: 250,
       });
+      if (!isCurrent()) return;
       setValidationResult(result);
       setLastValidationAt(Date.now());
-      addNotification('success', `Signal: ${result.signal?.type || 'hold'}`);
+      addNotification('success', `Código válido. Señal: ${result.signal?.type || 'hold'}`);
     } catch (err) {
-      addNotification('error', `Error al validar: ${err.message}`);
+      if (isCurrent()) addNotification('error', `Error al validar: ${err.message}`);
     } finally {
-      setIsValidating(false);
+      if (isCurrent()) {
+        currentValidation.current = null;
+        setIsValidating(false);
+      }
     }
-  }, [form, applyErrors, addNotification]);
+  }, [form, check, addNotification]);
 
   const runBacktest = useCallback(async () => {
-    const nextErrors = validateForm(form, { requireName: false });
-    if (!applyErrors(nextErrors)) return;
+    if (!check({ requireName: false })) return;
 
     const run = {};
     const isCurrent = () => currentBacktest.current === run;
     currentBacktest.current = run;
     setIsBacktesting(true);
+    let isDone = false;
     try {
       const draftStrategy = buildDraftStrategy(form);
-      const params = draftStrategy.defaultParams;
       const result = await backtestingApi.simulate({
         strategyId: form.id || undefined,
         draftStrategy,
         asset: draftStrategy.assetUniverse[0] || 'BTC',
         timeframe: draftStrategy.timeframe,
-        params,
+        params: draftStrategy.defaultParams,
         limit: 300,
       });
       if (!isCurrent()) return;
+      isDone = true;
       setBacktestResult(result);
       setLastBacktestAt(Date.now());
-      if (form.id) await onReload();
-      if (isCurrent()) addNotification('success', `Backtest: ${result.metrics?.trades || 0} trades`);
+      addNotification('success', `Backtest: ${result.metrics?.trades || 0} operaciones`);
     } catch (err) {
-      if (isCurrent()) addNotification('error', `Error en backtest: ${err.message}`);
+      if (isCurrent()) addNotification('error', `Error en backtest: ${describeBacktestError(err.message)}`);
     } finally {
       if (isCurrent()) {
         currentBacktest.current = null;
         setIsBacktesting(false);
       }
     }
-  }, [form, applyErrors, addNotification, onReload]);
+    // El resultado ya está en pantalla: la lista se pone al día sin retener el botón.
+    if (isDone && form.id) await onReload();
+  }, [form, check, addNotification, onReload]);
 
   return {
     form,
     errors,
+    saveError,
     isDirty,
     selected,
     selectedId,
     isSaving,
+    isArchiving,
     isValidating,
     isBacktesting,
     validationResult,
@@ -265,8 +313,10 @@ export function useStrategyForm({ strategies, onReload, addNotification }) {
     select,
     selectTemplate,
     update,
+    validate,
+    persist,
     save,
-    remove,
+    archive,
     runValidation,
     runBacktest,
   };

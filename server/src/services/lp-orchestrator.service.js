@@ -18,6 +18,7 @@ const protectedPoolRepository = require('../repositories/protected-uniswap-pool.
 const uniswapService = require('./uniswap.service');
 const positionActionsService = require('./uniswap-position-actions.service');
 const uniswapProtectionService = require('./uniswap-protection.service');
+const walletPurposeService = require('./wallet-purpose/wallet-purpose.service');
 const protectedPoolRefreshService = require('./protected-pool-refresh.service');
 const protectedPoolDeltaNeutralService = require('./protected-pool-delta-neutral.service');
 const { loadWalletPoolSnapshot } = require('./uniswap/actions/helpers');
@@ -91,6 +92,7 @@ class LpOrchestratorService {
     this.uniswapService = deps.uniswapService || uniswapService;
     this.positionActionsService = deps.positionActionsService || positionActionsService;
     this.uniswapProtectionService = deps.uniswapProtectionService || uniswapProtectionService;
+    this.walletPurposeService = deps.walletPurposeService || walletPurposeService;
     this.protectedPoolRefreshService = deps.protectedPoolRefreshService || protectedPoolRefreshService;
     this.protectedPoolDeltaNeutralService = deps.protectedPoolDeltaNeutralService || protectedPoolDeltaNeutralService;
     this.loadWalletPoolSnapshot = deps.loadWalletPoolSnapshot || loadWalletPoolSnapshot;
@@ -439,6 +441,21 @@ class LpOrchestratorService {
 
   // ---------- LIFECYCLE: CREATE / ATTACH / KILL / ARCHIVE ------------------
 
+  /**
+   * Reserva para coberturas las cuentas que usará, en la transacción de `client`.
+   * Falla si alguna no es del usuario o ya es de bots. Con la cobertura
+   * desactivada, la de su configuración solo tiene que ser del usuario.
+   */
+  async _reserveAccounts(client, userId, { accountId = null, protectionConfig = null }) {
+    const configured = protectionConfig?.accountId ?? null;
+    const isOff = protectionConfig?.enabled === false;
+    const ids = [...new Set([accountId, isOff ? null : configured].filter((id) => id != null).map(Number))].sort((a, b) => a - b);
+    for (const id of ids) {
+      await this.walletPurposeService.claim(client, { userId, accountId: id, purpose: 'hedge' });
+    }
+    if (isOff && configured != null) await this.walletPurposeService.assertOwnAccount(client, { userId, accountId: configured });
+  }
+
   async createOrchestrator({ userId, ...input }) {
     if (!userId) throw new ValidationError('userId es requerido');
     if (!input.name) throw new ValidationError('name es requerido');
@@ -458,7 +475,7 @@ class LpOrchestratorService {
     }
 
     const now = Date.now();
-    const id = await this.repo.create({
+    const record = {
       userId,
       accountId: input.accountId ?? null,
       name: input.name,
@@ -483,6 +500,10 @@ class LpOrchestratorService {
       creationOperationId: input.creationOperationId ?? null,
       createdAt: now,
       updatedAt: now,
+    };
+    const id = await this._withTransaction(async (client) => {
+      await this._reserveAccounts(client, userId, record);
+      return this.repo.create(record, client);
     });
 
     if (!id) throw new Error('No se pudo crear el orquestador');
@@ -1662,9 +1683,12 @@ class LpOrchestratorService {
       : undefined;
     const nextProtection = protectionConfig !== undefined ? protectionConfig : undefined;
 
-    await this.repo.updateConfig(userId, orchestratorId, {
-      strategyConfig: nextStrategy,
-      protectionConfig: nextProtection,
+    await this._withTransaction(async (client) => {
+      if (nextProtection) await this._reserveAccounts(client, userId, { protectionConfig: nextProtection });
+      await this.repo.updateConfig(userId, orchestratorId, {
+        strategyConfig: nextStrategy,
+        protectionConfig: nextProtection,
+      }, client);
     });
 
     // El JSON del orquestador es la INTENCION; quien rebalancea es la

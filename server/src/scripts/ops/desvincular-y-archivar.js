@@ -57,7 +57,7 @@ async function main() {
     // segura —abortar de mas— pero un guard que salta por un dato falso deja de
     // creerse, y entonces se ignora el dia que tiene razon.
     if (p) {
-      const hl = await hlRegistry.getOrCreate(USER_ID, p.accountId);
+      const hl = await hlRegistry.getOrCreate(USER_ID, p.accountId, { origin: 'hedge' });
       const state = await hl.getClearinghouseState();
       const pos = (state.assetPositions || [])
         .map((x) => x.position)

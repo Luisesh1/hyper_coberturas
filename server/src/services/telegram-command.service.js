@@ -168,7 +168,7 @@ class TelegramCommandService {
   async _defaultTradingFactory(userId, accountId) {
     const [account, hl, tg] = await Promise.all([
       this.accountsService.resolveAccount(userId, accountId),
-      this.hyperliquidRegistry.getOrCreate(userId, accountId),
+      this.hyperliquidRegistry.getOrCreate(userId, accountId, { origin: 'manual' }),
       this.telegramRegistry.getOrCreate(userId),
     ]);
     return new TradingService(userId, account, hl, tg);

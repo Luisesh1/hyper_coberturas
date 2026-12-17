@@ -4,9 +4,15 @@ const asyncHandler = require('../middleware/async-handler');
 const { authenticate } = require('../middleware/auth.middleware');
 const botsService = require('../services/bots.service');
 const botRegistry = require('../services/bot.registry');
+const { parseId } = require('../services/strategies.service');
+const { ValidationError } = require('../errors/app-error');
 
 const router = Router();
 router.use(authenticate);
+
+router.param('id', (_req, _res, next, id) => {
+  next(parseId(id) ? undefined : new ValidationError('El identificador del bot no es válido'));
+});
 
 // Rate limit para operaciones de lifecycle de bots: 10 por minuto por usuario
 const botLifecycleLimiter = rateLimit({
@@ -49,8 +55,13 @@ router.post('/:id/duplicate', asyncHandler(async (req, res) => {
   res.status(201).json({ success: true, data });
 }));
 
+router.post('/:id/update-version', botLifecycleLimiter, asyncHandler(async (req, res) => {
+  const data = await botsService.updateBotVersion(req.user.userId, req.params.id);
+  res.json({ success: true, data });
+}));
+
 router.post('/:id/activate', botLifecycleLimiter, asyncHandler(async (req, res) => {
-  await botRegistry.activate(req.user.userId, Number(req.params.id));
+  await botRegistry.activate(req.user.userId, Number(req.params.id), { updatedAt: req.body?.updatedAt });
   const data = await botsService.getBot(req.user.userId, Number(req.params.id));
   res.json({ success: true, data });
 }));

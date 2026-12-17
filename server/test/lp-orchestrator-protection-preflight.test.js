@@ -6,6 +6,8 @@ const {
   PREFLIGHT_CHECKS,
 } = require('../src/services/lp-orchestrator/protection-preflight');
 
+require('./helpers/free-wallets').useFreeWallets();
+
 // El pre-flight es un dry-run: no debe tocar nada. Todos los colaboradores
 // se inyectan, así que los fakes describen exactamente el estado del mundo
 // que cada test quiere probar.

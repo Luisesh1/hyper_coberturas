@@ -20,6 +20,8 @@ const {
 } = require('../src/services/uniswap-protection.service');
 const { resolveLivePolicy } = require('../src/services/protected-pool-delta-neutral.helpers');
 
+require('./helpers/free-wallets').useFreeWallets();
+
 function buildPool(overrides = {}) {
   return {
     mode: 'lp_position',
@@ -949,4 +951,30 @@ test('deactivateProtectedPool delega la desactivacion delta-neutral al servicio 
 
   assert.deepEqual(delegated, [33]);
   assert.equal(result.strategyState.status, 'deactivating');
+});
+
+test('crear o reactivar una protección reserva su wallet; si es de bots, no se escribe ni se abre nada', async () => {
+  for (const mode of ['static', 'delta_neutral']) {
+    for (const existing of [null, { id: 77, status: 'inactive' }]) {
+      const writes = [];
+      const claims = [];
+      const untouched = (name) => async () => { writes.push(name); return 77; };
+      await assert.rejects(createProtectedPool({
+        userId: 1, pool: mode === 'static' ? buildPool() : buildDeltaNeutralPool(), accountId: 5, leverage: 7, configuredNotionalUsd: 1500, protectionMode: mode,
+      }, {
+        availableAssets: [{ name: 'BTC', maxLeverage: 30 }, { name: 'ETH', maxLeverage: 25 }],
+        mids: { BTC: '50000', ETH: '2500' },
+        hyperliquidAccountsService: { resolveAccount: async (_userId, id, { defaultFor }) => { assert.equal(defaultFor, 'hedge'); return { id, address: '0xabc' }; } },
+        walletPurposeService: { withClaim: async (request) => { claims.push(request); throw new Error('es de bots'); } },
+        protectedPoolRepository: {
+          findReusableByIdentity: async () => existing, listActiveByUser: async () => [], getById: async () => null,
+          create: untouched('create'), reactivate: untouched('reactivate'), updateSnapshot: untouched('updateSnapshot'), assignCreationOperation: untouched('assign'),
+        },
+        hedgeRegistry: { getOrCreate: async () => ({ validateCreateRequest() {}, createHedge: untouched('createHedge') }) },
+        protectedPoolDeltaNeutralService: { bootstrapProtection: untouched('bootstrap') },
+        timeInRangeService: buildTimeInRangeService(),
+      }), /es de bots/);
+      assert.deepEqual([claims, writes], [[{ userId: 1, accountId: 5, purpose: 'hedge' }], []], mode);
+    }
+  }
 });

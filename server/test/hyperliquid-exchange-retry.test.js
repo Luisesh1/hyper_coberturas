@@ -4,12 +4,14 @@ const assert = require('node:assert/strict');
 const httpClient = require('../src/shared/platform/http/http-client');
 const HyperliquidService = require('../src/services/hyperliquid.service');
 
+require('./helpers/free-wallets').useFreeWallets();
+
 // Clave quemada de pruebas: nunca sale de este proceso, solo hace falta para
 // que el servicio pueda firmar y llegar al POST que interceptamos.
 const TEST_KEY = '0x59c6995e998f97a5a0044966f0945389dc9e86dae88c7a8412f4603b6b78690d';
 
 function buildService() {
-  return new HyperliquidService({ privateKey: TEST_KEY });
+  return new HyperliquidService({ privateKey: TEST_KEY }).withOrigin('hedge');
 }
 
 /**

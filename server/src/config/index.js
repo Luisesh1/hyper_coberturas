@@ -161,6 +161,9 @@ const config = {
     marketOrderSlippage: parseFloat(process.env.MARKET_ORDER_SLIPPAGE) || 0.002,
   },
   bots: {
+    // Activar bots con dinero real (mainnet). Apagado salvo que valga exactamente `true`.
+    // Solo frena al usuario al activar: los ya activos se cargan, protegen y cierran igual.
+    liveActivationEnabled: process.env.BOTS_LIVE_ACTIVATION_ENABLED === 'true',
     retryBaseMs: parseInt(process.env.BOT_RETRY_BASE_MS, 10) || 15_000,
     retryMaxMs: parseInt(process.env.BOT_RETRY_MAX_MS, 10) || 300_000,
     maxConsecutiveFailures: parseInt(process.env.BOT_MAX_CONSECUTIVE_FAILURES, 10) || 5,

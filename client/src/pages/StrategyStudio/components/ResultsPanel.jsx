@@ -4,20 +4,20 @@ import { formatDate, formatNumber } from '../../../utils/formatters';
 import styles from './ResultsPanel.module.css';
 
 const SUMMARY_KEYS = [
-  ['netPnl', 'Net PnL'],
-  ['maxDrawdown', 'Max drawdown'],
-  ['profitFactor', 'Profit factor'],
-  ['expectancy', 'Expectancy'],
-  ['trades', 'Trades'],
-  ['winRate', 'Win rate %'],
+  ['netPnl', 'Resultado neto'],
+  ['maxDrawdown', 'Caída máxima'],
+  ['profitFactor', 'Factor de beneficio'],
+  ['expectancy', 'Media por operación'],
+  ['trades', 'Operaciones'],
+  ['winRate', 'Ganadas, %'],
 ];
 
 const TABS = [
   { id: 'summary', label: 'Resumen' },
-  { id: 'trades', label: 'Trades' },
-  { id: 'signals', label: 'Senales' },
+  { id: 'trades', label: 'Operaciones' },
+  { id: 'signals', label: 'Señales' },
   { id: 'assumptions', label: 'Supuestos' },
-  { id: 'validation', label: 'Validacion' },
+  { id: 'validation', label: 'Validación' },
 ];
 
 function normalizeMetricRows(metrics) {
@@ -44,7 +44,7 @@ function MiniSeriesChart({ equitySeries = [], drawdownSeries = [] }) {
   if (!equitySeries.length && !drawdownSeries.length) {
     return (
         <div className={styles.miniChartEmpty}>
-        Sin series para graficar todavia.
+        Sin series para mostrar todavía.
         </div>
     );
   }
@@ -55,16 +55,16 @@ function MiniSeriesChart({ equitySeries = [], drawdownSeries = [] }) {
   return (
     <div className={styles.miniChartCard}>
       <div className={styles.miniChartHeader}>
-        <strong>Equity vs drawdown</strong>
-        <span>Vista rapida del draft actual</span>
+        <strong>Capital y caída</strong>
+        <span>Vista rápida del borrador actual</span>
       </div>
       <svg viewBox="0 0 320 88" className={styles.miniChart} aria-label="Mini chart">
         <path d={equityPath} className={styles.equityPath} />
         <path d={drawdownPath} className={styles.drawdownPath} />
       </svg>
       <div className={styles.miniLegend}>
-        <span><i className={styles.legendEquity} /> Equity</span>
-        <span><i className={styles.legendDrawdown} /> Drawdown</span>
+        <span><i className={styles.legendEquity} /> Capital</span>
+        <span><i className={styles.legendDrawdown} /> Caída</span>
       </div>
     </div>
   );
@@ -100,12 +100,14 @@ export function ResultsPanel({
         {TABS.map((item) => (
           <button
             key={item.id}
+            type="button"
+            aria-pressed={tab === item.id}
             className={`${styles.tab} ${tab === item.id ? styles.tabActive : ''}`}
             onClick={() => setTab(item.id)}
           >
             {item.label}
             {item.id === 'summary' && metrics && (
-              <span className={styles.tabBadge}>{metrics.trades ?? 0} trades</span>
+              <span className={styles.tabBadge}>{metrics.trades ?? 0} operaciones</span>
             )}
             {item.id === 'validation' && validationResult && (
               <span className={styles.tabBadge}>{validationResult.signal?.type || 'hold'}</span>
@@ -120,10 +122,10 @@ export function ResultsPanel({
             <>
               <div className={styles.infoRow}>
                 <span className={styles.infoBadge}>
-                  {backtestResult?.config?.strategyMode === 'draft' ? 'Backtest con draft' : 'Ultimo backtest guardado'}
+                  {backtestResult?.config?.strategyMode === 'draft' ? 'Backtest con el borrador' : 'Último backtest guardado'}
                 </span>
                 {draftStatus?.lastBacktestAt && (
-                  <span className={styles.infoText}>Ultimo backtest: {formatDate(draftStatus.lastBacktestAt)}</span>
+                  <span className={styles.infoText}>Último backtest: {formatDate(draftStatus.lastBacktestAt)}</span>
                 )}
               </div>
               <div className={styles.metricsGrid}>
@@ -140,7 +142,7 @@ export function ResultsPanel({
               />
               {configEntries.length > 0 && (
                 <div className={styles.paramsCard}>
-                  <h4 className={styles.sectionTitle}>Parametros efectivos</h4>
+                  <h4 className={styles.sectionTitle}>Parámetros usados</h4>
                   <div className={styles.paramsGrid}>
                     {configEntries.map(([key, value]) => (
                       <div key={key} className={styles.paramChip}>
@@ -153,7 +155,7 @@ export function ResultsPanel({
               )}
             </>
           ) : (
-            <EmptyState icon="&#128202;" title="Sin backtest" description="Ejecuta un backtest del draft actual para ver metricas, series y parametros." />
+            <EmptyState icon="&#128202;" title="Sin backtest" description="Pulsa «Backtest» para ver aquí los resultados del borrador." />
           )
         )}
 
@@ -163,7 +165,7 @@ export function ResultsPanel({
               <table className={styles.table}>
                 <thead>
                   <tr>
-                    <th>Side</th>
+                    <th>Lado</th>
                     <th>Entrada</th>
                     <th>Salida</th>
                     <th>PnL</th>
@@ -184,7 +186,7 @@ export function ResultsPanel({
               </table>
             </div>
           ) : (
-            <EmptyState icon="&#8646;" title="Sin trades detallados" description="Los trades apareceran aqui cuando corras un backtest del draft." />
+            <EmptyState icon="&#8646;" title="Sin operaciones" description="Aparecerán aquí al ejecutar un backtest." />
           )
         )}
 
@@ -195,8 +197,8 @@ export function ResultsPanel({
                 <thead>
                   <tr>
                     <th>Hora</th>
-                    <th>Signal</th>
-                    <th>Action</th>
+                    <th>Señal</th>
+                    <th>Acción</th>
                     <th>Precio</th>
                   </tr>
                 </thead>
@@ -213,7 +215,7 @@ export function ResultsPanel({
               </table>
             </div>
           ) : (
-            <EmptyState icon="&#9673;" title="Sin senales" description="Corre una simulacion del draft actual para inspeccionar la secuencia de senales." />
+            <EmptyState icon="&#9673;" title="Sin señales" description="Aparecerán aquí al ejecutar un backtest." />
           )
         )}
 
@@ -233,14 +235,14 @@ export function ResultsPanel({
                     <strong>{backtestResult.config.limit ? `${backtestResult.config.limit} velas` : 'Custom'}</strong>
                   </div>
                   <div className={styles.paramChip}>
-                    <span>Timeframe</span>
+                    <span>Temporalidad</span>
                     <strong>{backtestResult.config.timeframe}</strong>
                   </div>
                 </>
               )}
             </div>
           ) : (
-            <EmptyState icon="&#9881;" title="Sin supuestos" description="Los supuestos de ejecucion apareceran con el proximo backtest del draft." />
+            <EmptyState icon="&#9881;" title="Sin supuestos" description="Aparecerán aquí al ejecutar un backtest." />
           )
         )}
 
@@ -248,21 +250,21 @@ export function ResultsPanel({
           validationResult ? (
             <>
               <div className={styles.infoRow}>
-                <span className={styles.infoBadge}>Validado con draft</span>
+                <span className={styles.infoBadge}>Borrador validado</span>
                 {draftStatus?.lastValidationAt && (
-                  <span className={styles.infoText}>Ultima validacion: {formatDate(draftStatus.lastValidationAt)}</span>
+                  <span className={styles.infoText}>Última validación: {formatDate(draftStatus.lastValidationAt)}</span>
                 )}
               </div>
               <div className={styles.metricsGrid}>
-                <div className={styles.metric}><span>Asset</span><strong>{validationResult.asset}</strong></div>
-                <div className={styles.metric}><span>Timeframe</span><strong>{validationResult.timeframe}</strong></div>
-                <div className={styles.metric}><span>Signal</span><strong className={signalClass(validationResult.signal?.type)}>{validationResult.signal?.type || 'hold'}</strong></div>
+                <div className={styles.metric}><span>Activo</span><strong>{validationResult.asset}</strong></div>
+                <div className={styles.metric}><span>Temporalidad</span><strong>{validationResult.timeframe}</strong></div>
+                <div className={styles.metric}><span>Señal</span><strong className={signalClass(validationResult.signal?.type)}>{validationResult.signal?.type || 'hold'}</strong></div>
                 <div className={styles.metric}><span>Velas</span><strong>{validationResult.diagnostics?.candles || 0}</strong></div>
               </div>
               <pre className={styles.json}>{JSON.stringify(validationResult.signal, null, 2)}</pre>
             </>
           ) : (
-            <EmptyState icon="&#9654;" title="Sin validacion" description="Ejecuta una validacion del draft actual para ver la senal resultante." />
+            <EmptyState icon="&#9654;" title="Sin validación" description="Pulsa «Validar» para comprobar el código y ver su señal." />
           )
         )}
       </div>

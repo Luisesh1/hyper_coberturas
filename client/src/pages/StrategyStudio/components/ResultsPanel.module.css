@@ -20,7 +20,7 @@
   padding: 12px;
   font-size: 0.82rem;
   font-weight: 700;
-  color: var(--text-tertiary);
+  color: var(--text-secondary);
   background: none;
   border: none;
   border-bottom: 2px solid transparent;
@@ -37,7 +37,7 @@
   padding: 2px 7px;
   background: var(--bg-input);
   border-radius: var(--radius-pill);
-  color: var(--text-hint);
+  color: var(--text-secondary);
 }
 
 .content {
@@ -64,7 +64,7 @@
 
 .infoText {
   font-size: 0.78rem;
-  color: var(--text-hint);
+  color: var(--text-secondary);
 }
 
 .metricsGrid {
@@ -87,7 +87,7 @@
 .paramChip span {
   font-size: 0.68rem;
   font-weight: 600;
-  color: var(--text-hint);
+  color: var(--text-secondary);
   text-transform: uppercase;
   letter-spacing: 0.3px;
 }
@@ -121,7 +121,7 @@
 
 .miniChartHeader span {
   font-size: 0.74rem;
-  color: var(--text-hint);
+  color: var(--text-secondary);
 }
 
 .miniChart {
@@ -170,7 +170,7 @@
   padding: 14px;
   border-radius: var(--radius-md);
   background: var(--bg-primary);
-  color: var(--text-hint);
+  color: var(--text-secondary);
   font-size: 0.78rem;
   margin-bottom: 12px;
 }
@@ -216,7 +216,7 @@
 }
 
 .table th {
-  color: var(--text-hint);
+  color: var(--text-secondary);
   font-size: 0.72rem;
   text-transform: uppercase;
   letter-spacing: 0.4px;
@@ -237,3 +237,7 @@
 
 .long { color: var(--green); font-weight: 700; }
 .short { color: var(--red); font-weight: 700; }
+
+@media (max-width: 768px) {
+  .tab { flex-basis: 40%; min-height: 44px; }
+}

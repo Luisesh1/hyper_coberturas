@@ -34,6 +34,7 @@ class HyperliquidWsClient {
     this.pingInterval = null;
     this.reconnectTimeout = null;
     this.subscriptions = []; // suscripciones activas a restaurar en reconexion
+    this.beforeUserSubscribe = null; // aviso de que se va a suscribir una wallet (no de bots)
     this._lastMessageAt = null;
     this._watchdogInterval = null;
     this._reconnectAttempts = 0;
@@ -98,6 +99,13 @@ class HyperliquidWsClient {
    * @param {object} subscription - Objeto de suscripcion (ej: { type: 'allMids' })
    */
   subscribe(subscription) {
+    if (subscription.user && subscription.type !== 'userFills') {
+      try {
+        this.beforeUserSubscribe?.(subscription.user);
+      } catch (err) {
+        logger.warn('hl_ws_before_subscribe_failed', { error: err.message });
+      }
+    }
     // Evitar suscripciones duplicadas
     const key = JSON.stringify(subscription);
     const alreadySubscribed = this.subscriptions.some(

@@ -1,48 +1,18 @@
 .bar {
   display: flex;
   flex-wrap: wrap;
-  gap: 8px;
-  align-items: center;
+  align-items: flex-start;
+  gap: var(--sp-2);
 }
 
-.saveBtn, .actionBtn {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 9px 18px;
-  font-size: 0.82rem;
-  font-weight: 700;
-  border-radius: var(--radius-sm);
-  cursor: pointer;
-  transition: all var(--transition-fast);
-  border: 1px solid transparent;
-}
-
-.saveBtn {
-  color: #fff;
-  background: linear-gradient(135deg, var(--teal), var(--green));
-}
-.saveBtn:hover { filter: brightness(1.1); }
-.saveBtn:disabled { opacity: 0.5; cursor: not-allowed; }
-
-.actionBtn {
-  color: var(--text-secondary);
-  background: var(--bg-input);
-  border-color: var(--border);
-}
-.actionBtn:hover { color: var(--text-primary); border-color: var(--text-tertiary); }
-.actionBtn:disabled { opacity: 0.4; cursor: not-allowed; }
-
-.activate {
-  color: var(--green);
+.bar .activate {
+  color: var(--status-ok);
   border-color: var(--green-border);
-  background: var(--green-bg);
+  background: var(--status-ok-bg);
 }
-.activate:hover { background: rgba(34, 197, 94, 0.2); }
 
-.pause {
-  color: var(--amber);
+.bar .pause {
+  color: var(--status-warn);
   border-color: var(--amber-border);
-  background: var(--amber-bg);
+  background: var(--status-warn-bg);
 }
-.pause:hover { background: rgba(245, 158, 11, 0.2); }

@@ -1,5 +1,9 @@
 import { formatDate, formatNumber } from '../../../utils/formatters';
+import { pauseReason, runtimeLabel, versionLabel } from '../botView';
 import styles from './BotLiveStatus.module.css';
+
+const SIDES = { long: 'Largo', short: 'Corto' };
+const SIGNALS = { long: 'Largo', short: 'Corto', close: 'Cerrar', hold: 'Esperar' };
 
 function computePerformance(runs = []) {
   const closedTrades = runs
@@ -27,7 +31,7 @@ function computePerformance(runs = []) {
 }
 
 function formatSignedUsd(value) {
-  const numeric = Number(value);
+  const numeric = value == null ? NaN : Number(value);
   if (!Number.isFinite(numeric)) return '—';
   const sign = numeric > 0 ? '+' : numeric < 0 ? '-' : '';
   return `${sign}$${formatNumber(Math.abs(numeric), 2)}`;
@@ -37,7 +41,7 @@ export function BotLiveStatus({ bot, runs = [] }) {
   if (!bot) {
     return (
       <div className={styles.panel}>
-        <h3 className={styles.panelTitle}>Estado live</h3>
+        <h3 className={styles.panelTitle}>Estado</h3>
         <p className={styles.empty}>Selecciona un bot para ver su estado</p>
       </div>
     );
@@ -47,25 +51,26 @@ export function BotLiveStatus({ bot, runs = [] }) {
   const pnlTone = performance.netPnl > 0 ? 'healthy' : performance.netPnl < 0 ? 'negative' : null;
   const winRateTone = performance.winRate >= 50 ? 'healthy' : performance.winRate != null ? 'negative' : null;
   const metrics = [
-    { label: 'Runtime', value: bot.runtime?.state || 'healthy', tone: bot.runtime?.state },
-    { label: 'PnL real', value: formatSignedUsd(performance.netPnl), tone: pnlTone },
-    { label: 'Win rate real', value: performance.winRate != null ? `${formatNumber(performance.winRate, 2)}%` : '—', tone: winRateTone },
-    { label: 'Trades cerrados', value: String(performance.tradeCount || 0) },
-    { label: 'Prom. trade', value: formatSignedUsd(performance.avgTrade) },
+    { label: 'Versión', value: versionLabel(bot) },
+    { label: 'Posición', value: bot.managedPosition ? `${SIDES[bot.managedPosition.side] || bot.managedPosition.side} ${bot.managedPosition.size}` : 'Ninguna' },
+    { label: 'Funcionamiento', value: runtimeLabel(bot.runtime?.state), tone: bot.runtime?.state },
+    { label: 'Resultado por señal', value: formatSignedUsd(performance.netPnl), tone: pnlTone },
+    { label: 'Ganadas', value: performance.winRate != null ? `${formatNumber(performance.winRate, 2)}%` : '—', tone: winRateTone },
+    { label: 'Cierres por señal', value: String(performance.tradeCount || 0) },
+    { label: 'Media por operación', value: formatSignedUsd(performance.avgTrade) },
     { label: 'Mejor / peor', value: performance.tradeCount ? `${formatSignedUsd(performance.bestTrade)} / ${formatSignedUsd(performance.worstTrade)}` : '—' },
-    { label: 'Ultima evaluacion', value: formatDate(bot.lastEvaluatedAt) },
-    { label: 'Ultima vela', value: formatDate(bot.lastCandleAt) },
-    { label: 'Signal', value: bot.lastSignal?.type || '—' },
-    { label: 'Error', value: bot.lastError || 'Sin error', isError: !!bot.lastError },
-    { label: 'Motivo pausa', value: bot.runtime?.systemPauseReason || '—', isError: !!bot.runtime?.systemPauseReason },
-    { label: 'Proximo retry', value: formatDate(bot.runtime?.nextRetryAt) },
-    { label: 'Ultima accion', value: bot.runtime?.lastRecoveryAction || '—' },
+    { label: 'Última evaluación', value: formatDate(bot.lastEvaluatedAt) },
+    { label: 'Última vela', value: formatDate(bot.lastCandleAt) },
+    { label: 'Última señal', value: SIGNALS[bot.lastSignal?.type] || bot.lastSignal?.type || '—' },
+    { label: 'Error', value: bot.lastError ? 'Ver el aviso de arriba' : 'Sin error', isError: !!bot.lastError },
+    { label: 'Motivo de la pausa', value: pauseReason(bot) || '—', isError: !!bot.runtime?.systemPauseReason },
+    { label: 'Próximo reintento', value: formatDate(bot.runtime?.nextRetryAt) },
     { label: 'Fallos seguidos', value: String(bot.runtime?.consecutiveFailures ?? 0), tone: (bot.runtime?.consecutiveFailures ?? 0) > 0 ? 'retrying' : null },
   ];
 
   return (
     <div className={styles.panel}>
-      <h3 className={styles.panelTitle}>Estado live</h3>
+      <h3 className={styles.panelTitle}>Estado</h3>
       <div className={styles.grid}>
         {metrics.map((m) => (
           <div key={m.label} className={styles.metric}>
@@ -74,6 +79,7 @@ export function BotLiveStatus({ bot, runs = [] }) {
           </div>
         ))}
       </div>
+      <p className={styles.note}>Resultado, ganadas, media y mejor/peor salen de los cierres por señal del historial reciente: no incluyen lo cerrado por stop loss, por take profit o a mano, ni descuentan comisiones.</p>
     </div>
   );
 }

@@ -139,8 +139,22 @@ class LpCreateSaga {
       || require('../../repositories/uniswap-operation.repository');
     this.verifiedHooksRepository = deps.verifiedHooksRepository
       || require('../../repositories/smart-contract-registry.repository');
+    this.walletPurposeService = deps.walletPurposeService
+      || require('../wallet-purpose/wallet-purpose.service');
     this.newOperationKey = deps.newOperationKey
       || (() => `orch_lp_create:${require('node:crypto').randomUUID()}`);
+  }
+
+  /**
+   * Escribe la creación y, en la misma transacción, reserva para coberturas la
+   * cuenta de su plan: si es de bots, falla antes de firmar o de abrir el short.
+   */
+  async _reserveAndWrite(userId, plan, write) {
+    const accountId = plan?.mode === 'standalone' || plan?.protection?.enabled === false
+      ? null
+      : plan?.protection?.accountId;
+    if (accountId == null) return write();
+    return this.walletPurposeService.withClaim({ userId, accountId: Number(accountId), purpose: 'hedge' }, write);
   }
 
   /**
@@ -182,7 +196,7 @@ class LpCreateSaga {
       });
     }
     const operationKey = this.newOperationKey();
-    const operation = await this.operationRepo.createOrReuse({
+    const operation = await this._reserveAndWrite(userId, plan, (client) => this.operationRepo.createOrReuse({
       userId,
       operationKey,
       kind: 'orchestrated_lp_create',
@@ -194,7 +208,7 @@ class LpCreateSaga {
       status: 'awaiting_signature',
       step: 'awaiting_signature',
       plan,
-    });
+    }, client));
     return { operationKey, operationId: operation.id };
   }
 
@@ -328,7 +342,9 @@ class LpCreateSaga {
       positionIdentifier: String(survivingLp.positionIdentifier),
       txHashes: survivingLp.txHashes || operation.txHashes || [],
     };
-    const reopened = await this.operationRepo.reopenCompensated(userId, operationKey, { finalizeResult, plan });
+    const reopened = await this._reserveAndWrite(userId, plan || operation.plan, (client) => (
+      this.operationRepo.reopenCompensated(userId, operationKey, { finalizeResult, plan }, client)
+    ));
     if (!reopened) {
       const busy = new Error('La creación ya se está reintentando. Consulta el estado de la operación.');
       busy.code = 'OPERATION_IN_PROGRESS';

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { MOBILE_QUERY, useMediaQuery } from '../../TradingView/useMediaQuery';
 import { optionsStrategiesApi } from '../optionsAutomationApi';
-import { sameId, useDetailParam } from '../useDetailParam';
+import { sameId, useDetailParam } from '../../../hooks/useDetailParam';
 import StrategyList, { Pnl } from './StrategyList';
 import StrategyDetail from './StrategyDetail';
 import StrategyForm from './StrategyForm';

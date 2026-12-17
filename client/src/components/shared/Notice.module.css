@@ -1,0 +1,46 @@
+.notice {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--sp-3);
+  padding: var(--sp-3) var(--sp-4);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  color: var(--text-primary);
+  font-size: var(--fs-sm);
+  line-height: var(--lh-normal);
+  overflow-wrap: anywhere;
+}
+
+.icon {
+  flex: none;
+  font-weight: var(--fw-bold);
+}
+
+.body {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: var(--sp-3);
+  min-width: 0;
+}
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: var(--sp-2);
+}
+
+.info { background: var(--status-info-bg); border-color: var(--border); }
+.info .icon { color: var(--status-info); }
+.ok { background: var(--status-ok-bg); border-color: var(--green-border); }
+.ok .icon { color: var(--status-ok); }
+.warn { background: var(--status-warn-bg); border-color: var(--amber-border); }
+.warn .icon { color: var(--status-warn); }
+.error { background: var(--status-error-bg); border-color: var(--red-border); }
+.error .icon { color: var(--status-error); }
+
+@media (max-width: 768px) {
+  .actions > button,
+  .actions > a { min-height: 44px; }
+}

@@ -54,13 +54,13 @@ const BASE_NAV = [
   { id: 'metricas', path: '/metricas', label: '📊 Metricas', activeClass: 'modeBtnActive', title: 'Metricas' },
   { id: 'trading-view', path: '/trading-view', label: '📈 Trading View', activeClass: 'modeBtnActive', title: 'Trading View' },
   { id: 'options', path: '/opciones', label: '🎯 Opciones', activeClass: 'modeBtnActive', title: 'Opciones' },
-  { id: 'settings', path: '/config',     label: '⚙ Config',       activeClass: 'modeBtnActive',  title: 'Configuracion' },
+  { id: 'settings', path: '/config',     label: '⚙ Config',       activeClass: 'modeBtnActive',  title: 'Configuración' },
 ];
 
 const FULLSCREEN_ROUTES = new Set(['/trading-view', '/trading-view/multi']);
 // Rutas a todo el ancho (sin el panel de precios lateral) pero con el
 // padding y el scroll normales del contenido.
-const WIDE_ROUTES = new Set(['/opciones']);
+const WIDE_ROUTES = new Set(['/opciones', '/bots', '/config']);
 
 const SUPER_NAV = [
   { id: 'users', path: '/usuarios', label: '👥 Usuarios', activeClass: 'modeBtnActive', title: 'Usuarios' },

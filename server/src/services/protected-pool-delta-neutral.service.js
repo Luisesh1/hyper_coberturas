@@ -1,6 +1,8 @@
 const config = require('../config');
 const db = require('../db');
 const logger = require('./logger.service');
+const walletPurpose = require('./wallet-purpose/wallet-purpose.service');
+const { ValidationError } = require('../errors/app-error');
 const protectedPoolRepository = require('../repositories/protected-uniswap-pool.repository');
 const deltaRebalanceLogRepository = require('../repositories/protected-pool-delta-rebalance.repository');
 const decisionLogRepository = require('../repositories/protection-decision-log.repository');
@@ -1295,11 +1297,17 @@ class ProtectedPoolDeltaNeutralService {
    *
    * Este método NO requiere que la protección esté `active`: funciona
    * sobre cualquier registro de protected_pool y la dejará deactivated.
+   *
+   * Salvo si está inactiva y su wallet es ahora de bots: ese short puede ser de
+   * un bot. Una activa se cierra siempre, y también si no se puede leer el uso.
    */
   async forceCloseHedge(protection) {
     const strategyState = normalizeStrategyState(protection.strategyState);
-    const hl = await this.hlRegistry.getOrCreate(protection.userId, protection.accountId);
-    const tradingService = await this.getTradingService(protection.userId, protection.accountId);
+    const hl = await this.hlRegistry.getOrCreate(protection.userId, protection.accountId, { origin: 'hedge' });
+    if (protection.status === 'inactive' && await walletPurpose.isConfirmedForBots(hl.address)) {
+      throw new ValidationError('La protección está inactiva y su cuenta es ahora para bots: el short abierto puede ser de un bot. Ciérralo a mano desde Trading si sabes que no lo es.');
+    }
+    const tradingService = await this.getTradingService(protection.userId, protection.accountId, { origin: 'hedge' });
     const position = await hl.getPosition(protection.inferredAsset).catch((err) => {
       logger.warn('forceCloseHedge_getPosition_failed', { protectionId: protection.id, asset: protection.inferredAsset, error: err.message });
       return null;
@@ -1552,8 +1560,8 @@ class ProtectedPoolDeltaNeutralService {
 
   async _continueDeactivation(protection, context = {}) {
     const strategyState = normalizeStrategyState(protection.strategyState);
-    const tradingService = context.tradingService || await this.getTradingService(protection.userId, protection.accountId);
-    const hl = context.hl || await this.hlRegistry.getOrCreate(protection.userId, protection.accountId);
+    const tradingService = context.tradingService || await this.getTradingService(protection.userId, protection.accountId, { origin: 'hedge' });
+    const hl = context.hl || await this.hlRegistry.getOrCreate(protection.userId, protection.accountId, { origin: 'hedge' });
 
     // Lectura de posición robusta: si el contexto ya la trae (desde el tick
     // principal) la usamos; si no (p. ej. desde requestDeactivate) pasamos por

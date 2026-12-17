@@ -118,7 +118,7 @@ function signInChild(env) {
     const config = require('./src/config');
     const HyperliquidService = require('./src/services/hyperliquid.service');
     (async () => {
-      const service = new HyperliquidService({ privateKey: ${JSON.stringify(THROWAWAY_KEY)} });
+      const service = new HyperliquidService({ privateKey: ${JSON.stringify(THROWAWAY_KEY)} }).withOrigin('manual');
       const action = { type: 'cancel', cancels: [{ a: 0, o: 1 }] };
       await service._sendAction(action);
       console.log(JSON.stringify({ isTestnet: config.hyperliquid.isTestnet, address: service.signerAddress, posted }));

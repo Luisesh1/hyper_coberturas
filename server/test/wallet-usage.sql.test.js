@@ -29,6 +29,7 @@ INSERT INTO hyperliquid_accounts(id,user_id,alias,address,private_key_encrypted,
  (6,1,'creando','${H('6')}','SECRET6',1,1),
  (7,1,'cfg-ok','${H('7')}','SECRET7',1,1),
  (8,2,'rota','','SECRET8',1,1),
+ (10,1,'libre','${H('b')}','SECRET10',1,1),
  (9,1,'solo-hedge','${H('9')}','SECRET9',1,1);
 -- una wallet en tres cuentas: hedge en la 1, bot activo en la 3
 INSERT INTO hedges(id,user_id,hyperliquid_account_id,asset,entry_price,exit_price,size,status,created_at) VALUES
@@ -77,7 +78,9 @@ INSERT INTO position_action_operations(id,user_id,operation_key,kind,action,netw
  (112,1,'k112','orchestrated_lp_create','a','n','v3','0x','[]','committing','s','{"mode":"standalone","protection":{"accountId":4}}',1,1),
  (113,1,'k113','orchestrated_lp_create','a','n','v3','0x','[]','committing','s','{"name":"\\u0000","protection":{"enabled":true,"accountId":6}}',1,1),
  (108,1,'k108','orchestrated_lp_create','a','n','v3','0x','[]','committing','s','{"protection":{"enabled":true,"accountId":5}}',1,1);
+-- En curso con orquestador: el de la 108 está archivado y el de la 113 apunta a otra cuenta (la 7).
 UPDATE lp_orchestrators SET creation_operation_id = 108 WHERE id = 10;
+UPDATE lp_orchestrators SET creation_operation_id = 113 WHERE id = 3;
 `;
 
 test('WALLET_USAGE_SQL contra Postgres real y migraciones reales', { skip }, async (t) => {
@@ -128,11 +131,10 @@ test('WALLET_USAGE_SQL contra Postgres real y migraciones reales', { skip }, asy
   const cross = wallets.find((x) => x.group === 'other_user');
   assert.deepEqual(cross.items.map((i) => `${i.kind}:${i.id}`).sort(), ['creation:106', 'orchestrator:1', 'orchestrator:2']);
 
-  // Sin uso: hedges cerrados/cancelados, orquestador archivado, creacion con orquestador ya creado (108).
-  const unused = by(H('5'));
-  assert.equal(unused.purpose, null);
-  assert.equal(unused.creations, 0);
-  assert.equal(unused.orchestrators, 0);
+  // Hedges cerrados/cancelados y orquestador archivado no cuentan; su creacion aun en curso (108), si.
+  const reopening = by(H('5'));
+  assert.deepEqual([reopening.hedges, reopening.orchestrators, reopening.creations, reopening.purpose], [0, 0, 1, 'hedge']);
+  assert.equal(by(H('b')).purpose, null);
 
   // Creacion en curso suma como cobertura -> mixta con el bot activo 14.
   const creating = by(H('6'));

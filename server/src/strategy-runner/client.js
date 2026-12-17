@@ -5,7 +5,7 @@ const { setImmediate: yieldLoop, setTimeout: sleep } = require('node:timers/prom
 const config = require('../config');
 const { ValidationError, RunnerUnavailableError } = require('../errors/app-error');
 const {
-  LANES, MAX_REQUEST_BYTES, RESULT_LIMITS, assertJob, assertSafeResult, createRunner, lanesWithBatchSlots, parseResult,
+  LANES, MAX_REQUEST_BYTES, RESULT_LIMITS, UNSUPPORTED_TYPE, assertJob, assertSafeResult, createRunner, lanesWithBatchSlots, parseResult,
 } = require('./run-job');
 const { resultSchemas } = require('./schemas');
 
@@ -81,8 +81,10 @@ async function runOverSocket(socketPath, { type, lane, timeoutMs, body }) {
   }
   if (response.status === 200) return response.data;
   assertSafeResult(response.data, 'validate');
-  const message = parseResult(response.data);
-  throw new ValidationError(String(message?.error?.message || 'Error al ejecutar script'));
+  const message = String(parseResult(response.data)?.error?.message || 'Error al ejecutar script');
+  // runJob ya comprobó el tipo: el ejecutor es de una versión anterior (a medio desplegar).
+  if (message.startsWith(UNSUPPORTED_TYPE)) throw new RunnerUnavailableError(undefined, { cause: 'versión anterior' });
+  throw new ValidationError(message);
 }
 
 /**

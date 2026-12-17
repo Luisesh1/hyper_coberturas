@@ -7,6 +7,8 @@ async function placePositionProtection({
   size,
   slPrice,
   tpPrice,
+  slCloid = null,
+  tpCloid = null,
 }) {
   const assetName = asset.toUpperCase();
   const requestedSize = size != null ? Math.abs(parseFloat(size)) : null;
@@ -60,6 +62,7 @@ async function placePositionProtection({
       size: wireSize,
       triggerPx: formatPrice(parseFloat(slPrice)),
       isMarket: true,
+      ...(slCloid && { cloid: slCloid }),
     });
   }
 
@@ -69,6 +72,7 @@ async function placePositionProtection({
       isBuy: !isLong,
       size: wireSize,
       triggerPx: formatPrice(parseFloat(tpPrice)),
+      ...(tpCloid && { cloid: tpCloid }),
     });
   }
 

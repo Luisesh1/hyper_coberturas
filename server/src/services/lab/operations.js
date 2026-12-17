@@ -1,8 +1,10 @@
 'use strict';
 
+const { ONE, applyFill, openedBy, sideOf, sortFills, toNumber, toUnits } = require('./fill-math');
+
 /**
  * Operaciones normalizadas: el formato comun de las listas y del grafico de
- * precios. El backtest, el trading real y el shadow se convertiran a el.
+ * precios. El backtest y el trading real se convierten a el; el shadow lo hara.
  *
  * Operation = {
  *   id, side,
@@ -137,4 +139,108 @@ function operationsFromBacktest(result) {
   return assignIds(groupTrades(trades)).map(buildOperation);
 }
 
-module.exports = { operationsFromBacktest };
+// ── Ejecuciones reales ───────────────────────────────────────────────────────
+
+// `entry`: una orden de entrada que, al invertir, cerró también lo que quedaba del lado contrario.
+const EXIT_REASONS = { entry: 'signal_reverse', exit: 'signal_close', stop: 'stop_loss', take_profit: 'take_profit', manual: 'manual' };
+
+/** Precio medio ponderado de `{ qty, notional }` (el nocional lleva el doble de decimales). */
+const averagePrice = ({ qty, notional }) => notional / qty;
+const share = (amount, part, total) => (amount * part) / total;
+
+function addPart(target, fill, qty) {
+  target.qty += qty;
+  target.notional += qty * toUnits(fill.price);
+  target.fees += share(toUnits(fill.fee), qty, toUnits(fill.size));
+}
+
+function startOperation(fill) {
+  return {
+    id: String(fill.oid), side: sideOf(fill), time: fill.time, own: 0n, isIncomplete: false,
+    entry: { qty: 0n, notional: 0n, fees: 0n }, exits: [],
+  };
+}
+
+function addExit(position, fill, qty) {
+  let exit = position.exits.at(-1);
+  if (exit?.oid !== fill.oid) {
+    exit = { oid: fill.oid, role: fill.role, qty: 0n, notional: 0n, fees: 0n };
+    position.exits.push(exit);
+  }
+  addPart(exit, fill, qty);
+  exit.time = fill.time;
+}
+
+function finishOperation(position) {
+  const { entry } = position;
+  const entryPrice = averagePrice(entry);
+  let pnl = 0n;
+  let fees = entry.fees;
+  const exits = position.exits.map((exit) => {
+    const move = exit.notional - share(entry.notional, exit.qty, entry.qty);
+    const gross = (position.side === 'long' ? move : -move) / ONE;
+    const net = gross - share(entry.fees, exit.qty, entry.qty) - exit.fees;
+    pnl += net;
+    fees += exit.fees;
+    return {
+      time: exit.time, price: toNumber(averagePrice(exit)), qty: toNumber(exit.qty), reason: EXIT_REASONS[exit.role] ?? null, pnl: roundTo(toNumber(net), 8),
+    };
+  });
+  return {
+    id: position.id,
+    side: position.side,
+    entry: { time: position.time, price: toNumber(entryPrice), reason: null },
+    exits,
+    qty: toNumber(entry.qty),
+    stop: [],
+    takeProfit: [],
+    fees: roundTo(toNumber(fees), 8),
+    funding: 0,
+    pnl: roundTo(toNumber(pnl), 8),
+    status: position.own > 0n ? 'open' : 'closed',
+    ...(position.isIncomplete && { incomplete: true }),
+  };
+}
+
+/**
+ * Operaciones reales de UN bot a partir de sus `bot_fills` (formato en
+ * fill-math.js). Los fills de una misma orden van juntos, con su precio medio.
+ * Solo cuenta lo del bot: lo que otro añadió a su posición, y la parte de un
+ * cierre que le tocaba, quedan fuera. Como en el backtest, `pnl` es neto de
+ * comisiones.
+ *
+ * Los fills no traen el funding (0) ni los niveles de SL y TP (vacíos).
+ * `incomplete: true` si falta alguna salida: la posición se acabó sin que conste cómo.
+ */
+function operationsFromFills(fills) {
+  const byAsset = new Map();
+  for (const fill of Array.isArray(fills) ? fills : []) {
+    if (!byAsset.has(fill.asset)) byAsset.set(fill.asset, []);
+    byAsset.get(fill.asset).push(fill);
+  }
+  const positions = [];
+  for (const group of byAsset.values()) {
+    let open = null;
+    for (const fill of sortFills(group)) {
+      let closed = 0n;
+      if (open) {
+        const { before, cut } = applyFill(open.own, open.side, fill);
+        if (before < open.own) open.isIncomplete = true;
+        if (cut > 0n) addExit(open, fill, cut);
+        open.own = before - cut;
+        closed = cut;
+        if (open.own === 0n) open = null;
+      }
+      if (fill.role !== 'entry') continue;
+      const left = toUnits(fill.size) - closed;
+      const opened = openedBy(fill) < left ? openedBy(fill) : left;
+      if (opened === 0n) continue;
+      if (!open) positions.push(open = startOperation(fill));
+      addPart(open.entry, fill, opened);
+      open.own += opened;
+    }
+  }
+  return positions.sort((a, b) => a.time - b.time).map(finishOperation);
+}
+
+module.exports = { operationsFromBacktest, operationsFromFills };

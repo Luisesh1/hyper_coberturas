@@ -22,14 +22,18 @@ describe('BotLiveStatus', () => {
       },
     })} />);
 
-    expect(screen.getByText('paused_by_system')).toBeTruthy();
+    expect(screen.getByText('Pausado por el sistema')).toBeTruthy();
     expect(screen.getAllByText('Market down').length).toBeGreaterThan(0);
-    expect(screen.getByText('system_paused')).toBeTruthy();
     expect(screen.getByText('5')).toBeTruthy();
-    expect(screen.getByText('Motivo pausa')).toBeTruthy();
+    expect(screen.getByText('Motivo de la pausa')).toBeTruthy();
   });
 
-  it('muestra metricas reales basadas en trades cerrados del bot', () => {
+  it('sin cierres por señal no dice «$0»: pudo cerrar por SL', () => {
+    render(<BotLiveStatus bot={buildBot()} runs={[buildRun()]} />);
+    for (const label of ['Resultado por señal', 'Media por operación']) expect(screen.getByText(label).nextSibling.textContent).toBe('—');
+  });
+
+  it('cuenta los cierres por señal, y dice que faltan los de SL, TP y a mano', () => {
     render(
       <BotLiveStatus
         bot={buildBot()}
@@ -51,7 +55,10 @@ describe('BotLiveStatus', () => {
       />
     );
 
-    expect(screen.getByText('PnL real')).toBeTruthy();
+    expect(screen.getByText('Resultado por señal')).toBeTruthy();
+    expect(screen.queryByText('Resultado real')).toBeNull();
+    expect(screen.getByText('Cierres por señal')).toBeTruthy();
+    expect(screen.getByText(/no incluyen lo cerrado por stop loss, por take profit o a mano/i)).toBeTruthy();
     expect(screen.getByText('+$8.25')).toBeTruthy();
     expect(screen.getByText('50%')).toBeTruthy();
     expect(screen.getByText('2')).toBeTruthy();
