@@ -191,13 +191,18 @@ test('peticiones malformadas con token reciben un rechazo', async (t) => {
 test('un hijo muerto por SIGKILL ajeno es un fallo del ejecutor; pasarse de su memoria, del script', async (t) => {
   const runner = await startRunnerProcess(t);
   const pending = assert.rejects(
-    runner.runJob(job('const end = Date.now() + 8000; while (Date.now() < end) {}', { timeoutMs: 20_000 })),
+    runner.runJob(job('while (true) {}', { timeoutMs: 60_000 })),
     { code: 'RUNNER_UNAVAILABLE', reason: 'killed' },
   );
+  // Arrancar gasta mucho menos de 2 s de CPU: con eso ya corre el script, por
+  // cargada que esté la máquina. Antes, su muerte sería un fallo de arranque.
   let pid = '';
-  while (!pid) {
+  let cpuMs = 0;
+  while (cpuMs < 2_000) {
     await new Promise((resolve) => setTimeout(resolve, 300));
     pid = spawnSync('pgrep', ['-P', String(runner.child.pid)], { encoding: 'utf8' }).stdout.trim();
+    const [user, system] = pid ? fs.readFileSync(`/proc/${pid}/stat`, 'latin1').split(') ')[1].split(' ').slice(11, 13) : [0, 0];
+    cpuMs = (Number(user) + Number(system)) * 10;
   }
   process.kill(Number(pid), 'SIGKILL');
   await pending;
