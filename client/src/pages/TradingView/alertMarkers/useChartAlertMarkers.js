@@ -1,17 +1,16 @@
 import { useEffect, useMemo, useRef } from 'react';
 import { useAlertMarkerData } from './useAlertMarkerData';
 import { useAlertMarkerLayer } from './useAlertMarkerLayer';
-import { alertRanges, replayCutoffMs } from './markerModel';
+import { alertRanges } from './markerModel';
 
 // Pegamento de las marcas de alertas del gráfico principal: selección, backtest,
-// marcas en la serie de velas, contadores y avisos. En replay solo se ven los
-// disparos con evalTime ≤ instante actual del replay.
-export function useChartAlertMarkers({ asset, timeframe, candlesRef, candleSeriesRef, candleCount, replay, notify }) {
+// marcas en la serie de velas, contadores y avisos. `lastSeenMs`: último instante que se puede
+// enseñar (useReplayCutoff), Infinity fuera de replay. Sigue puesto mientras el replay vuelve al ancla.
+export function useChartAlertMarkers({ asset, timeframe, candlesRef, candleSeriesRef, candleCount, cutoffMs: lastSeenMs, replayAnchor = null, notify }) {
   // candlesRef se reasigna al cargar y se muta en sitio en replay: la identidad
   // del array + candleCount + estado del replay marcan cuándo recalcular.
   const chartCandles = candlesRef.current;
-  const replayActive = !!replay?.active;
-  const replayAnchor = replay?.anchor ?? null;
+  const replayActive = lastSeenMs !== Infinity;
 
   // En replay el rango baja hasta las velas del replay pero el borde derecho
   // sigue siendo el de la vista en vivo: el replay avanza hacia él.
@@ -31,7 +30,8 @@ export function useChartAlertMarkers({ asset, timeframe, candlesRef, candleSerie
     return [{ fromMs: r.fromMs, toMs: Math.max(r.toMs, liveToRef.current ?? r.toMs) }];
   }, [chartRanges, replayActive]);
 
-  const cutoffMs = replayCutoffMs(replay);
+  // La hora de un disparo es el cierre exacto de su vela, 1 ms después de lo último enseñado.
+  const cutoffMs = lastSeenMs + 1;
   const data = useAlertMarkerData({ asset, ranges, enabled: true, cutoffMs, notify });
   const { selection, eventsByAlert } = data;
   const { markers, timeline } = useAlertMarkerLayer({

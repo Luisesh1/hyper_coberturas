@@ -383,6 +383,30 @@ describe('TradingViewPage · Replay no adelanta el futuro', { timeout: 20_000 },
     await waitFor(() => expect(countIn(group)).toBeGreaterThan(before));
   });
 
+  it('las marcas de alertas tampoco, ni al empezar ni mientras se vuelve al ancla', async () => {
+    const ms = 15 * 60_000;
+    settingsApi.getChartAlertMarkers.mockResolvedValue({ items: [{ alertId: 'a1', color: '#facc15', hidden: false }] });
+    alertsApi.list.mockResolvedValue([{
+      id: 'a1', name: 'RSI bajo', updatedAt: 1, datasource: 'hyperliquid', direction: 'bullish',
+      rules: [{ conditions: [{ indicatorType: 'rsi', timeframe: '15m', operand: { kind: 'value', value: 30 } }] }],
+    }]);
+    // Un disparo al cierre de cada sub-vela, también entre el inicio de la vela y el ancla.
+    const events = Array.from({ length: 100 }, (_, i) => ({ evalTime: START + (i - 50) * ms, time: START + (i - 51) * ms, score: 72, threshold: 60, suppressed: false, rules: [] }));
+    alertsApi.backtest.mockResolvedValue({ alertId: 'a1', baseTimeframe: '15m', insufficient: 0, events });
+    const group = await openReplay();
+    const shots = () => Number(screen.getByTitle('Disparos en el rango').textContent);
+    await waitFor(() => expect(shots()).toBe(51));
+    await click('Avanzar 1 sub-vela');
+    await click('Avanzar 1 sub-vela');
+    expect(shots()).toBe(53);
+
+    marketApi.getCandles.mockImplementation(() => new Promise(() => {}));
+    await click('Volver al anchor original');
+    expect(shots()).toBe(53);
+    for (const marker of lw.markers.at(-1)) expect(marker.time * 1000).toBeLessThanOrEqual(START + 2 * ms);
+    expect(countIn(group)).toBe(expectedCount(START + 2 * ms - 1));
+  });
+
   it('la tarjeta abierta no cuenta una salida que aún no ocurrió', async () => {
     const group = await openReplay();
     // Hasta que la última operación esté abierta.

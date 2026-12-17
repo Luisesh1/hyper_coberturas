@@ -628,15 +628,17 @@ export default function TradingViewPage() {
   });
   syncOverlaysRef.current = overlays.syncMain;
 
+  // Último instante que se puede enseñar, para todo lo que se pinta sobre las velas.
+  const cutoffMs = useReplayCutoff(replay, loadedCandles.id);
+
   // --- Marcas de backtest de alertas (en replay, solo hasta el instante actual) ---
   const alertMarks = useChartAlertMarkers({
-    asset, timeframe, candlesRef, candleSeriesRef, candleCount, replay, notify: addNotification,
+    asset, timeframe, candlesRef, candleSeriesRef, candleCount, cutoffMs, replayAnchor: replay.anchor, notify: addNotification,
   });
   const alertSel = alertMarks.selection;
 
   // --- Estrategias: simulaciones y pruebas del Laboratorio sobre estas velas ---
   const strategies = useStrategyLayers({ asset, notify: addNotification });
-  const cutoffMs = useReplayCutoff(replay, loadedCandles.id);
   const assetKey = assetKeyOf(asset);
   const hasOwnCandles = loadedCandles.assetKey === assetKey;
   const shownLayers = useMemo(

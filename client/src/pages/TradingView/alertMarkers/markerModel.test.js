@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest';
 import {
   ALERT_COLORS, MAX_ALERT_MARKERS, nextColor, addAlert, removeAlert, toggleAlertHidden,
   setAlertColor, chartBucketSec, buildMarkers, eventsInBucket,
-  countFirings, alertRanges, replayCutoffMs, markerTimeline,
+  countFirings, alertRanges, markerTimeline,
 } from './markerModel.js';
 
 const H = 3_600_000;
@@ -137,18 +137,6 @@ describe('alertRanges', () => {
   it('sin velas o TF desconocida → []', () => {
     expect(alertRanges([], '1h')).toEqual([]);
     expect(alertRanges(candles(H, T(0), 3), 'xx')).toEqual([]);
-  });
-});
-
-describe('replayCutoffMs', () => {
-  it('fuera de replay → Infinity', () => {
-    expect(replayCutoffMs({ active: false, progress: { ltfTime: T(1) }, subTf: '1m', anchor: T(0) })).toBe(Infinity);
-  });
-  it('ltfTime + duración de la sub-TF', () => {
-    expect(replayCutoffMs({ active: true, progress: { ltfTime: T(1) }, subTf: '15m', anchor: T(0) })).toBe(T(1, 15));
-  });
-  it('sin ltfTime usa el anchor', () => {
-    expect(replayCutoffMs({ active: true, progress: { ltfTime: null }, subTf: '15m', anchor: T(0) })).toBe(T(0));
   });
 });
 
