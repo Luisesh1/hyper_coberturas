@@ -46,3 +46,8 @@ it('abortar una simulación corta la petición; abortar después no afecta a nad
   expect(seen.aborted).toBe(true);
   await expect(labApi.simulate({}, { signal: controller.signal })).rejects.toMatchObject({ name: 'AbortError' });
 });
+
+it('una sesión caducada lleva código y estado, como los demás errores', async () => {
+  global.fetch = vi.fn(async () => new Response(JSON.stringify({ success: false, error: 'x', code: 'AUTH_ERROR' }), { status: 401 }));
+  await expect(labApi.getRun(5)).rejects.toMatchObject({ message: 'Sesión expirada', code: 'AUTH_ERROR', status: 401 });
+});
