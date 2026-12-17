@@ -35,3 +35,28 @@ test('solo las últimas velas sirven de respaldo a los bots, no las de un period
   for (const period of periods) await marketData.getCandles('RESPALDO', '1h', { ...period, force: true });
   assert.equal(fallback(), own);
 });
+
+test('una gráfica que pide pocas velas no toca el respaldo de los bots; las 300 de un bot lo renuevan', async (t) => {
+  let available = 1_000;
+  t.mock.method(marketData.PROVIDERS.hyperliquid, 'fetchCandles', async ({ startTime, endTime }) => (
+    Array.from({ length: Math.min(available, Math.round((endTime - startTime) / 3_600_000)) }, (_, i) => ({ time: endTime - (i * 3_600_000), close: 1 }))));
+  const fallback = (asset) => marketData.getCachedCandles(asset, '1h', { maxAgeMs: 120_000 });
+  const load = (asset, limit) => marketData.getCandles(asset, '1h', { limit, force: true });
+
+  const first = await load('SONDEO', 300);
+  assert.equal(first.length, 300);
+  for (const limit of [2, 10, 250, undefined]) await load('SONDEO', limit);
+  assert.equal(fallback('SONDEO'), first);
+  const second = await load('SONDEO', 300);
+  assert.equal(fallback('SONDEO'), second);
+  assert.notEqual(second, first);
+
+  available = 0;
+  await load('SONDEO', 300);
+  assert.equal(fallback('SONDEO'), second, 'una respuesta vacía no borra el respaldo');
+
+  available = 40;
+  const listing = await load('NUEVA', 300);
+  assert.equal(listing.length, 40);
+  assert.equal(fallback('NUEVA'), listing, 'un activo recién listado también tiene respaldo');
+});

@@ -139,7 +139,7 @@ test('con la memoria llena, el turno se reparte entre usuarios', async () => {
 
 test('las velas de un backtest no quedan en la caché, que es el respaldo de los bots', async (t) => {
   const loads = setup(t);
-  const recent = marketData.getCandles('RESPALDO', '1m', { datasource: 'yahoo', limit: 10 });
+  const recent = marketData.getCandles('RESPALDO', '1m', { datasource: 'yahoo', limit: 300 });
   loads[0].finish();
   const expected = await recent;
   const size = marketData._cacheSize();

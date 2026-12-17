@@ -14,6 +14,7 @@ const cache = new Map();
 const pairCache = new Map();
 const CACHE_TTL_MS = 10_000;
 const CACHE_MAX_ENTRIES = 500;
+const BOT_CANDLES = 300; // las que pide bot.service.js
 
 // Cada set barre lo caducado y recorta a CACHE_MAX_ENTRIES (las más antiguas
 // primero: el Map conserva el orden de inserción).
@@ -121,8 +122,9 @@ async function getCandles(asset, timeframe, {
   const value = Array.isArray(rows) ? rows.slice().sort((a, b) => a.time - b.time) : [];
   if (turn) return value;
   setCached(cacheKey, { createdAt: Date.now(), value });
-  // Es el respaldo de los bots: solo las últimas velas, nunca las de un periodo pedido.
-  if (!Number(startTime) && !Number(endTime)) {
+  // Es el respaldo de los bots: solo las últimas velas, nunca las de un periodo pedido, y
+  // pedidas al menos tantas como ellos. Que lleguen menos es normal en un activo nuevo.
+  if (!Number(startTime) && !Number(endTime) && Number(limit) >= BOT_CANDLES && value.length) {
     pairCache.set(buildPairKey(normalizedDs, normalizedAsset, normalizedTimeframe), {
       createdAt: Date.now(),
       value,
