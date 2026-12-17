@@ -1,6 +1,7 @@
 const { randomUUID } = require('crypto');
 const db = require('../db');
-const { NotFoundError } = require('../errors/app-error');
+const { setImmediate: yieldLoop } = require('node:timers/promises');
+const { NotFoundError, ValidationError } = require('../errors/app-error');
 const { cleanText, toCleanJson } = require('../utils/pg-text');
 
 /**
@@ -22,6 +23,11 @@ const DEFAULT_MAX_ATTEMPTS = 3;
 const FINAL = ['completed', 'failed'];
 const CLAIM_WAIT = "SET LOCAL lock_timeout = '1s'";
 const LOCK_NOT_AVAILABLE = '55P03';
+const MB = 1024 * 1024;
+// Operaciones y curva de una ejecución. 20.000 operaciones sencillas son unos 9 MB.
+const MAX_DETAIL_BYTES = 16 * MB;
+const MAX_METRICS_BYTES = 1 * MB;
+const SLICE_LENGTH = 200;
 
 const EXPERIMENT_COLUMNS = `e.id, e.user_id, e.strategy_id, e.strategy_version_id, e.hypothesis, e.kind,
   e.config_json, e.status, e.created_at, e.started_at, e.finished_at`;
@@ -30,7 +36,8 @@ const RUN_COLUMNS = `r.id, r.experiment_id, r.ordinal, r.params_json, r.from_ms,
   r.actual_to_ms, r.partial, r.status, r.attempts, r.metrics_json, r.candle_set_id, r.engine_version,
   r.error_code, r.error_message, r.created_at, r.started_at, r.finished_at, c.fingerprint`;
 
-const RUN_DETAIL = `${RUN_COLUMNS}, r.user_id, r.operations_json, r.equity_json,
+// Sin operaciones: pueden pesar 16 MB, y leerlas de una vez pararía las coberturas (getRun).
+const RUN_DETAIL = `${RUN_COLUMNS}, r.user_id, r.equity_json,
   e.strategy_id, e.strategy_version_id, e.kind, e.config_json`;
 
 const RUN_FROM = `experiment_runs r
@@ -44,7 +51,7 @@ const SQL = {
   createLock: 'SELECT pg_advisory_xact_lock(760220, $1::int)',
 
   hasWork: `
-    SELECT EXISTS (SELECT 1 FROM experiment_runs WHERE status = 'pending')
+    SELECT EXISTS (SELECT 1 FROM experiment_runs WHERE status = 'pending' AND retry_after <= $1)
         OR EXISTS (SELECT 1 FROM experiment_runs WHERE status = 'running' AND lease_until <= $1) AS any`,
 
   /** Usuarios con trabajo, por turno; entre los nunca atendidos, el que más lleva esperando. */
@@ -53,14 +60,14 @@ const SQL = {
       FROM experiment_queue_turns t
       CROSS JOIN LATERAL (
         SELECT r.id FROM experiment_runs r
-         WHERE r.user_id = t.user_id AND r.status = 'pending'
+         WHERE r.user_id = t.user_id AND r.status = 'pending' AND r.retry_after <= $1
          ORDER BY r.id LIMIT 1
       ) next
      ORDER BY t.last_turn, next.id`,
 
   nextRun: `
     SELECT id, experiment_id FROM experiment_runs
-     WHERE user_id = $1 AND status = 'pending'
+     WHERE user_id = $1 AND status = 'pending' AND retry_after <= $2
      ORDER BY id LIMIT 1
      FOR UPDATE SKIP LOCKED`,
 
@@ -86,6 +93,15 @@ const SQL = {
      WHERE r.id = expired.id
      RETURNING r.id, r.experiment_id, r.user_id, r.status`,
 };
+
+/** Condición SQL: el experimento `alias` respalda a un bot sin archivar. */
+const isEvidence = (alias) => `EXISTS (
+  SELECT 1 FROM bot_instances b
+   WHERE b.archived_at IS NULL AND b.strategy_id = ${alias}.strategy_id
+     AND (b.strategy_version_id = ${alias}.strategy_version_id OR EXISTS (
+       SELECT 1 FROM strategy_decisions d
+        WHERE d.strategy_id = b.strategy_id AND d.strategy_version_id = b.strategy_version_id
+          AND ${alias}.id = ANY(d.experiment_ids))))`;
 
 const toMs = (value) => (value == null ? null : Number(value));
 
@@ -139,20 +155,14 @@ function mapRun(row) {
     versionId: row.strategy_version_id,
     kind: row.kind,
     config: row.config_json,
-    operations: row.operations_json,
     equitySeries: row.equity_json,
   };
 }
 
 // ── Alta y lectura ───────────────────────────────────────────────────────────
 
-/**
- * Hace que las altas del usuario se turnen hasta el fin de la transacción y cuenta
- * sus experimentos sin terminar: para comprobar un máximo antes de crear otro. No
- * frena la cola.
- */
-async function lockUserQueue(client, userId) {
-  await client.query(SQL.createLock, [userId]);
+/** { pending, running }: los experimentos del usuario sin terminar. */
+async function countActive(userId, client = db) {
   const { rows } = await client.query(
     `SELECT count(*) FILTER (WHERE status = 'pending')::int AS pending,
             count(*) FILTER (WHERE status = 'running')::int AS running
@@ -161,6 +171,15 @@ async function lockUserQueue(client, userId) {
     [userId]
   );
   return rows[0];
+}
+
+/**
+ * Como countActive, y además hace que las altas del usuario se turnen hasta el fin de
+ * la transacción: para comprobar un máximo antes de crear otro. No frena la cola.
+ */
+async function lockUserQueue(client, userId) {
+  await client.query(SQL.createLock, [userId]);
+  return countActive(userId, client);
 }
 
 /**
@@ -226,7 +245,7 @@ async function listRuns(userId, experimentIds) {
   return rows.map(mapRunSummary);
 }
 
-/** Completas y en el orden pedido. Las ajenas o inexistentes faltan. */
+/** En el orden pedido, con su curva y sin operaciones. Las ajenas o inexistentes faltan. */
 async function getRuns(userId, runIds) {
   const { rows } = await db.query(
     `SELECT ${RUN_DETAIL} FROM ${RUN_FROM} WHERE e.user_id = $1 AND r.id = ANY($2::int[])`,
@@ -236,8 +255,22 @@ async function getRuns(userId, runIds) {
   return runIds.filter((id) => byId.has(id)).map((id) => byId.get(id));
 }
 
+/** Completa, o null. Las operaciones llegan en filas de 500: se leen sin parar el proceso. */
 async function getRun(userId, runId) {
-  return (await getRuns(userId, [runId]))[0] ?? null;
+  const [run] = await getRuns(userId, [runId]);
+  if (!run) return null;
+  const { rows } = await db.query(
+    `SELECT slice.items FROM experiment_runs r
+       LEFT JOIN LATERAL (
+         SELECT (n - 1) / 500 AS part, jsonb_agg(value ORDER BY n) AS items
+           FROM jsonb_array_elements(r.operations_json) WITH ORDINALITY AS item(value, n)
+          GROUP BY 1
+       ) slice ON true
+      WHERE r.id = $1 AND r.operations_json IS NOT NULL
+      ORDER BY slice.part`,
+    [runId]
+  );
+  return { ...run, operations: rows.length ? rows.flatMap(({ items }) => items ?? []) : null };
 }
 
 // ── Cola ─────────────────────────────────────────────────────────────────────
@@ -294,17 +327,17 @@ async function recoverExpiredRuns({ now, maxAttempts = DEFAULT_MAX_ATTEMPTS } = 
 
 /** Reserva la ejecución más antigua del usuario, o null si otro la tiene tomada. */
 async function claimFromUser(client, userId, now, leaseMs) {
-  const { rows: [next] } = await client.query(SQL.nextRun, [userId]);
+  const { rows: [next] } = await client.query(SQL.nextRun, [userId, now ?? Date.now()]);
   if (!next) return null;
   await client.query('SELECT 1 FROM experiments WHERE id = $1 FOR NO KEY UPDATE', [next.experiment_id]);
   // Con todo ya tomado: la espera no se descuenta de la reserva.
   const startedAt = now ?? Date.now();
   const leaseToken = randomUUID();
   const leaseUntil = startedAt + leaseMs;
-  await client.query(
+  const { rows: [{ requeues }] } = await client.query(
     `UPDATE experiment_runs
         SET status = 'running', attempts = attempts + 1, lease_token = $2, lease_until = $3, started_at = $4
-      WHERE id = $1`,
+      WHERE id = $1 RETURNING requeues`,
     [next.id, leaseToken, leaseUntil, startedAt]
   );
   await syncExperiment(client, next.experiment_id, startedAt);
@@ -313,13 +346,14 @@ async function claimFromUser(client, userId, now, leaseMs) {
     [userId]
   );
   const { rows } = await client.query(`SELECT ${RUN_DETAIL} FROM ${RUN_FROM} WHERE r.id = $1`, [next.id]);
-  return { ...mapRun(rows[0]), leaseToken, leaseUntil };
+  return { ...mapRun(rows[0]), requeues, leaseToken, leaseUntil };
 }
 
 /**
  * Reserva la siguiente ejecución, o null si no hay. Va primero el usuario
  * atendido hace más tiempo y, dentro de cada uno, la más antigua. Cuenta un
- * intento. Los trabajadores se turnan (SQL.queueLock) para que dos a la vez no
+ * intento, y `requeues` dice cuántas veces se ha devuelto sin gastarlo. Se salta
+ * las que aún esperan (`retryAfter` de releaseRun). Los trabajadores se turnan (SQL.queueLock) para que dos a la vez no
  * atiendan al mismo usuario. Si lo de un usuario está bloqueado, pasa al
  * siguiente; si lo está todo, null: lo pendiente sigue en la cola.
  */
@@ -331,7 +365,7 @@ async function claimNextRun({ now, leaseMs = DEFAULT_LEASE_MS, maxAttempts = DEF
     await client.query(SQL.queueLock);
     await client.query(CLAIM_WAIT);
     await recoverExpired(client, now ?? Date.now(), maxAttempts);
-    const { rows: users } = await client.query(SQL.usersByTurn);
+    const { rows: users } = await client.query(SQL.usersByTurn, [now ?? Date.now()]);
     for (const { user_id: userId } of users) {
       await client.query('SAVEPOINT claim_user');
       try {
@@ -346,6 +380,36 @@ async function claimNextRun({ now, leaseMs = DEFAULT_LEASE_MS, maxAttempts = DEF
   });
 }
 
+/** Si hay reservas vencidas que recuperar. Barata: no toma candados. */
+async function hasExpiredRuns({ now = Date.now() } = {}) {
+  const { rows } = await db.query(
+    "SELECT EXISTS (SELECT 1 FROM experiment_runs WHERE status = 'running' AND lease_until <= $1) AS any", [now]
+  );
+  return rows[0].any;
+}
+
+/**
+ * Una ejecución terminada del mismo usuario que daría el mismo resultado que
+ * `run`: misma versión, parámetros, configuración, velas y motor. El periodo pedido
+ * no se mira: con las mismas velas se evalúa lo mismo. No valen las podadas ni las
+ * que se quedaron sin alguna comparativa. null si no hay. Solo el resumen: el detalle
+ * se copia con `copyDetailFrom` de finishRun.
+ */
+async function findReusableRun(run, { candleSetId, engineVersion }) {
+  const { rows } = await db.query(
+    `SELECT ${RUN_COLUMNS} FROM ${RUN_FROM}
+      WHERE e.user_id = $1 AND e.strategy_id = $2 AND e.strategy_version_id = $3
+        AND r.candle_set_id = $4 AND r.engine_version = $5 AND r.status = 'completed' AND r.id <> $6
+        AND r.params_json = $7::jsonb
+        AND e.config_json - '{from,to,repeat}'::text[] = $8::jsonb - '{from,to,repeat}'::text[]
+        AND r.operations_json IS NOT NULL AND r.equity_json IS NOT NULL
+        AND r.metrics_json #> '{benchmarks,error}' IS NULL
+      ORDER BY r.id DESC LIMIT 1`,
+    [run.userId, run.strategyId, run.versionId, candleSetId, engineVersion, run.id, toCleanJson(run.params), toCleanJson(run.config)]
+  );
+  return rows[0] ? mapRunSummary(rows[0]) : null;
+}
+
 /** false: ya no es suya (cancelada o recuperada por otro intento); hay que dejar de trabajar en ella. */
 async function renewLease(runId, token, { now = Date.now(), leaseMs = DEFAULT_LEASE_MS } = {}) {
   const { rowCount } = await db.query(
@@ -355,29 +419,58 @@ async function renewLease(runId, token, { now = Date.now(), leaseMs = DEFAULT_LE
   return rowCount === 1;
 }
 
+/** Como toCleanJson, cediendo el turno cada pocos elementos. */
+async function toJsonInSlices(items) {
+  if (!Array.isArray(items)) return toCleanJson(items ?? undefined);
+  const slices = [];
+  for (let i = 0; i < items.length; i += SLICE_LENGTH) {
+    slices.push(toCleanJson(items.slice(i, i + SLICE_LENGTH)).slice(1, -1));
+    await yieldLoop();
+  }
+  return `[${slices.join(',')}]`;
+}
+
+/** Serializa el resultado y rechaza el que no cabe. */
+async function serializeResult({ metrics, operations, equitySeries }) {
+  const json = [toCleanJson(metrics ?? undefined), await toJsonInSlices(operations), await toJsonInSlices(equitySeries)];
+  const [metricsBytes, ...detailBytes] = json.map((text) => Buffer.byteLength(text ?? ''));
+  const detail = detailBytes[0] + detailBytes[1];
+  if (detail > MAX_DETAIL_BYTES || metricsBytes > MAX_METRICS_BYTES) {
+    throw new ValidationError(
+      `El resultado ocupa ${Math.ceil((detail + metricsBytes) / MB)} MB y el máximo es ${MAX_DETAIL_BYTES / MB}. Prueba con un periodo más corto o con menos operaciones.`
+    );
+  }
+  return json;
+}
+
 /**
  * Guarda el resultado y cierra la ejecución. `status`: 'completed' o 'failed'.
+ * `copyDetailFrom`: id de la ejecución de la que se copian operaciones y curva.
+ * ValidationError si es demasiado grande: no se guarda nada y sigue reservada.
  * false si la reserva ya no es suya: no se ha guardado nada.
  */
 async function finishRun(runId, token, {
-  status, metrics, operations, equitySeries, candleSetId, engineVersion, actualFrom, actualTo, partial, error, now = Date.now(),
+  status, metrics, operations, equitySeries, copyDetailFrom = null, candleSetId, engineVersion, actualFrom, actualTo, partial, error, now = Date.now(),
 }) {
   if (!FINAL.includes(status)) throw new Error(`Estado final no válido: ${status}`);
   const failure = status === 'failed' ? { code: error?.code || 'RUN_FAILED', message: error?.message ?? null } : {};
+  const [metricsJson, operationsJson, equityJson] = await serializeResult({ metrics, operations, equitySeries });
   return db.transaction(async (client) => {
     const { rows: [run] } = await client.query(
       `UPDATE experiment_runs
           SET status = $3, lease_token = NULL, lease_until = NULL, finished_at = $4,
-              metrics_json = $5::jsonb, operations_json = $6::jsonb, equity_json = $7::jsonb,
+              metrics_json = $5::jsonb,
+              operations_json = COALESCE($6::jsonb, (SELECT operations_json FROM experiment_runs WHERE id = $15)),
+              equity_json = COALESCE($7::jsonb, (SELECT equity_json FROM experiment_runs WHERE id = $15)),
               candle_set_id = $8, engine_version = $9, actual_from_ms = $10, actual_to_ms = $11, partial = $12,
               error_code = $13, error_message = $14
         WHERE id = $1 AND lease_token = $2 AND status = 'running'
         RETURNING experiment_id`,
       [
         runId, token, status, now,
-        toCleanJson(metrics ?? undefined), toCleanJson(operations ?? undefined), toCleanJson(equitySeries ?? undefined),
+        metricsJson, operationsJson, equityJson,
         candleSetId, engineVersion, actualFrom, actualTo, partial,
-        failure.code, cleanText(failure.message),
+        failure.code, cleanText(failure.message), copyDetailFrom,
       ]
     );
     if (!run) return false;
@@ -387,18 +480,20 @@ async function finishRun(runId, token, {
 }
 
 /**
- * Devuelve la ejecución a la cola sin gastar el intento: el ejecutor no estaba
- * disponible, o el servidor se apaga. No espera: quien llama decide cuándo
- * volver a reclamar. false si la reserva ya no es suya.
+ * Devuelve la ejecución a la cola. Por defecto sin gastar el intento: el ejecutor no
+ * estaba disponible, o el servidor se apaga. `refund: false` lo da por gastado; quien
+ * llama mira antes si quedan. Con `retryAfter` (ms) nadie la reclama antes, y si no
+ * gasta intento cuenta en `requeues`. false si la reserva ya no es suya.
  */
-async function releaseRun(runId, token, { now = Date.now() } = {}) {
+async function releaseRun(runId, token, { refund = true, retryAfter = null, now = Date.now() } = {}) {
   return db.transaction(async (client) => {
     const { rows: [run] } = await client.query(
       `UPDATE experiment_runs
-          SET status = 'pending', attempts = attempts - 1, lease_token = NULL, lease_until = NULL, started_at = NULL
+          SET status = 'pending', attempts = attempts - $3::int, lease_token = NULL, lease_until = NULL, started_at = NULL,
+              requeues = requeues + $4::int, retry_after = COALESCE($5::bigint, retry_after)
         WHERE id = $1 AND lease_token = $2 AND status = 'running'
         RETURNING experiment_id`,
-      [runId, token]
+      [runId, token, refund ? 1 : 0, refund && retryAfter !== null ? 1 : 0, retryAfter]
     );
     if (!run) return false;
     await syncExperiment(client, run.experiment_id, now);
@@ -429,18 +524,48 @@ async function cancelExperiment(userId, id, { now = Date.now() } = {}) {
   });
 }
 
+// ── Poda ─────────────────────────────────────────────────────────────────────
+
+/**
+ * Vacía operaciones y curva de hasta `limit` ejecuciones acabadas antes de
+ * `before`. Métricas y filas se quedan. Conserva las que son evidencia de un bot sin
+ * archivar: las de su versión y las citadas en decisiones sobre ella. Devuelve
+ * cuántas ha vaciado.
+ */
+async function pruneRunDetails({ before, limit }) {
+  const { rowCount } = await db.query(
+    `WITH old AS (
+       SELECT r.id FROM experiment_runs r
+         JOIN experiments e ON e.id = r.experiment_id
+        WHERE r.finished_at < $1 AND r.status IN ('completed', 'failed', 'cancelled')
+          AND (r.operations_json IS NOT NULL OR r.equity_json IS NOT NULL)
+          AND NOT ${isEvidence('e')}
+        ORDER BY r.id LIMIT $2
+        FOR UPDATE OF r SKIP LOCKED
+     )
+     UPDATE experiment_runs r SET operations_json = NULL, equity_json = NULL FROM old WHERE r.id = old.id`,
+    [before, limit]
+  );
+  return rowCount;
+}
+
 module.exports = {
   SQL,
   cancelExperiment,
   claimNextRun,
+  countActive,
   createExperiment,
+  findReusableRun,
   finishRun,
   getExperiment,
   getRun,
   getRuns,
+  hasExpiredRuns,
+  isEvidence,
   listExperiments,
   listRuns,
   lockUserQueue,
+  pruneRunDetails,
   recoverExpiredRuns,
   releaseRun,
   renewLease,

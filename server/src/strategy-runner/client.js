@@ -3,7 +3,9 @@ const http = require('node:http');
 const path = require('node:path');
 const { setImmediate: yieldLoop, setTimeout: sleep } = require('node:timers/promises');
 const config = require('../config');
-const { ValidationError, RunnerRequeueError, RunnerUnavailableError } = require('../errors/app-error');
+const {
+  JobAbortedError, RunnerRequeueError, RunnerUnavailableError, ValidationError,
+} = require('../errors/app-error');
 const {
   LANES, MAX_REQUEST_BYTES, RESULT_LIMITS, UNSUPPORTED_TYPE, assertJob, assertSafeResult, createRunner, lanesWithBatchSlots, parseResult,
 } = require('./run-job');
@@ -65,13 +67,14 @@ async function postJob(socketPath, requestPath, options) {
   }
 }
 
-async function runOverSocket(socketPath, { type, lane, timeoutMs, body }) {
+async function runOverSocket(socketPath, { type, lane, timeoutMs, body, signal }) {
   const query = new URLSearchParams({ type, lane, timeoutMs });
   const waitMs = (LANES[lane].queueWaitMs ?? MAX_BATCH_WAIT_MS) + timeoutMs + RESPONSE_GRACE_MS;
+  const deadline = AbortSignal.timeout(waitMs);
   let response;
   try {
     response = await postJob(socketPath, `/jobs?${query}`, {
-      body, signal: AbortSignal.timeout(waitMs), maxBytes: RESULT_LIMITS[type].bytes,
+      body, signal: signal ? AbortSignal.any([signal, deadline]) : deadline, maxBytes: RESULT_LIMITS[type].bytes,
     });
   } catch (error) {
     if (error instanceof ValidationError) throw error;
@@ -144,15 +147,21 @@ function createRunnerClient({ mode, socketPath, liveSocketPath, batchSlots }) {
    * Ejecuta un script de usuario fuera de este proceso. Rechaza con
    * ValidationError si falla el script y con RunnerUnavailableError si no hay
    * ejecutor que lo atienda. `lease` es la reserva de memoria del resultado
-   * (ver backtest-budget.js).
+   * (ver backtest-budget.js). Al abortar `signal`, el ejecutor mata al hijo y aquí
+   * se rechaza con JobAbortedError.
    */
-  async function runJob({ type, payload, lane, timeoutMs, lease }) {
+  async function runJob({ type, payload, lane, timeoutMs, lease, signal }) {
     assertJob({ type, lane, timeoutMs });
+    if (signal?.aborted) throw new JobAbortedError();
     const body = Buffer.from(JSON.stringify(payload));
     if (body.length > MAX_REQUEST_BYTES) {
       throw new ValidationError('Los datos del script superan el máximo de 32 MB');
     }
-    return readResult(await execute({ type, lane, timeoutMs, body }), type, lease);
+    try {
+      return await readResult(await execute({ type, lane, timeoutMs, body, signal }), type, lease);
+    } catch (error) {
+      throw signal?.aborted ? new JobAbortedError() : error;
+    }
   }
 
   /**

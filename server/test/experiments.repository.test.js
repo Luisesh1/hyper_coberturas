@@ -91,8 +91,8 @@ test('las consultas de la cola usan sus índices aunque haya mucho historial', {
   await pool.query('ANALYZE experiment_runs');
   const queries = {
     previa: [experiments.SQL.hasWork, [5000], ['experiment_runs_lease_idx', 'experiment_runs_pending_idx']],
-    turnos: [experiments.SQL.usersByTurn, [], ['experiment_runs_pending_idx']],
-    siguiente: [experiments.SQL.nextRun, [1], ['experiment_runs_pending_idx']],
+    turnos: [experiments.SQL.usersByTurn, [5000], ['experiment_runs_pending_idx']],
+    siguiente: [experiments.SQL.nextRun, [1, 5000], ['experiment_runs_pending_idx']],
     vencidas: [experiments.SQL.recoverExpired, [5000, 3], ['experiment_runs_lease_idx', 'experiment_runs_pkey']],
   };
   for (const [name, [sql, params, indexes]] of Object.entries(queries)) {
@@ -573,7 +573,7 @@ test('las decisiones se añaden y se leen, pero no se editan ni borran', { skip 
   });
   const second = await decide({ decision: 'descartar' });
   await decide({ versionId: 4 });
-  assert.deepEqual((await decisions.listByStrategy(1, 1)).map((d) => d.id), [second.id, first.id]);
+  assert.deepEqual((await decisions.listByStrategy(1, 1)).items.map((d) => d.id), [second.id, first.id]);
   for (const sql of ["UPDATE strategy_decisions SET reason = 'otro'", 'DELETE FROM strategy_decisions', 'TRUNCATE strategy_decisions']) {
     await assert.rejects(pool.query(sql), /solo se añaden/);
   }
@@ -590,5 +590,5 @@ test('no se decide sobre lo ajeno ni con pruebas ajenas o de otra estrategia', {
     await assert.rejects(decide({ experimentIds: [id] }), { status: 404 });
   }
   await decide();
-  assert.deepEqual(await decisions.listByStrategy(2, 1), []);
+  assert.deepEqual(await decisions.listByStrategy(2, 1), { items: [], nextCursor: null });
 });

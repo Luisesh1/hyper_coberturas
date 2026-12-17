@@ -218,7 +218,7 @@ La migración `030_cross_chain_funding.sql` crea `cross_chain_plans`, `cross_cha
 - No encenderlo hasta cerrar lo pendiente antes del primer bot real: que se note si desaparece un
   SL ya puesto, que se quiten los SL/TP del bot al cerrar su parte, un tope de bots activos, que dos
   usuarios no puedan operar la misma wallet y las comprobaciones en testnet.
-- Para aplicarlo: `docker compose -f docker-compose.prod.yml up -d --wait server`. Reinicia el
+- Para aplicarlo: `docker compose -f docker-compose.prod.yml up -d --timeout 60 --wait server`. Reinicia el
   servidor: las coberturas se paran unos segundos. Despues recargar nginx (seccion 6.2, paso 7).
 
 **Consumo de los backtests** (opcional, solo en el `.env` de la **raiz**):
@@ -281,6 +281,24 @@ Para ver el modo y el motivo:
 docker compose -f docker-compose.prod.yml exec strategy-runner node -e \
   "require('http').get({socketPath:'/run/strategy/runner.sock',path:'/health'},r=>r.pipe(process.stdout))"
 ```
+
+**Experimentos del Laboratorio.** Tambien van en el `.env` de la raiz, pero los lee el
+servidor: para aplicarlos hay que recrear el contenedor `server`. Un valor fuera de rango se
+ignora y queda el valor por defecto.
+
+| Variable | Por defecto | Valores |
+|---|---|---|
+| `LAB_CONCURRENCY` | `STRATEGY_RUNNER_BATCH_SLOTS` | Experimentos a la vez: `1` o `2`. Mas que los huecos del ejecutor no acelera nada y ocupa memoria del servidor. |
+| `LAB_MAX_PENDING_PER_USER` | `20` | Experimentos en cola por usuario. |
+| `LAB_MAX_COMBINATIONS` | `200` | Combinaciones por barrido (aun sin uso). |
+| `LAB_MAX_CANDLES` | `20000` | Velas por prueba, hasta `20000`. |
+| `LAB_LEASE_MS` | `60000` | Tras una caida, lo que tarda en recuperarse una prueba. Desde `15000`. |
+| `LAB_MAX_ATTEMPTS` | `3` | Intentos antes de darla por fallida, hasta `10`. |
+| `LAB_RETENTION_DAYS` | `180` | Dias que se guardan velas y operaciones. Metricas y decisiones, siempre. |
+
+Si falla algo ajeno a la prueba (ejecutor, memoria, Hyperliquid), se reintenta hasta 20 veces sin gastar intento, esperando de 5 s a 5 min: algo mas de una hora. Despues queda fallida y lo explica. Mientras el ejecutor no responde a nadie, la cola espera y no gasta reintentos.
+
+Al parar, el servidor tiene 60 s (`stop_grace_period`) antes de que Docker lo mate. Es solo un maximo: termina en cuanto acaba, asi que una parada normal tarda lo mismo que antes. Cubre el peor caso, unos 51 s: hasta 15 para las peticiones HTTP, 30 para las evaluaciones de coberturas, 3 para guardar las paradas de los bots y 3 para cerrar la base. Al sustituir un contenedor Docker usa el limite guardado en el antiguo (10 s si no lo tenia): por eso el despliegue pasa `--timeout 60`. Las pruebas en marcha vuelven a la cola en los 5 primeros.
 
 En una maquina mas pequena, bajar primero la CPU (`STRATEGY_RUNNER_CPUS=0.5`) y
 despues la memoria (`STRATEGY_RUNNER_MEMORY=512m`), siempre con un solo backtest a la
@@ -665,7 +683,8 @@ docker compose -f docker-compose.prod.yml exec -T server node - < server/src/scr
 # 5. Arrancar solo los ejecutores de estrategias y esperar a que esten sanos
 docker compose -f docker-compose.prod.yml up -d --wait --wait-timeout 150 strategy-runner strategy-runner-live
 
-# 6. Arrancar el resto y esperar al servidor
+# 6. Cambiar el servidor, con 60 s para parar el anterior; arrancar el resto y esperarlo
+docker compose -f docker-compose.prod.yml up -d --timeout 60 server
 docker compose -f docker-compose.prod.yml up -d
 docker compose -f docker-compose.prod.yml up -d --wait --wait-timeout 180 server
 
@@ -830,6 +849,7 @@ alguno nuevo.
 git fetch origin main
 git checkout <sha-anterior>
 docker compose -f docker-compose.prod.yml build
+docker compose -f docker-compose.prod.yml up -d --timeout 60 server
 docker compose -f docker-compose.prod.yml up -d
 docker compose -f docker-compose.prod.yml up -d --wait --wait-timeout 180 server
 docker compose -f docker-compose.prod.yml exec -T nginx nginx -t

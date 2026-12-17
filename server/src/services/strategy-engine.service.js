@@ -1,6 +1,6 @@
 const { runJob } = require('../strategy-runner/client');
 const { withBacktestBudget } = require('./backtest-budget');
-const { ValidationError } = require('../errors/app-error');
+const { AppError, ValidationError } = require('../errors/app-error');
 
 const DEFAULT_TIMEOUT_MS = 1_500;
 
@@ -11,7 +11,7 @@ const DEFAULT_TIMEOUT_MS = 1_500;
  */
 function runBacktestJob(job, lease) {
   if (lease) return runJob({ ...job, type: 'backtest', lease });
-  return withBacktestBudget(job.payload.baseContext?.market?.candles, {}, (own) => runBacktestJob(job, own));
+  return withBacktestBudget(job.payload.baseContext?.market?.candles, { warmupBars: job.payload.warmupBars, signal: job.signal }, (own) => runBacktestJob(job, own));
 }
 
 async function validateStrategy({ source, context, customIndicators = [], lane = 'interactive' }) {
@@ -31,6 +31,22 @@ async function backtestStrategy({ source, baseContext, customIndicators = [], tr
   }, lease);
 }
 
+/**
+ * El ejecutor se despliega aparte: uno anterior ignora `warmupBars` y evaluaría
+ * también el calentamiento. Antes que dar ese resultado por bueno, se reintenta. Con
+ * código propio: un script que altere los arrays del motor acaba pareciendo lo mismo,
+ * y eso no es un fallo del ejecutor.
+ */
+function assertWarmupApplied(result, candleCount, warmupBars) {
+  if (result.candles.length !== candleCount - warmupBars) {
+    throw new AppError(
+      'El ejecutor devolvió un número de velas que no es el pedido: está desactualizado, o el script modifica objetos básicos de JavaScript.',
+      { status: 503, code: 'RUNNER_OUTDATED' },
+    );
+  }
+}
+
+/** `warmupBars` y `deterministic`: ver runBacktest en strategy-engine.core.js. `signal`: ver runJob. */
 async function simulateBacktest({
   source,
   baseContext,
@@ -46,13 +62,17 @@ async function simulateBacktest({
   feeBps,
   slippageBps,
   overlayRequests = [],
+  warmupBars = 0,
+  deterministic = false,
   timeoutMs = 8_000,
   lane = 'batch',
   lease,
+  signal,
 }) {
-  return runBacktestJob({
+  const result = await runBacktestJob({
     lane,
     timeoutMs,
+    signal,
     payload: {
       source,
       baseContext,
@@ -68,8 +88,12 @@ async function simulateBacktest({
       feeBps,
       slippageBps,
       overlayRequests,
+      ...(warmupBars ? { warmupBars } : {}),
+      ...(deterministic ? { deterministic } : {}),
     },
   }, lease);
+  if (warmupBars) assertWarmupApplied(result, baseContext.market.candles.length, warmupBars);
+  return result;
 }
 
 async function validateIndicator({ slug, source, input, params, lane = 'interactive' }) {
@@ -99,9 +123,21 @@ async function analyzeIndicatorUsage(source, { timeoutMs = DEFAULT_TIMEOUT_MS } 
   }
 }
 
+/** Si el ejecutor atiende trabajos: le pide uno mínimo. No lanza. */
+async function isRunnerUp() {
+  try {
+    await analyzeIndicatorUsage('');
+    return true;
+  } catch (error) {
+    return error.code !== 'RUNNER_UNAVAILABLE';
+  }
+}
+
 module.exports = {
   analyzeIndicatorUsage,
+  assertWarmupApplied,
   backtestStrategy,
+  isRunnerUp,
   simulateBacktest,
   validateIndicator,
   validateStrategy,

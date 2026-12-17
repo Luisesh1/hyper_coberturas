@@ -1,6 +1,7 @@
 const { promisify } = require('util');
 const zlib = require('zlib');
 const db = require('../db');
+const { isEvidence } = require('./experiments.repository');
 
 /**
  * Velas de los experimentos, guardadas una vez por huella. Son datos de mercado
@@ -66,4 +67,33 @@ async function getById(id) {
   return mapRow(rows[0]);
 }
 
-module.exports = { getByFingerprint, getById, save };
+/**
+ * Vacía las velas de hasta `limit` conjuntos sin usar desde `before`; la huella se
+ * queda. Conserva las que comparten activo, temporalidad y periodo con una ejecución
+ * sin terminar, y las de una que es evidencia de un bot sin archivar. Devuelve
+ * cuántos ha vaciado.
+ */
+async function pruneCandles({ before, limit }) {
+  const { rowCount } = await db.query(
+    `WITH old AS (
+       SELECT c.id FROM candle_sets c
+        WHERE c.candles_gz IS NOT NULL AND c.last_used_at < $1
+          AND NOT EXISTS (
+            SELECT 1 FROM experiment_runs r JOIN experiments e ON e.id = r.experiment_id
+             WHERE r.status IN ('pending', 'running')
+               AND (r.candle_set_id = c.id OR (
+                 e.config_json ->> 'asset' = c.asset AND e.config_json ->> 'timeframe' = c.timeframe
+                 AND r.from_ms <= c.to_ms AND r.to_ms >= c.from_ms)))
+          AND NOT EXISTS (
+            SELECT 1 FROM experiment_runs r JOIN experiments e ON e.id = r.experiment_id
+             WHERE r.candle_set_id = c.id AND ${isEvidence('e')})
+        ORDER BY c.id LIMIT $2
+        FOR UPDATE OF c SKIP LOCKED
+     )
+     UPDATE candle_sets c SET candles_gz = NULL FROM old WHERE c.id = old.id`,
+    [before, limit]
+  );
+  return rowCount;
+}
+
+module.exports = { getByFingerprint, getById, pruneCandles, save };

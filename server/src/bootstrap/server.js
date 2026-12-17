@@ -1,3 +1,5 @@
+const logger = require('../services/logger.service');
+
 // Tiempo máximo (ms) que esperamos a que las requests HTTP en vuelo
 // terminen ANTES de cerrar el pool DB y forzar salida. 15s es suficiente
 // para flows largos (attach-lp, finalize, prepare) sin demorar
@@ -5,6 +7,9 @@
 const SHUTDOWN_DRAIN_TIMEOUT_MS = 15_000;
 // Intervalo de polling del contador de requests in-flight durante el drain.
 const SHUTDOWN_DRAIN_POLL_MS = 100;
+// Tiempo máximo (ms) para cerrar el pool DB, que espera a las consultas en marcha.
+// Lo demás ya ha parado: esperar más solo alarga el rato sin coberturas.
+const POOL_CLOSE_TIMEOUT_MS = 3_000;
 
 function createRequestTracker() {
   let count = 0;
@@ -26,7 +31,8 @@ function createRequestTracker() {
   };
 }
 
-function startHttpServer({ server, port, onShutdown }) {
+/** `beforeDrain`: se llama al empezar el apagado, antes de esperar a las peticiones, y no se espera. */
+function startHttpServer({ server, port, beforeDrain, onShutdown }) {
   // Contador de requests HTTP actualmente en proceso. Se incrementa al
   // recibir 'request' y se decrementa cuando la response termina (close
   // o finish). Sirve para que el shutdown espere a que llegue a 0 antes
@@ -52,6 +58,11 @@ function startHttpServer({ server, port, onShutdown }) {
       //    keep-alive se cierran, así que NO lo awaitamos — solo lo
       //    invocamos para que el listener pare.
       server.close();
+      try {
+        beforeDrain?.();
+      } catch (err) {
+        logger.warn('shutdown_before_drain_failed', { error: err.message });
+      }
 
       // 2. Esperar a que todas las requests in-flight terminen (con un
       //    timeout duro). Esto previene el bug de "Cannot use a pool
@@ -76,4 +87,19 @@ function startHttpServer({ server, port, onShutdown }) {
   });
 }
 
-module.exports = { createRequestTracker, startHttpServer };
+/** Cierra el pool DB sin esperar más de `limitMs` y sin lanzar: después termina el proceso. */
+async function closePool(pool, limitMs = POOL_CLOSE_TIMEOUT_MS) {
+  let timer;
+  const limit = new Promise((_resolve, reject) => {
+    timer = setTimeout(() => reject(new Error(`sin cerrar tras ${limitMs} ms`)), limitMs);
+  });
+  try {
+    await Promise.race([pool.end(), limit]);
+  } catch (err) {
+    logger.warn('db_pool_end_failed', { error: err.message });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+module.exports = { closePool, createRequestTracker, startHttpServer };

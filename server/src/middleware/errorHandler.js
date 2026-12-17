@@ -15,20 +15,34 @@ function publicMessage(err) {
     : 'Ahora mismo no se pueden ejecutar estrategias ni indicadores. Vuelve a intentarlo en unos minutos.';
 }
 
+// Errores de Express al leer la petición: sin código y en inglés.
+const REQUEST_ERRORS = {
+  'entity.parse.failed': { code: 'INVALID_JSON', message: 'El cuerpo de la petición no es JSON válido' },
+  'entity.too.large': { code: 'PAYLOAD_TOO_LARGE', message: 'La petición es demasiado grande' },
+};
+const INVALID_URL = { code: 'INVALID_URL', message: 'La dirección de la petición no es válida' };
+
+function describeRequestError(err) {
+  if (err instanceof URIError && err.status === 400) return INVALID_URL;
+  return REQUEST_ERRORS[err.type];
+}
+
 /**
  * Middleware global de manejo de errores para Express.
  * Captura errores lanzados desde rutas y middlewares.
  */
 function errorHandler(err, req, res, _next) {
   const status = err.status || err.statusCode || 500;
-  const rawMessage = err.message || HIDDEN_MESSAGE;
+  const requestError = describeRequestError(err);
+  const code = requestError?.code || err.code || 'UNHANDLED_ERROR';
+  const rawMessage = requestError?.message || err.message || HIDDEN_MESSAGE;
 
   logger.error('http_error', {
     requestId: req.requestId,
     method: req.method,
     path: req.path,
     status,
-    code: err.code || 'UNHANDLED_ERROR',
+    code,
     message: rawMessage,
   });
 
@@ -38,7 +52,7 @@ function errorHandler(err, req, res, _next) {
 
   res.status(status).json(buildErrorEnvelope({
     message: safeMessage,
-    code: err.code || 'UNHANDLED_ERROR',
+    code,
     requestId: req.requestId,
     details: shouldExposeDetails ? err.details : null,
     stack: !IS_PROD ? err.stack : null,

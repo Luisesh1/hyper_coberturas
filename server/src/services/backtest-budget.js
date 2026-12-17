@@ -5,7 +5,7 @@
  * nadie guarda ya el resultado. Reservar una sola vez evita que dos operaciones
  * a medias se esperen entre sí. Los bots (carril `live`) no pasan por aquí.
  */
-const { ValidationError, BacktestBusyError } = require('../errors/app-error');
+const { BacktestBusyError, JobAbortedError, ValidationError } = require('../errors/app-error');
 const { MAX_CANDLES } = require('../strategy-runner/run-job');
 
 const MB = 1024 * 1024;
@@ -93,25 +93,33 @@ function createLease(bytes) {
   return lease;
 }
 
-async function reserve(candles, { waitMs = DEFAULT_WAIT_MS, onScreen = false } = {}) {
+async function reserve(candles, { waitMs = DEFAULT_WAIT_MS, onScreen = false, warmupBars = 0, signal } = {}) {
+  if (signal?.aborted) throw new JobAbortedError();
   const count = Array.isArray(candles) ? candles.length : 0;
-  if (count > MAX_CANDLES) {
-    throw new ValidationError(`El backtest admite ${MAX_CANDLES} velas como máximo y el periodo pedido tiene ${count}`);
+  const evaluated = count - warmupBars;
+  if (evaluated > MAX_CANDLES) {
+    throw new ValidationError(`El backtest admite ${MAX_CANDLES} velas como máximo y el periodo pedido tiene ${evaluated}`);
   }
   const bytes = BASE + (count * PER_CANDLE);
   return new Promise((resolve, reject) => {
     const entry = { bytes, onScreen, since: Date.now() };
-    const leave = () => {
+    const settle = () => {
       clearTimeout(entry.timer);
+      signal?.removeEventListener('abort', onAbort);
+    };
+    const leave = (error = new BacktestBusyError()) => {
+      settle();
       waiting.splice(waiting.indexOf(entry), 1);
-      reject(new BacktestBusyError());
+      reject(error);
       admit(); // quizá solo le cedían el paso a él
     };
+    const onAbort = () => leave(new JobAbortedError());
     entry.start = () => {
-      clearTimeout(entry.timer);
+      settle();
       resolve(createLease(bytes));
     };
-    entry.timer = setTimeout(leave, waitMs);
+    entry.timer = setTimeout(() => leave(), waitMs);
+    signal?.addEventListener('abort', onAbort, { once: true });
     waiting.push(entry);
     admit();
     // Se cuentan aparte: muchos en pantalla no dejan a la cola sin plaza.
@@ -122,10 +130,12 @@ async function reserve(candles, { waitMs = DEFAULT_WAIT_MS, onScreen = false } =
 /**
  * Ejecuta `task(lease)` con una reserva. Al terminar la libera, salvo que se
  * pase `onLease`: entonces quien recibe el resultado la libera al soltarlo.
- * `onScreen`: pasa por delante de la cola.
+ * `onScreen`: pasa por delante de la cola. `warmupBars`: cuántas de las velas son
+ * de calentamiento; ocupan memoria, pero no cuentan para el máximo. `signal`: al
+ * abortarlo deja de esperar (JobAbortedError); a `task` no la para.
  */
-async function withBacktestBudget(candles, { waitMs, onLease, onScreen } = {}, task) {
-  const lease = await reserve(candles, { waitMs, onScreen });
+async function withBacktestBudget(candles, { waitMs, onLease, onScreen, warmupBars, signal } = {}, task) {
+  const lease = await reserve(candles, { waitMs, onScreen, warmupBars, signal });
   let handedOver = false;
   try {
     const result = await task(lease);

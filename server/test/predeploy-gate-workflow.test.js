@@ -160,3 +160,11 @@ test('el input del workflow es booleano, apagado por defecto, y llega por env', 
   const block = WORKFLOW.slice(WORKFLOW.indexOf('- name: Deploy por SSH'));
   assert.ok(block.indexOf('skip_db_gate') === -1 || !/run: \|[\s\S]*\$\{\{\s*inputs/.test(block.split('- name: Verificar release')[0]));
 });
+
+test('el servidor anterior tiene 60 s para parar: Docker usaría los que guarda su contenedor', () => {
+  const { calls } = runDeploy({ gateRc: 0, gateOut: PASS });
+  const [runners, server, rest] = ups(calls);
+  assert.match(runners, / strategy-runner strategy-runner-live$/);
+  assert.match(server, / up -d --timeout 60 server$/, 'antes que el resto, que no debe heredar esa espera');
+  assert.match(rest, / up -d$/);
+});

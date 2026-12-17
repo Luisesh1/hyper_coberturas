@@ -21,6 +21,11 @@ export function createHttpClient({
       }
     }, effectiveTimeoutMs);
 
+    // `options.signal`: quien llama ya no quiere la respuesta. Corta la conexión.
+    const onCallerAbort = () => controller.abort(options.signal.reason);
+    if (options.signal?.aborted) onCallerAbort();
+    else options.signal?.addEventListener('abort', onCallerAbort, { once: true });
+
     const token = getToken?.();
     const headers = {
       'Content-Type': 'application/json',
@@ -59,7 +64,10 @@ export function createHttpClient({
 
       if (response.status === 401) {
         onUnauthorized?.();
-        throw new Error('Sesión expirada');
+        const error = new Error('Sesión expirada');
+        error.code = payload?.errorInfo?.code || payload?.code || 'AUTH_ERROR';
+        error.status = 401;
+        throw error;
       }
 
       if (!response.ok || !payload?.success) {
@@ -98,6 +106,7 @@ export function createHttpClient({
       throw err;
     } finally {
       clearTimeout(timeoutId);
+      options.signal?.removeEventListener('abort', onCallerAbort);
     }
   };
 }

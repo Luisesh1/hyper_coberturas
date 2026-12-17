@@ -496,6 +496,32 @@ export const backtestingApi = {
 };
 
 // ------------------------------------------------------------------
+// Laboratorio: pruebas, decisiones y simulación en la gráfica
+// ------------------------------------------------------------------
+export const labApi = {
+  // { versionId | strategyId, config, hypothesis, params, repeat }. Con strategyId guarda antes el borrador.
+  createExperiment: (payload) => request('POST', '/lab/experiments', payload),
+  // { items, nextCursor, queue }. Los cambios llegan por WebSocket (lab_event): no hace falta sondear.
+  listExperiments: ({ strategyId, status, cursor } = {}) =>
+    request('GET', `/lab/experiments${buildQueryString({ strategyId, status, cursor })}`),
+  getExperiment: (id) => request('GET', `/lab/experiments/${id}`),
+  cancelExperiment: (id) => request('POST', `/lab/experiments/${id}/cancel`, {}),
+  // Con operaciones y curva: hasta 16 MB. El servidor corta el envío a los 2 minutos.
+  getRun: (id, { signal } = {}) => request('GET', `/lab/runs/${id}`, null, { signal, timeoutMs: 120_000 }),
+  compareRuns: (runIds) => request('POST', '/lab/runs/compare', { runIds }),
+  listDecisions: (strategyId, { cursor } = {}) =>
+    request('GET', `/lab/strategies/${strategyId}/decisions${buildQueryString({ cursor })}`),
+  recordDecision: (strategyId, { versionId, decision, reason, experimentIds }) =>
+    request('POST', `/lab/strategies/${strategyId}/decisions`, { versionId, decision, reason, experimentIds }),
+  // { versionId, config, params, overlays }. Una a la vez: al abortar `signal`, el servidor la para.
+  simulate: (payload, { signal } = {}) => request('POST', '/lab/simulate', payload, {
+    signal,
+    timeoutMs: 120_000,
+    timeoutMessage: 'Sin respuesta en 2 minutos. La simulación no se guarda: vuelve a lanzarla en un momento.',
+  }),
+};
+
+// ------------------------------------------------------------------
 // Alertas
 // ------------------------------------------------------------------
 export const alertsApi = {

@@ -1,0 +1,214 @@
+/**
+ * Alta, consulta y cancelación de experimentos. Las pruebas las hace el
+ * trabajador (experiment-worker.service.js), que las saca de la cola.
+ */
+const { z } = require('zod');
+const db = require('../../db');
+const config = require('../../config');
+const experimentsRepository = require('../../repositories/experiments.repository');
+const strategiesRepository = require('../../repositories/strategies.repository');
+const strategiesService = require('../strategies.service');
+const versionsService = require('./strategy-versions.service');
+const marketData = require('../market-data.service');
+const worker = require('./experiment-worker.service');
+const labEvents = require('./lab-events');
+const { assertListed } = require('./listed-assets');
+const { resolveRunConfig } = require('./run-config');
+const { AppError, NotFoundError, ValidationError } = require('../../errors/app-error');
+
+const STATUSES = ['pending', 'running', 'completed', 'failed', 'cancelled'];
+const MAX_HYPOTHESIS = 2_000;
+const MAX_COMPARED = 5;
+
+const amount = (max) => z.number().positive().max(max);
+const optional = (schema) => schema.nullish();
+
+// Estricto: un campo mal escrito o fuera de rango se rechaza, en vez de probar otra cosa en silencio.
+const runConfigSchema = z.strictObject({
+  asset: z.string().trim().regex(/^[A-Za-z0-9:@_./-]{1,40}$/, 'no es un activo válido'),
+  timeframe: z.enum(Object.keys(marketData.TIMEFRAME_TO_MS)),
+  datasource: z.literal('hyperliquid', 'los experimentos solo usan velas de hyperliquid').default('hyperliquid'),
+  from: z.number().int().nonnegative(),
+  to: z.number().int().nonnegative(),
+  sizingMode: optional(z.enum(['usd', 'pct_equity'])),
+  sizeUsd: optional(amount(1e9)),
+  pctEquity: optional(amount(100)),
+  leverage: optional(z.number().min(1).max(100)),
+  marginMode: optional(z.enum(['cross', 'isolated'])),
+  stopLossPct: optional(amount(100)),
+  takeProfitPct: optional(amount(10_000)),
+  feeBps: optional(z.number().min(0).max(1_000)),
+  slippageBps: optional(z.number().min(0).max(1_000)),
+});
+
+function parseConfig(input) {
+  const result = runConfigSchema.safeParse(input);
+  if (!result.success) {
+    throw new ValidationError(result.error.issues.map(({ path, message }) => `config.${path.join('.')}: ${message}`).join('; ').slice(0, 1_000));
+  }
+  const { from, to, timeframe } = result.data;
+  if (from >= to) throw new ValidationError('config.from debe ser menor que config.to');
+  if (from >= Date.now()) throw new ValidationError('El periodo pedido aún no ha empezado');
+  const { maxCandles } = config.lab;
+  const candles = Math.floor((to - from) / marketData.TIMEFRAME_TO_MS[timeframe]);
+  if (candles > maxCandles) {
+    throw new ValidationError(`Una prueba admite ${maxCandles} velas como máximo y el periodo pedido tiene ${candles}`);
+  }
+  return result.data;
+}
+
+function parseHypothesis(value) {
+  if (value == null) return null;
+  if (typeof value !== 'string' || value.length > MAX_HYPOTHESIS) {
+    throw new ValidationError(`hypothesis debe ser un texto de ${MAX_HYPOTHESIS} caracteres como máximo`);
+  }
+  return value.trim() || null;
+}
+
+function requireId(value, message) {
+  const id = strategiesService.parseId(value);
+  if (!id) throw new NotFoundError(message);
+  return id;
+}
+
+function assertRoom({ pending }) {
+  const { maxPendingPerUser } = config.lab;
+  if (pending >= maxPendingPerUser) {
+    throw new AppError(
+      `Ya tienes ${pending} experimentos en cola, el máximo es ${maxPendingPerUser}. Espera a que acabe alguno o cancélalo.`,
+      { status: 429, code: 'EXPERIMENT_LIMIT' },
+    );
+  }
+}
+
+/** Con `strategyId`, congela antes el borrador; si ya hay una versión igual, usa esa. */
+async function resolveVersion(userId, { versionId, strategyId }) {
+  if ((versionId == null) === (strategyId == null)) {
+    throw new ValidationError('Indica versionId o strategyId, y solo uno de los dos');
+  }
+  return versionId != null
+    ? versionsService.getVersion(userId, versionId)
+    : versionsService.saveVersion(userId, strategyId);
+}
+
+/**
+ * Pone una prueba en la cola. `params`: los que cambian respecto a los de la
+ * versión. `repeat: true` la calcula aunque haya un resultado idéntico guardado;
+ * sin él se reutiliza, y `metrics.reusedFromRunId` lo dice.
+ *
+ * Guarda la configuración ya resuelta, con los valores por defecto: lo que se
+ * registra es lo que se ejecutó.
+ */
+async function createExperiment(userId, { versionId, strategyId, hypothesis, kind = 'single', config: input, params, repeat = false } = {}) {
+  if (kind !== 'single') throw new ValidationError('kind solo admite single por ahora');
+  if (typeof repeat !== 'boolean') throw new ValidationError('repeat debe ser true o false');
+  const runConfig = parseConfig(input);
+  const note = parseHypothesis(hypothesis);
+  const ownParams = versionsService.normalizeParams(params ?? {}, 'params');
+  assertListed(runConfig.asset);
+
+  // Guardar la versión puede tardar segundos: antes se mira si hay sitio, y el
+  // límite que vale se comprueba después, en la misma transacción que el alta.
+  assertRoom(await experimentsRepository.countActive(userId));
+  const version = await resolveVersion(userId, { versionId, strategyId });
+  const { from, to } = runConfig;
+  const resolved = { ...resolveRunConfig(runConfig, version.params, ownParams), ...(repeat && { repeat }) };
+
+  const experiment = await db.transaction(async (client) => {
+    assertRoom(await experimentsRepository.lockUserQueue(client, userId));
+    await strategiesRepository.assertUsable(client, userId, version.strategyId);
+    return experimentsRepository.createExperiment(client, {
+      userId, versionId: version.id, hypothesis: note, kind, config: resolved, runs: [{ params: ownParams, from, to }],
+    });
+  });
+  labEvents.publish('created', experiment);
+  worker.wake();
+  return experiment;
+}
+
+/** Las métricas sin las curvas de las comparativas, que solo hacen falta al abrir una prueba. */
+function withoutCurves(run) {
+  if (!run.metrics?.benchmarks) return run;
+  const benchmarks = Object.fromEntries(Object.entries(run.metrics.benchmarks)
+    .map(([key, { equitySeries: _curve, ...rest }]) => [key, rest]));
+  return { ...run, metrics: { ...run.metrics, benchmarks } };
+}
+
+async function withRuns(userId, experiments) {
+  const runs = (await experimentsRepository.listRuns(userId, experiments.map(({ id }) => id))).map(withoutCurves);
+  return experiments.map((experiment) => ({ ...experiment, runs: runs.filter(({ experimentId }) => experimentId === experiment.id) }));
+}
+
+/** Con `runs`: el resumen de sus ejecuciones, sin operaciones ni curvas (getRun). */
+async function getExperiment(userId, experimentId) {
+  const id = requireId(experimentId, 'Experimento no encontrado');
+  const experiment = await experimentsRepository.getExperiment(userId, id);
+  if (!experiment) throw new NotFoundError('Experimento no encontrado');
+  return (await withRuns(userId, [experiment]))[0];
+}
+
+/** { items, nextCursor }, del más reciente al más antiguo. Cada uno con `runs`, como en getExperiment. */
+async function listExperiments(userId, { strategyId, status, cursor } = {}) {
+  if (status != null && !STATUSES.includes(status)) throw new ValidationError(`status debe ser uno de: ${STATUSES.join(', ')}`);
+  const parsed = (value, name) => {
+    if (value == null) return null;
+    const id = strategiesService.parseId(value);
+    if (!id) throw new ValidationError(`${name} no es válido`);
+    return id;
+  };
+  const { items, nextCursor } = await experimentsRepository.listExperiments(userId, {
+    strategyId: parsed(strategyId, 'strategyId'), status: status ?? null, cursor: parsed(cursor, 'cursor'),
+  });
+  return { items: await withRuns(userId, items), nextCursor };
+}
+
+/** Una ejecución con sus operaciones y su curva, que son null si se podaron. */
+async function getRun(userId, runId) {
+  const run = await experimentsRepository.getRun(userId, requireId(runId, 'Prueba no encontrada'));
+  if (!run) throw new NotFoundError('Prueba no encontrada');
+  return run;
+}
+
+/** Lo que estaba en marcha se para en el ejecutor. Uno ya terminado se devuelve tal cual. */
+async function cancelExperiment(userId, experimentId) {
+  const id = requireId(experimentId, 'Experimento no encontrado');
+  const experiment = await experimentsRepository.cancelExperiment(userId, id);
+  if (!experiment) throw new NotFoundError('Experimento no encontrado');
+  if (experiment.status === 'cancelled') {
+    worker.cancel(id);
+    labEvents.publish('updated', experiment);
+  }
+  return experiment;
+}
+
+const isDifferent = (values) => new Set(values.map((value) => JSON.stringify(value ?? null))).size > 1;
+
+/**
+ * Compara de 2 a 5 ejecuciones del usuario, en el orden pedido y sin sus
+ * operaciones. `differences` dice qué no es igual en todas, para no comparar
+ * resultados de periodos o datos distintos sin saberlo: `period` es el evaluado;
+ * `data`, las velas; `config`, los campos de la configuración que cambian.
+ */
+async function compareRuns(userId, runIds) {
+  if (!Array.isArray(runIds) || runIds.length < 2 || runIds.length > MAX_COMPARED) {
+    throw new ValidationError(`Elige entre 2 y ${MAX_COMPARED} pruebas para comparar`);
+  }
+  const ids = runIds.map((id) => requireId(id, 'Prueba no encontrada'));
+  if (new Set(ids).size !== ids.length) throw new ValidationError('Hay pruebas repetidas en la comparación');
+  const runs = await experimentsRepository.getRuns(userId, ids);
+  if (runs.length !== ids.length) throw new NotFoundError('Prueba no encontrada');
+  const fields = [...new Set(runs.flatMap((run) => Object.keys(run.config)))].filter((key) => !['from', 'to', 'repeat'].includes(key));
+  return {
+    runs,
+    differences: {
+      version: isDifferent(runs.map((run) => run.versionId)),
+      params: isDifferent(runs.map((run) => run.params)),
+      period: isDifferent(runs.map((run) => [run.actualFrom ?? run.from, run.actualTo ?? run.to])),
+      data: isDifferent(runs.map((run) => run.fingerprint)),
+      engine: isDifferent(runs.map((run) => run.engineVersion)),
+      config: fields.filter((key) => isDifferent(runs.map((run) => run.config[key]))),
+    },
+  };
+}
+
+module.exports = { cancelExperiment, compareRuns, createExperiment, getExperiment, getRun, listExperiments };

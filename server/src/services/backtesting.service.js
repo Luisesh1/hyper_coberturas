@@ -3,6 +3,9 @@ const strategyEngine = require('./strategy-engine.service');
 const strategiesService = require('./strategies.service');
 const marketDataService = require('./market-data.service');
 const { withBacktestBudget } = require('./backtest-budget');
+const {
+  normalizeNumber, normalizeOverlayRequests, parseJsonObject, resolveExecution,
+} = require('./backtest-execution');
 const { ValidationError } = require('../errors/app-error');
 
 const BUY_AND_HOLD_SOURCE = `module.exports.evaluate = async function evaluate(ctx) {
@@ -12,39 +15,10 @@ const BUY_AND_HOLD_SOURCE = `module.exports.evaluate = async function evaluate(c
   return signal.hold();
 };`;
 
-function parseJsonObject(value, fallback = {}) {
-  if (value == null || value === '') return fallback;
-  if (typeof value === 'object' && !Array.isArray(value)) return value;
-  try {
-    const parsed = JSON.parse(value);
-    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : fallback;
-  } catch {
-    return fallback;
-  }
-}
-
 function normalizeTimestamp(value) {
   if (value == null || value === '') return null;
   const timestamp = Number(new Date(value).getTime());
   return Number.isFinite(timestamp) ? timestamp : null;
-}
-
-function normalizeOverlayRequests(value = []) {
-  if (!Array.isArray(value)) return [];
-  return value
-    .map((item, index) => ({
-      id: item?.id || `overlay-${index}`,
-      kind: item?.kind === 'custom' ? 'custom' : 'builtin',
-      slug: String(item?.slug || '').trim(),
-      params: parseJsonObject(item?.params, {}),
-      pane: item?.pane === 'separate' ? 'separate' : 'price',
-    }))
-    .filter((item) => item.slug);
-}
-
-function normalizeNumber(value, fallback = null) {
-  const numeric = Number(value);
-  return Number.isFinite(numeric) ? numeric : fallback;
 }
 
 async function resolveStrategyForSimulation(userId, input = {}) {
@@ -239,25 +213,10 @@ async function simulateBacktest(userId, input = {}, { timeoutMs, waitMs, onLease
     force: true,
   });
 
-  const strategyUsesFullEquity = validationContext.context.params.useFullEquity === true;
-  const sizeUsd = Math.max(1, normalizeNumber(
-    strategyUsesFullEquity ? validationContext.context.params.sizeUsd : input.sizeUsd,
-    validationContext.context.params.sizeUsd || validationContext.context.params.size || 100,
-  ));
-  const leverage = Math.max(1, normalizeNumber(input.leverage, 10));
-  const marginMode = input.marginMode === 'isolated' ? 'isolated' : 'cross';
-  const stopLossPct = normalizeNumber(input.stopLossPct);
-  const takeProfitPct = normalizeNumber(input.takeProfitPct);
-  const paramFeeBps = normalizeNumber(validationContext.context.params.feeBps, 0);
-  const paramSlippageBps = normalizeNumber(validationContext.context.params.slippageBps, 0);
-  const feeBps = Math.max(0, normalizeNumber(input.feeBps, paramFeeBps));
-  const slippageBps = Math.max(0, normalizeNumber(input.slippageBps, paramSlippageBps));
+  const {
+    sizingMode, sizeUsd, pctEquity, leverage, marginMode, stopLossPct, takeProfitPct, feeBps, slippageBps,
+  } = resolveExecution(input, validationContext.context.params);
   const overlayRequests = normalizeOverlayRequests(input.overlayRequests);
-
-  const sizingMode = strategyUsesFullEquity
-    ? 'pct_equity'
-    : (['usd', 'qty', 'pct_equity'].includes(input.sizingMode) ? input.sizingMode : 'usd');
-  const pctEquity = strategyUsesFullEquity ? 100 : normalizeNumber(input.pctEquity, 10);
 
   const { candles } = validationContext.context.market;
   return withBacktestBudget(candles, { waitMs, onLease, onScreen }, async (lease) => {

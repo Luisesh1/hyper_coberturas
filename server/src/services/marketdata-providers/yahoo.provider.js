@@ -67,6 +67,13 @@ async function fetchCandles({ symbol, timeframe, startTime, endTime }) {
   return candles;
 }
 
+/** Como fetchCandles, pero más atrás de lo que Yahoo conserva no hay velas, en vez de un error. */
+async function fetchCandleHistory({ symbol, timeframe, startTime, endTime }) {
+  const windowMs = (INTERVAL_MAP[timeframe]?.windowDays ?? Infinity) * 24 * 60 * 60 * 1000;
+  if (endTime <= Date.now() - windowMs) return [];
+  return fetchCandles({ symbol, timeframe, startTime, endTime });
+}
+
 function aggregateHourlyCandles(candles, hours) {
   const bucketMs = hours * 60 * 60 * 1000;
   const buckets = new Map();
@@ -94,5 +101,6 @@ module.exports = {
   name: 'yahoo',
   supportedIntervals: Object.keys(INTERVAL_MAP).filter((k) => INTERVAL_MAP[k]),
   fetchCandles,
+  fetchCandleHistory,
   aggregateHourlyCandles,
 };
