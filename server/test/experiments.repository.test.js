@@ -70,7 +70,7 @@ test('055 se puede repetir, solo añade tablas y no usa CASCADE', { skip }, asyn
   const { rows: inbound } = await pool.query(
     `SELECT conrelid::regclass::text AS t FROM pg_constraint
       WHERE contype = 'f' AND confrelid::regclass::text = ANY($1) AND NOT conrelid::regclass::text = ANY($1)`, [NEW_TABLES]);
-  assert.deepEqual(inbound, []);
+  assert.deepEqual(inbound, [{ t: 'agent_experiments' }], 'solo una tabla también nueva, de 057');
 });
 
 /** Nodos del plan que leen experiment_runs: [tipo, índice]. */
