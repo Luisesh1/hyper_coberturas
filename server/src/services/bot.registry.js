@@ -8,6 +8,7 @@
 const botsRepository = require('../repositories/bots.repository');
 const { BotRuntime } = require('./bot.service');
 const botFills = require('./lab/bot-fills.service');
+const logger = require('./logger.service');
 const tgRegistry = require('./telegram.registry');
 const { NotFoundError, ValidationError } = require('../errors/app-error');
 const { createRegistry } = require('./registry.factory');
@@ -30,8 +31,27 @@ const registry = createRegistry({
   },
 });
 
-/** Solo el runtime cargado cambia la posición registrada; uno sin cargar la revisa al activarse. */
-botFills.onStored(({ userId, botId }) => registry.get(userId, botId)?.applyFills());
+/**
+ * Hay ejecuciones nuevas de un bot. Si su runtime está cargado, solo él cambia la
+ * posición registrada. Si no (en pausa al reiniciar el servidor), lo hace uno de paso,
+ * que no arranca nada ni queda cargado: si no, se seguiría viendo una posición ya
+ * cerrada. Uno activo sin cargar no se toca: la revisa al evaluar.
+ */
+async function applyStoredFills(userId, botId) {
+  const loaded = registry.get(userId, botId);
+  if (loaded) {
+    await loaded.applyFills();
+    return;
+  }
+  const row = await botsRepository.getById(userId, botId);
+  if (!row?.managed_position_json || row.status === 'active') return;
+  await new BotRuntime(userId, row, { fills: botFills })._applyFillsToRecord();
+}
+
+botFills.onStored(({ userId, botId }) => {
+  applyStoredFills(userId, botId)
+    .catch((err) => logger.warn('bot apply fills failed', { botId, error: err.message }));
+});
 
 async function getOrCreateActiveForUser(userId) {
   const rows = await botsRepository.listActiveByUser(userId);

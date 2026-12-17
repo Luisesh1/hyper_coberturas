@@ -157,8 +157,8 @@ async function normalizeInput(userId, input = {}, current = null) {
     throw new ValidationError('marginMode debe ser cross o isolated');
   }
 
-  const stopLossPct = input.stopLossPct ?? current?.stopLossPct ?? null;
-  const takeProfitPct = input.takeProfitPct ?? current?.takeProfitPct ?? null;
+  // null o vacío lo quita; si no viene, se queda el que tenía.
+  const { stopLossPct = current?.stopLossPct, takeProfitPct = current?.takeProfitPct } = input;
   const normalizedStopLoss = stopLossPct == null || stopLossPct === '' ? null : Number(stopLossPct);
   const normalizedTakeProfit = takeProfitPct == null || takeProfitPct === '' ? null : Number(takeProfitPct);
   if (normalizedStopLoss != null && (!Number.isFinite(normalizedStopLoss) || normalizedStopLoss <= 0)) {
@@ -287,9 +287,11 @@ async function updateBot(userId, botId, input) {
   const { strategy, ...bot } = await normalizeInput(userId, input, current);
   const usesDraft = !current.version || bot.strategyId !== current.strategyId;
   const changesParams = !isDeepStrictEqual(bot.params, current.params);
-  const withoutPosition = usesDraft || changesParams || bot.accountId !== current.accountId || bot.asset !== current.asset;
+  // Las órdenes de SL/TP de una posición abierta ya están puestas: cambiarlo aquí no las tocaría.
+  const changesProtection = bot.stopLossPct !== current.stopLossPct || bot.takeProfitPct !== current.takeProfitPct;
+  const withoutPosition = usesDraft || changesParams || changesProtection || bot.accountId !== current.accountId || bot.asset !== current.asset;
   if (withoutPosition) {
-    await assertNoPosition(userId, row, 'cambiar la versión, los parámetros, la cuenta o el activo');
+    await assertNoPosition(userId, row, 'cambiar la versión, los parámetros, el SL/TP, la cuenta o el activo');
   }
 
   const emptyWallet = bot.accountId === current.accountId ? null : await checkWallet(userId, bot.accountId);

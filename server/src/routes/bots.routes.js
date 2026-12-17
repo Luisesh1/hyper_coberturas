@@ -4,9 +4,15 @@ const asyncHandler = require('../middleware/async-handler');
 const { authenticate } = require('../middleware/auth.middleware');
 const botsService = require('../services/bots.service');
 const botRegistry = require('../services/bot.registry');
+const { parseId } = require('../services/strategies.service');
+const { ValidationError } = require('../errors/app-error');
 
 const router = Router();
 router.use(authenticate);
+
+router.param('id', (_req, _res, next, id) => {
+  next(parseId(id) ? undefined : new ValidationError('El identificador del bot no es válido'));
+});
 
 // Rate limit para operaciones de lifecycle de bots: 10 por minuto por usuario
 const botLifecycleLimiter = rateLimit({

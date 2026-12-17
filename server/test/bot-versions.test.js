@@ -156,9 +156,9 @@ test('editar: los parámetros crean versión con el mismo código; el tamaño no
   await pool.query(`INSERT INTO strategy_indicators(user_id,name,slug,script_source,created_at,updated_at) VALUES (1,'X','nuevo','x',1,1)`);
 
   ex.positions = [position('long', 1)];
-  const resized = await botsService.updateBot(1, bot.id, { ...INPUT, sizeUsd: 50, timeframe: '15m', stopLossPct: 2 });
+  const resized = await botsService.updateBot(1, bot.id, { ...INPUT, sizeUsd: 50, timeframe: '15m' });
   assert.deepEqual([resized.version.id, resized.sizeUsd, resized.hasPendingChanges], [bot.version.id, 50, true]);
-  for (const change of [{ params: { period: 9 } }, { strategyId: 2 }, { accountId: 2 }, { asset: 'ETH' }]) {
+  for (const change of [{ params: { period: 9 } }, { strategyId: 2 }, { accountId: 2 }, { asset: 'ETH' }, { stopLossPct: 2 }]) {
     await rejects(botsService.updateBot(1, bot.id, { ...INPUT, ...change }), 400, /posición/, JSON.stringify(change));
   }
   ex.positions = [];
@@ -186,6 +186,31 @@ test('editar sin posición retira el aviso de SL/TP de la que ya no existe', { s
   const moved = await botsService.updateBot(1, bot.id, { ...INPUT, asset: 'ETH' });
   assert.deepEqual([moved.lastError, moved.runtime.context, moved.managedPosition], [null, { stage: 'protection' }, null]);
   assert.deepEqual(ex.orders, []);
+});
+
+test('con posición no se puede poner, cambiar ni quitar el SL o el TP: sus órdenes ya están puestas', { skip }, async (t) => {
+  const { pool, ex, botRow } = await setupLab(t, DATABASE_URL);
+  const bot = await botsService.createBot(1, { ...INPUT, stopLossPct: 2 });
+  const edit = (change) => botsService.updateBot(1, bot.id, { ...INPUT, stopLossPct: 2, takeProfitPct: null, ...change });
+  await pool.query("UPDATE bot_instances SET status = 'paused', managed_position_json = $1", [JSON.stringify(OWN)]);
+  ex.positions = [at('long', 2)];
+  for (const change of [{ stopLossPct: 0.5 }, { stopLossPct: null }, { stopLossPct: '' }, { takeProfitPct: 4 }]) {
+    await rejects(edit(change), 400, /SL\/TP.*posición abierta en BTC.*Ciérrala antes/, JSON.stringify(change));
+  }
+  const row = await botRow(bot.id);
+  assert.deepEqual([Number(row.stop_loss_pct), row.take_profit_pct, row.managed_position_json], [2, null, OWN]);
+  assert.equal((await edit({ sizeUsd: 70, stopLossPct: '2.0' })).sizeUsd, 70, 'sin tocar el SL se guarda');
+
+  ex.positions = [];
+  const changed = await edit({ stopLossPct: null, takeProfitPct: 4 });
+  assert.deepEqual([changed.stopLossPct, changed.takeProfitPct, changed.managedPosition], [null, 4, null]);
+});
+
+test('lo que no se envía al editar se queda como estaba, también el SL', { skip }, async (t) => {
+  await setupLab(t, DATABASE_URL);
+  const bot = await botsService.createBot(1, { ...INPUT, stopLossPct: 2, takeProfitPct: 4 });
+  const { stopLossPct, takeProfitPct } = await botsService.updateBot(1, bot.id, { leverage: 3 });
+  assert.deepEqual([stopLossPct, takeProfitPct], [2, 4]);
 });
 
 test('duplicar conserva la versión del original, aunque el borrador haya cambiado', { skip }, async (t) => {
@@ -299,7 +324,7 @@ test('POST /api/bots/:id/update-version devuelve el bot y trata igual uno ajeno 
   const { status, body } = await call(1, bot.id);
   assert.equal(status, 200, JSON.stringify(body));
   assert.deepEqual([body.data.version.number, body.data.hasPendingChanges], [1, false]);
-  for (const [userId, id] of [[2, bot.id], [1, 999], [1, 'abc']]) {
+  for (const [userId, id] of [[2, bot.id], [1, 999]]) {
     const res = await call(userId, id);
     assert.deepEqual([res.status, res.body.error], [404, 'Bot no encontrado']);
   }
