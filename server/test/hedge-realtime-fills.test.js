@@ -875,12 +875,15 @@ for (const status of ['waiting', 'entry_pending']) {
       assert.equal(notified.length, 1);
       assert.equal(exchange.sent.length, 0, 'sin órdenes a mercado');
 
+      exchange.mid = 70_100;
       err = () => new Error('HTTP 502'); // un fallo suelto en medio no abre otro episodio
       await service._monitorPositions();
-      err = crossed;
+      exchange.mid = 69_900;
       await service._monitorPositions();
+      assert.match(hedge.error, /precio ya cruzó/);
       assert.equal(notified.length, 1);
 
+      exchange.mid = 70_100;
       err = () => null;
       await service._monitorPositions();
       assert.equal(hedge.status, 'entry_pending');
@@ -896,19 +899,181 @@ for (const status of ['waiting', 'entry_pending']) {
   });
 }
 
-test('los demás rechazos de la entrada siguen contando, y el del precio no suma ni reinicia', async () => {
+test('un rechazo por precio reinicia la cuenta de fallos, y un problema que dura llega a error', async () => {
   await withRealtime(async ({ exchange, service, hedge }) => {
     Object.assign(hedge, { status: 'waiting', entryOid: null });
     exchange.orders.clear();
     const other = () => new Error('Trigger entry rechazada: Insufficient margin to place order.');
     let err = other;
     rejectEntries(service, () => err());
-    for (let i = 0; i < 7; i += 1) await service._monitorPositions();
+    const passes = async (n) => { for (let i = 0; i < n; i += 1) await service._monitorPositions(); };
+    await passes(7);
     err = crossed;
-    for (let i = 0; i < 3; i += 1) await service._monitorPositions();
-    assert.equal(hedge.status, 'waiting');
+    await passes(3);
+    exchange.mid = 70_100;
     err = other;
-    await service._monitorPositions();
+    await passes(7);
+    assert.equal(hedge.status, 'waiting');
+    await passes(1);
     assert.equal(hedge.status, 'error');
   });
+});
+
+// --- Acciones firmadas mientras el precio no vuelve ---
+
+/** Sin red ni esperas, con el reloj en la mano: cada pase del monitor son 10 s. */
+function monitorOverHours(t, { direction = 'short', mid, rejects = (price, entry) => (direction === 'short' ? price <= entry : price >= entry) } = {}) {
+  let now = 1_800_000_000_000;
+  t.mock.method(Date, 'now', () => now);
+  const market = { mid, signed: [], midReads: 0, orders: [] };
+  const sign = (kind) => market.signed.push({ kind, at: now });
+  const hl = {
+    getOpenOrders: async () => market.orders,
+    getPosition: async () => null,
+    getUserFills: async () => [],
+    getAllMids: async () => {
+      market.midReads += 1;
+      if (market.mid === null) throw new Error('HTTP caído');
+      return { BTC: String(market.mid) };
+    },
+    getAssetMeta: async () => ({ index: 0, szDecimals: 2 }),
+    updateLeverage: async () => sign('leverage'),
+    cancelOrder: async () => sign('cancel'),
+    placeOrder: async () => { sign('ioc'); return { oid: 1 }; },
+    placeTriggerEntry: async (order) => {
+      sign('entry');
+      if (market.mid === null || rejects(market.mid, Number(order.triggerPx))) throw crossed();
+      market.orders = [{ oid: 900, coin: 'BTC', side: order.isBuy ? 'B' : 'A', sz: '1', reduceOnly: false }];
+      return 900;
+    },
+  };
+  const start = (hedge) => {
+    const service = createHedgeService({ client: () => hl }, [hedge]);
+    market.notified = 0;
+    service.on('error', () => { market.notified += 1; });
+    return service;
+  };
+  const hedge = buildHedge({ direction, status: 'waiting', entryOid: null, exitPrice: direction === 'short' ? 71_000 : 69_000 });
+  const pass = async (service, n = 1) => { for (let i = 0; i < n; i += 1) { now += 10_000; await service._monitorPositions(); } };
+  return { market, hedge, start, pass, advance: (ms) => { now += ms; } };
+}
+const DAY_PASSES = 24 * 360;
+
+for (const [direction, past, back] of [['short', 69_000, 70_100], ['long', 71_000, 69_900]]) {
+  test(`24 h con el precio al otro lado (${direction}): un solo intento, y entra en el primer pase al volver`, async (t) => {
+    const { market, hedge, start, pass } = monitorOverHours(t, { direction, mid: past });
+    const service = start(hedge);
+    await pass(service, DAY_PASSES);
+    t.diagnostic(`acciones firmadas en 24 h (${direction}): ${market.signed.length}`);
+    assert.deepEqual(market.signed.map(({ kind }) => kind), ['leverage', 'entry']);
+    assert.equal(hedge.status, 'waiting');
+    assert.match(hedge.error, /precio ya cruzó/);
+    assert.equal(market.notified, 1);
+    market.mid = back;
+    await pass(service);
+    assert.equal(hedge.status, 'entry_pending');
+    assert.equal(hedge.entryOid, 900);
+    assert.equal(market.signed.length, 4);
+  });
+}
+
+test('sin poder leer el precio no se envía nada, y se vuelve a mirar en el pase siguiente', async (t) => {
+  const { market, hedge, start, pass } = monitorOverHours(t, { mid: 69_000 });
+  const service = start(hedge);
+  await pass(service, 2);
+  market.mid = null;
+  await pass(service, 100);
+  assert.equal(market.signed.length, 2);
+  assert.equal(hedge.status, 'waiting');
+  market.mid = 70_100;
+  await pass(service);
+  assert.equal(hedge.status, 'entry_pending');
+});
+
+test('un reinicio en mitad del episodio cuesta un solo intento más', async (t) => {
+  const { market, hedge, start, pass } = monitorOverHours(t, { mid: 69_000 });
+  await pass(start(hedge), DAY_PASSES / 2);
+  const saved = Object.fromEntries(Object.entries(hedge).filter(([key]) => !key.startsWith('_')));
+  const service = start(saved);
+  await pass(service, DAY_PASSES / 2);
+  assert.equal(market.signed.length, 4);
+  market.mid = 70_100;
+  await pass(service);
+  assert.equal(saved.status, 'entry_pending');
+});
+
+test('si el precio parece bueno y aun así se rechaza, pasan al menos 60 s entre intentos', async (t) => {
+  const { market, hedge, start, pass } = monitorOverHours(t, { mid: 70_100, rejects: () => true });
+  const service = start(hedge);
+  await pass(service, 360);
+  const entries = market.signed.filter(({ kind }) => kind === 'entry').map(({ at }) => at);
+  assert.ok(entries.length > 30, 'no deja de intentarlo');
+  // El segundo es el primero que se hace mirando antes el precio.
+  entries.slice(2).forEach((at, i) => assert.ok(at - entries[i + 1] >= 60_000));
+  assert.equal(market.signed.length, entries.length * 2, 'el apalancamiento tampoco sale antes');
+  assert.match(hedge.error, /aunque el precio/);
+});
+
+test('con un precio recién llegado por WebSocket no se pregunta por HTTP; con uno viejo, sí', async (t) => {
+  const { market, hedge, start, pass, advance } = monitorOverHours(t, { mid: 69_000 });
+  const service = start(hedge);
+  await pass(service);
+  const reads = market.midReads;
+  advance(8_000);
+  service.onPriceUpdate('BTC', 69_000);
+  await service._monitorPositions();
+  assert.equal(market.midReads, reads);
+  advance(60_000);
+  await service._monitorPositions();
+  assert.equal(market.midReads, reads + 1);
+  assert.equal(market.signed.length, 2);
+});
+
+test('mover la entrada a otro nivel se intenta en el momento', async (t) => {
+  const { market, hedge, start, pass } = monitorOverHours(t, { mid: 69_000 });
+  const service = start(hedge);
+  await pass(service, 5);
+  await service.retargetPendingHedge(1, { entryPrice: 68_000, exitPrice: 69_500 });
+  assert.equal(hedge.status, 'entry_pending');
+  assert.equal(market.signed.filter(({ kind }) => kind === 'entry').length, 2);
+});
+
+test('la espera por el precio no impide proteger una posición que aparece', async (t) => {
+  const { hedge, start, pass } = monitorOverHours(t, { mid: 69_000 });
+  const service = start(hedge);
+  await pass(service, 3);
+  service.hl.getPosition = async () => ({ szi: '-1', entryPx: '69000', unrealizedPnl: '0' });
+  await pass(service);
+  assert.equal(hedge.status, 'entry_filled_pending_sl');
+});
+
+test('un activo que Hyperliquid escribe con minúsculas (kPEPE) también encuentra su precio', async (t) => {
+  for (const source of ['HTTP', 'WebSocket']) {
+    const { market, hedge, start, pass } = monitorOverHours(t, { mid: 69_000 });
+    hedge.asset = 'KPEPE';
+    const service = start(hedge);
+    service.hl.getAllMids = async () => ({ kPEPE: source === 'HTTP' ? String(market.mid) : 'x' });
+    await pass(service, 3);
+    market.mid = 70_100;
+    const { getOpenOrders } = service.hl;
+    service.hl.getOpenOrders = async () => { if (source === 'WebSocket') service.onPriceUpdate('kPEPE', market.mid); return getOpenOrders(); };
+    await pass(service);
+    assert.equal(hedge.status, 'entry_pending', source);
+    t.mock.restoreAll();
+  }
+});
+
+test('si tras un rechazo con buen precio el precio cruza, el motivo cambia y la vuelta no espera otro minuto', async (t) => {
+  let refuse = true;
+  const { market, hedge, start, pass } = monitorOverHours(t, { mid: 70_100, rejects: () => refuse });
+  const service = start(hedge);
+  await pass(service, 3);
+  assert.match(hedge.error, /aunque el precio/);
+  market.mid = 69_000;
+  await pass(service, 10);
+  assert.match(hedge.error, /precio ya cruzó/);
+  refuse = false;
+  market.mid = 70_100;
+  await pass(service);
+  assert.equal(hedge.status, 'entry_pending');
 });

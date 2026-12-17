@@ -125,16 +125,19 @@ const monitorMethods = {
 
   /**
    * Hyperliquid no admite la entrada con el precio ya al otro lado de su nivel. No
-   * es un fallo: se reintenta en cada ciclo hasta que el precio vuelva. Se avisa
-   * una vez, hasta que haya entrada o posición.
+   * es un fallo: se espera a que el precio vuelva (ver `_triggerRetryBlockedBy`).
+   * Se avisa una vez, hasta que haya entrada o posición.
    */
   async _noteTriggerRejected(hedge) {
+    const rejection = hedge._triggerRejection;
     const price = hedge.entryPrice;
-    hedge.error = `Sin cobertura: el precio ya cruzó el nivel de entrada (${price}) y Hyperliquid no admite la orden. Se reintenta hasta que vuelva.`;
-    logger.warn('hedge_entry_trigger_rejected', { hedgeId: hedge.id, entryPrice: price });
+    hedge.error = rejection.retryAt
+      ? `Sin cobertura: Hyperliquid no admite la entrada en ${price} aunque el precio no parece haberla cruzado. Se reintenta cada minuto.`
+      : `Sin cobertura: el precio ya cruzó el nivel de entrada (${price}) y Hyperliquid no admite la orden. Se pondrá cuando vuelva.`;
     await this._emitUpdated(hedge);
-    if (hedge._triggerRejectedNotified) return;
-    hedge._triggerRejectedNotified = true;
+    if (rejection.notified) return;
+    rejection.notified = true;
+    logger.warn('hedge_entry_trigger_rejected', { hedgeId: hedge.id, entryPrice: price });
     this.notifier.error(hedge, new Error(hedge.error));
   },
 
@@ -152,10 +155,15 @@ const monitorMethods = {
     }
 
     try {
-      await this._placeEntryOrder(hedge, { openOrders, openOrdersAvailable });
-      hedge.entryRetryCount = 0;
+      const result = await this._placeEntryOrder(hedge, { openOrders, openOrdersAvailable });
+      // Sin precio no se sabe si el problema anterior sigue: la cuenta no cambia.
+      if (result?.reason !== 'price_unavailable') hedge.entryRetryCount = 0;
+      if (result?.reason === 'price_past_entry') await this._noteTriggerRejected(hedge);
     } catch (err) {
-      if (err.code === 'INVALID_TRIGGER_PRICE') throw err; // no cuenta: se arregla cuando vuelve el precio
+      if (err.code === 'INVALID_TRIGGER_PRICE') {
+        hedge.entryRetryCount = 0; // se arregla cuando vuelve el precio
+        throw err;
+      }
       hedge.entryRetryCount = (hedge.entryRetryCount || 0) + 1;
       logger.warn('hedge_waiting_entry_failed', { hedgeId: hedge.id, attempt: hedge.entryRetryCount, error: err.message });
       if (hedge.entryRetryCount >= MAX_ENTRY_RETRIES) {

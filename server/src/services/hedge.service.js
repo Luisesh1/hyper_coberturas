@@ -32,6 +32,10 @@ const FILL_CHECK_DELAYS_MS = [0, 500, 1_500];
 // toma por una lectura atrasada, y espera antes de volver a mirar.
 const FLAT_TRUST_MS = 10_000;
 const FLAT_RECHECK_MS = 2_000;
+// Entrada rechazada con el precio en su sitio: espera entre intentos, porque
+// Hyperliquid limita las acciones firmadas de cada dirección.
+const TRIGGER_RETRY_MS = 60_000;
+const FRESH_PRICE_MS = 5_000;
 const MARKET_ORDER_SLIPPAGE = config.trading.marketOrderSlippage || 0.002;
 
 function getOrderCoin(order) {
@@ -73,6 +77,7 @@ class HedgeService extends EventEmitter {
     this._stopped = false;
     this._fillChecks = new Map(); // oid -> comprobación en curso
     this._entryTimers = new Map(); // id -> entrada que espera su turno
+    this._lastPrices = new Map(); // activo -> último precio del WebSocket
   }
 
   async init() {
@@ -482,6 +487,7 @@ class HedgeService extends EventEmitter {
 
       hedge.entryOid = null;
       hedge.entryPrice = nextEntryPrice;
+      hedge._triggerRejection = null; // otro nivel: se intenta ya
       hedge.dynamicAnchorPrice = nextEntryPrice;
       hedge.exitPrice = nextExitPrice;
       hedge.label = nextLabel;
@@ -952,6 +958,25 @@ class HedgeService extends EventEmitter {
     }, Math.max(0, at - Date.now())));
   }
 
+  /**
+   * Tras un rechazo por el precio, por qué no toca aún reintentar (o null). Cada
+   * intento firma dos acciones, y Hyperliquid las limita por dirección.
+   */
+  async _triggerRetryBlockedBy(hedge) {
+    if (Date.now() < hedge._triggerRejection.retryAt) return 'trigger_retry_wait';
+    const last = this._lastPrices.get(hedge.asset);
+    let price = last && Date.now() - last.at < FRESH_PRICE_MS ? last.price : null;
+    if (price == null) {
+      const mids = await this.hl.getAllMids().catch((err) => { logger.warn('getAllMids failed', { hedgeId: hedge.id, asset: hedge.asset, error: err.message }); return null; });
+      // `hedge.asset` va en mayúsculas y Hyperliquid no siempre (`kPEPE`).
+      price = parseFloat(Object.entries(mids || {}).find(([coin]) => coin.toUpperCase() === hedge.asset)?.[1]);
+    }
+    if (!(price > 0)) return 'price_unavailable';
+    if (!this._isEntryConditionMet(hedge, price)) return null;
+    hedge._triggerRejection.retryAt = 0;
+    return 'price_past_entry';
+  }
+
   async _placeEntryOrder(hedge, { openOrders = null, openOrdersAvailable = true } = {}) {
     if (['cancel_pending', 'cancelled', 'closing', 'entry_filled_pending_sl', 'open_protected'].includes(hedge.status)) {
       return { placed: false, reason: 'status_blocked' };
@@ -970,6 +995,10 @@ class HedgeService extends EventEmitter {
           this._scheduleEntry(hedge, hedge._nextEntryAt);
           return { placed: false, reason: 'min_cycle_wait' };
         }
+      }
+      if (hedge._triggerRejection && !this._findMatchingEntryOrder(hedge, openOrders || [])) {
+        const reason = await this._triggerRetryBlockedBy(hedge);
+        if (reason && !(await this._readPosition(hedge)).pos) return { placed: false, reason };
       }
 
       await this._ensureEntryConfig(hedge);
@@ -1008,7 +1037,7 @@ class HedgeService extends EventEmitter {
         }
         hedge.unrealizedPnl = parseFloat(pos.unrealizedPnl || hedge.unrealizedPnl || 0);
         hedge.error = null;
-        hedge._triggerRejectedNotified = false;
+        hedge._triggerRejection = null;
         await this._emitUpdated(hedge);
         return { placed: false, reason: 'position_open' };
       }
@@ -1019,7 +1048,7 @@ class HedgeService extends EventEmitter {
           hedge.entryOid = Number(matchingEntry.oid);
           hedge.status = 'entry_pending';
           hedge.error = null;
-          hedge._triggerRejectedNotified = false;
+          hedge._triggerRejection = null;
           hedge.entryPlacedAt = hedge.entryPlacedAt || Date.now();
           await this._emitUpdated(hedge);
           return { placed: false, reason: 'existing_order' };
@@ -1053,6 +1082,13 @@ class HedgeService extends EventEmitter {
         isBuy: hedge.direction === 'long',
         size: formatSize(hedge.size, hedge.szDecimals),
         triggerPx: formatPrice(hedge.entryPrice),
+      }).catch((err) => {
+        if (err.code === 'INVALID_TRIGGER_PRICE') {
+          // El primer intento sale sin mirar el precio; los demás, solo si parecía bueno.
+          const previous = hedge._triggerRejection;
+          hedge._triggerRejection = { notified: !!previous?.notified, retryAt: previous ? Date.now() + TRIGGER_RETRY_MS : 0 };
+        }
+        throw err;
       });
 
       hedge.entryOid      = entryOid;
@@ -1064,7 +1100,7 @@ class HedgeService extends EventEmitter {
 
       hedge.status = 'entry_pending';
       hedge.error  = null;
-      hedge._triggerRejectedNotified = false;
+      hedge._triggerRejection = null;
       await this._emitUpdated(hedge);
       return { placed: true, reason: 'new_order' };
     } finally {
@@ -1471,6 +1507,7 @@ class HedgeService extends EventEmitter {
    * Fire-and-forget: no bloquea el event loop.
    */
   onPriceUpdate(asset, price) {
+    this._lastPrices.set(String(asset).toUpperCase(), { price, at: Date.now() });
     for (const hedge of this.hedges.values()) {
       if (hedge.asset !== asset) continue;
       if (!['entry_pending', 'open_protected'].includes(hedge.status)) continue;
