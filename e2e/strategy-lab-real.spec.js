@@ -101,7 +101,7 @@ test('crear, guardar versión, probar, decidir y comparar contra el servidor rea
   await expect(page.getByText(/Merece otra prueba con más stop/).first()).toBeVisible();
   await page.getByRole('link', { name: /^Despliegue/ }).click();
   await page.getByRole('button', { name: 'Cargar la v1 en una cuenta' }).click();
-  await expect(page).toHaveURL(/\/laboratorio\/bots\?bot=nuevo&estrategia=\d+/);
+  await expect(page).toHaveURL(/\/laboratorio\/bots\?bot=nuevo&estrategia=\d+&version=\d+/);
   expect(errors).toEqual([]);
   expect(log).not.toMatch(/salida bloqueada/);
 });

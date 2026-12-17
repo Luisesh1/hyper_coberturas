@@ -92,6 +92,57 @@ for (const size of SIZES) {
         await expect(page.getByText('Igual que la v4')).toBeVisible();
       });
 
+      test('lo escrito sin guardar vuelve tras caducar la sesión, y se pregunta antes de cerrarla', async () => {
+        await page.goto('/laboratorio/11/codigo');
+        const write = async (text) => {
+          if (isPhone) await page.getByRole('button', { name: 'Editar a pantalla completa' }).click();
+          await (isPhone ? page.getByRole('dialog') : page).locator('.cm-content').first().click();
+          await page.keyboard.press('Control+End');
+          await page.keyboard.type(text);
+          if (isPhone) await page.getByRole('button', { name: 'Listo' }).click();
+        };
+        await write('\n// lo mío');
+        await expect(page.getByText(/con cambios sin guardar/)).toBeVisible();
+        await page.getByTitle('Cerrar sesión').click();
+        await expect(page.getByRole('dialog', { name: 'Hay cambios sin guardar' })).toBeVisible();
+        await check('cerrar-sesion');
+        await page.getByRole('button', { name: 'Cancelar' }).click();
+        // La sesión caduca: cualquier petición responde 401 y aparece la entrada.
+        await page.route(/\/api\/strategies\/validate-draft$/, (route) => route.fulfill({ status: 401, contentType: 'application/json', body: '{"success":false,"error":"Sesión caducada"}' }));
+        await page.getByRole('button', { name: 'Revisar código' }).click();
+        await expect(page.getByRole('button', { name: 'Entrar' })).toBeVisible();
+        await page.goto('/laboratorio/11/codigo'); // vuelve a entrar el mismo usuario
+        await expect(page.getByRole('button', { name: 'Recuperar' })).toBeVisible();
+        await check('recuperar');
+        await page.getByRole('button', { name: 'Recuperar' }).click();
+        await expect(page.getByText(/con cambios sin guardar/)).toBeVisible();
+        state.strategies[0].updatedAt += 5; // otra pestaña guarda
+        await page.getByRole('button', { name: 'Guardar borrador' }).click();
+        await expect(page.getByRole('alert')).toContainText('desde otro sitio');
+        await check('borrador-cambiado');
+        await page.getByRole('button', { name: 'Guardar lo mío' }).click();
+        await expect(page.getByText(/con cambios sin guardar/)).toHaveCount(0);
+        expect(state.strategies[0].scriptSource).toContain('// lo mío');
+        await page.reload();
+        await expect(page.getByRole('heading', { name: 'Squeeze con EMA 55' })).toBeVisible();
+        await expect(page.getByRole('button', { name: 'Recuperar' })).toHaveCount(0);
+      });
+
+      test('ensayos: siguen en este navegador y se comparan dos', async () => {
+        await page.goto('/laboratorio/11/codigo');
+        for (let i = 1; i <= 2; i += 1) {
+          await page.getByRole('button', { name: 'Ensayar' }).click();
+          await expect(page.getByText(`Ensayos de este navegador (${i})`)).toBeVisible();
+        }
+        await page.reload();
+        await page.getByText('Ensayos de este navegador (2)').click();
+        const boxes = page.getByRole('checkbox', { name: /^Comparar el ensayo/ });
+        await boxes.nth(0).check();
+        await boxes.nth(1).check();
+        await expect(page.getByRole('region', { name: 'Comparar ensayos' })).toBeVisible();
+        await check('ensayos-guardados');
+      });
+
       test('versiones: árbol, diferencias y una comparación enorme', async () => {
         await page.goto('/laboratorio/11/versiones?version=103');
         await expect(page.getByRole('heading', { name: 'Versión 3' })).toBeVisible();
@@ -178,10 +229,16 @@ for (const size of SIZES) {
         await expect(page.getByRole('button', { name: 'Archivar estrategia' })).toBeDisabled();
         await check('archivar-bloqueado');
         await page.keyboard.press('Escape');
-        await page.getByRole('button', { name: 'Cargar la v3 en una cuenta' }).click();
-        await page.getByRole('dialog').getByRole('button', { name: 'Seguir' }).click();
-        await expect(page).toHaveURL(/\/laboratorio\/bots\?bot=nuevo&estrategia=11/);
+        await page.getByRole('button', { name: 'Cambiar el bot #12 a la v3' }).click();
+        await expect(page.getByRole('dialog')).toContainText('de la v2 a la v3');
+        await check('cambiar-bot');
+        await page.getByRole('dialog').getByRole('button', { name: 'Cambiar', exact: true }).click();
+        await expect(page.getByRole('button', { name: 'Cambiar el bot #12 a la v3' })).toHaveCount(0);
+        await page.getByRole('combobox', { name: /^Versión/ }).selectOption('102');
+        await page.getByRole('button', { name: 'Cargar la v2 en una cuenta' }).click();
+        await expect(page).toHaveURL(/\/laboratorio\/bots\?bot=nuevo&estrategia=11&version=102$/);
         await expect(page.getByLabel(/^Estrategia/)).toHaveValue('11');
+        await expect(page.getByText(/Usará la v2/)).toBeVisible();
         await check('bot-desde-version');
       });
 

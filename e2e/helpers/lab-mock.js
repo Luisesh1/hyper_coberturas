@@ -101,13 +101,21 @@ async function mockApi(page, state, theme = 'dark') {
       target.purpose = body.purpose;
       return send(target);
     }
+    if (at === '/bots' && method === 'POST') {
+      state.createdBot = body;
+      const version = state.versions.find(({ id }) => id === body.strategyVersionId);
+      const created = { ...state.bots[0], id: 30, hasPendingChanges: false, ...body, status: 'draft', size: body.sizeUsd, account: state.accounts.find(({ id }) => id === body.accountId), version: { id: version.id, number: version.number } };
+      state.bots.push(created);
+      return send(created, 201);
+    }
     if (at === '/bots') return send(state.bots);
     if ((m = at.match(/^\/bots\/(\d+)$/))) return send(state.bots.find((b) => b.id === Number(m[1])));
     if (/^\/bots\/\d+\/activate$/.test(at)) return fail(400, 'Hay una posición abierta que no abrió este bot');
     if ((m = at.match(/^\/bots\/(\d+)\/pause$/))) return send(Object.assign(state.bots.find((b) => b.id === Number(m[1])), { status: 'paused' }));
     if ((m = at.match(/^\/bots\/(\d+)\/update-version$/))) {
       const bot = state.bots.find((b) => b.id === Number(m[1]));
-      Object.assign(bot, { version: { id: 103, number: 3 }, hasPendingChanges: false });
+      const { id, number } = state.versions.find((v) => v.id === (body?.strategyVersionId || 103));
+      Object.assign(bot, { version: { id, number }, hasPendingChanges: false });
       return send(bot);
     }
     if (at === '/strategies' && method === 'GET') return send(state.strategies);
@@ -123,14 +131,18 @@ async function mockApi(page, state, theme = 'dark') {
     if (at === '/strategies/validate-draft') return send({ asset: 'BTC', timeframe: '15m', signal: { type: 'long' }, diagnostics: { candles: 250 } });
     if (/^\/strategies\/(?!11\b)\d+\/versions$/.test(at) && method === 'GET') return send([]);
     if (at === '/indicators' && method === 'GET') return send(state.indicators);
-    if (at === '/strategies/11' && method === 'PUT') return send(Object.assign(state.strategies[0], body));
+    if (at === '/strategies/11' && method === 'PUT') {
+      const { expectedUpdatedAt, ...changes } = body;
+      if (expectedUpdatedAt && expectedUpdatedAt !== state.strategies[0].updatedAt) return fail(409, 'El borrador ha cambiado', 'STRATEGY_CHANGED');
+      return send(Object.assign(state.strategies[0], changes, { updatedAt: state.strategies[0].updatedAt + 1 }));
+    }
     if (at === '/strategies/11/versions' && method === 'GET') return send(state.versions);
     if (at === '/strategies/11/versions') {
       if (state.saveVersionFailures-- > 0) return fail(503, 'El ejecutor de estrategias no está disponible');
       const version = { id: 104, strategyId: 11, number: 4, parentVersionId: body.parentVersionId, changeNote: body.changeNote, createdAt: 1765900000000 };
       state.versions.unshift(version);
-      const { scriptSource, defaultParams: params } = state.strategies.find((item) => item.id === 11);
-      state.contents[version.id] = { scriptSource, params };
+      const draft = state.strategies.find((item) => item.id === 11);
+      state.contents[version.id] = { scriptSource: draft.scriptSource, params: draft.defaultParams, ...body.content };
       return send(version, 201);
     }
     if ((m = at.match(/^\/strategies\/versions\/(\d+)\/diff\/(\d+)$/))) return send(state.diffs[`${m[1]}/${m[2]}`] || { source: [], params: [], indicators: [] });
@@ -162,7 +174,7 @@ async function expectFits(page, { touch, scope = 'main' }) {
     return {
       overflow: document.documentElement.scrollWidth - width,
       outside: els.filter((el) => el.getBoundingClientRect().right > width + 1 && !scrolls(el)).map(name).slice(0, 5),
-      small: isTouch ? els.filter((el) => el.matches('button, select, a.btn, summary, nav a') && el.getBoundingClientRect().height < 43.5).map(name).slice(0, 10) : [],
+      small: isTouch ? els.filter((el) => el.matches('button, select, a.btn, summary, nav a, li div > p > a') && el.getBoundingClientRect().height < 43.5).map(name).slice(0, 10) : [],
     };
   }, [scope, touch]);
   expect(report).toEqual({ overflow: 0, outside: [], small: [] });

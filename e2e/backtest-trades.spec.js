@@ -1,6 +1,7 @@
 const { test, expect } = require('@playwright/test');
+const { createState, mockApi } = require('./helpers/lab-mock');
 
-// Operaciones dibujadas sobre la gráfica del backtest, con la librería real:
+// Operaciones dibujadas sobre la gráfica de un ensayo del Laboratorio, con la librería real:
 // las pruebas unitarias la simulan y no ven fallos de pintado ni de destrucción.
 
 const HOUR = 3_600_000;
@@ -38,45 +39,34 @@ function backtest(seed) {
   };
 }
 
-async function openBacktesting(browser, options) {
+async function openTrials(browser, options) {
   const context = await browser.newContext(options);
   const page = await context.newPage();
   const errors = [];
   page.on('pageerror', (error) => errors.push(error.stack || error.message));
-  await page.addInitScript(() => {
-    localStorage.setItem('hl_token', 'test-token');
-    localStorage.setItem('hl_user', JSON.stringify({ id: 1, userId: 1, username: 'admin', name: 'Administrador', role: 'superuser' }));
-  });
+  await mockApi(page, createState());
   let runs = 0;
-  await page.route((url) => url.pathname.startsWith('/api/'), async (route) => {
-    const { pathname } = new URL(route.request().url());
-    const json = (data) => route.fulfill({
-      status: 200, contentType: 'application/json', body: JSON.stringify({ success: true, data }),
-    });
-    if (pathname === '/api/strategies') {
-      return json([{ id: 7, name: 'Prueba', assetUniverse: ['BTC'], timeframe: '1h', defaultParams: {} }]);
-    }
-    if (pathname === '/api/backtesting/run') {
-      runs += 1;
-      return json({ id: `job-${runs}`, status: 'completed', result: backtest(runs) });
-    }
-    return json([]);
+  await page.route('**/api/backtesting/simulate', (route) => {
+    runs += 1;
+    return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ success: true, data: backtest(runs) }) });
   });
-  await page.goto('/backtesting');
-  await page.getByLabel('Estrategia', { exact: true }).first().selectOption('7');
-  await page.getByRole('button', { name: 'Cerrar configuración' }).click();
+  await page.goto('/laboratorio/11/codigo');
   return { context, page, errors };
 }
 
-const simulate = async (page) => {
-  await page.getByRole('button', { name: 'Simular backtest' }).click();
+const simulate = async (page, number = 1) => {
+  await page.getByRole('button', { name: 'Ensayar' }).click();
+  await expect(page.getByText(`Ensayos de este navegador (${number})`)).toBeVisible();
   await expect(page.getByRole('button', { name: 'Ver operaciones' })).toBeVisible();
+  await page.getByTestId('backtest-chart').scrollIntoViewIfNeeded();
   await page.waitForTimeout(300); // los fallos de pintado llegan en el siguiente fotograma
 };
+// Cada operación de la lista del resultado.
+const operationRows = (page) => page.getByRole('button', { name: /^(Largo|Corto) · / });
 
 test('crear, sustituir, comparar, hacer zoom y salir no deja errores', async ({ browser }) => {
   test.setTimeout(90_000);
-  const { context, page, errors } = await openBacktesting(browser, { viewport: { width: 1280, height: 900 } });
+  const { context, page, errors } = await openTrials(browser, { viewport: { width: 1280, height: 900 } });
   await simulate(page);
 
   let state = 11;
@@ -93,10 +83,10 @@ test('crear, sustituir, comparar, hacer zoom y salir no deja errores', async ({ 
   // Si el pintado se quedara en bucle, la página ya no respondería.
   expect(await page.evaluate(() => new Promise((done) => { requestAnimationFrame(() => done('viva')); }))).toBe('viva');
 
-  await simulate(page); // resultado nuevo: el gráfico anterior se destruye
-  await page.getByRole('button', { name: '2 corridas' }).click();
-  await page.getByRole('button', { name: 'vs', exact: true }).last().click(); // comparar lo vuelve a crear
-  await page.getByRole('button', { name: '2 corridas' }).click();
+  await simulate(page, 2); // resultado nuevo: el gráfico anterior se destruye
+  await page.getByRole('button', { name: 'Comparar', exact: true }).click();
+  await page.getByLabel('Comparar con').selectOption({ index: 1 }); // comparar lo vuelve a crear
+  await expect(page.getByRole('columnheader', { name: 'Este' })).toBeVisible();
   await page.waitForTimeout(300);
   await page.getByRole('button', { name: 'Ver operaciones' }).click();
   await expect(page.getByRole('dialog', { name: 'Detalle de la operación' })).toBeVisible();
@@ -108,7 +98,7 @@ test('crear, sustituir, comparar, hacer zoom y salir no deja errores', async ({ 
 });
 
 test('con el teclado se abre, se recorre y se cierra una operación', async ({ browser }) => {
-  const { context, page, errors } = await openBacktesting(browser, { viewport: { width: 1280, height: 900 } });
+  const { context, page, errors } = await openTrials(browser, { viewport: { width: 1280, height: 900 } });
   await simulate(page);
   const opener = page.getByRole('button', { name: 'Ver operaciones' });
   const card = page.getByRole('dialog', { name: 'Detalle de la operación' });
@@ -130,7 +120,7 @@ test('con el teclado se abre, se recorre y se cierra una operación', async ({ b
   await expect(card).toBeHidden();
   await expect(opener).toBeFocused();
 
-  const row = page.getByRole('button', { name: /^(long|short), entrada/ }).nth(3);
+  const row = operationRows(page).nth(3);
   await row.focus();
   await page.keyboard.press('Enter');
   await expect(row).toHaveAttribute('aria-pressed', 'true');
@@ -139,7 +129,7 @@ test('con el teclado se abre, se recorre y se cierra una operación', async ({ b
 });
 
 test('en el teléfono la hoja no tapa la operación elegida', async ({ browser }) => {
-  const { context, page, errors } = await openBacktesting(browser, { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
+  const { context, page, errors } = await openTrials(browser, { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
   await simulate(page);
   await page.getByRole('button', { name: 'Ver operaciones' }).tap();
   const card = page.getByRole('dialog', { name: 'Detalle de la operación' });
@@ -192,7 +182,7 @@ const priceMargins = (page) => page.getByTestId('backtest-chart').evaluate((elem
 
 test('en el teléfono, abrir y cerrar la hoja tres veces deja los márgenes como estaban', async ({ browser }) => {
   // Con las barras del navegador a la vista la hoja tapa parte de los precios aun tras desplazar la página.
-  const { context, page, errors } = await openBacktesting(browser, { viewport: { width: 390, height: 664 }, hasTouch: true, isMobile: true });
+  const { context, page, errors } = await openTrials(browser, { viewport: { width: 390, height: 664 }, hasTouch: true, isMobile: true });
   await simulate(page);
   const original = await priceMargins(page);
   const card = page.getByRole('dialog', { name: 'Detalle de la operación' });
@@ -210,12 +200,12 @@ test('en el teléfono, abrir y cerrar la hoja tres veces deja los márgenes como
 });
 
 test('en una pantalla táctil ancha los botones miden 44 px', async ({ browser }) => {
-  const { context, page } = await openBacktesting(browser, { viewport: { width: 1180, height: 820 }, hasTouch: true, isMobile: true });
+  const { context, page } = await openTrials(browser, { viewport: { width: 1180, height: 820 }, hasTouch: true, isMobile: true });
   await simulate(page);
   expect(await page.evaluate(() => matchMedia('(pointer: coarse)').matches)).toBe(true);
   for (const button of [
     page.getByRole('button', { name: 'Ver operaciones' }),
-    page.getByRole('button', { name: /^(long|short), entrada/ }).first(),
+    operationRows(page).first(),
   ]) expect((await button.boundingBox()).height).toBeGreaterThanOrEqual(44);
   await context.close();
 });
