@@ -17,6 +17,7 @@ const config = require('../src/config');
 const { resolveAgentOauth } = require('../src/config/agent-oauth');
 const authService = require('../src/services/auth.service');
 const service = require('../src/services/agent-oauth.service');
+const repository = require('../src/repositories/agent-oauth.repository');
 const { errorHandler } = require('../src/middleware/errorHandler');
 const { requireAgent } = require('../src/middleware/mcp-auth.middleware');
 const { createSchema } = require('./helpers/pg-schema');
@@ -284,7 +285,29 @@ test('registro: solo redirecciones de la lista y siempre sin secreto', { skip },
 test('registro: el nombre se limpia y se recorta', { skip }, async (t) => {
   const { register } = await start(t);
   const names = [['  Chat‮GPT\u0000\n  oficial ', 'ChatGPT oficial'], ['x'.repeat(500), 'x'.repeat(80)], ['​', 'Aplicación sin nombre'], [undefined, 'Aplicación sin nombre'], [{ a: 1 }, 'Aplicación sin nombre']];
-  for (const [given, expected] of names) assert.equal((await register({ client_name: given })).body.client_name, expected);
+  names.push(
+    ['\u3164', 'Aplicación sin nombre'], ['\u2800\u115F\uFE0F\u034F', 'Aplicación sin nombre'], ['« »', 'Aplicación sin nombre'], ['́́', 'Aplicación sin nombre'],
+    ['Chat \u3164 GPT', 'Chat GPT'], [`A${'\u0301'.repeat(79)}B`, 'A\u0301\u0301B'], ['Cañón 2 日本', 'Cañón 2 日本'],
+  );
+  for (const [given, expected] of names) assert.equal((await register({ client_name: given })).body.client_name, expected, JSON.stringify(given));
+});
+
+test('registro: hay un máximo de aplicaciones sin usar y de longitud de las direcciones', { skip }, async (t) => {
+  const { pool, register, connect } = await start(t);
+  const { clientId } = await connect();
+  const long = (length) => REDIRECT.padEnd(length, 'a');
+  assert.equal((await register({ redirect_uris: [long(512)] })).status, 201);
+  assert.equal((await register({ redirect_uris: [long(513)] })).body.error, 'invalid_redirect_uri');
+
+  const fill = (createdAt) => pool.query(`INSERT INTO oauth_clients SELECT 'lleno-' || i, 'x', '{http://localhost/cb}', $1 FROM generate_series(1, 1000) i`, [createdAt]);
+  await fill(Date.now());
+  const full = await register();
+  assert.deepEqual([full.status, full.body.error], [429, 'temporarily_unavailable']);
+  // Las de hace más de una hora ceden el sitio: llenarlo no deja fuera a nadie mucho tiempo.
+  await pool.query("UPDATE oauth_clients SET created_at = $1 WHERE id LIKE 'lleno-%' OR id = $2", [Date.now() - (61 * 60_000), clientId]);
+  assert.equal((await register()).status, 201);
+  const { rows } = await pool.query("SELECT count(*) FILTER (WHERE id LIKE 'lleno-%')::int AS old, count(*) FILTER (WHERE id = $1)::int AS used FROM oauth_clients", [clientId]);
+  assert.deepEqual(rows, [{ old: 0, used: 1 }]);
 });
 
 test('registro: cupo por IP, y las aplicaciones sin usar caducan', { skip }, async (t) => {
@@ -542,6 +565,126 @@ test('un usuario desactivado pierde el acceso al momento', { skip }, async (t) =
   assert.equal((await ctx.token(pending.form)).body.error, 'invalid_grant');
 });
 
+test('cambiar la contraseña o desactivar a la persona desconecta sus agentes; otros cambios no', { skip }, async (t) => {
+  const ctx = await start(t);
+  const other = await ctx.connect({ userId: 2 });
+  const reasons = async () => (await ctx.pool.query('SELECT revoked_reason AS r FROM agent_grants WHERE user_id = 1 ORDER BY id')).rows.map(({ r }) => r);
+
+  const first = await ctx.connect();
+  const pending = await ctx.approved();
+  await authService.updateUser(1, { name: 'Ana María' });
+  assert.equal((await ctx.mcp(first.access_token)).status, 200);
+  await authService.updateUser(1, { password: 'otra-clave' });
+  assert.equal((await ctx.mcp(first.access_token)).status, 401);
+  assert.equal((await ctx.refresh(first.clientId, first.refresh_token)).body.error, 'invalid_grant');
+  assert.equal((await ctx.token(pending.form)).body.error, 'invalid_grant', 'un código aprobado antes tampoco vale');
+
+  const second = await ctx.connect();
+  await authService.setActive(1, false);
+  await authService.setActive(1, true);
+  assert.equal((await ctx.mcp(second.access_token)).status, 401, 'reactivar no las devuelve');
+  assert.deepEqual(await reasons(), ['password_changed', 'user_deactivated']);
+  assert.equal((await ctx.mcp(other.access_token)).status, 200);
+});
+
+test('si la revocación falla, la contraseña no cambia', { skip }, async (t) => {
+  const { pool } = await start(t);
+  await pool.query('ALTER TABLE agent_grants RENAME TO otra');
+  await assert.rejects(authService.updateUser(1, { password: 'otra-clave' }));
+  assert.equal((await pool.query('SELECT password_hash AS h FROM users WHERE id = 1')).rows[0].h, 'x');
+});
+
+test('un canje que coincide con el cambio de contraseña no deja una conexión viva', { skip }, async (t) => {
+  const ctx = await start(t);
+  const { form } = await ctx.approved();
+  const blocker = await ctx.pool.connect();
+  let exchange;
+  try {
+    // El cambio de contraseña, a medias: la persona bloqueada y lo demás sin hacer.
+    await blocker.query('BEGIN');
+    await blocker.query("UPDATE users SET password_hash = 'nueva' WHERE id = 1");
+    exchange = ctx.token(form);
+    for (let waiting = 0, tries = 0; waiting < 1; tries += 1) {
+      assert.ok(tries < 200, 'el canje no esperó');
+      await new Promise((resolve) => { setTimeout(resolve, 25); });
+      ({ rows: [{ waiting }] } = await ctx.pool.query("SELECT count(*)::int AS waiting FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND query LIKE '%users%'"));
+    }
+    await repository.revokeUserGrants(blocker, 1, 'password_changed', Date.now());
+    await blocker.query('COMMIT');
+  } finally {
+    blocker.release();
+  }
+  assert.equal((await exchange).body.error, 'invalid_grant');
+  assert.equal((await ctx.pool.query('SELECT count(*)::int AS n FROM agent_grants WHERE revoked_at IS NULL')).rows[0].n, 0);
+});
+
+test('volver a conectar la misma aplicación sustituye la conexión anterior', { skip }, async (t) => {
+  const ctx = await start(t);
+  const { body: { client_id: clientId } } = await ctx.register();
+  /** Otra conexión de la misma aplicación, con el puerto que toque. */
+  const connect = async (redirectUri, userId = 1) => {
+    const { verifier, challenge } = pkce();
+    const { location } = await ctx.authorize(ctx.request(clientId, challenge, { redirect_uri: redirectUri }));
+    const request = ctx.consentRequest(location);
+    const { body: { data } } = await ctx.preview(request, userId);
+    const { body: decided } = await ctx.decide(request, data.ticket, 'approve', userId);
+    return (await ctx.token({
+      grant_type: 'authorization_code', client_id: clientId, code: new URL(decided.data.redirectTo).searchParams.get('code'),
+      redirect_uri: redirectUri, code_verifier: verifier, resource: ctx.resource,
+    })).body;
+  };
+  const first = await connect(REDIRECT);
+  const theirs = await connect(REDIRECT, 2);
+  const second = await connect('http://localhost:55555/callback');
+  assert.equal((await ctx.mcp(first.access_token)).status, 401);
+  assert.equal((await ctx.mcp(second.access_token)).status, 200);
+  assert.equal((await ctx.mcp(theirs.access_token)).status, 200);
+  assert.equal((await service.listGrants(1)).length, 1);
+  const { rows } = await ctx.pool.query('SELECT revoked_reason AS r FROM agent_grants WHERE user_id = 1 ORDER BY id');
+  assert.deepEqual(rows, [{ r: 'replaced' }, { r: null }]);
+});
+
+test('renovar: 30 por hora y conexión; pasarse no gasta el token ni vuelve a pedir permiso', { skip }, async (t) => {
+  const ctx = await start(t);
+  const { clientId, ...tokens } = await ctx.connect();
+  let current = tokens.refresh_token;
+  for (let i = 0; i < 30; i += 1) {
+    const { status, body } = await ctx.refresh(clientId, current);
+    assert.equal(status, 200, `renovación ${i + 1}`);
+    current = body.refresh_token;
+  }
+  const limited = await ctx.refresh(clientId, current);
+  assert.deepEqual([limited.status, limited.body.error], [429, 'temporarily_unavailable']);
+
+  // El cliente oficial lo cuenta como un fallo pasajero, sin abrir el navegador.
+  let redirected = false;
+  const provider = {
+    redirectUrl: REDIRECT, clientMetadata: { redirect_uris: [REDIRECT] }, clientInformation: () => ({ client_id: clientId }),
+    tokens: () => ({ access_token: 'x', token_type: 'Bearer', refresh_token: current }),
+    saveTokens() {}, saveCodeVerifier() {}, codeVerifier: () => 'x', redirectToAuthorization: () => { redirected = true; },
+  };
+  await assert.rejects(auth(provider, { serverUrl: ctx.resource }));
+  assert.equal(redirected, false);
+
+  await ctx.pool.query('UPDATE agent_tokens SET used_at = used_at - 3600001');
+  assert.equal((await ctx.refresh(clientId, current)).status, 200, 'pasada la hora, el mismo token vale');
+  assert.equal((await ctx.refresh(clientId, tokens.refresh_token)).body.error, 'invalid_grant');
+  assert.equal((await ctx.pool.query('SELECT revoked_reason AS r FROM agent_grants')).rows[0].r, 'refresh_reused', 'la repetición se sigue notando');
+});
+
+test('límite propio de OAuth por IP, con su formato y aparte del general', { skip }, async (t) => {
+  const { call } = await start(t);
+  const ip = '203.0.113.77';
+  for (let i = 0; i < 100; i += 1) await call('/', { ip });
+  assert.equal((await call('/', { ip })).status, 429);
+  const statuses = [];
+  for (let i = 0; i < 121; i += 1) statuses.push((await call(i % 2 ? '/OAuth/token' : '/oauth/token', { ip, method: 'POST', form: {} })).status);
+  assert.deepEqual([new Set(statuses.slice(0, 120)), statuses[120]], [new Set([400]), 429]);
+  const limited = await call('/oauth/token', { ip, method: 'POST', form: {} });
+  assert.equal(limited.body.error, 'temporarily_unavailable');
+  assert.ok(Number(limited.headers.get('retry-after')) > 0);
+});
+
 test('un token para otra dirección pública deja de valer', { skip }, async (t) => {
   const ctx = await start(t);
   const { access_token: access, refresh_token: refresh, clientId } = await ctx.connect();
@@ -574,6 +717,7 @@ test('ver y revocar las propias; las ajenas, como si no existieran', { skip }, a
   assert.equal((await remove(foreign, 1)).status, 404);
   assert.equal((await remove(grant.id, 2)).status, 404); // tampoco un superuser
   assert.equal((await remove(999_999, 1)).status, 404);
+  assert.equal((await remove(99_999_999_999, 1)).status, 404);
   assert.equal((await remove('x', 1)).status, 400);
   assert.equal((await ctx.mcp(mine.access_token)).status, 200);
 
@@ -620,6 +764,7 @@ test('ningún secreto en los registros', { skip }, async (t) => {
   await ctx.token(form);
   await ctx.call(`/oauth/nada?code=${form.code}`);
   await ctx.call(`/nada?token=${fresh.access_token}`);
+  await ctx.call('/OAuth/authorize?state=st-1&code_challenge=x'); // Express no distingue mayúsculas
   t.mock.restoreAll();
   const text = lines.join('\n');
   assert.match(text, /\/oauth\/token/);

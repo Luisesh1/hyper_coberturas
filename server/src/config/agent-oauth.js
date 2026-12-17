@@ -28,6 +28,7 @@ function resolveAgentOauth(env, isProd) {
   const { origin, problem } = parsePublicUrl(raw, isProd);
   if (problem) return { enabled: false, problem };
   const listed = String(env.MCP_OAUTH_REDIRECT_URIS || '').split(',').map((item) => item.trim()).filter(Boolean);
+  const redirectUris = listed.length ? listed.filter(isValidPattern) : DEFAULT_REDIRECT_URIS;
   return {
     enabled: true,
     problem: null,
@@ -35,7 +36,9 @@ function resolveAgentOauth(env, isProd) {
     resource: `${origin}/mcp`,
     resourceMetadataUrl: `${origin}/.well-known/oauth-protected-resource/mcp`,
     consentUrl: `${origin}/autorizar-agente`,
-    redirectUris: listed.length ? listed.filter(isValidPattern) : DEFAULT_REDIRECT_URIS,
+    redirectUris,
+    // Cuántas de MCP_OAUTH_REDIRECT_URIS no valen: se avisa al arrancar.
+    ignoredRedirectUris: listed.length ? listed.length - redirectUris.length : 0,
   };
 }
 

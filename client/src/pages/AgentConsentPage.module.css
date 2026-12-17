@@ -45,7 +45,7 @@
   text-wrap: balance;
 }
 
-.name { font-size: var(--fs-lg); font-weight: var(--fw-medium); unicode-bidi: isolate; }
+.name { font-size: var(--fs-lg); font-weight: var(--fw-medium); unicode-bidi: isolate; overflow: hidden; }
 .hint,
 .limits { color: var(--text-secondary); font-size: var(--fs-sm); }
 

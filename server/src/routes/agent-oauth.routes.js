@@ -25,12 +25,23 @@ const ERROR_PAGE = `<!doctype html>
 <p>La petición no es válida o la aplicación no está registrada, así que no se ha compartido nada.</p>
 <p>Quita la conexión en la aplicación y vuelve a añadirla.</p></body></html>`;
 
+const tooMany = { error: 'temporarily_unavailable', error_description: 'Too many requests, try again later' };
+const OAUTH_PATHS = ['/oauth', '/.well-known/oauth-protected-resource', '/.well-known/oauth-authorization-server'];
+
+/**
+ * En vez del general, cuyo aviso no tiene el formato de OAuth: el cliente oficial lo
+ * tomaría por un fallo del servidor y, al renovar, volvería a pedir permiso a la persona.
+ */
+const oauthLimiter = rateLimit({
+  windowMs: 60_000, max: 120, standardHeaders: true, legacyHeaders: false, message: tooMany,
+});
+
 const registerLimiter = rateLimit({
   windowMs: 60 * 60_000,
   max: 20,
   standardHeaders: true,
   legacyHeaders: false,
-  message: { error: 'temporarily_unavailable', error_description: 'Too many registrations, try again later' },
+  message: tooMany,
 });
 
 const noStore = (_req, res, next) => {
@@ -55,8 +66,7 @@ function readForm(req) {
 }
 
 const oauthRouter = express.Router();
-// Van antes de los lectores de cuerpo de la aplicación: aquí el límite es menor.
-oauthRouter.use(['/oauth', '/.well-known/oauth-protected-resource', '/.well-known/oauth-authorization-server'], requestContext, requestLogger);
+oauthRouter.use(OAUTH_PATHS, requestContext, requestLogger, oauthLimiter);
 
 oauthRouter.get(['/.well-known/oauth-protected-resource', '/.well-known/oauth-protected-resource/mcp'], (_req, res) => {
   res.json(service.protectedResourceMetadata());

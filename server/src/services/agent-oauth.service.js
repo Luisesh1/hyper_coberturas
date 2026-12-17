@@ -28,6 +28,11 @@ const UNUSED_CLIENT_TTL_MS = 7 * DAY_MS;
 const PURGE_INTERVAL_MS = 60 * MINUTE_MS;
 const MAX_REDIRECT_URIS = 10;
 const MAX_NAME_LENGTH = 80;
+// Registrarse es anónimo: sin un máximo, llenaría la base.
+const MAX_UNUSED_CLIENTS = 1_000;
+const CROWDED_CLIENT_TTL_MS = 60 * MINUTE_MS;
+const MAX_REFRESHES_PER_HOUR = 30; // lo normal es una
+const MAX_ROW_ID = 2_147_483_647;
 const MAX_STATE_LENGTH = 2_048;
 
 const AUTHORIZE_PARAMS = ['client_id', 'redirect_uri', 'response_type', 'scope', 'state', 'code_challenge', 'code_challenge_method', 'resource'];
@@ -106,11 +111,28 @@ async function purgeIfDue(now) {
 
 // ── Registro ─────────────────────────────────────────────────────────────────
 
-/** Sin controles, saltos ni marcas invisibles o de dirección, que permiten falsear el texto. */
+/**
+ * Sin controles ni caracteres invisibles o de dirección, que permiten falsear el texto, y
+ * con dos acentos por letra como mucho: muchos juntos tapan lo que hay alrededor.
+ */
 function cleanClientName(value) {
-  if (typeof value !== 'string') return 'Aplicación sin nombre';
-  const text = cleanText(value).replace(/\s+/g, ' ').replace(/[\p{C}\p{Zl}\p{Zp}]/gu, '').trim();
-  return [...text].slice(0, MAX_NAME_LENGTH).join('').trim() || 'Aplicación sin nombre';
+  const text = cleanText(typeof value === 'string' ? value : '')
+    .replace(/\s+/g, ' ')
+    .replace(/[\p{C}\p{Default_Ignorable_Code_Point}\u2800]/gu, '')
+    .replace(/(\p{M}{2})\p{M}+/gu, '$1')
+    .replace(/ +/g, ' ')
+    .trim();
+  const name = [...text].slice(0, MAX_NAME_LENGTH).join('').trim();
+  return /[\p{L}\p{N}]/u.test(name) ? name : 'Aplicación sin nombre';
+}
+
+/** Si hay demasiadas sin usar, las de hace más de una hora dejan sitio a la nueva. */
+async function assertRoomForClient(now) {
+  if (await repository.countUnusedClients() < MAX_UNUSED_CLIENTS) return;
+  await repository.deleteUnusedClients(now - CROWDED_CLIENT_TTL_MS);
+  if (await repository.countUnusedClients() < MAX_UNUSED_CLIENTS) return;
+  logger.warn('agent_oauth_clients_full', { max: MAX_UNUSED_CLIENTS });
+  throw new OAuthError('temporarily_unavailable', 'Too many pending registrations, try again later', { status: 429 });
 }
 
 async function registerClient(metadata) {
@@ -121,6 +143,7 @@ async function registerClient(metadata) {
   }
   const now = Date.now();
   await purgeIfDue(now);
+  await assertRoomForClient(now);
   const client = { id: `hcc_${crypto.randomUUID()}`, name: cleanClientName(metadata.client_name), redirectUris: [...new Set(uris)], now };
   await repository.insertClient(client);
   logger.info('agent_oauth_client_registered', { clientId: client.id });
@@ -295,8 +318,8 @@ async function exchangeCode(clientId, params) {
   if (!isOurResource(params.resource)) throw new OAuthError('invalid_target', 'resource must be the URL of this MCP server');
   const codeHash = sha256(code);
   const outcome = await db.transaction(async (client) => {
-    const now = Date.now();
     const stored = await repository.lockCode(client, codeHash);
+    const now = Date.now(); // tras la espera: en ella el código puede haber dejado de valer
     if (!stored) return {};
     if (stored.grantId !== null) {
       await repository.revokeGrant(client, stored.grantId, 'code_reused', now);
@@ -305,6 +328,10 @@ async function exchangeCode(clientId, params) {
     const valid = stored.clientId === clientId && stored.expiresAt > now && stored.userActive && stored.redirectUri === redirectUri
       && stored.resource === oauth().resource && matchesChallenge(verifier, stored.codeChallenge);
     if (!valid) return {};
+    // Volver a conectar sustituye a la conexión anterior de la misma aplicación.
+    for (const previous of await repository.listLiveGrants(client, stored)) {
+      if (isRegisteredRedirect(redirectUri, [previous.redirectUri])) await repository.revokeGrant(client, previous.id, 'replaced', now);
+    }
     const grantId = await repository.createGrantFromCode(client, codeHash, stored, now);
     return { tokens: await issueTokens(client, { grantId, grantScopes: stored.scopes, scopes: stored.scopes, now }) };
   });
@@ -319,8 +346,8 @@ async function refreshTokens(clientId, params) {
   }
   const hash = sha256(params.refresh_token);
   const outcome = await db.transaction(async (client) => {
-    const now = Date.now();
     const stored = await repository.lockToken(client, hash);
+    const now = Date.now();
     if (!stored || stored.kind !== 'refresh' || stored.clientId !== clientId) return {};
     if (stored.used) {
       await repository.revokeGrant(client, stored.grantId, 'refresh_reused', now);
@@ -330,6 +357,10 @@ async function refreshTokens(clientId, params) {
     const scopes = params.scope ? parseScopes(params.scope) : stored.scopes;
     if (!scopes?.every((scope) => stored.scopes.includes(scope))) {
       return { error: new OAuthError('invalid_scope', 'The requested scope was not granted') };
+    }
+    // Antes de gastar el token: el mismo vale cuando pase la espera.
+    if (await repository.countRefreshes(client, stored.grantId, now - (60 * MINUTE_MS)) >= MAX_REFRESHES_PER_HOUR) {
+      return { error: new OAuthError('temporarily_unavailable', 'Too many refreshes, try again later', { status: 429 }) };
     }
     await repository.markTokenUsed(client, hash, now);
     return { tokens: await issueTokens(client, { grantId: stored.grantId, grantScopes: stored.scopes, scopes, now }) };
@@ -390,7 +421,7 @@ async function listGrants(userId) {
 }
 
 async function revokeGrant(userId, grantId) {
-  if (!await repository.revokeOwnGrant(userId, grantId, Date.now())) throw new NotFoundError('Conexión no encontrada');
+  if (grantId > MAX_ROW_ID || !await repository.revokeOwnGrant(userId, grantId, Date.now())) throw new NotFoundError('Conexión no encontrada');
   logger.info('agent_oauth_grant_revoked', { userId, grantId, reason: 'user' });
 }
 

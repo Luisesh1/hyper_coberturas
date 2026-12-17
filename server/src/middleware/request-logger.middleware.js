@@ -1,7 +1,7 @@
 const logger = require('../services/logger.service');
 
-/** En OAuth la consulta lleva datos de la conexión (state, reto PKCE): no se registra. */
-const describePath = (url) => (url.startsWith('/oauth/') ? url.split('?')[0] : url);
+/** En OAuth la consulta lleva datos de la conexión (state, reto PKCE): no se registra. Express no distingue mayúsculas. */
+const describePath = (url) => (url.toLowerCase().startsWith('/oauth/') ? url.split('?')[0] : url);
 
 function requestLogger(req, res, next) {
   const start = Date.now();

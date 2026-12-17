@@ -43,8 +43,16 @@ app.use(helmet({
   contentSecurityPolicy: IS_PROD ? undefined : false, // desactivar CSP en dev (Vite HMR)
 }));
 
-// Agentes: con sus propios límites, por concesión, y su propia comprobación de origen.
-if (config.agentOauth.enabled) app.use('/mcp', mcpRouter);
+// Agentes: /mcp y su OAuth. Van antes que los límites, el CORS y los lectores de cuerpo
+// generales porque llevan los suyos. Sin dirección pública configurada no existen.
+if (config.agentOauth.enabled) {
+  app.use('/mcp', mcpRouter);
+  app.use(oauthRouter);
+  const { ignoredRedirectUris } = config.agentOauth;
+  if (ignoredRedirectUris) logger.warn('agent_oauth_redirects_ignored', { count: ignoredRedirectUris });
+} else {
+  logger.warn('agent_oauth_disabled', { reason: config.agentOauth.problem });
+}
 
 // ------------------------------------------------------------------
 // Rate limiting global
@@ -78,10 +86,6 @@ app.use(
     allowedHeaders: ['Content-Type', 'Authorization'],
   })
 );
-
-// OAuth de los agentes. Sin dirección pública configurada las rutas no existen.
-if (config.agentOauth.enabled) app.use(oauthRouter);
-else logger.warn('agent_oauth_disabled', { reason: config.agentOauth.problem });
 
 // Lo del laboratorio pesa poco y validarlo cuesta: lo grande se rechaza antes de leerlo.
 app.use('/api/lab', express.json({ limit: '256kb' }));

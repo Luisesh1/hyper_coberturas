@@ -6,6 +6,8 @@
 const LOOPBACK = /^http:\/\/(localhost|127\.0\.0\.1)(?::(\d{1,5}))?((?:\/[\w.~!$&'()*+,;=:@%-]*)*)$/;
 const LOOPBACK_PATTERN = /^http:\/\/(localhost|127\.0\.0\.1):\{port\}$/;
 
+const MAX_URI_LENGTH = 512;
+
 const escapeRegExp = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 /** { host, path } de una dirección del propio equipo, o null. */
@@ -32,7 +34,7 @@ function matchesPattern(uri, pattern) {
 }
 
 function isAllowedRedirect(uri, patterns) {
-  return typeof uri === 'string' && uri.length <= 2_048 && !/\s/.test(uri) && patterns.some((pattern) => matchesPattern(uri, pattern));
+  return typeof uri === 'string' && uri.length <= MAX_URI_LENGTH && !/\s/.test(uri) && patterns.some((pattern) => matchesPattern(uri, pattern));
 }
 
 /** Igual a una de las registradas. En el propio equipo no cuenta el puerto (RFC 8252, 7.3). */

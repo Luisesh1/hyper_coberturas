@@ -14,6 +14,7 @@ const bcrypt = require('bcryptjs');
 const jwt    = require('jsonwebtoken');
 const db     = require('../db');
 const config = require('../config');
+const agentOauthRepository = require('../repositories/agent-oauth.repository');
 const {
   AuthError,
   NotFoundError,
@@ -117,6 +118,20 @@ async function createUser({ username, password, name, role = 'user' }) {
   }
 }
 
+/**
+ * Aplica `sql` a la persona y, con `reason`, desconecta sus agentes en la misma
+ * transacción: quien entró con la contraseña anterior no conserva el acceso.
+ */
+async function changeUser(id, sql, values, reason) {
+  const row = await db.transaction(async (client) => {
+    const { rows } = await client.query(sql, values);
+    if (rows[0] && reason) await agentOauthRepository.revokeUserGrants(client, id, reason, Date.now());
+    return rows[0];
+  });
+  if (!row) throw new NotFoundError('Usuario no encontrado');
+  return rowToUser(row);
+}
+
 async function updateUser(id, { name, password, username }) {
   const now = Date.now();
   const updates = [];
@@ -144,22 +159,11 @@ async function updateUser(id, { name, password, username }) {
   updates.push(`updated_at = $${values.length}`);
 
   values.push(id);
-  const { rows } = await db.query(
-    `UPDATE users SET ${updates.join(', ')} WHERE id = $${values.length} RETURNING *`,
-    values
-  );
-
-  if (!rows[0]) throw new NotFoundError('Usuario no encontrado');
-  return rowToUser(rows[0]);
+  return changeUser(id, `UPDATE users SET ${updates.join(', ')} WHERE id = $${values.length} RETURNING *`, values, password !== undefined && 'password_changed');
 }
 
 async function setActive(id, active) {
-  const { rows } = await db.query(
-    `UPDATE users SET active = $1, updated_at = $2 WHERE id = $3 RETURNING *`,
-    [active, Date.now(), id]
-  );
-  if (!rows[0]) throw new NotFoundError('Usuario no encontrado');
-  return rowToUser(rows[0]);
+  return changeUser(id, 'UPDATE users SET active = $1, updated_at = $2 WHERE id = $3 RETURNING *', [active, Date.now(), id], !active && 'user_deactivated');
 }
 
 async function setRole(id, role) {

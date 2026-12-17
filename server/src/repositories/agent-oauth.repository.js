@@ -2,12 +2,23 @@ const db = require('../db');
 
 /**
  * Aplicaciones, códigos, concesiones y tokens de los agentes. Las funciones con
- * `client` van dentro de la transacción de quien llama. Orden de candados: primero
- * el código o el token, después la concesión.
+ * `client` van dentro de la transacción de quien llama. Orden de candados: la persona,
+ * el código o el token, y la concesión.
  */
 
 async function insertClient({ id, name, redirectUris, now }) {
   await db.query('INSERT INTO oauth_clients (id, name, redirect_uris, created_at) VALUES ($1, $2, $3, $4)', [id, name, redirectUris, now]);
+}
+
+const UNUSED = 'NOT EXISTS (SELECT 1 FROM agent_grants g WHERE g.client_id = c.id) AND NOT EXISTS (SELECT 1 FROM oauth_codes o WHERE o.client_id = c.id)';
+
+/** Cuántas aplicaciones registradas no han llegado a usarse. */
+async function countUnusedClients() {
+  return (await db.query(`SELECT count(*)::int AS n FROM oauth_clients c WHERE ${UNUSED}`)).rows[0].n;
+}
+
+async function deleteUnusedClients(before) {
+  await db.query(`DELETE FROM oauth_clients c WHERE created_at < $1 AND ${UNUSED}`, [before]);
 }
 
 async function getClient(id) {
@@ -23,8 +34,13 @@ async function insertCode(code) {
   );
 }
 
-/** El código, bloqueado: dos canjes a la vez se turnan y el segundo ve la concesión del primero. */
+/**
+ * El código, bloqueado: dos canjes a la vez se turnan y el segundo ve la concesión del
+ * primero. Antes, la persona: así no nace una conexión mientras le cambian la contraseña,
+ * ni dos de la misma aplicación a la vez.
+ */
 async function lockCode(client, codeHash) {
+  await client.query('SELECT id FROM users WHERE id = (SELECT user_id FROM oauth_codes WHERE code_hash = $1) FOR NO KEY UPDATE', [codeHash]);
   const { rows } = await client.query(
     `SELECT c.*, u.active AS user_active, a.name AS client_name
        FROM oauth_codes c JOIN users u ON u.id = c.user_id JOIN oauth_clients a ON a.id = c.client_id
@@ -55,6 +71,20 @@ async function createGrantFromCode(client, codeHash, code, now) {
   );
   await client.query('UPDATE oauth_codes SET grant_id = $2 WHERE code_hash = $1', [codeHash, rows[0].id]);
   return rows[0].id;
+}
+
+/** Conexiones vivas de esa persona con esa aplicación: [{ id, redirectUri }]. */
+async function listLiveGrants(client, { userId, clientId }) {
+  const { rows } = await client.query(
+    'SELECT id, redirect_uri FROM agent_grants WHERE user_id = $1 AND client_id = $2 AND revoked_at IS NULL', [userId, clientId]
+  );
+  return rows.map((row) => ({ id: row.id, redirectUri: row.redirect_uri }));
+}
+
+/** Renovaciones hechas con esa conexión desde `since`. */
+async function countRefreshes(client, grantId, since) {
+  const { rows } = await client.query('SELECT count(*)::int AS n FROM agent_tokens WHERE grant_id = $1 AND used_at > $2', [grantId, since]);
+  return rows[0].n;
 }
 
 async function insertToken(client, { hash, grantId, kind, scopes, now, expiresAt }) {
@@ -112,6 +142,15 @@ async function revokeGrant(client, grantId, reason, now) {
   );
 }
 
+/**
+ * Desconecta todos los agentes de la persona, también los que tenían un código aprobado
+ * sin canjear. Va en la transacción que cambia a la persona, después de cambiarla.
+ */
+async function revokeUserGrants(client, userId, reason, now) {
+  await client.query('UPDATE oauth_codes SET expires_at = $2 WHERE user_id = $1 AND grant_id IS NULL AND expires_at > $2', [userId, now]);
+  await client.query('UPDATE agent_grants SET revoked_at = $3, revoked_reason = $2 WHERE user_id = $1 AND revoked_at IS NULL', [userId, reason, now]);
+}
+
 /** false si no es suya, no existe o ya estaba revocada. */
 async function revokeOwnGrant(userId, grantId, now) {
   const { rowCount } = await db.query(
@@ -144,15 +183,10 @@ async function listGrants(userId, now) {
 async function purge({ expiredBefore, unusedBefore }) {
   await db.query('DELETE FROM oauth_codes WHERE expires_at < $1', [expiredBefore]);
   await db.query('DELETE FROM agent_tokens WHERE expires_at < $1', [expiredBefore]);
-  await db.query(
-    `DELETE FROM oauth_clients c WHERE created_at < $1
-        AND NOT EXISTS (SELECT 1 FROM agent_grants g WHERE g.client_id = c.id)
-        AND NOT EXISTS (SELECT 1 FROM oauth_codes o WHERE o.client_id = c.id)`,
-    [unusedBefore]
-  );
+  await deleteUnusedClients(unusedBefore);
 }
 
 module.exports = {
-  createGrantFromCode, getClient, getToken, insertClient, insertCode, insertToken, listGrants,
-  lockCode, lockToken, markTokenUsed, purge, revokeGrant, revokeOwnGrant, touchGrant,
+  countRefreshes, countUnusedClients, createGrantFromCode, deleteUnusedClients, getClient, getToken, insertClient, insertCode, insertToken,
+  listGrants, listLiveGrants, lockCode, lockToken, markTokenUsed, purge, revokeGrant, revokeOwnGrant, revokeUserGrants, touchGrant,
 };

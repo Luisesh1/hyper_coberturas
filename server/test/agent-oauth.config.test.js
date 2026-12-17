@@ -38,8 +38,10 @@ test('la dirección pública ha de ser un origen https', () => {
 
 test('la lista de redirecciones se puede cambiar, sin abrir la puerta a http ajeno', () => {
   const { isAllowedRedirect } = require('../src/utils/oauth-redirects');
-  const { redirectUris } = resolveAgentOauth({ MCP_PUBLIC_URL: 'https://a.test', MCP_OAUTH_REDIRECT_URIS: 'https://otro.test/cb, http://malo.test/cb, https://x.test/{id}' }, true);
+  const { redirectUris, ignoredRedirectUris } = resolveAgentOauth({ MCP_PUBLIC_URL: 'https://a.test', MCP_OAUTH_REDIRECT_URIS: 'https://otro.test/cb, http://malo.test/cb, https://x.test/{id}' }, true);
   assert.deepEqual(redirectUris, ['https://otro.test/cb', 'https://x.test/{id}']);
+  assert.equal(ignoredRedirectUris, 1, 'para avisar de la que no vale');
+  assert.equal(resolveAgentOauth({ MCP_PUBLIC_URL: 'https://a.test' }, true).ignoredRedirectUris, 0);
   assert.equal(isAllowedRedirect('https://otro.test/cb', redirectUris), true);
   assert.equal(isAllowedRedirect('https://otroxtest/cb', redirectUris), false);
   assert.equal(isAllowedRedirect('http://localhost:1/cb', redirectUris), false);
