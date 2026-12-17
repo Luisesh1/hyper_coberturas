@@ -358,7 +358,8 @@ async function updateRuntime(userId, botId, payload) {
 /**
  * Guarda o borra (marker null) la marca de posición sin SL/TP. Solo toca esa
  * clave del contexto: no puede cambiar el estado ni pisar otra escritura.
- * `operatedCandle` adelanta la última vela evaluada; nunca la retrasa.
+ * `operatedCandle` adelanta la última vela evaluada; nunca la retrasa. `now` null: lo
+ * corrigen las ejecuciones; no cambia `updated_at` (ver updateManagedPosition).
  */
 async function updatePendingProtection(userId, botId, marker, now, operatedCandle = null) {
   const { rows } = await db.query(
@@ -368,7 +369,7 @@ async function updatePendingProtection(userId, botId, marker, now, operatedCandl
             )::text,
             last_candle_at = CASE WHEN $5::bigint IS NULL THEN last_candle_at
                                   ELSE GREATEST(last_candle_at, $5::bigint) END,
-            updated_at = $4
+            updated_at = COALESCE($4::bigint, updated_at)
       WHERE user_id = $1 AND id = $2
       RETURNING *`,
     [userId, botId, toCleanJson(marker ? { pendingProtection: marker } : {}), now, operatedCandle]
@@ -380,13 +381,15 @@ async function updatePendingProtection(userId, botId, marker, now, operatedCandl
  * Guarda o borra (null) la posición que abrió el bot (ver bot-managed-position.js).
  * Solo toca esa columna: ni una pausa la pisa ni cambia ella el estado.
  * `onlyIfActive`: antes de enviar una orden; sin fila, no debe enviarse.
- * `expected`: solo si en la base sigue ese registro.
+ * `expected`: lo corrigen las ejecuciones, y solo si en la base sigue ese registro. No
+ * cambia `updated_at`: nadie ha cambiado el bot, y quien lo esté editando o archivando
+ * no debe recibir un 409 por un cierre que él mismo ha hecho ver.
  */
 async function updateManagedPosition(userId, botId, record, now, { onlyIfActive = false, expected = null } = {}) {
   const { rows } = await db.query(
     `UPDATE bot_instances
         SET managed_position_json = $3::jsonb,
-            updated_at = GREATEST($4::bigint, updated_at + 1)
+            updated_at = CASE WHEN $6::jsonb IS NULL THEN GREATEST($4::bigint, updated_at + 1) ELSE updated_at END
       WHERE user_id = $1 AND id = $2 AND (NOT $5::boolean OR status = 'active')
         AND ($6::jsonb IS NULL OR managed_position_json = $6::jsonb)
       RETURNING *`,

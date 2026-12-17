@@ -291,7 +291,7 @@ const managedPositionMethods = {
     if (!row || !isDeepStrictEqual(this.managed, record)) return;
     this._applyManaged(next);
     if (!next) this._lastClose = { side: record.side, at: Date.now() };
-    if (!next && this._pendingProtection()) await this._setPendingProtection(null); // era de esa posición
+    if (!next && this._pendingProtection()) await this._setPendingProtection(null, { isFillsCorrection: true }); // era de esa posición
     this.emit('status', this.bot);
   },
 

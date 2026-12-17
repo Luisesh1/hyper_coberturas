@@ -112,14 +112,15 @@ const protectionMethods = {
   /**
    * Guarda (o borra, con null) la marca, sin tocar el estado del bot. Si la
    * entrada se llenó, su vela queda como operada: cerrar la posición a mano no
-   * debe hacer que el bot vuelva a entrar con la misma señal.
+   * debe hacer que el bot vuelva a entrar con la misma señal. `isFillsCorrection`: las
+   * ejecuciones dicen que la posición ya se cerró; no cuenta como un cambio del bot.
    */
-  async _setPendingProtection(marker, { operatedCandle = null } = {}) {
+  async _setPendingProtection(marker, { operatedCandle = null, isFillsCorrection = false } = {}) {
     if (!marker && !operatedCandle && !this.bot.runtime?.context?.pendingProtection && !this._unsavedMarker) return;
     const candle = operatedCandle || (marker?.filled || marker?.confirmed ? marker.candleTime : null);
     this._applyMarker(marker, candle);
     try {
-      await botsRepository.updatePendingProtection(this.userId, this.bot.id, marker, Date.now(), candle);
+      await botsRepository.updatePendingProtection(this.userId, this.bot.id, marker, isFillsCorrection ? null : Date.now(), candle);
       this._unsavedMarker = null;
     } catch (err) {
       // Se reintenta en la próxima evaluación; mientras, manda la de memoria.
