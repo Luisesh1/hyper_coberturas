@@ -760,6 +760,54 @@ test('en pausa y sin cargar tras reiniciar: un SL o un cierre a mano se ven, sin
   assert.deepEqual(await botsService.deleteBot(1, s.id), { removed: true });
 });
 
+const ACTIONS = {
+  archivar: (id) => botsService.deleteBot(1, id),
+  editar: (id) => botsService.updateBot(1, id, { stopLossPct: 3 }),
+  'actualizar la versión': (id) => botsService.updateBotVersion(1, id),
+};
+
+/**
+ * En pausa y sin cargar, su posición se cierra sin que nadie lo haya visto aún: lo ve
+ * el repaso que hace la propia acción. `during` corre cuando ya se corrigió el registro.
+ */
+async function closedUnseen(t, { marker = null, during = () => {} } = {}) {
+  const s = await setup(t, { stopLossPct: 2 });
+  await s.step('long');
+  await s.push(s.market.fills[0]);
+  await s.age();
+  await unload(s);
+  if (marker) await s.pool.query('UPDATE bot_instances SET runtime_context_json = $1', [JSON.stringify({ pendingProtection: marker })]);
+  s.trade(-1, { oid: s.market.slOid, price: 98 });
+  s.ex.beforeRead = async () => {
+    s.ex.beforeRead = null;
+    await eventually(async () => {
+      const row = await s.botRow(s.id);
+      assert.deepEqual([row.managed_position_json, JSON.parse(row.runtime_context_json || '{}').pendingProtection], [null, undefined]);
+    });
+    await during(s);
+  };
+  return s;
+}
+
+const MARKER = { asset: 'BTC', accountId: 1, side: 'long', referencePrice: 100, confirmed: true, since: 1 };
+for (const [name, act] of Object.entries(ACTIONS)) {
+  for (const marker of [null, MARKER]) {
+    test(`${name} justo tras cerrarse su posición${marker ? ', que estaba sin SL/TP' : ''}: ver el cierre no cuenta como un cambio ajeno`, { skip }, async (t) => {
+      const s = await closedUnseen(t, { marker });
+      await act(s.id);
+      assert.equal(await s.record(), null);
+      assert.equal(s.ex.beforeRead, null, 'el cierre se vio durante la acción');
+    });
+  }
+
+  test(`${name} mientras otro edita el bot de verdad se rechaza, aunque a la vez se vea el cierre`, { skip }, async (t) => {
+    const s = await closedUnseen(t, { during: ({ id }) => botsService.updateBot(1, id, { sizeUsd: 777 }) });
+    await assert.rejects(act(s.id), { status: 409, code: 'BOT_CHANGED' });
+    const row = await s.botRow(s.id);
+    assert.deepEqual([Number(row.size), Number(row.stop_loss_pct), row.archived_at], [777, 2, null], 'queda lo del otro');
+  });
+}
+
 test('un bot activo sin cargar no se toca: lo revisa al cargarse', { skip }, async (t) => {
   const s = await setup(t);
   await s.step('long');
