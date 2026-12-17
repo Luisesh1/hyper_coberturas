@@ -247,6 +247,20 @@ for (const size of SIZES) {
         await expect(page.getByRole('alert')).toContainText('que no abrió este bot');
       });
 
+      test('bots: parado y con posición, decide el servidor; el SL/TP y la activación apagada se explican', async () => {
+        const message = 'Activar bots con dinero real está desactivado por ahora en este servidor.';
+        Object.assign(state.bots.find((b) => b.id === 16), {
+          activationBlock: { code: 'BOT_LIVE_ACTIVATION_DISABLED', message }, hasPendingChanges: true, managedPosition: { side: 'long', size: 0.5 },
+        });
+        await page.goto('/bots?bot=16');
+        await expect(page.getByRole('button', { name: 'Reanudar' })).toBeDisabled();
+        await expect(page.getByText(message)).toBeVisible();
+        await expect(page.getByText(/no se pueden cambiar el stop loss ni el take profit/)).toBeVisible();
+        for (const name of ['Archivar', 'Actualizar bot']) await expect(page.getByRole('button', { name })).toBeEnabled();
+        await expectFits(page, size);
+        await shot(page, `bot-activacion-apagada-${id}`);
+      });
+
       test('bots: un problema se lee en la lista y arriba en la ficha; pausar con posición avisa', async () => {
         await page.goto('/bots');
         await expect(page.getByRole('button', { name: /#15 · BTC/ })).toContainText('abierta sin SL/TP');
