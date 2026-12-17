@@ -7,6 +7,9 @@ const logger = require('../services/logger.service');
 const SHUTDOWN_DRAIN_TIMEOUT_MS = 15_000;
 // Intervalo de polling del contador de requests in-flight durante el drain.
 const SHUTDOWN_DRAIN_POLL_MS = 100;
+// Tiempo máximo (ms) para cerrar el pool DB, que espera a las consultas en marcha.
+// Lo demás ya ha parado: esperar más solo alarga el rato sin coberturas.
+const POOL_CLOSE_TIMEOUT_MS = 3_000;
 
 function createRequestTracker() {
   let count = 0;
@@ -84,4 +87,19 @@ function startHttpServer({ server, port, beforeDrain, onShutdown }) {
   });
 }
 
-module.exports = { createRequestTracker, startHttpServer };
+/** Cierra el pool DB sin esperar más de `limitMs` y sin lanzar: después termina el proceso. */
+async function closePool(pool, limitMs = POOL_CLOSE_TIMEOUT_MS) {
+  let timer;
+  const limit = new Promise((_resolve, reject) => {
+    timer = setTimeout(() => reject(new Error(`sin cerrar tras ${limitMs} ms`)), limitMs);
+  });
+  try {
+    await Promise.race([pool.end(), limit]);
+  } catch (err) {
+    logger.warn('db_pool_end_failed', { error: err.message });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+module.exports = { closePool, createRequestTracker, startHttpServer };
