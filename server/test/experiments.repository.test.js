@@ -573,7 +573,7 @@ test('las decisiones se añaden y se leen, pero no se editan ni borran', { skip 
   });
   const second = await decide({ decision: 'descartar' });
   await decide({ versionId: 4 });
-  assert.deepEqual((await decisions.listByStrategy(1, 1)).map((d) => d.id), [second.id, first.id]);
+  assert.deepEqual((await decisions.listByStrategy(1, 1)).items.map((d) => d.id), [second.id, first.id]);
   for (const sql of ["UPDATE strategy_decisions SET reason = 'otro'", 'DELETE FROM strategy_decisions', 'TRUNCATE strategy_decisions']) {
     await assert.rejects(pool.query(sql), /solo se añaden/);
   }
@@ -590,5 +590,5 @@ test('no se decide sobre lo ajeno ni con pruebas ajenas o de otra estrategia', {
     await assert.rejects(decide({ experimentIds: [id] }), { status: 404 });
   }
   await decide();
-  assert.deepEqual(await decisions.listByStrategy(2, 1), []);
+  assert.deepEqual(await decisions.listByStrategy(2, 1), { items: [], nextCursor: null });
 });

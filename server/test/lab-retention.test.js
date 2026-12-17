@@ -47,7 +47,7 @@ test('quita operaciones, curva y velas antiguas; métricas, filas y decisiones s
     assert.deepEqual([run.metrics, run.equitySeries, run.status, run.fingerprint !== null], [RESULT.metrics, null, 'completed', true]);
   }
   assert.deepEqual([await hasDetail(recent), await hasCandles(recent)], [true, true]);
-  assert.equal((await decisions.listByStrategy(1, 1)).length, 1);
+  assert.equal((await decisions.listByStrategy(1, 1)).items.length, 1);
   assert.deepEqual(await retention().runOnce({ now: NOW }), { runs: 0, candleSets: 0 });
 });
 

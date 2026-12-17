@@ -1,5 +1,5 @@
 /**
- * Nadie llega a las estrategias, versiones ni bots de otro usuario, tampoco un
+ * Nadie llega a las estrategias, versiones, pruebas ni bots de otro usuario, tampoco un
  * superuser: cada ruta responde 404, igual que con un id que no existe. Las rutas
  * salen de los routers: una nueva sin caso aquí hace fallar la prueba.
  * Contra Postgres desechable (BOTS_TEST_DATABASE_URL), con lo externo simulado.
@@ -15,6 +15,9 @@ const authService = require('../src/services/auth.service');
 const backtestQueue = require('../src/services/backtest-queue.service');
 const botRegistry = require('../src/services/bot.registry');
 const botsService = require('../src/services/bots.service');
+const candleSets = require('../src/services/lab/candle-sets.service');
+const experimentsService = require('../src/services/lab/experiments.service');
+const simulation = require('../src/services/lab/simulation.service');
 const versionsService = require('../src/services/lab/strategy-versions.service');
 const { SOURCE, setupLab } = require('./helpers/bot-lab');
 
@@ -26,9 +29,12 @@ const ROUTERS = {
   '/bots': require('../src/routes/bots.routes'),
   '/backtesting': require('../src/routes/backtesting.routes'),
   '/indicators': require('../src/routes/indicators.routes'),
+  '/lab': require('../src/routes/lab.routes'),
 };
 
 const BOT = { accountId: 1, asset: 'BTC', timeframe: '1h', sizeUsd: 100, leverage: 1, params: {} };
+const RUN_CONFIG = { asset: 'BTC', timeframe: '1h', from: Date.UTC(2025, 0, 1), to: Date.UTC(2025, 0, 5) };
+const decide = (versionId, experimentIds = []) => ({ versionId, decision: 'continuar', reason: 'porque sí', experimentIds });
 const DRAFT = { name: 'Cambiada', scriptSource: SOURCE };
 
 /**
@@ -52,6 +58,10 @@ const CASES = {
   'GET /bots/:id/runs': { path: ({ bot }) => `/bots/${bot}/runs` },
   'GET /indicators/': { kind: 'list' },
   'GET /backtesting/jobs': { kind: 'list' },
+  'GET /lab/experiments': { kind: 'list' },
+  'GET /lab/experiments/:id': { path: ({ experiment }) => `/lab/experiments/${experiment}` },
+  'GET /lab/runs/:id': { path: ({ run }) => `/lab/runs/${run}` },
+  'GET /lab/strategies/:id/decisions': { path: ({ strategy }) => `/lab/strategies/${strategy}/decisions` },
   'GET /backtesting/jobs/:jobId': { path: ({ job }) => `/backtesting/jobs/${job}` },
 
   'POST /strategies/': { kind: 'own', body: () => DRAFT },
@@ -69,6 +79,23 @@ const CASES = {
   'POST /indicators/': { kind: 'own', body: () => ({ name: 'Nuevo', scriptSource: 'module.exports.compute = (x) => x;' }) },
   'PUT /indicators/:id': { path: ({ indicator }) => `/indicators/${indicator}`, body: () => ({ name: 'Cambiado' }) },
   'DELETE /indicators/:id': { path: ({ indicator }) => `/indicators/${indicator}` },
+
+  'POST /lab/experiments': [
+    { path: () => '/lab/experiments', body: ({ version }) => ({ versionId: version, config: RUN_CONFIG }) },
+    { path: () => '/lab/experiments', body: ({ strategy }) => ({ strategyId: strategy, config: RUN_CONFIG }) },
+  ],
+  'POST /lab/runs/compare': [
+    { path: () => '/lab/runs/compare', body: ({ run, run2 }) => ({ runIds: [run, run2] }) },
+    { path: () => '/lab/runs/compare', body: ({ run, own }) => ({ runIds: [own.run, run] }), owner: false },
+  ],
+  'POST /lab/strategies/:id/decisions': [
+    { path: ({ strategy }) => `/lab/strategies/${strategy}/decisions`, body: ({ version, experiment }) => decide(version, [experiment]) },
+    { path: ({ strategy }) => `/lab/strategies/${strategy}/decisions`, body: ({ own }) => decide(own.version), owner: false },
+    { path: () => '/lab/strategies/OWN_STRATEGY/decisions', body: ({ version }) => decide(version), owner: false },
+    { path: () => '/lab/strategies/OWN_STRATEGY/decisions', body: ({ own, experiment }) => decide(own.version, [experiment]), owner: false },
+  ],
+  'POST /lab/simulate': { path: () => '/lab/simulate', body: ({ version }) => ({ versionId: version, config: { ...RUN_CONFIG, datasource: 'binance' } }) },
+  'POST /lab/experiments/:id/cancel': { path: ({ experiment }) => `/lab/experiments/${experiment}/cancel` },
 
   'POST /bots/': [
     { kind: 'body', path: () => '/bots/', body: ({ strategy, own }) => ({ ...BOT, accountId: own.account, strategyId: strategy }) },
@@ -97,14 +124,14 @@ function routesOf(mount, router) {
   });
 }
 
-test('cada ruta de estrategias, versiones, backtests, indicadores y bots tiene su caso', () => {
+test('cada ruta de estrategias, versiones, backtests, indicadores, bots y laboratorio tiene su caso', () => {
   const routes = Object.entries(ROUTERS).flatMap(([mount, router]) => routesOf(mount, router));
   assert.deepEqual(routes.filter((route) => !CASES[route]), [], 'rutas sin caso de propiedad');
   assert.deepEqual(Object.keys(CASES).filter((route) => !routes.includes(route)), [], 'casos de rutas que ya no existen');
 });
 
-const TABLES = ['strategies', 'strategy_versions', 'strategy_indicators', 'strategy_backtests', 'bot_instances', 'bot_runs', 'hyperliquid_accounts'];
-const FOREIGN_TEXT = /Principal|usado|Alfa|"userId":1\b/;
+const TABLES = ['strategies', 'strategy_versions', 'strategy_indicators', 'strategy_backtests', 'bot_instances', 'bot_runs', 'hyperliquid_accounts', 'experiments', 'experiment_runs', 'strategy_decisions'];
+const FOREIGN_TEXT = /Principal|usado|Alfa|hipótesis secreta|"userId":1\b/;
 
 async function setup(t, role) {
   const { pool } = await setupLab(t, DATABASE_URL);
@@ -135,10 +162,20 @@ async function setup(t, role) {
   const bot = await botsService.createBot(1, { ...BOT, strategyId: 1 });
   await pool.query("INSERT INTO bot_runs(bot_instance_id,user_id,status,action,created_at) VALUES ($1,1,'success','hold',1)", [bot.id]);
   const version2 = await versionsService.saveVersion(1, 1, { paramOverrides: { period: 99 } });
+  // Ni red ni ejecutor: aquí solo importa quién llega a pedirlos.
+  t.mock.method(candleSets, 'loadCandleSet', async () => ({ id: null, candles: [], fingerprint: 'f' }));
+  t.mock.method(simulation, 'simulate', async () => ({ metrics: {}, operations: [], equitySeries: [], overlays: [] }));
+  const addTest = async (userId, versionId) => {
+    const { id } = await experimentsService.createExperiment(userId, { versionId, config: RUN_CONFIG, hypothesis: userId === 1 ? 'hipótesis secreta' : null });
+    return { experiment: id, run: (await experimentsService.getExperiment(userId, id)).runs[0].id };
+  };
   const ownBot = await botsService.createBot(other, { ...BOT, accountId: account, strategyId: strategy });
   const { rows: [indicator] } = await pool.query('SELECT id FROM strategy_indicators WHERE user_id = 1 ORDER BY id LIMIT 1');
-  const foreign = { strategy: 1, version: bot.version.id, version2: version2.id, bot: bot.id, indicator: indicator.id, account: 1, job, own: { account, strategy } };
-  const missing = { strategy: 900001, version: 900002, version2: 900003, bot: 900004, indicator: 900005, account: 900006, job: 'no-existe', own: foreign.own };
+  const { experiment, run } = await addTest(1, bot.version.id);
+  const { run: run2 } = await addTest(1, bot.version.id);
+  const own = { account, strategy, version: ownBot.version.id, run: (await addTest(other, ownBot.version.id)).run };
+  const foreign = { strategy: 1, version: bot.version.id, version2: version2.id, bot: bot.id, indicator: indicator.id, account: 1, job, experiment, run, run2, own };
+  const missing = { strategy: 900001, version: 900002, version2: 900003, bot: 900004, indicator: 900005, account: 900006, job: 'no-existe', experiment: 900007, run: 900008, run2: 900009, own };
   const request = async (userId, route, item, ids) => {
     const [method, pattern] = route.split(' ');
     const path = (item.path ? item.path(ids) : pattern)

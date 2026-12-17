@@ -49,7 +49,7 @@ app.use(rateLimit({
   standardHeaders: true,
   legacyHeaders: false,
   keyGenerator: rateLimitKey,
-  message: { success: false, error: 'Demasiadas peticiones, intenta de nuevo más tarde' },
+  message: { success: false, error: 'Demasiadas peticiones, intenta de nuevo más tarde', code: 'RATE_LIMITED' },
 }));
 
 // ------------------------------------------------------------------
