@@ -179,10 +179,12 @@ test('POST /api/bots/:id/activate usa el registry y devuelve el bot actualizado'
   const originalActivate = botRegistry.activate;
   const originalGetBot = botsService.getBot;
   let activatedBotId = null;
+  let options = null;
 
   authService.validateSessionToken = async () => buildSessionUser();
-  botRegistry.activate = async (_userId, botId) => {
+  botRegistry.activate = async (_userId, botId, given) => {
     activatedBotId = botId;
+    options = given;
   };
   botsService.getBot = async () => buildBot({ status: 'active', runtime: { ...buildBot().runtime, state: 'healthy', consecutiveFailures: 0 } });
 
@@ -192,12 +194,14 @@ test('POST /api/bots/:id/activate usa el registry y devuelve el bot actualizado'
   try {
     const res = await fetch(`${baseUrl}/api/bots/21/activate`, {
       method: 'POST',
-      headers: { Authorization: `Bearer ${buildToken()}` },
+      headers: { Authorization: `Bearer ${buildToken()}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ updatedAt: 1710000600000 }),
     });
     const json = await res.json();
 
     assert.equal(res.status, 200);
     assert.equal(activatedBotId, 21);
+    assert.deepEqual(options, { updatedAt: 1710000600000 });
     assert.equal(json.data.status, 'active');
     assert.equal(json.data.runtime.state, 'healthy');
   } finally {

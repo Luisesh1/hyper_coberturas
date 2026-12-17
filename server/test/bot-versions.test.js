@@ -539,6 +539,46 @@ test('activar con una posición ajena en el activo, o sin poder mirar, se rechaz
   assert.notEqual(runtime.timer, null);
 });
 
+test('dos activaciones a la vez en el mismo activo: gana una y la otra recibe el motivo', { skip }, async (t) => {
+  const { pool, ex } = await setupLab(t, DATABASE_URL);
+  t.after(() => botRegistry.destroyAll());
+  const bots = [await botsService.createBot(1, INPUT), await botsService.createBot(1, INPUT)];
+  // Ninguna sigue hasta que las dos han pasado la primera comprobación.
+  let waiting = 0;
+  let release;
+  const both = new Promise((resolve) => { release = resolve; });
+  ex.beforeRead = async () => { waiting += 1; if (waiting === 2) release(); await both; };
+  const results = await Promise.allSettled(bots.map(({ id }) => botRegistry.activate(1, id)));
+  const [lost] = results.filter(({ status }) => status === 'rejected');
+  assert.equal(results.filter(({ status }) => status === 'fulfilled').length, 1);
+  assert.deepEqual([lost.reason.status, lost.reason.message], [400, 'Ya existe otro bot activo para esa cuenta y asset']);
+  assert.equal((await pool.query("SELECT 1 FROM bot_instances WHERE status = 'active'")).rows.length, 1);
+});
+
+test('activar con `updatedAt`: si el bot cambió después de leerlo, o al activarlo, se rechaza', { skip }, async (t) => {
+  const { pool, ex, botRow } = await setupLab(t, DATABASE_URL);
+  t.after(() => botRegistry.destroyAll());
+  const bot = await botsService.createBot(1, INPUT);
+  const isChanged = { status: 409, code: 'BOT_CHANGED' };
+  await new Promise((resolve) => { setTimeout(resolve, 5); });
+  const edited = await botsService.updateBot(1, bot.id, { ...INPUT, sizeUsd: 900 });
+  await assert.rejects(botRegistry.activate(1, bot.id, { updatedAt: bot.updatedAt }), isChanged);
+  await assert.rejects(botRegistry.activate(1, bot.id, { updatedAt: 'x' }), isChanged);
+
+  // Otro lo edita mientras se comprueba la cuenta.
+  ex.beforeRead = async () => {
+    ex.beforeRead = null;
+    await pool.query('UPDATE bot_instances SET size = 5000 WHERE id = $1', [bot.id]);
+  };
+  await assert.rejects(botRegistry.activate(1, bot.id, { updatedAt: edited.updatedAt }), isChanged);
+  assert.equal((await botRow(bot.id)).status, 'draft');
+
+  await botRegistry.activate(1, bot.id, { updatedAt: (await botsService.getBot(1, bot.id)).updatedAt });
+  await botRegistry.pause(1, bot.id);
+  await botRegistry.activate(1, bot.id);
+  assert.equal((await botRow(bot.id)).status, 'active', 'sin `updatedAt` no se comprueba');
+});
+
 test('una activación rechazada no anula una pausa aún sin guardar', { skip }, async (t) => {
   const lab = await setupLab(t, DATABASE_URL);
   const { ex } = lab;

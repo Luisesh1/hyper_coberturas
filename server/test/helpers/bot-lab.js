@@ -3,6 +3,7 @@
  * la ejecución del script. `ex` decide qué hace el exchange.
  */
 const { createSchema } = require('./pg-schema');
+const config = require('../../src/config');
 const marketDataService = require('../../src/services/market-data.service');
 const strategyEngine = require('../../src/services/strategy-engine.service');
 const balanceCacheService = require('../../src/services/balance-cache.service');
@@ -43,6 +44,7 @@ async function setupLab(t, databaseUrl) {
   };
   const analyze = strategyEngine.analyzeIndicatorUsage;
   const patches = [
+    [config.bots, { liveActivationEnabled: true }],
     [marketDataService, { getCandles: async () => candles(), getCachedCandles: () => null }],
     [strategyEngine, {
       analyzeIndicatorUsage: async (source) => { ex.analyzed += 1; return analyze(source); },

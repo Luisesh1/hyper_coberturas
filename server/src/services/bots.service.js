@@ -9,6 +9,7 @@ const strategyEngine = require('./strategy-engine.service');
 const marketDataService = require('./market-data.service');
 const versionsService = require('./lab/strategy-versions.service');
 const botFills = require('./lab/bot-fills.service');
+const { getActivationBlock } = require('./bot-activation');
 const botRegistry = require('./bot.registry');
 const { readPendingChanges } = require('./lab/pending-changes');
 const { matchManagedPosition, publicManagedPosition, readPosition } = require('./bot-managed-position');
@@ -30,6 +31,7 @@ function parseJson(value, fallback) {
  * `hasPendingChanges`: si «Actualizar bot» cambiaría algo; null si no se ha podido saber.
  * `pendingStop`: 'paused' o 'stopped' si se pidió y aún no se ha podido guardar. `status`
  * sigue diciendo 'active', pero el bot ya no evalúa ni abre nada.
+ * `activationBlock`: { code, message } si este servidor no deja activarlo, o null.
  */
 function mapBot(row, hasPendingChanges = null) {
   if (!row) return null;
@@ -58,6 +60,7 @@ function mapBot(row, hasPendingChanges = null) {
     stopLossPct: row.stop_loss_pct != null ? Number(row.stop_loss_pct) : null,
     takeProfitPct: row.take_profit_pct != null ? Number(row.take_profit_pct) : null,
     status: row.status,
+    activationBlock: getActivationBlock(),
     pendingStop: botRegistry.getPendingStop(row.user_id, row.id),
     lastCandleAt: row.last_candle_at ? Number(row.last_candle_at) : null,
     lastSignalHash: row.last_signal_hash || null,
