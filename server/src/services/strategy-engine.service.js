@@ -114,7 +114,7 @@ async function validateIndicator({ slug, source, input, params, lane = 'interact
 async function analyzeIndicatorUsage(source, { timeoutMs = DEFAULT_TIMEOUT_MS, signal } = {}) {
   try {
     const { slugs } = await runJob({
-      type: 'analyze', lane: 'interactive', timeoutMs, payload: { source }, signal,
+      type: 'analyze', lane: 'interactive', timeoutMs, payload: { source }, ...(signal && { signal }),
     });
     return slugs;
   } catch (error) {
