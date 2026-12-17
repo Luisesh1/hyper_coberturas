@@ -204,6 +204,23 @@ node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"
 
 La migración `030_cross_chain_funding.sql` crea `cross_chain_plans`, `cross_chain_steps` y `gas_observations`. Los RPC de cada red (`UNI_RPC_*` y `UNI_FALLBACK_RPC_*`) se usan también para leer el gas: si la app de Alchemy no tiene una red habilitada, se usa el respaldo.
 
+**Activar bots con dinero real** (solo en el `.env` de la **raiz**):
+
+| Variable | Por defecto | Valores |
+|---|---|---|
+| `BOTS_LIVE_ACTIVATION_ENABLED` | `false` | Solo `true` permite activar bots en mainnet. Cualquier otro valor los deja apagados. |
+
+- Apagado, «Activar» y «Reanudar» aparecen desactivados con su motivo, y la API responde 403
+  `BOT_LIVE_ACTIVATION_DISABLED`. En testnet (`HL_NETWORK`, o los hosts de testnet) no se aplica.
+- Solo frena activar. Los bots que ya estaban activos se cargan al arrancar y siguen evaluando,
+  abriendo, protegiendo y cerrando; pausarlos y detenerlos funciona siempre. Un bot pausado no
+  se puede reanudar. No afecta a coberturas ni orquestadores.
+- No encenderlo hasta cerrar lo pendiente antes del primer bot real: que se note si desaparece un
+  SL ya puesto, que se quiten los SL/TP del bot al cerrar su parte, un tope de bots activos, que dos
+  usuarios no puedan operar la misma wallet y las comprobaciones en testnet.
+- Para aplicarlo: `docker compose -f docker-compose.prod.yml up -d --wait server`. Reinicia el
+  servidor: las coberturas se paran unos segundos. Despues recargar nginx (seccion 6.2, paso 7).
+
 **Consumo de los backtests** (opcional, solo en el `.env` de la **raiz**):
 
 Limitan el contenedor `strategy-runner`, donde corren los backtests y las
@@ -606,6 +623,14 @@ curl http://localhost/api/health/ready
 Seguir el orden y **parar en el primer paso que falle**. Hasta el 5 incluido, el
 servidor anterior sigue en marcha con sus coberturas. Un solo `up --build -d` no
 sirve: si un ejecutor no arranca, compose cancela tambien el arranque del servidor.
+
+Si el servidor falla al arrancar (p. ej. por `lock timeout` en una migracion), nginx puede
+quedarse en `Created` y la web caida aunque el servidor se recupere despues solo. Cuando el
+servidor este `healthy`:
+
+```bash
+docker compose -f docker-compose.prod.yml up -d nginx
+```
 
 #### 6.2.1 La comprobacion previa dice que la base no responde
 
