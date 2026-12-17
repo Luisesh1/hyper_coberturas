@@ -1,5 +1,7 @@
 // La gráfica va antes que los experimentos.
 const LANES = ['interactive', 'batch'];
+// Tras retener la gráfica todo lo permitido, descansa este número de veces ese tiempo.
+const HOLD_REST_FACTOR = 10;
 
 /**
  * Turnos para pedir historial con un cupo de API compartido: una petición a la vez,
@@ -7,25 +9,48 @@ const LANES = ['interactive', 'batch'];
  * ocupa el turno, así que no retiene a otro más urgente. `pollMs()`: cada cuánto se
  * vuelve a mirar el cupo. `patienceMs()`: lo que un experimento cede el paso; después
  * tiene el siguiente turno, con el cupo de la gráfica.
+ *
+ * Si ni así cabe, retiene a la gráfica para que el cupo se libere, `maxHoldMs()` como
+ * mucho entre todos los experimentos: si en ese tiempo no se ha liberado, lo gastan
+ * otros y retenerla no sirve. Desde entonces solo pasa delante si cabe. Puede volver a
+ * retenerla cuando algún experimento consigue turno, o tras un descanso.
  */
-function createHistoryQueue({ hasBudget, pollMs, patienceMs, timeoutError }) {
+function createHistoryQueue({ hasBudget, pollMs, patienceMs, maxHoldMs, timeoutError }) {
   const waiting = { interactive: [], batch: [] };
   let isBusy = false;
   let pausedUntil = 0;
   let timer = null;
+  let heldMs = 0; // lo que los experimentos llevan reteniendo a la gráfica
+  let holdingSince = null;
+  let restUntil = 0;
+
+  function updateHold(now) {
+    if (holdingSince !== null) {
+      heldMs += now - holdingSince;
+      holdingSince = null;
+      if (heldMs >= maxHoldMs()) restUntil = now + (HOLD_REST_FACTOR * maxHoldMs());
+    }
+    if (heldMs >= maxHoldMs() && now >= restUntil) heldMs = 0;
+  }
 
   function pump() {
     clearTimeout(timer);
     timer = null;
     const [chart] = waiting.interactive;
     const [experiment] = waiting.batch;
-    const isOverdue = experiment && Date.now() - experiment.since >= patienceMs();
-    const next = isOverdue ? experiment : chart || experiment;
-    if (isBusy || !next) return;
-    if (Date.now() < pausedUntil || !hasBudget(isOverdue ? 'interactive' : next.lane, next.weight)) {
+    const now = Date.now();
+    updateHold(now);
+    if (isBusy || !(chart || experiment)) return;
+    const isOverdue = experiment && now - experiment.since >= patienceMs();
+    const fits = isOverdue && hasBudget('interactive', experiment.weight);
+    const isFirst = isOverdue && (!chart || fits || heldMs < maxHoldMs());
+    const next = isFirst ? experiment : chart || experiment;
+    if (now < pausedUntil || !(isFirst ? fits : hasBudget(next.lane, next.weight))) {
+      if (isFirst && chart) holdingSince = now;
       timer = setTimeout(pump, pollMs());
       return;
     }
+    if (next === experiment) heldMs = 0;
     next.start();
   }
 
@@ -63,7 +88,7 @@ function createHistoryQueue({ hasBudget, pollMs, patienceMs, timeoutError }) {
     run,
     /** Nadie pide nada hasta que pase `ms`. Desde dentro de `task`, antes de que salga la siguiente. */
     pause(ms) { pausedUntil = Math.max(pausedUntil, Date.now() + ms); },
-    _reset() { pausedUntil = 0; },
+    _reset() { pausedUntil = 0; heldMs = 0; holdingSince = null; },
   };
 }
 

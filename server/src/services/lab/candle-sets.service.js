@@ -66,12 +66,17 @@ function weekdaysBetween(from, to, timeframe) {
  *
  * Donde hay cierres no se puede saber si un tramo es un cierre o un fallo de la
  * fuente. Hasta MAX_CLOSED_WEEKDAYS días laborables va a `possibleClosures`, que
- * dice cuántos tramos son, las velas que cabrían y el más largo. Si faltan más, se
- * cuentan como velas que faltan; fuera de 1d incluyen las noches, así que son un máximo.
+ * dice cuántos tramos son, las velas que cabrían, los días laborables enteros que hay
+ * dentro y el más largo. Si faltan más, se cuentan como velas que faltan; fuera de 1d
+ * incluyen las noches, así que son un máximo.
+ *
+ * `weekdays` es 0 con noches y fines de semana, y 1 o más con un festivo o un fallo de
+ * la fuente. Un 0 no descarta un fallo: unas horas sin velas no llegan a un día entero.
+ * Por eso ninguna pantalla debe decir «completo» ni «cierres normales» (ver §10 del diseño).
  */
 function findMissing(periodCandles, { from, end, datasource, asset, timeframe }) {
   const canClose = hasClosures(datasource, asset, timeframe);
-  const possibleClosures = { count: 0, candles: 0, longest: null };
+  const possibleClosures = { count: 0, candles: 0, weekdays: 0, longest: null };
   let missing = 0;
   const check = (start, stop) => {
     const candles = barsBetween(start, stop, timeframe);
@@ -84,6 +89,7 @@ function findMissing(periodCandles, { from, end, datasource, asset, timeframe })
     const { longest } = possibleClosures;
     possibleClosures.count += 1;
     possibleClosures.candles += candles;
+    possibleClosures.weekdays += weekdays;
     if (!longest || stop - start > longest.to - longest.from) possibleClosures.longest = { from: start, to: stop };
   };
   check(from, periodCandles[0].time);

@@ -25,13 +25,15 @@ const BUDGET_SHARE = { interactive: 0.5, batch: 0.4 };
 const MAX_ATTEMPTS = 4;
 // `quotaPauseMs`: lo que se espera tras un 429 sin Retry-After. `patienceMs`: lo que
 // cada página de un experimento cede el paso a la gráfica; una carga tiene hasta unas
-// seis páginas y 2 min en total.
-const limits = { pollMs: 1_000, retryMs: 1_000, quotaPauseMs: 10_000, patienceMs: 15_000 };
+// seis páginas y 2 min en total. `maxHoldMs`: lo que los experimentos pueden retener a
+// la gráfica; es la ventana del cupo.
+const limits = { pollMs: 1_000, retryMs: 1_000, quotaPauseMs: 10_000, patienceMs: 15_000, maxHoldMs: 60_000 };
 
 const queue = createHistoryQueue({
   timeoutError: () => noQuota(),
   pollMs: () => limits.pollMs,
   patienceMs: () => limits.patienceMs,
+  maxHoldMs: () => limits.maxHoldMs,
   hasBudget(lane, weight) {
     const { used, hardLimit } = hlWeightBudget.getSnapshot();
     return used + weight <= hardLimit * BUDGET_SHARE[lane];

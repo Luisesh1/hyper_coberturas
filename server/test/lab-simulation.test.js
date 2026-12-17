@@ -18,6 +18,7 @@ const { withBacktestBudget } = require('../src/services/backtest-budget');
 const { RunnerUnavailableError, ValidationError } = require('../src/errors/app-error');
 const { _limits: loadLimits, getCandleSet, loadCandleSet } = require('../src/services/lab/candle-sets.service');
 const { ENGINE_VERSION, simulate } = require('../src/services/lab/simulation.service');
+const { createHistoryQueue } = require('../src/services/marketdata-providers/history-queue');
 const { createSchema } = require('./helpers/pg-schema');
 
 const DATABASE_URL = process.env.TEST_DATABASE_URL;
@@ -227,6 +228,65 @@ test('un experimento que ya ha esperado bastante tiene el siguiente turno, con e
   assert.ok(order.indexOf('EXP') >= 2, 'mientras no se le acaba la paciencia, cede el paso');
 });
 
+test('con el cupo ocupado por las coberturas, los experimentos retienen a la gráfica 60 s en total', async (t) => {
+  // A escala 1:200: paciencia 75 ms, retención 300, plazo de un experimento 600.
+  stubExchange(t, { first: 0, last: 20_000 });
+  stubStorage(t);
+  fastLimits(t, 5_000, { patienceMs: 75, maxHoldMs: 300 });
+  loadLimits.batch = 600;
+  // Con 540 de 1200 cabe una gráfica (26), pero no un experimento largo (más de 80).
+  let used = 540;
+  const occupy = () => {
+    hlWeightBudget.events.length = 0;
+    hlWeightBudget.record('meta', { weightOverride: used });
+  };
+  const keepBusy = setInterval(occupy, 1);
+  t.after(() => clearInterval(keepBusy));
+  occupy();
+  const end = Date.now() + 2_400;
+  const long = { from: at(1_000), to: at(5_000) };
+  const retry = async (asset) => {
+    while (Date.now() < end) await assert.rejects(load({ ...long, asset }), { status: 429 });
+  };
+  let isOver = false;
+  const waits = [];
+  const charts = (async () => {
+    while (!isOver) {
+      const started = Date.now();
+      await load({ ...PERIOD, asset: 'CHART', lane: 'interactive' });
+      if (started < end) waits.push(Date.now() - started);
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+  })();
+  await Promise.all([retry('EXP1'), retry('EXP2')]);
+  // Los turnos normales de la gráfica también cuentan aquí: son pocos ms cada uno.
+  const held = waits.filter((ms) => ms > 60).reduce((sum, ms) => sum + ms, 0);
+  // Y en cuanto un experimento cabe, sigue teniendo su turno.
+  used = 480;
+  await load({ ...long, asset: 'EXP3' });
+  isOver = true;
+  await charts;
+  assert.ok(held >= 200 && held < 800, `retenida ${held} ms: ${waits.filter((ms) => ms > 60)}`);
+});
+
+test('agotada la retención, la gráfica pasa; tras un descanso se puede volver a retener', async () => {
+  const queue = createHistoryQueue({
+    hasBudget: (_lane, weight) => weight < 10, pollMs: () => 5, patienceMs: () => 0, maxHoldMs: () => 60, timeoutError: () => new Error('plazo'),
+  });
+  const experiment = queue.run({ lane: 'batch', weight: 50, deadline: Date.now() + 1_500 }, () => {}).catch((error) => error.message);
+  const chart = async () => {
+    const started = Date.now();
+    await queue.run({ lane: 'interactive', weight: 1, deadline: started + 5_000 }, () => {});
+    return Date.now() - started;
+  };
+  const first = await chart();
+  const second = await chart();
+  await new Promise((resolve) => setTimeout(resolve, 650)); // diez veces lo retenido
+  const third = await chart();
+  assert.ok(first >= 55 && second < 50 && third >= 55, String([first, second, third]));
+  assert.equal(await experiment, 'plazo');
+});
+
 test('ni con la paciencia agotada pasa del 50%: el resto es de las coberturas', async (t) => {
   const exchange = stubExchange(t, { first: 0, last: 20_000 });
   stubStorage(t);
@@ -423,7 +483,7 @@ test('Yahoo: lo que cotiza toda la semana no tiene cierres', async (t) => {
   // Una clase de acciones no es un par: en BRK-B el mismo fin de semana puede ser un cierre.
   serveYahoo(t, steps(from, to, HOUR).filter((time) => ![0, 6].includes(new Date(time).getUTCDay())));
   const shares = await load({ ...options, asset: 'BRK-B' });
-  assert.deepEqual([shares.missingCandles, shares.partial, shares.possibleClosures.count], [0, false, 3]);
+  assert.deepEqual([shares.missingCandles, shares.partial, shares.possibleClosures.count, shares.possibleClosures.weekdays], [0, false, 3, 0]);
 });
 
 test('Yahoo: un tramo dudoso se señala como posible cierre, con su tamaño', async (t) => {
@@ -435,7 +495,7 @@ test('Yahoo: un tramo dudoso se señala como posible cierre, con su tamaño', as
   const set = await load({ asset: 'SPY', datasource: 'yahoo', timeframe: '1m', from: friday, to, warmupBars: 0 });
   assert.deepEqual([set.missingCandles, set.partial], [0, false]);
   assert.deepEqual(set.possibleClosures, {
-    count: 1, candles: 110 * 60, longest: { from: friday + (2 * HOUR), to: resume },
+    count: 1, candles: 110 * 60, weekdays: 2, longest: { from: friday + (2 * HOUR), to: resume },
   });
 });
 
@@ -447,6 +507,7 @@ test('Yahoo: tres días laborables seguidos sin velas ya no son un cierre', asyn
   serveYahoo(t, all);
   const whole = await load(options);
   assert.deepEqual([whole.missingCandles, whole.partial], [0, false]);
+  assert.equal(whole.possibleClosures.weekdays, 0, 'los fines de semana no cuentan');
   assert.equal(whole.possibleClosures.longest.to - whole.possibleClosures.longest.from, 2 * DAY);
   // Martes a jueves de la segunda semana.
   serveYahoo(t, all.filter((time) => time < monday + (8 * DAY) || time >= monday + (11 * DAY)));
@@ -457,13 +518,14 @@ test('Yahoo: tres días laborables seguidos sin velas ya no son un cierre', asyn
   const holiday = await load(options);
   assert.deepEqual([holiday.missingCandles, holiday.partial], [0, false]);
   assert.equal(holiday.possibleClosures.count, whole.possibleClosures.count + 1);
+  assert.equal(holiday.possibleClosures.weekdays, 1);
 });
 
 test('Hyperliquid no tiene cierres: todo lo que falta se cuenta', async (t) => {
   stubExchange(t, { first: 0, last: 20_000, holes: (bar) => bar === 1_050 });
   stubStorage(t);
   const set = await load(PERIOD);
-  assert.deepEqual([set.missingCandles, set.possibleClosures], [1, { count: 0, candles: 0, longest: null }]);
+  assert.deepEqual([set.missingCandles, set.possibleClosures], [1, { count: 0, candles: 0, weekdays: 0, longest: null }]);
 });
 
 test('semanas y meses: no se pierde la primera y cada mes dura lo suyo', async (t) => {
