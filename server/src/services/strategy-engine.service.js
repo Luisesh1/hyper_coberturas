@@ -1,6 +1,6 @@
 const { runJob } = require('../strategy-runner/client');
 const { withBacktestBudget } = require('./backtest-budget');
-const { ValidationError } = require('../errors/app-error');
+const { ValidationError, RunnerUnavailableError } = require('../errors/app-error');
 
 const DEFAULT_TIMEOUT_MS = 1_500;
 
@@ -11,7 +11,7 @@ const DEFAULT_TIMEOUT_MS = 1_500;
  */
 function runBacktestJob(job, lease) {
   if (lease) return runJob({ ...job, type: 'backtest', lease });
-  return withBacktestBudget(job.payload.baseContext?.market?.candles, {}, (own) => runBacktestJob(job, own));
+  return withBacktestBudget(job.payload.baseContext?.market?.candles, { warmupBars: job.payload.warmupBars }, (own) => runBacktestJob(job, own));
 }
 
 async function validateStrategy({ source, context, customIndicators = [], lane = 'interactive' }) {
@@ -31,6 +31,17 @@ async function backtestStrategy({ source, baseContext, customIndicators = [], tr
   }, lease);
 }
 
+/**
+ * El ejecutor se despliega aparte: uno anterior ignora `warmupBars` y evaluaría
+ * también el calentamiento. Antes que dar ese resultado por bueno, se reintenta.
+ */
+function assertWarmupApplied(result, candleCount, warmupBars) {
+  if (result.candles.length !== candleCount - warmupBars) {
+    throw new RunnerUnavailableError(undefined, { cause: 'versión anterior' });
+  }
+}
+
+/** `warmupBars` y `deterministic`: ver runBacktest en strategy-engine.core.js. */
 async function simulateBacktest({
   source,
   baseContext,
@@ -46,11 +57,13 @@ async function simulateBacktest({
   feeBps,
   slippageBps,
   overlayRequests = [],
+  warmupBars = 0,
+  deterministic = false,
   timeoutMs = 8_000,
   lane = 'batch',
   lease,
 }) {
-  return runBacktestJob({
+  const result = await runBacktestJob({
     lane,
     timeoutMs,
     payload: {
@@ -68,8 +81,12 @@ async function simulateBacktest({
       feeBps,
       slippageBps,
       overlayRequests,
+      ...(warmupBars ? { warmupBars } : {}),
+      ...(deterministic ? { deterministic } : {}),
     },
   }, lease);
+  if (warmupBars) assertWarmupApplied(result, baseContext.market.candles.length, warmupBars);
+  return result;
 }
 
 async function validateIndicator({ slug, source, input, params, lane = 'interactive' }) {
@@ -101,6 +118,7 @@ async function analyzeIndicatorUsage(source, { timeoutMs = DEFAULT_TIMEOUT_MS } 
 
 module.exports = {
   analyzeIndicatorUsage,
+  assertWarmupApplied,
   backtestStrategy,
   simulateBacktest,
   validateIndicator,

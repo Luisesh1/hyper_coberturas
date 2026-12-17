@@ -53,6 +53,29 @@ function createContext(extra = {}) {
   });
 }
 
+/**
+ * `Date` y `Math` para que un script dé siempre lo mismo con las mismas velas:
+ * la hora actual es la que se fije en cada vela, y el azar sale de una semilla.
+ */
+function createDeterministicGlobals() {
+  let now = 0;
+  let seed = 0x9e3779b9;
+  const LabDate = new Proxy(Date, {
+    construct: (target, args, newTarget) => Reflect.construct(target, args.length ? args : [now], newTarget),
+    apply: () => new Date(now).toString(),
+    get: (target, key) => (key === 'now' ? () => now : Reflect.get(target, key)),
+  });
+  // mulberry32
+  const random = () => {
+    seed = (seed + 0x6d2b79f5) | 0;
+    let mixed = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+    mixed = (mixed + Math.imul(mixed ^ (mixed >>> 7), 61 | mixed)) ^ mixed;
+    return ((mixed ^ (mixed >>> 14)) >>> 0) / 4294967296;
+  };
+  const LabMath = Object.defineProperties({}, { ...Object.getOwnPropertyDescriptors(Math), random: { value: random } });
+  return { globals: { Date: LabDate, Math: LabMath }, setNow: (time) => { now = time; } };
+}
+
 function compileModule(source, { filename, timeout = 1000, extraContext = {} } = {}) {
   const module = { exports: {} };
   const context = createContext({
@@ -67,12 +90,13 @@ function compileModule(source, { filename, timeout = 1000, extraContext = {} } =
   return module.exports;
 }
 
-function compileIndicators(indicators = [], timeout = 1000) {
+function compileIndicators(indicators = [], timeout = 1000, extraContext = {}) {
   const custom = new Map();
   for (const indicator of indicators) {
     const exports = compileModule(indicator.scriptSource, {
       filename: `indicator:${indicator.slug}`,
       timeout,
+      extraContext,
     });
     if (typeof exports.compute !== 'function') {
       throw new Error(`El indicador ${indicator.slug} debe exportar compute(input, params)`);
@@ -245,7 +269,8 @@ function signalToSide(type) {
   return type === 'long' || type === 'short' ? type : null;
 }
 
-function normalizeOverlayOutput(slug, output, candles) {
+/** Sin los puntos del calentamiento, las primeras `warmupBars` velas. */
+function normalizeOverlayOutput(slug, output, candles, warmupBars) {
   if (!Array.isArray(output)) return [];
   if (!output.length) return [];
 
@@ -257,7 +282,7 @@ function normalizeOverlayOutput(slug, output, candles) {
       points: output.map((value, index) => ({
         time: candles[index]?.closeTime || candles[index]?.time || null,
         value: value == null ? null : Number(value),
-      })).filter((item) => item.time != null),
+      })).slice(warmupBars).filter((item) => item.time != null),
     }];
   }
 
@@ -269,14 +294,14 @@ function normalizeOverlayOutput(slug, output, candles) {
       points: output.map((value, index) => ({
         time: candles[index]?.closeTime || candles[index]?.time || null,
         value: value?.[key] == null ? null : Number(value[key]),
-      })).filter((item) => item.time != null),
+      })).slice(warmupBars).filter((item) => item.time != null),
     }));
   }
 
   return [];
 }
 
-function buildOverlayResults(candles, overlayRequests, customIndicators) {
+function buildOverlayResults(candles, overlayRequests, customIndicators, warmupBars) {
   if (!Array.isArray(overlayRequests) || !overlayRequests.length) return [];
 
   return overlayRequests.map((request, index) => {
@@ -311,7 +336,7 @@ function buildOverlayResults(candles, overlayRequests, customIndicators) {
         slug,
         pane: request?.pane || 'price',
         params: clone(request?.params || {}),
-        series: normalizeOverlayOutput(slug, output, candles),
+        series: normalizeOverlayOutput(slug, output, candles, warmupBars),
       };
     } catch (error) {
       return {
@@ -442,21 +467,32 @@ async function runIndicatorValidation(payload) {
   return { sample: clone(output) };
 }
 
+/**
+ * `warmupBars`: las primeras velas que la estrategia ve pero en las que no se
+ * evalúa. No salen en el resultado ni en las métricas. `entryIndex` y
+ * `candleIndex` cuentan desde la primera vela recibida, también con calentamiento:
+ * es la posición que la estrategia ve en ctx.market.candles().
+ * `deterministic`: ver createDeterministicGlobals.
+ */
 async function runBacktest(payload) {
-  const customIndicators = compileIndicators(payload.customIndicators, payload.timeout);
+  const candles = Array.isArray(payload.baseContext?.market?.candles)
+    ? payload.baseContext.market.candles
+    : [];
+  const warmupBars = Math.min(candles.length, Math.max(0, Math.trunc(Number(payload.warmupBars)) || 0));
+  const clock = payload.deterministic ? createDeterministicGlobals() : null;
+  clock?.setNow(candles[warmupBars]?.closeTime ?? 0);
+
+  const customIndicators = compileIndicators(payload.customIndicators, payload.timeout, clock?.globals);
   const { signal } = buildRuntimeContext(payload.baseContext, customIndicators);
   const exports = compileModule(payload.source, {
     filename: 'strategy:backtest',
     timeout: payload.timeout,
-    extraContext: { signal },
+    extraContext: { signal, ...clock?.globals },
   });
   if (typeof exports.evaluate !== 'function') {
     throw new Error('La estrategia debe exportar async function evaluate(ctx)');
   }
 
-  const candles = Array.isArray(payload.baseContext?.market?.candles)
-    ? payload.baseContext.market.candles
-    : [];
   const params = payload.baseContext?.params || {};
   const sizingMode = ['usd', 'qty', 'pct_equity'].includes(payload.sizingMode) ? payload.sizingMode : 'usd';
   const leverage = Math.max(1, normalizeNumber(payload.leverage, 1));
@@ -681,8 +717,9 @@ async function runBacktest(payload) {
     return trade;
   }
 
-  for (let index = 0; index < candles.length; index += 1) {
+  for (let index = warmupBars; index < candles.length; index += 1) {
     const candle = candles[index];
+    clock?.setNow(candle.closeTime);
 
     if (position && index > position.entryIndex) {
       const partialFill = resolvePartialFill(position, candle);
@@ -748,7 +785,7 @@ async function runBacktest(payload) {
     replacePoint(drawdownSeries, { time: candle.closeTime, value: round(peakEquity - equityValue, 4) || 0 });
   }
 
-  if (position && candles.length) {
+  if (position) {
     const lastCandle = candles[candles.length - 1];
     closePosition('end_of_range', lastCandle.close, lastCandle, {
       meta: { kind: 'range_end' },
@@ -760,11 +797,11 @@ async function runBacktest(payload) {
     replacePoint(drawdownSeries, { time: lastCandle.closeTime, value: round(peakEquity - lastEquity, 4) || 0 });
   }
 
-  const overlays = buildOverlayResults(candles, payload.overlayRequests, customIndicators);
+  const overlays = buildOverlayResults(candles, payload.overlayRequests, customIndicators, warmupBars);
 
   return {
-    metrics: buildBacktestMetrics(trades, equitySeries, drawdownSeries, candles.length),
-    candles: clone(candles),
+    metrics: buildBacktestMetrics(trades, equitySeries, drawdownSeries, candles.length - warmupBars),
+    candles: clone(warmupBars ? candles.slice(warmupBars) : candles),
     trades,
     signals,
     positionSegments,

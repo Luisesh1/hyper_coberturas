@@ -111,6 +111,7 @@ jobs:
           test/strategy-versions.repository.test.js
           test/strategy-versions.service.test.js
           test/experiments.repository.test.js
+          test/lab-simulation.test.js
           test/bots.repository.test.js
           test/bot-versions.test.js
           test/bot-ownership.test.js

@@ -93,10 +93,11 @@ function createLease(bytes) {
   return lease;
 }
 
-async function reserve(candles, { waitMs = DEFAULT_WAIT_MS, onScreen = false } = {}) {
+async function reserve(candles, { waitMs = DEFAULT_WAIT_MS, onScreen = false, warmupBars = 0 } = {}) {
   const count = Array.isArray(candles) ? candles.length : 0;
-  if (count > MAX_CANDLES) {
-    throw new ValidationError(`El backtest admite ${MAX_CANDLES} velas como máximo y el periodo pedido tiene ${count}`);
+  const evaluated = count - warmupBars;
+  if (evaluated > MAX_CANDLES) {
+    throw new ValidationError(`El backtest admite ${MAX_CANDLES} velas como máximo y el periodo pedido tiene ${evaluated}`);
   }
   const bytes = BASE + (count * PER_CANDLE);
   return new Promise((resolve, reject) => {
@@ -122,10 +123,11 @@ async function reserve(candles, { waitMs = DEFAULT_WAIT_MS, onScreen = false } =
 /**
  * Ejecuta `task(lease)` con una reserva. Al terminar la libera, salvo que se
  * pase `onLease`: entonces quien recibe el resultado la libera al soltarlo.
- * `onScreen`: pasa por delante de la cola.
+ * `onScreen`: pasa por delante de la cola. `warmupBars`: cuántas de las velas son
+ * de calentamiento; ocupan memoria, pero no cuentan para el máximo.
  */
-async function withBacktestBudget(candles, { waitMs, onLease, onScreen } = {}, task) {
-  const lease = await reserve(candles, { waitMs, onScreen });
+async function withBacktestBudget(candles, { waitMs, onLease, onScreen, warmupBars } = {}, task) {
+  const lease = await reserve(candles, { waitMs, onScreen, warmupBars });
   let handedOver = false;
   try {
     const result = await task(lease);
