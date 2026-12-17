@@ -223,6 +223,16 @@ test('también cuenta quien ya tiene una petición en marcha', async (t) => {
   assert.deepEqual(sent.map(({ coin }) => coin), ['1A', '2A', '1B', '1C']);
 });
 
+test('ni los backtests de la cola esperan cupo más de un minuto', async (t) => {
+  setup(t);
+  const waits = [];
+  t.mock.method(yahoo, 'fetchCandles', async ({ turn, ...period }) => { waits.push(turn.deadline - Date.now()); return candlesOf(period); });
+  await simulate(1, request(100), { waitMs: 5 * 60_000 });
+  await simulate(1, request(100));
+  assert.ok(waits[0] > 50_000 && waits[0] <= 60_000, `${waits[0]} ms`);
+  assert.ok(waits[1] <= 30_000, `${waits[1]} ms`);
+});
+
 // ── Las rutas ────────────────────────────────────────────────────────────────
 
 test('cerrar la conexión para el trabajo en las dos rutas', async (t) => {

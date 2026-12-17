@@ -14,8 +14,10 @@ const BUY_AND_HOLD_SOURCE = `module.exports.evaluate = async function evaluate(c
   if (!position && candles.length === 1) return signal.long({ tag: 'buy_hold_entry' });
   return signal.hold();
 };`;
-// Lo que puede esperar la carga de velas a que haya cupo en Hyperliquid.
+// Lo que puede esperar la carga de velas a que haya cupo en Hyperliquid, y lo máximo
+// aunque `waitMs` sea mayor: si no cabe, mientras espera retiene a las gráficas.
 const LOAD_WAIT_MS = 30_000;
+const MAX_LOAD_WAIT_MS = 60_000;
 
 function normalizeTimestamp(value) {
   if (value == null || value === '') return null;
@@ -222,7 +224,7 @@ async function simulateBacktest(userId, input = {}, { timeoutMs, waitMs, onLease
       from,
       to,
       // También los de la cola: quien los pidió los está esperando.
-      turn: { lane: 'interactive', userId, deadline: Date.now() + (waitMs ?? LOAD_WAIT_MS), signal },
+      turn: { lane: 'interactive', userId, deadline: Date.now() + Math.min(waitMs ?? LOAD_WAIT_MS, MAX_LOAD_WAIT_MS), signal },
     });
     if (signal?.aborted) throw new JobAbortedError();
     const { candles } = validationContext.context.market;
