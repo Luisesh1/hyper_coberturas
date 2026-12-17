@@ -46,7 +46,7 @@ function Select({ label, value, onChange, children, disabled }) {
   );
 }
 
-function SimulationForm({ strategies, asset, timeframes, rangeOf, isFull, onSimulate }) {
+function SimulationForm({ strategies, asset, layers, timeframes, rangeOf, isFull, onSimulate }) {
   const [strategyId, setStrategyId] = useState(() => String(strategies[0]?.id ?? ''));
   const [versionId, setVersionId] = useState('');
   const [timeframe, setTimeframe] = useState(timeframes[0]);
@@ -55,6 +55,9 @@ function SimulationForm({ strategies, asset, timeframes, rangeOf, isFull, onSimu
   const version = versions.data?.find(({ id }) => String(id) === versionId) ?? versions.data?.[0];
   const strategy = strategies.find(({ id }) => String(id) === strategyId);
   const range = rangeOf(timeframe);
+  // Una que ya está no ocupa otro sitio: se puede calcular con otro periodo.
+  const key = version && layerKey({ origin: 'simulation', versionId: version.id, asset: asset.symbol, datasource: asset.datasource, timeframe });
+  const isKnown = layers.some((layer) => layerKey(layer) === key);
 
   if (!strategies.length) {
     return <p className={styles.muted}>Todavía no tienes estrategias. <Link to="/laboratorio">Crea una en el Laboratorio</Link>.</p>;
@@ -95,7 +98,7 @@ function SimulationForm({ strategies, asset, timeframes, rangeOf, isFull, onSimu
         {range ? `Del ${formatTradeTime(range.from)} al ${formatTradeTime(range.to)}: ${plural(range.candles, 'vela', 'velas')}.` : 'Esperando a que carguen las velas de la gráfica.'}
       </p>
       <button
-        type="button" className={styles.primary} disabled={!version || !range || isFull}
+        type="button" className={styles.primary} disabled={!version || !range || (isFull && !isKnown)}
         onClick={() => onSimulate({
           strategyId: strategy.id, versionId: version.id, name: strategy.name, number: version.number,
           asset: asset.symbol, datasource: asset.datasource, timeframe, from: range.from, to: range.to,
@@ -207,7 +210,7 @@ export default function StrategyPicker({
       {strategies.error && <Failure text={`No se pudieron cargar tus estrategias. ${strategies.error}`} onRetry={strategies.reload} />}
       {!strategies.data && !strategies.error && <p className={styles.muted} role="status">Cargando tus estrategias…</p>}
       {strategies.data && (tab === 'simulation'
-        ? <SimulationForm strategies={strategies.data} asset={asset} timeframes={timeframes} rangeOf={rangeOf} isFull={isFull} onSimulate={onSimulate} />
+        ? <SimulationForm strategies={strategies.data} asset={asset} layers={layers} timeframes={timeframes} rangeOf={rangeOf} isFull={isFull} onSimulate={onSimulate} />
         : <ExperimentList strategies={strategies.data} asset={asset} layers={layers} isFull={isFull} onAdd={onAddExperiment} onOpenAsset={onOpenAsset} onRemove={onRemove} />)}
     </LayerDialog>
   );

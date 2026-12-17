@@ -6,7 +6,7 @@ const { withBacktestBudget } = require('./backtest-budget');
 const {
   normalizeNumber, normalizeOverlayRequests, parseJsonObject, resolveExecution,
 } = require('./backtest-execution');
-const { ValidationError } = require('../errors/app-error');
+const { JobAbortedError, ValidationError } = require('../errors/app-error');
 
 const BUY_AND_HOLD_SOURCE = `module.exports.evaluate = async function evaluate(ctx) {
   const position = ctx.account.position();
@@ -14,6 +14,10 @@ const BUY_AND_HOLD_SOURCE = `module.exports.evaluate = async function evaluate(c
   if (!position && candles.length === 1) return signal.long({ tag: 'buy_hold_entry' });
   return signal.hold();
 };`;
+// Lo que puede esperar la carga de velas a que haya cupo en Hyperliquid, y lo máximo
+// aunque `waitMs` sea mayor: si no cabe, mientras espera retiene a las gráficas.
+const LOAD_WAIT_MS = 30_000;
+const MAX_LOAD_WAIT_MS = 60_000;
 
 function normalizeTimestamp(value) {
   if (value == null || value === '') return null;
@@ -98,6 +102,7 @@ async function buildBenchmarks({
   timeoutMs,
   lane,
   lease,
+  signal,
 }) {
   const benchmarkInputs = [
     {
@@ -136,6 +141,7 @@ async function buildBenchmarks({
       overlayRequests: [],
       lane,
       lease,
+      signal,
       ...(timeoutMs ? { timeoutMs } : {}),
     });
 
@@ -180,9 +186,11 @@ async function buildBenchmarks({
 /**
  * `waitMs`: espera máxima si no hay memoria para otro backtest. `onLease`: ver
  * withBacktestBudget. `onScreen`: alguien espera la respuesta. Va por el carril
- * del editor, con más CPU, y no espera a los backtests de la cola.
+ * del editor, con más CPU, y no espera a los backtests de la cola. Al abortar
+ * `signal` se para (JobAbortedError); las velas que ya se estén recibiendo conservan
+ * su reserva hasta que llegan.
  */
-async function simulateBacktest(userId, input = {}, { timeoutMs, waitMs, onLease, onScreen = false } = {}) {
+async function simulateBacktest(userId, input = {}, { timeoutMs, waitMs, onLease, onScreen = false, signal } = {}) {
   const lane = onScreen ? 'interactive' : 'batch';
   const { strategy, strategyId, mode: strategyMode, shouldPersist } = await resolveStrategyForSimulation(userId, input);
   if (!strategy) {
@@ -202,24 +210,28 @@ async function simulateBacktest(userId, input = {}, { timeoutMs, waitMs, onLease
     throw new ValidationError('from debe ser menor que to');
   }
 
-  const validationContext = await strategiesService.buildValidationContext(userId, strategy, {
-    asset,
-    datasource,
-    timeframe,
-    params: parseJsonObject(input.params, {}),
-    limit,
-    from,
-    to,
-    force: true,
-  });
-
-  const {
-    sizingMode, sizeUsd, pctEquity, leverage, marginMode, stopLossPct, takeProfitPct, feeBps, slippageBps,
-  } = resolveExecution(input, validationContext.context.params);
   const overlayRequests = normalizeOverlayRequests(input.overlayRequests);
-
-  const { candles } = validationContext.context.market;
-  return withBacktestBudget(candles, { waitMs, onLease, onScreen }, async (lease) => {
+  const expectedCandles = marketDataService.estimateCandles(timeframe, {
+    datasource, limit, startTime: from || undefined, endTime: to || undefined,
+  });
+  return withBacktestBudget(expectedCandles, { waitMs, onLease, onScreen, userId, signal }, async (lease) => {
+    const validationContext = await strategiesService.buildValidationContext(userId, strategy, {
+      asset,
+      datasource,
+      timeframe,
+      params: parseJsonObject(input.params, {}),
+      limit,
+      from,
+      to,
+      // También los de la cola: quien los pidió los está esperando.
+      turn: { lane: 'interactive', userId, deadline: Date.now() + Math.min(waitMs ?? LOAD_WAIT_MS, MAX_LOAD_WAIT_MS), signal },
+    });
+    if (signal?.aborted) throw new JobAbortedError();
+    const { candles } = validationContext.context.market;
+    lease.fit(candles.length);
+    const {
+      sizingMode, sizeUsd, pctEquity, leverage, marginMode, stopLossPct, takeProfitPct, feeBps, slippageBps,
+    } = resolveExecution(input, validationContext.context.params);
     const result = await strategyEngine.simulateBacktest({
       source: strategy.scriptSource,
       baseContext: validationContext.context,
@@ -236,6 +248,7 @@ async function simulateBacktest(userId, input = {}, { timeoutMs, waitMs, onLease
       overlayRequests,
       lane,
       lease,
+      signal,
       ...(timeoutMs ? { timeoutMs } : {}),
     });
 
@@ -270,6 +283,7 @@ async function simulateBacktest(userId, input = {}, { timeoutMs, waitMs, onLease
       timeoutMs,
       lane,
       lease,
+      signal,
     });
 
     return {

@@ -332,12 +332,17 @@ responde igual que uno inexistente.
 - **Temporalidad:** con una temporalidad distinta a la de la capa, cada marca va
   en la vela que contiene su hora, sin recalcular. Funciona también en
   Multi‑TF. Las simulaciones conservan la temporalidad con la que se lanzaron.
+- **Velas que faltan:** `missingCandles` son las que faltan seguro. Los tramos de
+  `possibleClosures` (solo Yahoo) pueden ser un cierre de la bolsa o un fallo de
+  la fuente. Se muestra «N tramos sin velas, posibles cierres del mercado», y con
+  `weekdays` de 1 o más, «incluyen M días laborables: puede ser un festivo o que
+  falten datos». Nunca «completo» ni «cierres normales», tampoco con `weekdays` 0.
 - **Replay:** oculta todo lo posterior al instante reproducido, incluidos el
   cierre y el resultado de una operación aún abierta.
 - El Laboratorio tiene «Ver en gráfica» en versiones, experimentos y bots; desde
   la gráfica se abre la estrategia en el Laboratorio.
 - La simulación pasa por el ejecutor aislado, en su hueco reservado, con una
-  activa por usuario y el mismo máximo de velas. No crea experimento ni se
+  activa por usuario y un máximo de 4.000 velas evaluadas (aprobado el 2026-12-17): con 5.000, una estrategia que relee todo el histórico no cabe en los 8 s de ese hueco. No crea experimento ni se
   guarda; «Guardar como experimento» la lanza de nuevo sobre Hyperliquid.
   Las velas de calentamiento se piden aparte, sin restarlas de las visibles. El MCP no controla la gráfica, pero
   `run_experiment` devuelve un enlace para verla.

@@ -4,6 +4,13 @@ const MAX_REQUESTS = 120;
 
 const isPrice = (value) => Number.isFinite(value) && value > 0;
 
+/** De dos versiones de una vela, la de más volumen: no depende del orden de llegada. */
+function isBetter(a, b) {
+  if (a.volume !== b.volume) return a.volume > b.volume;
+  if (a.trades !== b.trades) return a.trades > b.trades;
+  return JSON.stringify(a) > JSON.stringify(b);
+}
+
 /**
  * Velas legibles, ordenadas, una por hora de apertura y siempre con los mismos
  * campos. `closeTime` es igual a `time` si la fuente no da un cierre posterior.
@@ -23,8 +30,11 @@ function normalizeCandles(rows) {
       trades: Number(row.trades) || 0,
     };
     const isReadable = Number.isFinite(time) && Number.isFinite(candle.closeTime)
-      && [candle.open, candle.high, candle.low, candle.close].every(isPrice);
-    if (isReadable && !byTime.has(candle.time)) byTime.set(candle.time, candle);
+      && [candle.open, candle.high, candle.low, candle.close].every(isPrice)
+      && candle.high >= candle.low;
+    if (!isReadable) continue;
+    const other = byTime.get(time);
+    if (!other || isBetter(candle, other)) byTime.set(time, candle);
   }
   return [...byTime.values()].sort((a, b) => a.time - b.time);
 }

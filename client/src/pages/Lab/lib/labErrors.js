@@ -1,4 +1,6 @@
-/** Errores del laboratorio: el texto se elige por `code`, nunca por el mensaje. */
+import { describeBacktestError } from '../../../utils/backtestErrors';
+
+/** Errores del laboratorio: el texto se elige por `code`, salvo el cupo de Hyperliquid, que comparte código con el servidor ocupado. */
 
 const BY_CODE = {
   EXPERIMENT_LIMIT: 'Ya tienes 20 pruebas esperando. Cancela alguna o espera a que termine una.',
@@ -13,9 +15,12 @@ const BY_CODE = {
   PAYLOAD_TOO_LARGE: 'Es demasiado grande para enviarlo. Acorta el texto o los parámetros.',
 };
 
+const isQuota = (error) => error?.code === 'BACKTEST_BUSY' && /cupo de consultas a Hyperliquid/i.test(error.message);
+
 export function describeLabError(error) {
   if (!error) return '';
   if (Number(error.status) === 401) return 'Tu sesión ha caducado. Vuelve a entrar.';
+  if (isQuota(error)) return describeBacktestError(error.message);
   return BY_CODE[error.code] || error.message || 'No se ha podido completar. Vuelve a intentarlo.';
 }
 
@@ -45,7 +50,8 @@ const RUN_ERRORS = {
 export const describeRunError = (error) => (error ? RUN_ERRORS[error.code] || error.message || 'No se sabe por qué falló.' : null);
 
 const BUSY = new Set(['BACKTEST_BUSY', 'RATE_LIMITED', 'SIMULATION_RUNNING']);
-export const isBusy = (error) => Number(error?.status) === 429 || BUSY.has(error?.code);
+/** Vale la pena repetirlo enseguida. Sin cupo no: el servidor ya lo ha esperado, reteniendo memoria. */
+export const isBusy = (error) => !isQuota(error) && (Number(error?.status) === 429 || BUSY.has(error?.code));
 
 const WAITS = [2_000, 4_000, 8_000, 15_000, 30_000];
 

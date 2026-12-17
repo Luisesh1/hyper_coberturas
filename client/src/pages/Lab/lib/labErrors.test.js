@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { describeLabError, describeWaiting, fieldErrors, retryWhileBusy } from './labErrors';
 
-const failure = (code, status = 429) => Object.assign(new Error('texto del servidor'), { code, status });
+const failure = (code, status = 429, message = 'texto del servidor') => Object.assign(new Error(message), { code, status });
 
 afterEach(() => vi.useRealTimers());
 
@@ -20,6 +20,14 @@ describe('errores del laboratorio', () => {
     expect(describeWaiting(null)).toBeNull();
     expect(describeWaiting({ code: 'RUNNER_REQUEUE' })).toMatch(/vuelto a la cola/);
     expect(describeWaiting({ code: 'NUEVO' })).toMatch(/en pausa/);
+  });
+  it('sin cupo en Hyperliquid lo dice y no insiste: el servidor ya ha esperado, y cada intento retiene su memoria', async () => {
+    const error = failure('BACKTEST_BUSY', 429, 'El cupo de consultas a Hyperliquid está ocupado. Vuelve a intentarlo en unos minutos.');
+    expect(describeLabError(error)).toMatch(/Hyperliquid no admite más consultas.*en unos minutos/);
+    const [call, onBusy] = [vi.fn().mockRejectedValue(error), vi.fn()];
+    await expect(retryWhileBusy(call, { onBusy, waits: [1, 1] })).rejects.toBe(error);
+    expect(call).toHaveBeenCalledTimes(1);
+    expect(onBusy).not.toHaveBeenCalled();
   });
   it('si está ocupado repite con esperas crecientes', async () => {
     vi.useFakeTimers();

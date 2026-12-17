@@ -1,5 +1,5 @@
 const { Router } = require('express');
-const asyncHandler = require('../middleware/async-handler');
+const abortable = require('../middleware/abortable');
 const { authenticate } = require('../middleware/auth.middleware');
 const backtestingService = require('../services/backtesting.service');
 const { respondWithBacktest } = require('../services/backtest-delivery');
@@ -7,9 +7,9 @@ const { respondWithBacktest } = require('../services/backtest-delivery');
 const router = Router();
 router.use(authenticate);
 
-router.post('/simulate', asyncHandler(async (req, res) => {
+router.post('/simulate', abortable(async (req, res, signal) => {
   const { userId } = req.user;
-  await respondWithBacktest(res, userId, (onLease) => backtestingService.simulateBacktest(userId, req.body, { onLease, onScreen: true }));
+  await respondWithBacktest(res, userId, (onLease) => backtestingService.simulateBacktest(userId, req.body, { onLease, onScreen: true, signal }));
 }));
 
 // La cola en memoria se ha sustituido por las pruebas del laboratorio. Solo las pide

@@ -10,7 +10,7 @@ import { OVERLAY_TF_MS } from '../overlays/useChartOverlays';
  *   from, to, color, visible, status: 'loading' | 'ready' | 'error' | 'stopped', operations }
  *
  * Además: strategyId, name y number (estrategia y número de versión), runId y experimentId (experimentos),
- * actualFrom, actualTo, partial y coverage (lo que se pudo calcular), showLinks, showLevels, isWaiting y error.
+ * actualFrom, actualTo, partial y coverage (lo que se pudo calcular), pending (periodo que se está recalculando), showLinks, showLevels, isWaiting y error.
  * `shadow` y `live` llegan en la fase 5.
  */
 export const MAX_LAYERS = 3;
@@ -90,6 +90,13 @@ export function summarize(layer, cutoffMs) {
 
 /** Velas que cuenta el servidor en un periodo: por tiempo, haya o no mercado. */
 export const countCandles = (from, to, timeframe) => Math.floor((to - from) / OVERLAY_TF_MS[timeframe]);
+
+/** ¿El periodo pedido da las mismas velas que el de la capa? El final avanza con el reloj dentro de la vela en curso. */
+export function isSamePeriod(layer, { from, to }) {
+  const step = OVERLAY_TF_MS[layer.timeframe];
+  const current = layer.pending ?? layer;
+  return [[current.from, from], [current.to, to]].every(([a, b]) => Math.floor(a / step) === Math.floor(b / step));
+}
 
 /**
  * Periodo por defecto de una simulación: desde la primera vela cargada (`from`) hasta la última (`to`, su cierre).

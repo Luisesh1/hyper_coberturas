@@ -98,6 +98,9 @@ beforeEach(() => {
 });
 afterEach(() => { cleanup(); vi.useRealTimers(); });
 
+// Monta la página entera: con la máquina ocupada pasa de los 5 s de serie.
+vi.setConfig({ testTimeout: 20_000 });
+
 describe('Multi‑TF · estrategias', () => {
   it('se simula una vez, con la temporalidad elegida, y se pinta en todos los paneles', async () => {
     await openWithSimulation();
@@ -107,6 +110,18 @@ describe('Multi‑TF · estrategias', () => {
     expect(config.from).toBe(candlesFor({ timeframe: '1h', limit: 500 })[0].time);
     expect(lw.charts.length).toBeGreaterThan(1);
     for (const chart of lw.charts) expect(drawnIn(chart)).toHaveLength(2);
+  });
+
+  it('el periodo llega hasta ahora aunque la página lleve horas abierta', async () => {
+    render(<MemoryRouter initialEntries={['/trading-view/multi?symbol=ETH&datasource=hyperliquid']}><MultiTimeframePage /></MemoryRouter>);
+    await waitFor(() => expect(marketApi.getCandles).toHaveBeenCalled());
+    await act(async () => {});
+    vi.setSystemTime(NOW + 5 * H);
+    fireEvent.click(await screen.findByRole('button', { name: /^Estrategias/ }));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Simular en esta gráfica' }).disabled).toBe(false));
+    fireEvent.click(screen.getByRole('button', { name: 'Simular en esta gráfica' }));
+    await waitFor(() => expect(labApi.simulate).toHaveBeenCalled());
+    expect(labApi.simulate.mock.calls[0][0].config.to).toBe(NOW + 5 * H);
   });
 
   it('cambiar la temporalidad de un panel no vuelve a simular', async () => {

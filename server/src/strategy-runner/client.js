@@ -7,26 +7,32 @@ const { JobAbortedError, ValidationError, RunnerUnavailableError } = require('..
 const {
   LANES, MAX_REQUEST_BYTES, RESULT_LIMITS, UNSUPPORTED_TYPE, assertJob, assertSafeResult, createRunner, lanesWithBatchSlots, parseResult,
 } = require('./run-job');
+const { ENGINE_VERSION } = require('./engine-version');
 const { resultSchemas } = require('./schemas');
 
 // Margen sobre cola + plazo antes de dar por colgado al ejecutor.
 const RESPONSE_GRACE_MS = 30_000;
 const MAX_BATCH_WAIT_MS = 60 * 60_000;
 const MAX_ERROR_LENGTH = 500;
+const VERSION_TIMEOUT_MS = 5_000;
 // Cuánto insistir si falla la conexión, antes de haber enviado nada. EAGAIN: el
 // ejecutor vive, con la cola de conexiones llena. ECONNREFUSED: nadie escucha;
 // puede estar reiniciándose.
 const CONNECT_RETRY_MS = { EAGAIN: 30_000, ECONNREFUSED: 2_000 };
 
-function post(socketPath, requestPath, { token, body, signal, maxBytes }) {
+/** Sin `body`, un GET. */
+function send(socketPath, requestPath, { token, body, signal, maxBytes }) {
   return new Promise((resolve, reject) => {
     const req = http.request({
       socketPath,
       path: requestPath,
-      method: 'POST',
+      method: body ? 'POST' : 'GET',
       agent: false,
       signal,
-      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json', 'Content-Length': body.length },
+      headers: {
+        Authorization: `Bearer ${token}`,
+        ...(body && { 'Content-Type': 'application/json', 'Content-Length': body.length }),
+      },
     }, (res) => {
       const chunks = [];
       let size = 0;
@@ -47,13 +53,13 @@ function post(socketPath, requestPath, { token, body, signal, maxBytes }) {
   });
 }
 
-async function postJob(socketPath, requestPath, options) {
+async function sendWithRetry(socketPath, requestPath, options) {
   const started = Date.now();
   for (let delay = 20; ; delay = Math.min(delay * 2, 500)) {
     try {
       // Se lee en cada intento: el ejecutor genera otro al reiniciarse.
       const token = await fs.readFile(path.join(path.dirname(socketPath), 'token'), 'utf8');
-      return await post(socketPath, requestPath, { ...options, token });
+      return await send(socketPath, requestPath, { ...options, token });
     } catch (error) {
       const retryMs = error.syscall === 'connect' ? CONNECT_RETRY_MS[error.code] : undefined;
       if (retryMs === undefined || Date.now() - started + delay > retryMs) throw error;
@@ -68,7 +74,7 @@ async function runOverSocket(socketPath, { type, lane, timeoutMs, body, signal }
   const deadline = AbortSignal.timeout(waitMs);
   let response;
   try {
-    response = await postJob(socketPath, `/jobs?${query}`, {
+    response = await sendWithRetry(socketPath, `/jobs?${query}`, {
       body, signal: signal ? AbortSignal.any([signal, deadline]) : deadline, maxBytes: RESULT_LIMITS[type].bytes,
     });
   } catch (error) {
@@ -81,22 +87,32 @@ async function runOverSocket(socketPath, { type, lane, timeoutMs, body, signal }
     throw new RunnerUnavailableError(undefined, { status: response.status }, reason);
   }
   if (response.status === 200) return response.data;
-  assertSafeResult(response.data, 'validate');
+  await assertSafeResult(response.data, 'validate', { signal });
   const message = String(parseResult(response.data)?.error?.message || 'Error al ejecutar script');
   // runJob ya comprobó el tipo: el ejecutor es de una versión anterior (a medio desplegar).
   if (message.startsWith(UNSUPPORTED_TYPE)) throw new RunnerUnavailableError(undefined, { cause: 'versión anterior' });
   throw new ValidationError(message);
 }
 
+async function engineVersionOverSocket(socketPath) {
+  try {
+    const { data } = await sendWithRetry(socketPath, '/health', { signal: AbortSignal.timeout(VERSION_TIMEOUT_MS), maxBytes: 4_096 });
+    return JSON.parse(data.toString('utf8')).engineVersion ?? null;
+  } catch (error) {
+    throw new RunnerUnavailableError(undefined, { cause: error.code || error.name });
+  }
+}
+
 /**
  * Lo que el hijo dice de sí mismo: `{ ok, result }` o `{ ok, error }`. Con un
  * resultado máximo, cada paso tarda cientos de ms: entre uno y otro se cede el
- * turno a las coberturas, que corren en este mismo proceso.
+ * turno a las coberturas, que corren en este mismo proceso, y se mira si se ha abortado.
  */
-async function readResult(line, type, lease) {
-  const memory = assertSafeResult(line, type, lease?.remaining);
+async function readResult(line, type, { lease, signal }) {
+  const memory = await assertSafeResult(line, type, { maxMemory: lease?.remaining, signal });
   lease?.spend(memory);
   await yieldLoop();
+  signal?.throwIfAborted();
   const message = parseResult(line);
   if (message?.ok === false && typeof message.error?.message === 'string') {
     throw new ValidationError(message.error.message.slice(0, MAX_ERROR_LENGTH) || 'Error al ejecutar script');
@@ -105,6 +121,7 @@ async function readResult(line, type, lease) {
     throw new ValidationError('El script devolvió un resultado que no se puede leer');
   }
   await yieldLoop();
+  signal?.throwIfAborted();
   const parsed = resultSchemas[type].safeParse(message.result);
   if (!parsed.success) {
     const [issue] = parsed.error.issues;
@@ -138,13 +155,19 @@ function createRunnerClient({ mode, socketPath, liveSocketPath, batchSlots }) {
       throw new ValidationError('Los datos del script superan el máximo de 32 MB');
     }
     try {
-      return await readResult(await execute({ type, lane, timeoutMs, body, signal }), type, lease);
+      return await readResult(await execute({ type, lane, timeoutMs, body, signal }), type, { lease, signal });
     } catch (error) {
       throw signal?.aborted ? new JobAbortedError() : error;
     }
   }
 
-  return { runJob };
+  /**
+   * El motor que usa ahora el ejecutor de simulaciones, que se despliega aparte y
+   * puede no ser el de este proceso. null si es anterior a decirlo.
+   */
+  const getEngineVersion = async () => (local ? ENGINE_VERSION : engineVersionOverSocket(socketPath));
+
+  return { getEngineVersion, runJob };
 }
 
 module.exports = {

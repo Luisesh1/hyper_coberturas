@@ -604,6 +604,14 @@ export default function TradingViewPage() {
     indicatorsRef,
     chartRef,
     onError: (msg) => addNotification?.('error', msg),
+    // Una carga en marcha pintaría otras velas sobre las del replay: se descarta, y con ella su «Cargando».
+    onStarted: () => {
+      loadSeqRef.current += 1;
+      framingRef.current = false;
+      setLoading(false);
+      setError(null);
+      setLoadedCandles((prev) => ({ ...prev, assetKey: assetKeyOf(asset), timeframe }));
+    },
     // Durante replay el polling live se suspende. Al salir recargamos el
     // dataset completo para incluir todas las velas nacidas durante la sesión,
     // no solo la última que recuperaría el siguiente tick.
@@ -616,6 +624,7 @@ export default function TradingViewPage() {
     onTick: (htf) => setLastPrice(htf.close),
   });
   const replayActive = replay.active;
+  const isReplayBusy = replayActive || replay.loading;
 
   // --- Superposiciones (activos y opciones) en el mismo chart ---
   const overlays = useChartOverlays({
@@ -628,15 +637,17 @@ export default function TradingViewPage() {
   });
   syncOverlaysRef.current = overlays.syncMain;
 
+  // Último instante que se puede enseñar, para todo lo que se pinta sobre las velas.
+  const cutoffMs = useReplayCutoff(replay, loadedCandles.id);
+
   // --- Marcas de backtest de alertas (en replay, solo hasta el instante actual) ---
   const alertMarks = useChartAlertMarkers({
-    asset, timeframe, candlesRef, candleSeriesRef, candleCount, replay, notify: addNotification,
+    asset, timeframe, candlesRef, candleSeriesRef, candleCount, cutoffMs, replayAnchor: replay.anchor, notify: addNotification,
   });
   const alertSel = alertMarks.selection;
 
   // --- Estrategias: simulaciones y pruebas del Laboratorio sobre estas velas ---
   const strategies = useStrategyLayers({ asset, notify: addNotification });
-  const cutoffMs = useReplayCutoff(replay, loadedCandles.id);
   const assetKey = assetKeyOf(asset);
   const hasOwnCandles = loadedCandles.assetKey === assetKey;
   const shownLayers = useMemo(
@@ -664,8 +675,10 @@ export default function TradingViewPage() {
     if (!TIMEFRAME_VALUES.includes(urlTf) && TIMEFRAME_VALUES.includes(layer.timeframe)) setTimeframe(layer.timeframe);
   }, [asset, urlTf]);
   const focusOnLayer = useLayerFocus({
-    layers: strategies.layers, asset, timeframe, loaded, candlesRef, isReplay: isReplaying,
-    timeline: trade.timeline, select: trade.select, loadData, openLayer,
+    layers: strategies.layers, asset, timeframe, loaded, candlesRef,
+    // Al cambiar de activo el replay anterior termina en este mismo paso: ya no cuenta.
+    isReplay: isReplayBusy && hasOwnCandles,
+    timeline: trade.timeline, select: trade.select, loadData, openLayer, notify: addNotification,
   });
   const unlinkLayer = useLinkedLayers({
     link: chartLink, searchParams, setSearchParams, asset, timeframe, loaded, rangeOf: simulationRangeOf,
@@ -1183,8 +1196,8 @@ export default function TradingViewPage() {
           type="button"
           className={styles.refreshBtn}
           onClick={() => loadData()}
-          disabled={loading}
-          title="Refrescar datos"
+          disabled={loading || isReplayBusy}
+          title={isReplayBusy ? 'Sal del replay para refrescar' : 'Refrescar datos'}
         >
           <span className={styles.btnIcon}><RefreshIcon size={14} /></span>
           <span>{loading ? 'Cargando…' : 'Refrescar'}</span>
@@ -1765,6 +1778,7 @@ export default function TradingViewPage() {
           overlaysHidden={overlaysHidden}
           onToggleOverlays={() => setOverlaysHidden((v) => !v)}
           onRefresh={() => loadData()}
+          replayActive={isReplayBusy}
           loading={loading}
           candleCount={candleCount}
           hasDrawings={drawings.drawings.length > 0}

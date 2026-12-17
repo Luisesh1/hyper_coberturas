@@ -66,6 +66,13 @@ describe('StrategyPicker', () => {
     expect((await screen.findByRole('button', { name: /^Añadir Prueba 2/ })).disabled).toBe(true);
   });
 
+  it('con tres capas deja calcular otra vez una que ya está', async () => {
+    const [first, ...rest] = layers(3);
+    open({ layers: [{ ...first, versionId: 7 }, ...rest] });
+    await screen.findByText('v3 · más lenta');
+    expect((await simulateButton()).disabled).toBe(false);
+  });
+
   it('una prueba de otro activo ofrece abrirlo; primero van las de este', async () => {
     const on = open();
     await showExperiments();

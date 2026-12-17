@@ -7,13 +7,18 @@ const strategyEngine = require('../strategy-engine.service');
 const { withBacktestBudget } = require('../backtest-budget');
 const { normalizeOverlayRequests, resolveExecution } = require('../backtest-execution');
 const { operationsFromBacktest } = require('./operations');
+const { assertCandleCount } = require('./candle-sets.service');
+const { getEngineVersion } = require('../../strategy-runner/client');
 const { AppError, ValidationError } = require('../../errors/app-error');
 
-// Motor con el que se hizo un resultado. Cambiarla si strategy-engine.core.js o
-// indicator-library.js pasan a dar otros números con las mismas velas.
-const ENGINE_VERSION = 'legacy-1';
-
 // Como las dos vías de la pantalla de backtesting: alguien espera, o va en cola.
+// Los 8 s no suben: el carril interactive tiene un solo hueco, el de validar código.
+// De ahí el máximo de CANDLE_LIMITS. Segundos medidos (equipo de 8 hilos, carga 7):
+//   velas evaluadas                          4.000   5.000   20.000
+//   candles({ limit: 200 }) y una EMA            -     1,3      3,5
+//   candles() entero                             -     1,6       29
+//   candles() entero y una EMA de todo         5,4     8,4        -
+// Un código más pesado puede agotar los 8 s con menos velas: entonces falla.
 const LANES = {
   interactive: { onScreen: true, timeoutMs: 8_000 },
   batch: { onScreen: false, timeoutMs: 5 * 60_000, waitMs: 5 * 60_000 },
@@ -25,11 +30,23 @@ const BUY_AND_HOLD_SOURCE = `module.exports.evaluate = async function evaluate(c
   return signal.hold();
 };`;
 
+// Medias y ratios sin nada que medir. Cuenta la primera razón que se cumpla.
+const UNDEFINED_WHEN = [
+  ['no_trades', ({ trades }) => trades === 0, [
+    'profitFactor', 'winRate', 'winRateLong', 'winRateShort', 'expectancy', 'avgTrade', 'avgWin', 'avgLoss', 'bestTrade', 'worstTrade', 'avgBarsInTrade',
+  ]],
+  ['no_losses', ({ winRate, grossLoss }) => winRate === 100 || grossLoss === 0, ['profitFactor', 'avgLoss']],
+  ['no_wins', ({ winRate }) => winRate === 0, ['avgWin']],
+  ['no_long_trades', ({ longTrades }) => longTrades === 0, ['winRateLong']],
+  ['no_short_trades', ({ shortTrades }) => shortTrades === 0, ['winRateShort']],
+];
+
 /**
  * Métricas de un resultado que se guarda y se compara. Las que no tienen valor van
  * a null, nunca a 0 ni a infinito (JSON no lo admite), y `undefinedMetrics` dice
  * por qué: 'no_trades' (no operó), 'no_losses' (operó y no perdió en ninguna) o
- * 'not_finite' (el cálculo no dio un número). Vacío si todas tienen valor.
+ * 'not_finite' (el cálculo no dio un número); también 'no_wins', 'no_long_trades' y
+ * 'no_short_trades'. Vacío si todas tienen valor.
  *
  * El motor pone en profitFactor la ganancia bruta cuando no hay pérdidas: parece
  * un ratio y no lo es. La pantalla de backtesting lo sigue mostrando así.
@@ -42,9 +59,13 @@ function describeMetrics(engineMetrics) {
     metrics[key] = null;
     undefinedMetrics[key] = 'not_finite';
   }
-  if (metrics.trades === 0 || metrics.grossLoss === 0) {
-    metrics.profitFactor = null;
-    undefinedMetrics.profitFactor = metrics.trades === 0 ? 'no_trades' : 'no_losses';
+  for (const [reason, isTrue, keys] of UNDEFINED_WHEN) {
+    if (!isTrue(metrics)) continue;
+    for (const key of keys) {
+      if (!(key in metrics) || undefinedMetrics[key]) continue;
+      metrics[key] = null;
+      undefinedMetrics[key] = reason;
+    }
   }
   return { ...metrics, undefinedMetrics };
 }
@@ -98,6 +119,7 @@ async function simulate({
   if (candles.some(({ time, closeTime }) => !(closeTime > time))) {
     throw new ValidationError('Hay velas sin hora de cierre: usa las de loadCandleSet');
   }
+  assertCandleCount(candles.length - warmupBars, lane);
   const params = version.params || {};
   // Un null es un valor sin definir: Number(null) lo convertiría en 0.
   const defined = Object.fromEntries(Object.entries(config).filter(([, value]) => value != null));
@@ -124,7 +146,7 @@ async function simulate({
       operations: operationsFromBacktest(result),
       equitySeries: result.equitySeries,
       overlays: result.overlays,
-      engineVersion: ENGINE_VERSION,
+      engineVersion: result.engineVersion,
       actualFrom,
       actualTo,
       ...(withBenchmarks && { benchmarks: await runBenchmarks(run, { version, params, actualFrom, signal }) }),
@@ -132,4 +154,4 @@ async function simulate({
   });
 }
 
-module.exports = { ENGINE_VERSION, simulate };
+module.exports = { getEngineVersion, simulate };

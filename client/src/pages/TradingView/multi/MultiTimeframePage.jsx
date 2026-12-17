@@ -218,7 +218,8 @@ export default function MultiTimeframePage() {
   const loadedPanelOf = (tf) => Object.values(loadedRanges).find((range) => range.assetKey === assetKeyOf(asset) && range.timeframe === tf);
   const simulationRangeOf = (tf) => {
     const range = loadedPanelOf(tf);
-    return range ? simulationRange({ from: range.fromMs, to: range.toMs, timeframe: tf }) : null;
+    // Hasta ahora: el sondeo añade velas sin informar de un rango nuevo.
+    return range ? simulationRange({ from: range.fromMs, to: Date.now(), timeframe: tf }) : null;
   };
   /** Dónde ver las operaciones de una capa: el panel con su temporalidad o, si no hay, el que más tenga. */
   const panelFor = (layerId) => {

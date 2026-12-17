@@ -86,6 +86,7 @@ function fetchCandleHistory({ symbol, timeframe, timeframeMs, startTime, endTime
 
 module.exports = {
   name: 'binance',
+  maxCandles: MAX_PAGINATED_CANDLES,
   supportedIntervals: Object.keys(INTERVAL_MAP),
   fetchCandles,
   fetchCandleHistory,

@@ -237,6 +237,8 @@ label.option { cursor: pointer; }
 .mobile .danger { color: #fda4af; }
 .button:disabled, .primary:disabled { opacity: 0.55; cursor: not-allowed; }
 
+.srOnly { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+
 .focusable:focus { outline: none; }
 .chipBody:focus-visible, .chipIcon:focus-visible, .addChip:focus-visible, .extend:focus-visible, .close:focus-visible,
 .segment button:focus-visible, .field select:focus-visible, .option input:focus-visible,

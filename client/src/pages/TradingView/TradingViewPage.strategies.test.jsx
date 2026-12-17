@@ -1,9 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { MemoryRouter, useLocation } from 'react-router-dom';
+import { Link, MemoryRouter, useLocation } from 'react-router-dom';
 
 // Gráfico falso: guarda lo que se le pide pintar. El replay y la capa de operaciones son los de verdad.
-const lw = vi.hoisted(() => ({ charts: [], ranges: [], markers: [] }));
+const lw = vi.hoisted(() => ({ charts: [], ranges: [], markers: [], data: [] }));
 vi.mock('lightweight-charts', () => {
   const none = () => {};
   const createTimeScale = () => {
@@ -21,7 +21,7 @@ vi.mock('lightweight-charts', () => {
   };
   const priceScale = () => ({ applyOptions: none, options: () => ({ scaleMargins: { top: 0.2, bottom: 0.1 } }) });
   const series = () => ({
-    setData: none, update: none, applyOptions: none, priceToCoordinate: () => 10, coordinateToPrice: () => null, priceScale, data: () => [],
+    setData: (data) => lw.data.push(data), update: none, applyOptions: none, priceToCoordinate: () => 10, coordinateToPrice: () => null, priceScale, data: () => [],
     attachPrimitive: none, detachPrimitive: none,
   });
   return {
@@ -264,6 +264,24 @@ describe('TradingViewPage · «Ver en gráfica»', { timeout: 15_000 }, () => {
     expect(await within(await chips()).findByText(`${NAME} v3`)).toBeTruthy();
   });
 
+  it('un segundo enlace con otro periodo calcula otra vez; con otro activo, también', async () => {
+    const link = (rest) => `/trading-view?layer=simulation:7&symbol=BTC&tf=4h&${rest}`;
+    render(
+      <MemoryRouter initialEntries={[link(`from=${NOW - 100 * 4 * H}&to=${NOW - 4 * H}`)]}>
+        <TradingViewPage />
+        <Link to={link(`from=${NOW - 200 * 4 * H}&to=${NOW - 4 * H}`)}>otro periodo</Link>
+        <Link to={`/trading-view?layer=simulation:7&symbol=SOL&tf=4h&from=${NOW - 50 * 4 * H}&to=${NOW - 4 * H}`}>otro activo</Link>
+      </MemoryRouter>,
+    );
+    const asked = () => labApi.simulate.mock.calls.map(([{ config }]) => [config.asset, (NOW - config.from) / (4 * H)]);
+    await waitFor(() => expect(asked()).toEqual([['BTC', 100]]));
+    await within(await chips()).findByText(/\d+ op\./);
+    fireEvent.click(screen.getByText('otro periodo'));
+    await waitFor(() => expect(asked()).toEqual([['BTC', 100], ['BTC', 200]]));
+    fireEvent.click(screen.getByText('otro activo'));
+    await waitFor(() => expect(asked()).toEqual([['BTC', 100], ['BTC', 200], ['SOL', 50]]));
+  });
+
   it('un enlace que no vale se explica y no pide nada', async () => {
     renderPage('layer=experiment:abc&symbol=%3Cscript%3E');
     await waitFor(() => expect(context.addNotification).toHaveBeenCalledWith('alert', expect.stringContaining('no es válido')));
@@ -315,6 +333,10 @@ describe('TradingViewPage · Replay no adelanta el futuro', { timeout: 20_000 },
     renderPage();
     const group = await simulate();
     await within(group).findByText(/\d+ op\./);
+    await startReplay();
+    return group;
+  }
+  async function startReplay() {
     fireEvent.click(screen.getByRole('button', { name: /^Replay/ }));
     const date = new Date(ANCHOR);
     const pad = (value) => String(value).padStart(2, '0');
@@ -323,7 +345,6 @@ describe('TradingViewPage · Replay no adelanta el futuro', { timeout: 20_000 },
     drawn.mockClear();
     fireEvent.click(screen.getByRole('button', { name: 'Iniciar replay' }));
     await screen.findByRole('button', { name: 'Volver al anchor original' });
-    return group;
   }
 
   it('al empezar, al avanzar, al volver al inicio y al avanzar otra vez', async () => {
@@ -381,6 +402,93 @@ describe('TradingViewPage · Replay no adelanta el futuro', { timeout: 20_000 },
     marketApi.getCandles.mockImplementation(async (params) => candlesFor(params));
     await act(async () => { fireEvent.click(screen.getByTitle('Refrescar datos')); });
     await waitFor(() => expect(countIn(group)).toBeGreaterThan(before));
+  });
+
+  it('las marcas de alertas tampoco, ni al empezar ni mientras se vuelve al ancla', async () => {
+    const ms = 15 * 60_000;
+    settingsApi.getChartAlertMarkers.mockResolvedValue({ items: [{ alertId: 'a1', color: '#facc15', hidden: false }] });
+    alertsApi.list.mockResolvedValue([{
+      id: 'a1', name: 'RSI bajo', updatedAt: 1, datasource: 'hyperliquid', direction: 'bullish',
+      rules: [{ conditions: [{ indicatorType: 'rsi', timeframe: '15m', operand: { kind: 'value', value: 30 } }] }],
+    }]);
+    // Un disparo al cierre de cada sub-vela, también entre el inicio de la vela y el ancla.
+    const events = Array.from({ length: 100 }, (_, i) => ({ evalTime: START + (i - 50) * ms, time: START + (i - 51) * ms, score: 72, threshold: 60, suppressed: false, rules: [] }));
+    alertsApi.backtest.mockResolvedValue({ alertId: 'a1', baseTimeframe: '15m', insufficient: 0, events });
+    const group = await openReplay();
+    const shots = () => Number(screen.getByTitle('Disparos en el rango').textContent);
+    await waitFor(() => expect(shots()).toBe(51));
+    await click('Avanzar 1 sub-vela');
+    await click('Avanzar 1 sub-vela');
+    expect(shots()).toBe(53);
+
+    marketApi.getCandles.mockImplementation(() => new Promise(() => {}));
+    await click('Volver al anchor original');
+    expect(shots()).toBe(53);
+    for (const marker of lw.markers.at(-1)) expect(marker.time * 1000).toBeLessThanOrEqual(START + 2 * ms);
+    expect(countIn(group)).toBe(expectedCount(START + 2 * ms - 1));
+  });
+
+  const inReplay = () => screen.queryByRole('button', { name: 'Volver al anchor original' }) != null;
+  const oldRun = (asset) => runFor(12, { asset, datasource: 'hyperliquid', timeframe: '4h', from: NOW - 900 * 24 * H, to: NOW - 700 * 24 * H });
+
+  it('una prueba que llega tarde por un enlace no cambia de activo ni corta el replay, y se explica', async () => {
+    let answer;
+    labApi.getRun.mockImplementation(() => new Promise((resolve) => { answer = resolve; }));
+    renderPage('layer=experiment:12');
+    await waitFor(() => expect(labApi.getRun).toHaveBeenCalled());
+    fireEvent.click(screen.getByRole('button', { name: '1h' }));
+    await settle();
+    await startReplay();
+    await click('Avanzar 1 sub-vela');
+    expect(context.addNotification).toHaveBeenCalledWith('alert', expect.stringContaining('sal del replay'));
+    await act(async () => { answer(oldRun('BTC')); });
+    await settle();
+    expect(inReplay()).toBe(true);
+    expect(screen.getByRole('button', { name: /^ETH/ })).toBeTruthy();
+    expect(within(await chips()).getByText('Opera BTC: aquí no se pinta')).toBeTruthy();
+  });
+
+  it('una carga de velas en marcha no pisa las del replay', async () => {
+    labApi.getRun.mockResolvedValue(oldRun('ETH'));
+    const held = [];
+    marketApi.getCandles.mockImplementation((params) => {
+      const isJump = params.endTime < NOW - 600 * 24 * H;
+      return isJump ? new Promise((resolve) => { held.push(() => resolve(candlesFor(params))); }) : Promise.resolve(candlesFor(params));
+    });
+    renderPage('symbol=ETH&datasource=hyperliquid&tf=1h&layer=experiment:12');
+    await waitFor(() => expect(held).toHaveLength(1));
+    lw.data.length = 0;
+    await startReplay();
+    await act(async () => { held[0](); });
+    await settle();
+    // La última carga del gráfico sigue siendo la del replay, que acaba justo antes del inicio.
+    expect(lw.data.at(-1).at(-1).time * 1000).toBe(START - H);
+    await click('Avanzar 1 sub-vela');
+    expect(inReplay()).toBe(true);
+    expect(context.addNotification).toHaveBeenCalledWith('alert', expect.stringContaining('sal del replay'));
+    expect(screen.queryByRole('button', { name: 'Volver a ahora' })).toBeNull();
+  });
+
+  it('no deja refrescar durante el replay, y sí al salir', async () => {
+    await openReplay();
+    expect(screen.getByRole('button', { name: 'Refrescar' }).disabled).toBe(true);
+    await click('Salir del modo replay');
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Refrescar' }).disabled).toBe(false));
+  });
+
+  it('cambiar de temporalidad mientras se prepara el replay lo cancela', async () => {
+    renderPage();
+    await settle();
+    let release;
+    marketApi.getCandles.mockImplementation((params) => (params.startTime
+      ? new Promise((resolve) => { release = () => resolve(candlesFor(params)); })
+      : Promise.resolve(candlesFor(params))));
+    fireEvent.click(screen.getByRole('button', { name: /^Replay/ }));
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Iniciar replay' })); });
+    fireEvent.click(screen.getByRole('button', { name: '4h' }));
+    await act(async () => { release(); });
+    await settle();
+    expect(inReplay()).toBe(false);
   });
 
   it('la tarjeta abierta no cuenta una salida que aún no ocurrió', async () => {
