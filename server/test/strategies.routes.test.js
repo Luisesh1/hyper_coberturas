@@ -8,6 +8,10 @@ const config = require('../src/config');
 const authService = require('../src/services/auth.service');
 const strategiesService = require('../src/services/strategies.service');
 const backtestingService = require('../src/services/backtesting.service');
+const marketData = require('../src/services/market-data.service');
+const strategyEngine = require('../src/services/strategy-engine.service');
+const strategiesRepository = require('../src/repositories/strategies.repository');
+const indicatorsRepository = require('../src/repositories/strategy-indicators.repository');
 
 async function listen(server) {
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
@@ -79,6 +83,21 @@ test('POST /api/strategies/validate-draft responde el contrato de validación dr
     strategiesService.validateDraftStrategy = originalValidateDraftStrategy;
     server.close();
   }
+});
+
+test('validar usa siempre las velas actuales: ignora cualquier periodo que llegue', async (t) => {
+  const row = { id: 7, user_id: 1, name: 'x', asset_universe_json: '["BTC"]', timeframe: '15m', default_params_json: '{}', script_source: 'x' };
+  t.mock.method(strategiesRepository, 'getById', async () => row);
+  t.mock.method(indicatorsRepository, 'listByUser', async () => []);
+  t.mock.method(strategyEngine, 'validateStrategy', async () => ({ signal: { type: 'hold' }, diagnostics: {} }));
+  const { mock } = t.mock.method(marketData, 'getCandles', async () => []);
+  const period = { from: 1, to: 2, startTime: 1, endTime: 2, turn: { lane: 'interactive' } };
+  const draftStrategy = { name: 'x', assetUniverse: ['BTC'], timeframe: '15m', defaultParams: {}, scriptSource: 'x' };
+  await strategiesService.validateStrategy(1, 7, { ...period, timeframe: '1h', limit: 100, datasource: 'yahoo' });
+  await strategiesService.validateDraftStrategy(1, { ...period, draftStrategy });
+  const options = mock.calls.map(({ arguments: [, , used] }) => used);
+  for (const { startTime, endTime, turn } of options) assert.deepEqual([startTime, endTime, turn], [undefined, undefined, undefined]);
+  assert.deepEqual([mock.calls[0].arguments[1], options[0].limit, options[0].datasource], ['1h', 100, 'yahoo'], 'lo demás se respeta');
 });
 
 test('POST /api/strategies/:id/backtest delega al flujo unificado de backtesting', async () => {

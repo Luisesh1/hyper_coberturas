@@ -27,6 +27,7 @@ const TIMINGS = {
   heartbeatMaxMs: 10_000,
   saveRetryMs: [1_000, 5_000],
   stopTimeoutMs: 5_000,
+  runnerCheckMs: 5_000, // un ejecutor congelado acepta la pregunta y no contesta
   // Con las esperas de arriba, algo más de una hora, sin contar lo que el ejecutor esté caído.
   maxFreeRetries: 20,
   // También puede ser culpa del script, y cada vez lo ejecuta entero: unos 2 minutos y medio.
@@ -101,6 +102,7 @@ function createExperimentWorker({
   const { concurrency, leaseMs, maxAttempts } = config;
   const jobs = new Map(); // reserva -> { run, controller, isStopping, done }
   let started = false;
+  let stopping = new AbortController(); // al parar, deja de preguntar al ejecutor
   let timer = null;
   let polling = null;
   let pollAgain = false;
@@ -151,7 +153,7 @@ function createExperimentWorker({
    * Devuelve lo que guarda finishRun. `metrics.coverage` lleva lo demás que diga
    * loadCandleSet sobre las velas (calentamiento y lo que añada), y lo que añada
    * simulate() va también con las métricas. El motor es el que
-   * declara cada resultado: solo se reutiliza uno hecho con el que se usa ahora.
+   * declara el ejecutor: solo se reutiliza un resultado hecho con el que tiene ahora.
    */
   async function execute(run, signal) {
     const version = await versions.getVersion(run.userId, run.versionId);
@@ -163,8 +165,8 @@ function createExperimentWorker({
       id: candleSetId, candles: _candles, fingerprint: _fingerprint, actualFrom, actualTo, partial, ...coverage
     } = candleSet;
     const data = { candleSetId, actualFrom, actualTo, partial };
-    const engineVersion = simulation.ENGINE_VERSION;
-    const previous = run.config.repeat || !engineVersion ? null : await repository.findReusableRun(run, { candleSetId, engineVersion });
+    const engineVersion = run.config.repeat ? null : await untilAborted(simulation.getEngineVersion(), signal);
+    const previous = engineVersion && await repository.findReusableRun(run, { candleSetId, engineVersion });
     if (previous) {
       return {
         ...data,
@@ -291,7 +293,9 @@ function createExperimentWorker({
    */
   async function waitForRunner() {
     if (!isRunnerInDoubt) return true;
-    if (!await isRunnerUp()) {
+    const signal = AbortSignal.any([stopping.signal, AbortSignal.timeout(times.runnerCheckMs)]);
+    if (!await isRunnerUp({ signal })) {
+      if (!started) return false;
       pause('RUNNER_UNAVAILABLE');
       return false;
     }
@@ -361,6 +365,7 @@ function createExperimentWorker({
   function start() {
     if (started) return;
     started = true;
+    stopping = new AbortController();
     idleMs = times.pollMinMs;
     pausedUntil = Date.now() + times.initialDelayMs;
     schedule();
@@ -370,6 +375,7 @@ function createExperimentWorker({
   async function stop() {
     if (!started) return;
     started = false;
+    stopping.abort();
     clearTimeout(timer);
     for (const job of jobs.values()) {
       job.isStopping = !job.controller.signal.aborted;

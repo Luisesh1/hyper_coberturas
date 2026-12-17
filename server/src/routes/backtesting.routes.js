@@ -1,4 +1,5 @@
 const { Router } = require('express');
+const abortable = require('../middleware/abortable');
 const asyncHandler = require('../middleware/async-handler');
 const { authenticate } = require('../middleware/auth.middleware');
 const backtestingService = require('../services/backtesting.service');
@@ -26,9 +27,9 @@ router.post('/run', asyncHandler(async (req, res) => {
   sendJob(res, userId, job, { pendingStatus: 202 });
 }));
 
-router.post('/simulate', asyncHandler(async (req, res) => {
+router.post('/simulate', abortable(async (req, res, signal) => {
   const { userId } = req.user;
-  await respondWithBacktest(res, userId, (onLease) => backtestingService.simulateBacktest(userId, req.body, { onLease, onScreen: true }));
+  await respondWithBacktest(res, userId, (onLease) => backtestingService.simulateBacktest(userId, req.body, { onLease, onScreen: true, signal }));
 }));
 
 router.post('/queue', asyncHandler(async (req, res) => {

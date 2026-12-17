@@ -1,6 +1,6 @@
 const { runJob } = require('../strategy-runner/client');
 const { withBacktestBudget } = require('./backtest-budget');
-const { AppError, ValidationError } = require('../errors/app-error');
+const { AppError, JobAbortedError, ValidationError } = require('../errors/app-error');
 
 const DEFAULT_TIMEOUT_MS = 1_500;
 
@@ -32,15 +32,15 @@ async function backtestStrategy({ source, baseContext, customIndicators = [], tr
 }
 
 /**
- * El ejecutor se despliega aparte: uno anterior ignora `warmupBars` y evaluaría
- * también el calentamiento. Antes que dar ese resultado por bueno, se reintenta. Con
- * código propio: un script que altere los arrays del motor acaba pareciendo lo mismo,
- * y eso no es un fallo del ejecutor.
+ * El ejecutor se despliega aparte. Uno que no dice su versión es anterior al
+ * calentamiento: lo evaluaría también. Antes que dar ese resultado por bueno, se
+ * reintenta. Con código propio: un script que altere los arrays del motor acaba
+ * pareciendo lo mismo, y eso no es un fallo del ejecutor.
  */
 function assertWarmupApplied(result, candleCount, warmupBars) {
-  if (result.candles.length !== candleCount - warmupBars) {
+  if (!result.engineVersion || result.candles.length !== candleCount - warmupBars) {
     throw new AppError(
-      'El ejecutor devolvió un número de velas que no es el pedido: está desactualizado, o el script modifica objetos básicos de JavaScript.',
+      'El ejecutor está desactualizado, o el script modifica objetos básicos de JavaScript.',
       { status: 503, code: 'RUNNER_OUTDATED' },
     );
   }
@@ -92,7 +92,7 @@ async function simulateBacktest({
       ...(deterministic ? { deterministic } : {}),
     },
   }, lease);
-  if (warmupBars) assertWarmupApplied(result, baseContext.market.candles.length, warmupBars);
+  if (deterministic) assertWarmupApplied(result, baseContext.market.candles.length, warmupBars);
   return result;
 }
 
@@ -111,25 +111,26 @@ async function validateIndicator({ slug, source, input, params, lane = 'interact
  * los bots. Si no se puede analizar, lanza: devolver null haría que el mismo
  * código diera un resultado u otro según la carga.
  */
-async function analyzeIndicatorUsage(source, { timeoutMs = DEFAULT_TIMEOUT_MS } = {}) {
+async function analyzeIndicatorUsage(source, { timeoutMs = DEFAULT_TIMEOUT_MS, signal } = {}) {
   try {
     const { slugs } = await runJob({
-      type: 'analyze', lane: 'interactive', timeoutMs, payload: { source },
+      type: 'analyze', lane: 'interactive', timeoutMs, payload: { source }, ...(signal && { signal }),
     });
     return slugs;
   } catch (error) {
+    if (error instanceof JobAbortedError) throw error;
     if (error.code === 'RUNNER_UNAVAILABLE' && error.reason !== 'killed') throw error;
     throw new ValidationError('No se pudo analizar el código de la estrategia. Vuelve a intentarlo o simplifícalo.', { cause: error.message });
   }
 }
 
-/** Si el ejecutor atiende trabajos: le pide uno mínimo. No lanza. */
-async function isRunnerUp() {
+/** Si el ejecutor atiende trabajos: le pide uno mínimo. No lanza; si se aborta `signal` antes de que conteste, false. */
+async function isRunnerUp({ signal } = {}) {
   try {
-    await analyzeIndicatorUsage('');
+    await analyzeIndicatorUsage('', { signal });
     return true;
   } catch (error) {
-    return error.code !== 'RUNNER_UNAVAILABLE';
+    return !['RUNNER_UNAVAILABLE', 'JOB_ABORTED'].includes(error.code);
   }
 }
 

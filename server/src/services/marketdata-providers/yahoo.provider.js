@@ -69,9 +69,12 @@ async function fetchCandles({ symbol, timeframe, startTime, endTime }) {
 
 /** Como fetchCandles, pero más atrás de lo que Yahoo conserva no hay velas, en vez de un error. */
 async function fetchCandleHistory({ symbol, timeframe, startTime, endTime }) {
-  const windowMs = (INTERVAL_MAP[timeframe]?.windowDays ?? Infinity) * 24 * 60 * 60 * 1000;
-  if (endTime <= Date.now() - windowMs) return [];
-  return fetchCandles({ symbol, timeframe, startTime, endTime });
+  const { windowDays = Infinity, aggregateHours } = INTERVAL_MAP[timeframe] ?? {};
+  let oldest = Date.now() - (windowDays * 24 * 60 * 60 * 1000);
+  // El límite puede caer dentro de una vela agregada: saldría con solo parte de sus horas.
+  if (aggregateHours) oldest = Math.ceil((oldest + 60_000) / (aggregateHours * 3_600_000)) * aggregateHours * 3_600_000;
+  if (endTime <= oldest) return [];
+  return fetchCandles({ symbol, timeframe, startTime: Math.max(startTime, oldest), endTime });
 }
 
 function aggregateHourlyCandles(candles, hours) {

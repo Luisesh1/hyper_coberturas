@@ -1,5 +1,6 @@
 const { Router } = require('express');
 const { rateLimit } = require('express-rate-limit');
+const abortable = require('../middleware/abortable');
 const asyncHandler = require('../middleware/async-handler');
 const { authenticate } = require('../middleware/auth.middleware');
 const { respondWithBacktest } = require('../services/backtest-delivery');
@@ -30,21 +31,6 @@ function describeQueue() {
   const { waiting } = experimentWorker.status();
   return { waiting: waiting && { code: WAITING_CODES.has(waiting.code) ? waiting.code : 'INTERNAL_ERROR', until: waiting.until } };
 }
-
-/**
- * `run(signal)` responde por su cuenta. La señal se aborta si el cliente se va antes
- * de tenerlo todo: nadie espera ya la respuesta, y el error de abortar no se envía.
- */
-const abortable = (run) => asyncHandler(async (req, res) => {
-  const controller = new AbortController();
-  res.on('close', () => { if (!res.writableFinished) controller.abort(); });
-  if (res.destroyed) controller.abort();
-  try {
-    await run(req, res, controller.signal);
-  } catch (error) {
-    if (!controller.signal.aborted) throw error;
-  }
-});
 
 // Se valida antes de contar: una petición mal escrita no gasta el cupo.
 const readExperiment = (req, _res, next) => {

@@ -17,6 +17,7 @@ vi.mock('lightweight-charts', () => {
   const series = () => ({
     setData: () => {}, update: () => {}, applyOptions: () => {}, priceToCoordinate: () => null,
     coordinateToPrice: () => null, priceScale: () => ({ applyOptions: () => {} }), data: () => [],
+    attachPrimitive: () => {}, detachPrimitive: () => {},
   });
   return {
     CandlestickSeries: 'Candlestick', LineSeries: 'Line', HistogramSeries: 'Histogram', AreaSeries: 'Area',

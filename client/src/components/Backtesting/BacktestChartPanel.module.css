@@ -46,10 +46,36 @@
   color: var(--text-primary);
 }
 
-.chart {
+.tradesButton {
+  flex: none;
+  min-height: 32px;
+  padding: 0 12px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--text-primary);
+  font: inherit;
+  font-size: 0.76rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.tradesButton:hover { background: var(--overlay-strong); }
+.tradesButton:focus-visible { outline: none; box-shadow: var(--focus-ring); }
+
+.chartArea {
+  position: relative;
   flex: 1;
   min-height: 0;
+}
+
+.chart {
   width: 100%;
+  height: 100%;
+}
+
+@media (pointer: coarse) {
+  .tradesButton { min-height: 44px; }
 }
 
 @media (max-width: 900px) {
@@ -61,4 +87,9 @@
   .legend {
     justify-content: flex-start;
   }
+
+  .tradesButton { min-height: 44px; }
+
+  /* Al abrir una operación en el teléfono se desplaza hasta aquí, por debajo de la cabecera fija. */
+  .chartArea { scroll-margin-top: 92px; }
 }

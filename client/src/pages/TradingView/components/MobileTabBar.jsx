@@ -1,18 +1,20 @@
-import { BellIcon, IndicatorsIcon, OverlayIcon, PencilIcon, ReplayIcon, SlidersIcon } from './icons';
+import { BellIcon, IndicatorsIcon, OverlayIcon, PencilIcon, ReplayIcon, SlidersIcon, StrategyIcon } from './icons';
 import styles from './MobileChrome.module.css';
 
-// Barra de pestañas inferior (móvil): seis destinos en la zona del pulgar.
-// A 360 px cada pestaña mide ~56 px de ancho (zona táctil ≥ 44 px).
+// Barra de pestañas inferior (móvil): siete destinos en la zona del pulgar.
+// A 360 px cada pestaña mide ~49 px de ancho (zona táctil ≥ 44 px).
 export default function MobileTabBar({
   indicatorsCount,
   overlaysCount = 0,
   alertsCount = 0,
+  strategiesCount = 0,
   replayActive,
   replayOpen,
   onIndicators,
   onDraw,
   onOverlays,
   onAlerts,
+  onStrategies,
   onReplay,
   onSettings,
 }) {
@@ -48,6 +50,17 @@ export default function MobileTabBar({
         <BellIcon size={22} />
         <span className={styles.tabLabel}>Alertas</span>
         {alertsCount > 0 && <span className={styles.tabBadge} aria-hidden="true">{alertsCount}</span>}
+      </button>
+      <button
+        type="button"
+        className={styles.tab}
+        onClick={onStrategies}
+        aria-haspopup="dialog"
+        aria-label={strategiesCount > 0 ? `Estrategias, ${strategiesCount} en la gráfica` : 'Estrategias'}
+      >
+        <StrategyIcon size={22} />
+        <span className={styles.tabLabel}>Estrategias</span>
+        {strategiesCount > 0 && <span className={styles.tabBadge} aria-hidden="true">{strategiesCount}</span>}
       </button>
       <button
         type="button"
