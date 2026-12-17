@@ -65,6 +65,16 @@ class RunnerUnavailableError extends AppError {
   }
 }
 
+/**
+ * Quien pidió el trabajo lo ha abortado. No es un fallo del script ni del ejecutor:
+ * no hay que reintentarlo.
+ */
+class JobAbortedError extends AppError {
+  constructor(message = 'El trabajo se ha cancelado') {
+    super(message, { status: 409, code: 'JOB_ABORTED' });
+  }
+}
+
 module.exports = {
   AppError,
   ValidationError,
@@ -75,4 +85,5 @@ module.exports = {
   ConfigError,
   RunnerUnavailableError,
   BacktestBusyError,
+  JobAbortedError,
 };
