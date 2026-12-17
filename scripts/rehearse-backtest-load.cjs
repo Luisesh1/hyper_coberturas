@@ -17,8 +17,9 @@ const fs = require('node:fs');
 const http = require('node:http');
 const path = require('node:path');
 const { createHash } = require('node:crypto');
-const { execFileSync, spawnSync } = require('node:child_process');
+const { execFile, execFileSync, spawnSync } = require('node:child_process');
 const { setTimeout: sleep } = require('node:timers/promises');
+const { promisify } = require('node:util');
 
 const MB = 1024 * 1024;
 const PREFIX = 'rehearse';
@@ -193,6 +194,8 @@ async function load(name, optionsText) {
 // ── En el equipo ──────────────────────────────────────────────────────
 
 const docker = (...args) => execFileSync('docker', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+// Sin bloquear: durante el ensayo hay que poder atender una señal y limpiar.
+const dockerWait = async (...args) => (await promisify(execFile)('docker', args, { encoding: 'utf8' })).stdout.trim();
 const names = (...list) => list.map((name) => `${PREFIX}-${name}`);
 
 function clean() {
@@ -228,7 +231,7 @@ async function competing(out, { name, cpus, machineMb, restMb, slots, batchMemor
     ...script, CLIENT_IMAGE, 'node', '/rehearse.cjs', 'rival', String(duty)));
   await sleep(4_000);
   const weights = names('live', 'batch', 'rival0').map((id) => docker('exec', id, 'cat', '/sys/fs/cgroup/cpu.weight'));
-  const summary = docker('run', '--rm', '--name', `${PREFIX}-load`, '--network', 'none', '--user', '1000:1000', ...pinned, ...memory('320m'), ...script, ...machine,
+  const summary = await dockerWait('run', '--rm', '--name', `${PREFIX}-load`, '--network', 'none', '--user', '1000:1000', ...pinned, ...memory('320m'), ...script, ...machine,
     '-v', `${PREFIX}-live:/live:ro`, '-v', `${PREFIX}-batch:/batch:ro`, CLIENT_IMAGE, 'node', '/rehearse.cjs', 'load', name, JSON.stringify(options));
   const killed = names('live', 'batch').map((id) => docker('exec', id, 'sh', '-c', 'grep oom /sys/fs/cgroup/memory.events | tr "\\n" " "'));
   return { ...JSON.parse(summary), weights: { live: weights[0], batch: weights[1], rival: weights[2] }, memoryEvents: killed };
@@ -248,7 +251,7 @@ async function shortage(out, { name, plan, options }) {
   start({ STRATEGY_RUNNER_LANES: 'interactive,batch', MACHINE_MB: machineMb, MACHINE_DIR: '/sys/fs/cgroup', NODE_OPTIONS: '--require /rehearse.cjs', REHEARSE_ROLE: 'preload' });
   await sleep(3_000);
   docker('exec', '-d', '--user', '1000:1000', box, 'node', '--expose-gc', '/rehearse.cjs', 'hog', JSON.stringify(plan));
-  const summary = docker('exec', '--user', '1000:1000', ...env({ MACHINE_MB: machineMb, MACHINE_DIR: '/sys/fs/cgroup', LIVE_DIR: '/run/live', BATCH_DIR: '/run/strategy' }), box, 'node', '/rehearse.cjs', 'load', name, JSON.stringify(options));
+  const summary = await dockerWait('exec', '--user', '1000:1000', ...env({ MACHINE_MB: machineMb, MACHINE_DIR: '/sys/fs/cgroup', LIVE_DIR: '/run/live', BATCH_DIR: '/run/strategy' }), box, 'node', '/rehearse.cjs', 'load', name, JSON.stringify(options));
   return { ...JSON.parse(summary), memoryEvents: [docker('exec', box, 'sh', '-c', 'tr "\\n" " " < /sys/fs/cgroup/memory.events')] };
 }
 
@@ -302,7 +305,12 @@ async function main([outArg, ...wanted]) {
   fs.mkdirSync(out, { recursive: true });
   process.env.DOTENV_CONFIG_PATH = '/dev/null';
   writePayload(out);
-  for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, () => { clean(); process.exit(1); });
+  const cleanAll = () => {
+    clean();
+    spawnSync('docker', ['image', 'rm', IMAGE], { stdio: 'ignore' });
+    for (const file of ['payload.json', 'force']) fs.rmSync(path.join(out, file), { force: true });
+  };
+  for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, () => { cleanAll(); process.exit(1); });
   clean();
   docker('build', '-q', '--target', 'runner', '-t', IMAGE, path.join(ROOT, 'server'));
   try {
@@ -316,9 +324,7 @@ async function main([outArg, ...wanted]) {
       clean();
     }
   } finally {
-    clean();
-    spawnSync('docker', ['image', 'rm', IMAGE], { stdio: 'ignore' });
-    fs.rmSync(path.join(out, 'payload.json'), { force: true });
+    cleanAll();
   }
 }
 
