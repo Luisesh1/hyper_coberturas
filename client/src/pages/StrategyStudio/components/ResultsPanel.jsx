@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { EmptyState } from '../../../components/shared/EmptyState';
 import { formatDate, formatNumber } from '../../../utils/formatters';
+import { describeDecision } from '../../../utils/strategyDecision';
 import styles from './ResultsPanel.module.css';
 
 const SUMMARY_KEYS = [
@@ -110,7 +111,7 @@ export function ResultsPanel({
               <span className={styles.tabBadge}>{metrics.trades ?? 0} operaciones</span>
             )}
             {item.id === 'validation' && validationResult && (
-              <span className={styles.tabBadge}>{validationResult.signal?.type || 'hold'}</span>
+              <span className={styles.tabBadge}>{describeDecision(validationResult)}</span>
             )}
           </button>
         ))}
@@ -258,10 +259,10 @@ export function ResultsPanel({
               <div className={styles.metricsGrid}>
                 <div className={styles.metric}><span>Activo</span><strong>{validationResult.asset}</strong></div>
                 <div className={styles.metric}><span>Temporalidad</span><strong>{validationResult.timeframe}</strong></div>
-                <div className={styles.metric}><span>Señal</span><strong className={signalClass(validationResult.signal?.type)}>{validationResult.signal?.type || 'hold'}</strong></div>
+                <div className={styles.metric}><span>Señal</span><strong className={signalClass(validationResult.signal?.type)}>{describeDecision(validationResult)}</strong></div>
                 <div className={styles.metric}><span>Velas</span><strong>{validationResult.diagnostics?.candles || 0}</strong></div>
               </div>
-              <pre className={styles.json}>{JSON.stringify(validationResult.signal, null, 2)}</pre>
+              <pre className={styles.json}>{JSON.stringify(validationResult.intents ?? validationResult.signal, null, 2)}</pre>
             </>
           ) : (
             <EmptyState icon="&#9654;" title="Sin validación" description="Pulsa «Validar» para comprobar el código y ver su señal." />

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { backtestingApi, strategiesApi } from '../../../services/api';
 import { describeBacktestError } from '../../../utils/backtestErrors';
 import { safeJsonParse, stringifyJson } from '../../../utils/json';
+import { describeDecision } from '../../../utils/strategyDecision';
 import { STRATEGY_TEMPLATES } from '../strategy-templates';
 
 const DEFAULT_TEMPLATE = STRATEGY_TEMPLATES[0];
@@ -249,7 +250,7 @@ export function useStrategyForm({ strategies, onReload, addNotification }) {
       if (!isCurrent()) return;
       setValidationResult(result);
       setLastValidationAt(Date.now());
-      addNotification('success', `Código válido. Señal: ${result.signal?.type || 'hold'}`);
+      addNotification('success', `Código válido. Señal: ${describeDecision(result)}`);
     } catch (err) {
       if (isCurrent()) addNotification('error', `Error al validar: ${err.message}`);
     } finally {
