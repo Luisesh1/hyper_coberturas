@@ -164,7 +164,8 @@ async function loadActiveUsers(wss) {
       logger.error('ws_user_init_failed', { userId, error: err.message });
     }
   }
-  await botFills.syncOpenPositions(BOT_FILLS_STARTUP_DELAY_MS);
+  // Sin esperar, y no lanza: las coberturas arrancan después y no dependen de esto.
+  botFills.syncOpenPositions(BOT_FILLS_STARTUP_DELAY_MS);
 }
 
 function createWsServer(httpServer) {
