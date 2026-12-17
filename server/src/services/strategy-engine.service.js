@@ -54,7 +54,7 @@ function assertWarmupApplied(result, candleCount, warmupBars) {
   }
 }
 
-/** `warmupBars`, `deterministic`, `contract`, `extraSeries` y `market`: ver runBacktest en strategy-engine.core.js. `signal`: ver runJob. */
+/** `warmupBars`, `deterministic`, `contract`, `extraSeries`, `market` y `funding`: ver runBacktest en strategy-engine.core.js. `signal`: ver runJob. */
 async function simulateBacktest({
   source,
   baseContext,
@@ -75,6 +75,7 @@ async function simulateBacktest({
   contract,
   extraSeries,
   market,
+  funding,
   timeoutMs = 8_000,
   lane = 'batch',
   lease,
@@ -104,6 +105,7 @@ async function simulateBacktest({
       contract,
       extraSeries,
       market,
+      funding,
     },
   }, lease);
   if (deterministic) assertWarmupApplied(result, baseContext.market.candles.length, warmupBars);

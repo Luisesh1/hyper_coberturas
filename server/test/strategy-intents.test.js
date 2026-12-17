@@ -706,15 +706,21 @@ function replay(candles, signals, config) {
   candles.forEach((candle, index) => {
     if (position && index > position.index) {
       const isLong = position.side === 'long';
-      const { partial } = position;
-      if (partial && (isLong ? candle.high >= partial.price : candle.low <= partial.price)) {
-        exit('partial_atr', partial.price, partial.percent);
+      const { partial, takeProfit } = position;
+      const [worst, best] = isLong ? [candle.low, candle.high] : [candle.high, candle.low];
+      const isPast = (level, price) => level != null && (isLong ? price >= level : price <= level);
+      const isStopped = (price) => position.stop != null && (isLong ? price <= position.stop : price >= position.stop);
+      const takePartial = (price) => {
+        exit('partial_atr', price, partial.percent);
         position.partial = null;
         if (partial.breakEven) position.stop = round(position.entryPrice, 8);
-      }
-      const { stop, takeProfit } = position;
-      if (stop != null && (isLong ? candle.low <= stop : candle.high >= stop)) exit('stop_loss', stop);
-      else if (takeProfit != null && (isLong ? candle.high >= takeProfit : candle.low <= takeProfit)) exit('take_profit', takeProfit);
+      };
+      if (isStopped(candle.open)) exit('stop_loss', candle.open);
+      else if (isPast(takeProfit, candle.open)) exit('take_profit', candle.open);
+      else if (partial && isPast(partial.price, candle.open)) takePartial(candle.open);
+      if (position?.partial && !isStopped(worst) && isPast(partial.price, best)) takePartial(partial.price);
+      if (position && isStopped(worst)) exit('stop_loss', position.stop);
+      else if (position && isPast(takeProfit, best)) exit('take_profit', takeProfit);
     }
 
     const result = reduceIntents(position, legacyToIntents(signals[index], position), {
@@ -802,9 +808,10 @@ test('adaptador y reductor dan las mismas operaciones que el motor histórico', 
     const { trades, rows } = replay(candles, signals, config);
 
     assert.deepEqual(rows, engine.signals.map((row) => row.action));
-    assert.deepEqual(trades, engine.trades.map(({ side, reason, entryPrice, exitPrice, qty, pnl }) => ({
-      side, reason, entryPrice, exitPrice, qty, pnl,
-    })));
+    assert.deepEqual(trades, engine.trades.flatMap(({ side, entryPrice, fills, ...trade }) => (
+      (fills ?? [{ ...trade, price: trade.exitPrice }]).map(({ reason, price, qty, pnl }) => ({
+        side, reason, entryPrice, exitPrice: price, qty, pnl,
+      })))));
     trades.forEach((trade) => covered.add(trade.reason));
     rows.forEach((row) => covered.add(row));
   }

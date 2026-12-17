@@ -69,7 +69,7 @@ const RESULT = {
 
 /**
  * Trabajador con dobles. `sim.run(input, call)` decide cada simulación; por defecto,
- * RESULT. `sim.engineVersion`: la del ejecutor. `sim.isUp`: si responde al preguntarle.
+ * RESULT. `sim.engineVersion`: la del ejecutor. `sim.inputs`: la huella de los demás datos. `sim.isUp`: si responde al preguntarle.
  * `sim.hang` la deja en marcha hasta que se aborta.
  */
 function fakeWorker(_t, { config, timings, ...overrides } = {}) {
@@ -82,7 +82,13 @@ function fakeWorker(_t, { config, timings, ...overrides } = {}) {
   const worker = singleton.createExperimentWorker({
     simulation: {
       getEngineVersion: async () => sim.engineVersion,
-      simulate: (input) => { sim.calls.push(input); return sim.run(input, sim.calls.length); },
+      getWarmupBars: async () => 300,
+      simulate: async (input) => {
+        const previous = await input.findPrevious?.(sim.inputs ?? 'i1');
+        if (previous) return { previous };
+        sim.calls.push(input);
+        return { inputs: { fingerprint: sim.inputs ?? 'i1' }, ...await sim.run(input, sim.calls.length) };
+      },
     },
     candleSets: {
       loadCandleSet: async ({ asset, timeframe, datasource, from, to }) => {

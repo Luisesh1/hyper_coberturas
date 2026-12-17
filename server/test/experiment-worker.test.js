@@ -653,6 +653,23 @@ test('solo reutiliza lo hecho con el motor que tiene ahora el ejecutor', { skip 
   }
 });
 
+test('no reutiliza si han cambiado el funding u otras series, y una serie a medias deja la prueba como parcial', { skip }, async (t) => {
+  await setup(t, DATABASE_URL);
+  const { worker, sim } = fakeWorker(t);
+  worker.start();
+  const extra = (partial) => [{ asset: 'ETH', timeframe: '1h', candleSetId: 1, partial }];
+  for (const [fingerprint, partial, calls] of [['a', false, 1], ['a', false, 1], ['b', true, 2], ['b', true, 2]]) {
+    sim.inputs = fingerprint;
+    sim.run = async () => ({ ...RESULT, funding: { total: -1, complete: false }, inputs: { fingerprint, extra: extra(partial) }, plots: [{ name: 'x', points: [] }] });
+    const { id } = await enqueue(1);
+    worker.wake();
+    await untilStatus(1, id, 'completed');
+    const run = await onlyRun(1, id);
+    assert.deepEqual([sim.calls.length, run.partial, run.metrics.inputs.fingerprint, run.metrics.funding], [calls, partial, fingerprint, { total: -1, complete: false }]);
+    assert.equal('plots' in run.metrics, false);
+  }
+});
+
 test('reutilizar copia el detalle dentro de Postgres, sin traerlo al servidor', { skip }, async (t) => {
   await setup(t, DATABASE_URL);
   const { worker, sim } = fakeWorker(t);
@@ -707,12 +724,17 @@ test('no reutiliza un resultado podado ni con comparativas a medias', { skip }, 
 
 const price = (bar) => 100 + (10 * Math.sin(bar / 17)) + (4 * Math.sin(bar / 5));
 
-/** Hyperliquid de mentira, con velas de 1 h desde la barra 0. */
+/** Hyperliquid de mentira: velas de 1 h desde la barra 0, funding y decimales. */
 function stubExchange(t) {
   hlWeightBudget.events.length = 0;
-  t.mock.method(httpClient, 'post', async (_url, { type, req }) => {
-    assert.equal(type, 'candleSnapshot');
+  t.mock.method(httpClient, 'post', async (_url, { type, req, startTime, endTime }) => {
     const data = [];
+    if (type === 'meta') return { data: { universe: [{ name: 'BTC', szDecimals: 5 }] } };
+    if (type === 'fundingHistory') {
+      for (let time = Math.ceil(startTime / HOUR) * HOUR; time <= endTime; time += HOUR) data.push({ time, fundingRate: '0.0001' });
+      return { data };
+    }
+    assert.equal(type, 'candleSnapshot');
     for (let time = Math.max(at(0), Math.ceil(req.startTime / HOUR) * HOUR); time <= Math.min(req.endTime, at(5_000)); time += HOUR) {
       const bar = (time - at(0)) / HOUR;
       data.push({ t: time, T: time + HOUR - 1, o: `${price(bar - 1)}`, h: `${price(bar) + 2}`, l: `${price(bar) - 2}`, c: `${price(bar)}`, v: '5', n: 3 });
@@ -750,6 +772,8 @@ test('de punta a punta con el ejecutor real: del borrador al resultado guardado,
   assert.equal(run.equitySeries.length, 200);
   assert.equal(run.metrics.benchmarks.buyHold.metrics.trades, 1);
   assert.equal(run.metrics.benchmarks.noCosts.metrics.feePaid, 0);
+  assert.equal(run.metrics.funding.complete, true);
+  assert.notEqual(run.metrics.funding.total, 0);
 
   const again = await simulate({
     version: await versions.getVersion(1, versionId), config: runConfig, candleSet: await getCandleSet(run.candleSetId), lane: 'batch', withBenchmarks: false,

@@ -390,12 +390,13 @@ async function hasExpiredRuns({ now = Date.now() } = {}) {
 
 /**
  * Una ejecución terminada del mismo usuario que daría el mismo resultado que
- * `run`: misma versión, parámetros, configuración, velas y motor. El periodo pedido
+ * `run`: misma versión, parámetros, configuración, velas, motor y demás datos
+ * (`inputsFingerprint`: funding, límites y otras series). El periodo pedido
  * no se mira: con las mismas velas se evalúa lo mismo. No valen las podadas ni las
  * que se quedaron sin alguna comparativa. null si no hay. Solo el resumen: el detalle
  * se copia con `copyDetailFrom` de finishRun.
  */
-async function findReusableRun(run, { candleSetId, engineVersion }) {
+async function findReusableRun(run, { candleSetId, engineVersion, inputsFingerprint }) {
   const { rows } = await db.query(
     `SELECT ${RUN_COLUMNS} FROM ${RUN_FROM}
       WHERE e.user_id = $1 AND e.strategy_id = $2 AND e.strategy_version_id = $3
@@ -404,8 +405,9 @@ async function findReusableRun(run, { candleSetId, engineVersion }) {
         AND e.config_json - '{from,to,repeat}'::text[] = $8::jsonb - '{from,to,repeat}'::text[]
         AND r.operations_json IS NOT NULL AND r.equity_json IS NOT NULL
         AND r.metrics_json #> '{benchmarks,error}' IS NULL
+        AND r.metrics_json #>> '{inputs,fingerprint}' = $9
       ORDER BY r.id DESC LIMIT 1`,
-    [run.userId, run.strategyId, run.versionId, candleSetId, engineVersion, run.id, toCleanJson(run.params), toCleanJson(run.config)]
+    [run.userId, run.strategyId, run.versionId, candleSetId, engineVersion, run.id, toCleanJson(run.params), toCleanJson(run.config), inputsFingerprint]
   );
   return rows[0] ? mapRunSummary(rows[0]) : null;
 }

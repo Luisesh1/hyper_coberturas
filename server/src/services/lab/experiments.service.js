@@ -112,7 +112,7 @@ async function createExperiment(userId, { versionId, strategyId, hypothesis, kin
   assertRoom(await experimentsRepository.countActive(userId));
   const version = await resolveVersion(userId, { versionId, strategyId });
   const { from, to } = runConfig;
-  const resolved = { ...resolveRunConfig(runConfig, version.params, ownParams), ...(repeat && { repeat }) };
+  const resolved = { ...resolveRunConfig(runConfig, version, ownParams), ...(repeat && { repeat }) };
 
   const experiment = await db.transaction(async (client) => {
     assertRoom(await experimentsRepository.lockUserQueue(client, userId));

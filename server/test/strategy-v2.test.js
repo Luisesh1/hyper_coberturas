@@ -210,17 +210,24 @@ test('plot solo acepta líneas declaradas y números; sin valor deja un hueco', 
 
 test('abrir, reducir, mover el stop y cerrar dan operaciones con sus importes', async () => {
   const candles = series(8, (i) => [100, 110, 120, 130, 140, 90, 90, 90][i]);
+  Object.assign(candles[5], { open: 140, high: 141 }); // baja hasta el stop dentro de la vela
   const source = v2(`
     ${at(0, [{ kind: 'open', side: 'long', size: { usd: 1_000 }, stop: 80, reason: 'entrada' }])}
     ${at(1, [{ kind: 'close', fraction: 0.5, reason: 'mitad' }])}
     ${at(2, [{ kind: 'protect', stop: 115, reason: 'subir' }])}
     return [];`);
   const { trades, signals, metrics } = await run(source, candles);
-  assert.deepEqual(trades.map(({ reason, qty, exitPrice, pnl }) => [reason, qty, exitPrice, pnl]), [['mitad', 5, 110, 50], ['stop_loss', 5, 115, 75]]);
-  assert.equal(metrics.netPnl, 125);
+  assert.deepEqual(trades[0].fills.map(({ reason, qty, price, pnl }) => [reason, qty, price, pnl]), [['mitad', 5, 110, 50], ['stop_loss', 5, 115, 75]]);
+  assert.deepEqual([trades[0].qty, trades[0].exitPrice, trades[0].pnl, trades[0].reason], [10, 112.5, 125, 'stop_loss']);
+  assert.deepEqual([metrics.netPnl, metrics.trades, metrics.winRate], [125, 1, 100]);
   assert.deepEqual(signals.map(({ type, action }) => `${type} ${action}`).slice(0, 4), ['long open_long', 'hold reduce', 'hold set_protection', 'hold hold']);
-  assert.deepEqual(trades.map(({ positionId }) => positionId), ['pos-1', 'pos-1']);
-  assert.deepEqual(trades[1].riskHistory.map(({ stopPrice }) => stopPrice), [80, 115]);
+  assert.deepEqual(trades.map(({ positionId }) => positionId), ['pos-1']);
+  assert.deepEqual(trades[0].riskHistory.map(({ stopPrice }) => stopPrice), [80, 115]);
+
+  // La misma vela, si ya abre por debajo del stop: se vende a la apertura.
+  Object.assign(candles[5], { open: 90, high: 91 });
+  const gap = await run(source, candles);
+  assert.deepEqual(gap.trades[0].fills.map(({ reason, qty, price, pnl }) => [reason, qty, price, pnl]), [['mitad', 5, 110, 50], ['stop_loss', 5, 90, -50]]);
 });
 
 test('invertir, y lo rechazado queda en la vela sin parar la prueba', async () => {
@@ -314,6 +321,6 @@ test('un backtest v2 da lo mismo en un proceso que en dos', async () => {
   const direct = JSON.parse(JSON.stringify(await run(source, candles, options)));
   const { baseContext, ...rest } = payload(source, candles, options);
   assert.deepEqual(await strategyEngine.simulateBacktest({ ...rest, baseContext }), direct);
-  assert.ok(direct.trades.length > 20);
-  assert.ok(direct.trades.some(({ reason }) => reason === 'parcial'));
+  assert.ok(direct.trades.flatMap((trade) => trade.fills ?? [trade]).length > 20);
+  assert.ok(direct.trades.some(({ fills }) => fills?.some(({ reason }) => reason === 'parcial')));
 });

@@ -457,7 +457,7 @@ test('simular usa el carril de pantalla con cualquier fuente y no guarda nada', 
       coverage: { warmupBars: 300, missingCandles: 4 }, fingerprint: 'f', engineVersion: 'e-1',
       metrics: SIMULATED.metrics, operations: SIMULATED.operations, equitySeries: SIMULATED.equitySeries, overlays: [],
     });
-    assert.deepEqual(sim.loads.at(-1), { asset, timeframe: '1h', datasource, from: BASE.from, to: BASE.to, lane: 'interactive', userId: 1, save: false });
+    assert.deepEqual(sim.loads.at(-1), { asset, timeframe: '1h', datasource, from: BASE.from, to: BASE.to, lane: 'interactive', userId: 1, save: false, warmupBars: 300 });
   }
   const [{ lane, withBenchmarks, overlayRequests, version }] = sim.calls;
   assert.deepEqual([lane, withBenchmarks, overlayRequests, version.params], ['interactive', false, overlays, { period: 14, fast: 3 }]);

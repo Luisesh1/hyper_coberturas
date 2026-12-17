@@ -1,5 +1,5 @@
 const { z } = require('zod');
-const { MAX_RISK_SEGMENTS } = require('../services/strategy-engine.core');
+const { MAX_FILLS, MAX_RISK_SEGMENTS } = require('./simulator');
 const { MAX_CANDLES, MAX_LIST_LENGTH: MAX_TRADES } = require('./safe-json');
 const { MAX_PLOTS, readDefinition } = require('./contract/params');
 
@@ -145,6 +145,10 @@ const resultSchemas = {
       meta,
       positionId: text.nullish(),
       riskHistory: riskHistory.nullish(),
+      funding: number.optional(),
+      fills: list(strict({
+        time: number, price: number, qty: number, reason: text.nullish(), fees: number, slippage: number, funding: number, pnl: number,
+      }), MAX_FILLS).optional(),
     }), MAX_TRADES),
     signals: list(strict({
       time: number, closeTime: number, type: signalType, meta, action: text.nullish(), price: number,
@@ -164,8 +168,10 @@ const resultSchemas = {
       error: z.string().max(500).nullish(),
     }), MAX_OVERLAYS),
     assumptions: strict({
-      entryMode: text.nullish(), stopTpMode: text.nullish(), sameCandleConflictPolicy: text.nullish(),
+      entryMode: text.nullish(), stopTpMode: text.nullish(), gapMode: text.nullish(), sameCandleConflictPolicy: text.nullish(),
     }),
+    // Un ejecutor anterior no lo manda.
+    funding: strict({ total: z.number(), complete: z.boolean() }).optional(),
     engineVersion: text.min(1).optional(),
     contract: z.literal('v2').optional(),
     plots: list(strict({ name: text, pane: text, color: text.optional(), points }), MAX_PLOTS).optional(),

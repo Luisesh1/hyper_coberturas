@@ -14,6 +14,7 @@ const defaultRepository = require('../../repositories/experiments.repository');
 const defaultVersions = require('./strategy-versions.service');
 const defaultCandleSets = require('./candle-sets.service');
 const defaultSimulation = require('./simulation.service');
+const { hasPartialSeries } = require('./run-inputs.service');
 const defaultEvents = require('./lab-events');
 const strategyEngine = require('../strategy-engine.service');
 const { AppError, JobAbortedError } = require('../../errors/app-error');
@@ -152,36 +153,45 @@ function createExperimentWorker({
   /**
    * Devuelve lo que guarda finishRun. `metrics.coverage` lleva lo demás que diga
    * loadCandleSet sobre las velas (calentamiento y lo que añada), y lo que añada
-   * simulate() va también con las métricas. El motor es el que
-   * declara el ejecutor: solo se reutiliza un resultado hecho con el que tiene ahora.
+   * simulate() va también con las métricas, salvo las líneas de la estrategia, que no se
+   * guardan. El motor es el que declara el ejecutor: solo se reutiliza un resultado
+   * hecho con el que tiene ahora y con los mismos datos, funding y otras series incluidos.
    */
   async function execute(run, signal) {
     const version = await versions.getVersion(run.userId, run.versionId);
     const { asset, timeframe, datasource } = run.config;
     const candleSet = await untilAborted(loadInTurn({
-      asset, timeframe, datasource, from: run.from, to: run.to, lane: 'batch',
+      asset, timeframe, datasource, from: run.from, to: run.to, lane: 'batch', warmupBars: await simulation.getWarmupBars(version),
     }, signal), signal);
     const {
       id: candleSetId, candles: _candles, fingerprint: _fingerprint, actualFrom, actualTo, partial, ...coverage
     } = candleSet;
     const data = { candleSetId, actualFrom, actualTo, partial };
     const engineVersion = run.config.repeat ? null : await untilAborted(simulation.getEngineVersion(), signal);
-    const previous = engineVersion && await repository.findReusableRun(run, { candleSetId, engineVersion });
+    const {
+      previous, metrics, operations, equitySeries, benchmarks, overlays: _overlays, plots: _plots, actualFrom: _from, actualTo: _to, engineVersion: usedEngine, ...extra
+    } = await untilAborted(simulation.simulate({
+      version: { ...version, params: { ...version.params, ...run.params } },
+      config: run.config,
+      candleSet,
+      lane: 'batch',
+      signal,
+      ...(engineVersion && {
+        findPrevious: (inputsFingerprint) => repository.findReusableRun(run, { candleSetId, engineVersion, inputsFingerprint }),
+      }),
+    }), signal);
     if (previous) {
       return {
         ...data,
+        partial: partial || hasPartialSeries(previous.metrics.inputs),
         engineVersion: previous.engineVersion,
         metrics: { ...previous.metrics, coverage, reusedFromRunId: previous.metrics.reusedFromRunId ?? previous.id },
         copyDetailFrom: previous.id,
       };
     }
-    const {
-      metrics, operations, equitySeries, benchmarks, overlays: _overlays, actualFrom: _from, actualTo: _to, engineVersion: usedEngine, ...extra
-    } = await untilAborted(simulation.simulate({
-      version: { ...version, params: { ...version.params, ...run.params } }, config: run.config, candleSet, lane: 'batch', signal,
-    }), signal);
     return {
       ...data,
+      partial: partial || hasPartialSeries(extra.inputs),
       engineVersion: usedEngine,
       metrics: { ...extra, ...metrics, coverage, benchmarks: summarizeBenchmarks(benchmarks ?? {}) },
       operations,

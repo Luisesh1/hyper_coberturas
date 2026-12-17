@@ -18,6 +18,11 @@ const SUPPORTED_INTERVALS = new Set(['1m', '5m', '15m', '1h', '4h', '1d', '1w', 
  */
 const PAGE_CANDLES = 5000;
 const ITEMS_PER_WEIGHT = 60;
+// `fundingHistory`: 20 más 1 por cada 20 tasas. La documentación no dice el máximo por
+// respuesta; son los 500 elementos de la nota general. Una tasa por hora.
+const FUNDING_PAGE = 500;
+const FUNDING_ITEMS_PER_WEIGHT = 20;
+const HOUR_MS = 3_600_000;
 // El cupo es de la IP, el mismo de las coberturas, que nunca esperan aquí. El
 // historial no pasa de la mitad, como el repaso de ejecuciones de los bots, y los
 // experimentos dejan además sitio a una página de la gráfica.
@@ -99,28 +104,71 @@ async function prepareRetry(error, { attempt, deadline }) {
   await sleep(delay);
 }
 
-/** Los reintentos los hace esto y no el cliente: cada uno vuelve a esperar cupo. */
-async function fetchHistoryPage(request, { timeframeMs, lane, userId, deadline, signal }) {
-  const candles = Math.min(PAGE_CANDLES, Math.ceil((request.endTime - request.startTime) / timeframeMs) + 1);
-  const weight = hlWeightBudget.getWeight('candleSnapshot') + Math.floor(candles / ITEMS_PER_WEIGHT);
+/**
+ * Una petición a la API con su turno y su cupo. Los reintentos los hace esto y no el
+ * cliente: cada uno vuelve a esperar cupo. `items`: los que se esperan como mucho;
+ * `itemsPerWeight`: cuántos suman 1 de peso. `send` no debe reintentar.
+ */
+async function requestInTurn({ endpoint, items = 0, itemsPerWeight = Infinity, send }, { lane, userId, deadline, signal }) {
+  const weight = hlWeightBudget.getWeight(endpoint) + Math.floor(items / itemsPerWeight);
   for (let attempt = 0; ; attempt += 1) {
     try {
       return await queue.run({ lane, weight, userId, deadline, signal }, async () => {
-        const rows = await requestCandles({ ...request, maxRetries: 0 }).catch((error) => {
+        const response = await send().catch((error) => {
           pauseOnQuota(error, attempt);
           throw error;
         });
-        // Tomarlo por «no hay velas» acortaría la historia en silencio.
-        if (!Array.isArray(rows)) throw new Error('hyperliquid: la respuesta no es una lista de velas');
-        const extraWeight = Math.floor(rows.length / ITEMS_PER_WEIGHT);
-        if (extraWeight) hlWeightBudget.record('candleSnapshot', { weightOverride: extraWeight });
-        return rows.map(toCandle);
+        const extraWeight = Array.isArray(response) ? Math.floor(response.length / itemsPerWeight) : 0;
+        if (extraWeight) hlWeightBudget.record(endpoint, { weightOverride: extraWeight });
+        return response;
       });
     } catch (error) {
       if (error instanceof BacktestBusyError || error instanceof JobAbortedError) throw error;
       await prepareRetry(error, { attempt, deadline });
     }
   }
+}
+
+async function fetchHistoryPage(request, { timeframeMs, ...turn }) {
+  const items = Math.min(PAGE_CANDLES, Math.ceil((request.endTime - request.startTime) / timeframeMs) + 1);
+  return requestInTurn({
+    endpoint: 'candleSnapshot',
+    items,
+    itemsPerWeight: ITEMS_PER_WEIGHT,
+    async send() {
+      const rows = await requestCandles({ ...request, maxRetries: 0 });
+      // Tomarlo por «no hay velas» acortaría la historia en silencio.
+      if (!Array.isArray(rows)) throw new Error('hyperliquid: la respuesta no es una lista de velas');
+      return rows;
+    },
+  }, turn).then((rows) => rows.map(toCandle));
+}
+
+/**
+ * Funding de hasta FUNDING_PAGE horas, en el turno y con el cupo del historial. Cada
+ * `time` es la hora en punto: la API añade unos milisegundos.
+ */
+async function fetchFundingPage({ asset, startTime, endTime }, turn) {
+  const rows = await requestInTurn({
+    endpoint: 'fundingHistory',
+    items: Math.min(FUNDING_PAGE, Math.ceil((endTime - startTime) / HOUR_MS)),
+    itemsPerWeight: FUNDING_ITEMS_PER_WEIGHT,
+    async send() {
+      const response = await client.getFundingHistory({ asset, startTime, endTime, maxRetries: 0 });
+      if (!Array.isArray(response)) throw new Error('hyperliquid: la respuesta no es una lista de tasas de funding');
+      return response;
+    },
+  }, turn);
+  return rows
+    .map(({ time, fundingRate }) => ({ time: Math.round(Number(time) / HOUR_MS) * HOUR_MS, rate: Number.parseFloat(fundingRate) }))
+    .filter(({ time, rate }) => Number.isFinite(time) && Number.isFinite(rate));
+}
+
+/** Activos de un mercado con sus decimales, en el turno del historial. `dex`: ver getMeta. */
+async function fetchUniverse({ dex }, turn) {
+  const meta = await requestInTurn({ endpoint: 'meta', send: () => client.getMeta({ dex, maxRetries: 0 }) }, turn);
+  if (!Array.isArray(meta?.universe)) throw new Error('hyperliquid: la respuesta no trae la lista de activos');
+  return meta.universe;
 }
 
 /**
@@ -147,6 +195,9 @@ module.exports = {
   supportedIntervals: [...SUPPORTED_INTERVALS],
   fetchCandles,
   fetchCandleHistory,
+  FUNDING_PAGE,
+  fetchFundingPage,
+  fetchUniverse,
   // Solo para tests.
   _limits: limits,
   _resetQueue: queue._reset,

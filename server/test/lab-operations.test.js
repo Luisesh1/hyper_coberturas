@@ -78,7 +78,9 @@ test('una entrada con parcial y cierre produce una operacion con 2 salidas y pnl
   // Entra en 100 (vela 2), la vela 3 toca 102 (parcial) y la 4 cae al break-even.
   const candles = [flat(0, 100), flat(1, 100), flat(2, 100), flat(3, 101, 103, 100.5), flat(4, 100, 100.5, 99)];
   const result = await run(LONG_WITH_PARTIAL, candles);
-  assert.deepEqual(result.trades.map((trade) => trade.reason), ['partial_atr', 'stop_loss']);
+  assert.equal(result.metrics.trades, 1);
+  assert.equal(result.trades.length, 1);
+  assert.deepEqual(result.trades[0].fills.map((fill) => fill.reason), ['partial_atr', 'stop_loss']);
 
   const operations = operationsFromBacktest(result);
   assert.equal(operations.length, 1);
@@ -145,11 +147,10 @@ test('riskHistory no crece con las velas: solo cuando cambia el stop o el take p
   assert.deepEqual(Object.keys(result.trades[0].riskHistory[0]), ['from', 'to', 'stopPrice', 'takeProfitPrice']);
 });
 
-test('cada posicion tiene su positionId y sus salidas lo comparten', async () => {
+test('cada posicion es una operacion del motor, con su positionId', async () => {
   const candles = [flat(0, 100), flat(1, 100), flat(2, 100), flat(3, 101, 103, 100.5), flat(4, 100, 100.5, 99)];
   const result = await run(LONG_WITH_PARTIAL, candles);
-  assert.equal(result.trades[0].positionId, result.trades[1].positionId);
-  assert.equal(typeof result.trades[0].positionId, 'string');
+  assert.deepEqual(result.trades.map((trade) => trade.positionId), ['pos-1']);
 });
 
 test('resultados guardados sin los campos nuevos no hacen fallar operationsFromBacktest', () => {
@@ -281,7 +282,7 @@ test('el esquema de riskHistory exige tiempos finitos ordenados, precios finitos
   const result = await run(LONG_WITH_PARTIAL, candles, { stopLossPct: 5, takeProfitPct: 10 });
   const forge = (change) => {
     const copy = JSON.parse(JSON.stringify(result));
-    change(copy.trades[1].riskHistory, copy.trades[1]);
+    change(copy.trades[0].riskHistory, copy.trades[0]);
     return resultSchemas.backtest.safeParse(copy).success;
   };
   assert.equal(forge(() => {}), true);

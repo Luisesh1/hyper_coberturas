@@ -7,9 +7,11 @@ const strategyEngine = require('../strategy-engine.service');
 const { withBacktestBudget } = require('../backtest-budget');
 const { normalizeOverlayRequests, resolveExecution } = require('../backtest-execution');
 const { operationsFromBacktest } = require('./operations');
-const { assertCandleCount } = require('./candle-sets.service');
+const { WARMUP_BARS, assertCandleCount } = require('./candle-sets.service');
+const runInputs = require('./run-inputs.service');
+const { describeVersion } = require('./strategy-definition');
 const { getEngineVersion } = require('../../strategy-runner/client');
-const { AppError, ValidationError } = require('../../errors/app-error');
+const { AppError, JobAbortedError, ValidationError } = require('../../errors/app-error');
 
 // Como las dos vías de la pantalla de backtesting: alguien espera, o va en cola.
 // Los 8 s no suben: el carril interactive tiene un solo hueco, el de validar código.
@@ -74,11 +76,12 @@ function describeMetrics(engineMetrics) {
  * Comparativas, de una en una. Que falle una no invalida la prueba ni la otra:
  * queda en `error`, el primer fallo. Si lo que falla es el ejecutor, lanza: repetir
  * la prueba dará las dos. Un script que muere a mitad ('killed') no es ese caso.
+ * El funding también es un coste: `noCosts` no lo lleva.
  */
-async function runBenchmarks(run, { version, params, actualFrom, signal }) {
+async function runBenchmarks(run, { strategy, actualFrom, signal }) {
   const inputs = {
     buyHold: { source: BUY_AND_HOLD_SOURCE, params: { startTime: actualFrom }, customIndicators: [] },
-    noCosts: { source: version.scriptSource, params, feeBps: 0, slippageBps: 0 },
+    noCosts: { ...strategy, feeBps: 0, slippageBps: 0, funding: undefined },
   };
   const benchmarks = {};
   for (const [key, input] of Object.entries(inputs)) {
@@ -94,6 +97,12 @@ async function runBenchmarks(run, { version, params, actualFrom, signal }) {
   return benchmarks;
 }
 
+/** Velas de calentamiento con las que hay que cargar el conjunto de esta versión. */
+async function getWarmupBars(version) {
+  const { contract, data } = await describeVersion(version);
+  return contract === 'v2' ? Math.max(WARMUP_BARS, data.warmup) : WARMUP_BARS;
+}
+
 /**
  * `version`: StrategyVersion; sus `params` son los que recibe la estrategia, así
  * que un barrido pasa la versión con los de cada combinación. `config`: RunConfig;
@@ -103,14 +112,20 @@ async function runBenchmarks(run, { version, params, actualFrom, signal }) {
  * `signal`: al abortarlo, el ejecutor mata la ejecución en marcha (JobAbortedError).
  * `onLease`: recibe la reserva de memoria al acabar bien (ver withBacktestBudget).
  *
- * `operations` tiene la forma común (ver operations.js).
+ * `userId`: en pantalla, para repartir el cupo de Hyperliquid entre usuarios.
+ * `findPrevious(huella)`: si devuelve algo, no se ejecuta nada y el resultado es
+ * { previous }. La huella es la de los datos que no están en `candleSet`.
+ *
+ * `operations` tiene la forma común (ver operations.js). `funding`: { total, complete },
+ * con `complete` false si falta alguna hora: entonces la prueba no vale como evidencia
+ * para pasar a real. `inputs`: esa huella, y los límites y series con que se hizo.
  *
  * Si no hay memoria, BacktestBusyError; si el ejecutor no responde,
  * RunnerUnavailableError: se pueden reintentar. ValidationError es un fallo de la
  * estrategia o de los datos.
  */
 async function simulate({
-  version, config, candleSet, lane, overlayRequests = [], withBenchmarks = true, timeoutMs, signal, onLease,
+  version, config, candleSet, lane, overlayRequests = [], withBenchmarks = true, timeoutMs, signal, onLease, userId, findPrevious,
 }) {
   if (!Object.hasOwn(LANES, lane)) throw new ValidationError('Una simulación usa el carril interactive o batch');
   const { onScreen, waitMs, timeoutMs: laneTimeoutMs } = LANES[lane];
@@ -120,15 +135,40 @@ async function simulate({
     throw new ValidationError('Hay velas sin hora de cierre: usa las de loadCandleSet');
   }
   assertCandleCount(candles.length - warmupBars, lane);
+  const definition = await describeVersion(version);
+  const isV2 = definition.contract === 'v2';
   const params = version.params || {};
   // Un null es un valor sin definir: Number(null) lo convertiría en 0.
   const defined = Object.fromEntries(Object.entries(config).filter(([, value]) => value != null));
-  const execution = resolveExecution(defined, params);
+  // En v2 los parámetros son solo de la estrategia: ninguno es el tamaño ni un coste.
+  const execution = resolveExecution(defined, isV2 ? {} : params);
 
-  return withBacktestBudget(candles, { onScreen, waitMs, warmupBars, signal, onLease }, async (lease) => {
-    const run = ({ params: runParams, ...input }) => strategyEngine.simulateBacktest({
+  const turn = { lane, userId, signal };
+  const extraCandles = runInputs.countExtraCandles(definition, candleSet);
+  // Antes de reservar memoria: esperar el cupo puede llevar minutos.
+  const market = isV2 ? await runInputs.loadMarketLimits(config, turn) : undefined;
+  const funding = await runInputs.loadRunFunding(config, candleSet, turn);
+  if (signal?.aborted) throw new JobAbortedError();
+
+  return withBacktestBudget(candles, { onScreen, waitMs, warmupBars, extraCandles, signal, onLease }, async (lease) => {
+    const extraSets = await runInputs.loadExtraSeries(definition, config, candleSet, turn, { save: lane === 'batch' });
+    const inputs = {
+      fingerprint: runInputs.fingerprintInputs({ market, funding, extraSets }),
+      ...(market && { market }),
+      ...(extraSets.length && { extra: extraSets.map(({ candles: _candles, ...set }) => set) }),
+    };
+    const previous = await findPrevious?.(inputs.fingerprint);
+    if (previous) return { previous };
+
+    const strategy = {
+      source: version.scriptSource,
+      params,
       customIndicators: version.indicators,
+      ...(isV2 && { contract: 'v2', market, extraSeries: extraSets.map(({ asset, timeframe, candles: series }) => ({ asset, timeframe, candles: series })) }),
+    };
+    const run = ({ params: runParams, ...input }) => strategyEngine.simulateBacktest({
       ...execution,
+      funding,
       ...input,
       baseContext: { market: { candles }, account: { position: null }, params: runParams },
       warmupBars,
@@ -138,20 +178,21 @@ async function simulate({
       lease,
       signal,
     });
-    const result = await run({
-      source: version.scriptSource, params, overlayRequests: normalizeOverlayRequests(overlayRequests),
-    });
+    const result = await run({ ...strategy, overlayRequests: normalizeOverlayRequests(overlayRequests) });
     return {
       metrics: describeMetrics(result.metrics),
       operations: operationsFromBacktest(result),
       equitySeries: result.equitySeries,
       overlays: result.overlays,
+      funding: result.funding ?? { total: 0, complete: false }, // un ejecutor anterior no lo da
+      ...(result.plots && { plots: result.plots }),
+      inputs,
       engineVersion: result.engineVersion,
       actualFrom,
       actualTo,
-      ...(withBenchmarks && { benchmarks: await runBenchmarks(run, { version, params, actualFrom, signal }) }),
+      ...(withBenchmarks && { benchmarks: await runBenchmarks(run, { strategy, actualFrom, signal }) }),
     };
   });
 }
 
-module.exports = { getEngineVersion, simulate };
+module.exports = { getEngineVersion, getWarmupBars, simulate };

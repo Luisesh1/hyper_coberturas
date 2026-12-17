@@ -129,6 +129,8 @@ function readDefinition(raw) {
   };
 }
 
+const LEGACY_DEFINITION = Object.freeze(readDefinition({ hasEvaluate: true }));
+
 /** Valores con los que corre: los dados, y el inicial de los que falten. */
 function resolveParams(definitions, values) {
   const given = values ?? {};
@@ -144,5 +146,5 @@ function resolveParams(definitions, values) {
 }
 
 module.exports = {
-  DEFAULT_WARMUP, MAX_EXTRA_SERIES, MAX_PLOTS, MAX_WARMUP, TIMEFRAMES, readDefinition, resolveParams,
+  DEFAULT_WARMUP, LEGACY_DEFINITION, MAX_EXTRA_SERIES, MAX_PLOTS, MAX_WARMUP, TIMEFRAMES, readDefinition, resolveParams,
 };

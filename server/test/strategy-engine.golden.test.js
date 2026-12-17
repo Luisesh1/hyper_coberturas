@@ -5,6 +5,8 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 const { runBacktest } = require('./helpers/strategy-engine');
+const { buildBacktestMetrics } = require('../src/services/strategy-engine.core');
+const { ENGINE_VERSION } = require('../src/strategy-runner/engine-version');
 const { createRunnerClient } = require('../src/strategy-runner/client');
 const {
   STRATEGY_SOURCE: SQZMOM_EMA55_SOURCE,
@@ -13,7 +15,9 @@ const {
 
 // Regenerar el fixture (solo con un motor cuyo resultado se da por bueno):
 //   UPDATE_GOLDEN=1 node --test test/strategy-engine.golden.test.js
-const FIXTURE_PATH = path.join(__dirname, 'fixtures', 'strategy-engine-golden.json');
+const FIXTURE_PATH = path.join(__dirname, 'fixtures', `strategy-engine-golden.${ENGINE_VERSION}.json`);
+// El del motor `legacy-1`. No se regenera: prueba que lo demás no ha cambiado.
+const LEGACY_FIXTURE_PATH = path.join(__dirname, 'fixtures', 'strategy-engine-golden.json');
 const UPDATE_GOLDEN = process.env.UPDATE_GOLDEN === '1';
 
 function buildCandles(count) {
@@ -136,23 +140,57 @@ function buildCases() {
   };
 }
 
-// Campos que el motor anadio despues de guardar los hashes (Task 5): se comparan
-// sin ellos para que el resto del resultado siga siendo byte a byte el mismo.
-const FIELDS_ADDED_AFTER_GOLDEN = ['positionId', 'riskHistory'];
+const sha256Of = (result) => crypto.createHash('sha256').update(JSON.stringify(result)).digest('hex');
 
-function withoutNewFields(result) {
-  return {
-    ...result,
-    trades: result.trades.map((trade) => {
-      const rest = { ...trade };
-      for (const field of FIELDS_ADDED_AFTER_GOLDEN) delete rest[field];
-      return rest;
-    }),
-  };
+const MINUTE = 60_000;
+const PARTIAL_PERCENT = { partial_target_sl_tp: 40, sqzmom_ema55: 50 };
+const roundTo = (value, digits) => Number(value.toFixed(digits));
+
+/** Las filas de `legacy-1`: una por salida, aunque fueran de la misma posición. */
+function exitRows({ trades }, partialPercent) {
+  let equity = 0;
+  return trades.flatMap(({ fills, positionId: _id, riskHistory: _risk, funding, ...trade }) => {
+    assert.equal(funding, 0);
+    return (fills ?? [trade]).map((fill) => {
+      const isWhole = !fills;
+      const isPartial = fill.reason === 'partial_atr';
+      const exitTime = isWhole ? trade.exitTime : fill.time;
+      const sizeUsd = isWhole ? trade.sizeUsd : roundTo(fill.qty * trade.entryPrice, 4);
+      equity += fill.pnl;
+      return {
+        ...trade,
+        exitPrice: isWhole ? trade.exitPrice : fill.price,
+        exitTime,
+        closedAt: exitTime,
+        qty: fill.qty,
+        sizeUsd,
+        marginUsed: isWhole ? trade.marginUsed : roundTo(sizeUsd / trade.leverage, 4),
+        reason: fill.reason,
+        fees: fill.fees,
+        slippage: fill.slippage,
+        barsHeld: ((exitTime - trade.entryTime) / MINUTE) + 1,
+        pnl: fill.pnl,
+        equity: roundTo(equity, 4),
+        equityAfter: roundTo(equity, 4),
+        meta: isPartial ? { kind: 'partial', partialPercent } : trade.meta,
+      };
+    });
+  });
 }
 
-function sha256Of(result) {
-  return crypto.createHash('sha256').update(JSON.stringify(withoutNewFields(result))).digest('hex');
+/** El resultado contado como lo hacía `legacy-1`. */
+function asLegacyResult({ funding: _funding, assumptions: { gapMode: _gap, ...assumptions }, ...result }, { candles, partialPercent }) {
+  const trades = exitRows(result, partialPercent);
+  return {
+    ...result,
+    metrics: buildBacktestMetrics(trades, result.equitySeries, result.drawdownSeries, candles.length),
+    candles,
+    trades,
+    positionSegments: trades.map(({ side, entryTime, exitTime, entryPrice, exitPrice, pnl, reason }) => ({
+      side, entryTime, exitTime, entryPrice, exitPrice, pnl, reason,
+    })),
+    assumptions,
+  };
 }
 
 function summarize(result) {
@@ -179,7 +217,18 @@ if (UPDATE_GOLDEN) {
   });
 } else {
   const fixture = JSON.parse(fs.readFileSync(FIXTURE_PATH, 'utf8'));
+  const legacyFixture = JSON.parse(fs.readFileSync(LEGACY_FIXTURE_PATH, 'utf8'));
   for (const [name, payload] of Object.entries(cases)) {
+    // Sin precio de apertura no hay huecos: lo único que cambia entre los dos motores.
+    test(`golden: ${name}, sin huecos y contando por salidas, da lo mismo que legacy-1`, async () => {
+      const { candles } = payload.baseContext.market;
+      const withoutOpen = candles.map((candle) => ({ ...candle, open: null }));
+      const result = await runBacktest({ ...payload, baseContext: { ...payload.baseContext, market: { candles: withoutOpen } } });
+      const legacy = asLegacyResult(result, { candles, partialPercent: PARTIAL_PERCENT[name] });
+      assert.deepEqual(summarize(legacy), legacyFixture[name].summary);
+      assert.equal(sha256Of(legacy), legacyFixture[name].sha256);
+    });
+
     test(`golden: ${name} reproduce el resultado del motor`, async () => {
       const result = await runBacktest(payload);
       assert.deepEqual(summarize(result), fixture[name].summary);

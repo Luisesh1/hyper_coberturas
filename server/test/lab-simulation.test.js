@@ -16,6 +16,7 @@ const strategyEngine = require('../src/services/strategy-engine.service');
 const engineCore = require('./helpers/strategy-engine');
 const { compileModule, createMarket } = require('../src/strategy-runner/strategy-host');
 const { createRunnerClient } = require('../src/strategy-runner/client');
+const { ENGINE_VERSION } = require('../src/strategy-runner/engine-version');
 const { withBacktestBudget } = require('../src/services/backtest-budget');
 const { RunnerUnavailableError, ValidationError } = require('../src/errors/app-error');
 const { _limits: loadLimits, getCandleSet, loadCandleSet } = require('../src/services/lab/candle-sets.service');
@@ -788,8 +789,9 @@ const CROSS = `module.exports.evaluate = async function evaluate(ctx) {
   return position && position.side === side ? signal.hold() : signal[side]();
 };`;
 const ALTERNATE = 'module.exports.evaluate = async (ctx) => (ctx.market.candles().length % 2 ? signal.long() : signal.short());';
+// Binance no tiene funding que cargar: de eso tratan lab-funding y lab-run-inputs.
 const CONFIG = {
-  asset: 'BTC', timeframe: '1h', datasource: 'hyperliquid', sizingMode: 'usd', sizeUsd: 100, pctEquity: null, leverage: 2, marginMode: 'cross', stopLossPct: 3, takeProfitPct: null, feeBps: 5, slippageBps: 2,
+  asset: 'BTC', timeframe: '1h', datasource: 'binance', sizingMode: 'usd', sizeUsd: 100, pctEquity: null, leverage: 2, marginMode: 'cross', stopLossPct: 3, takeProfitPct: null, feeBps: 5, slippageBps: 2,
 };
 const version = (scriptSource, overrides = {}) => ({ id: 7, scriptSource, params: {}, indicators: [], contract: 'legacy', ...overrides });
 const candleSet = (count, warmupBars = 300) => {
@@ -818,7 +820,7 @@ test('la primera evaluación es en la vela 301 y el calentamiento no cuenta', as
   assert.equal(result.operations.length, 1);
   assert.equal(result.operations[0].entry.time, set.candles[300].closeTime);
   assert.equal(result.metrics.exposurePct, 100);
-  assert.deepEqual([result.actualFrom, result.actualTo, result.engineVersion], [set.actualFrom, set.actualTo, 'legacy-1']);
+  assert.deepEqual([result.actualFrom, result.actualTo, result.engineVersion], [set.actualFrom, set.actualTo, ENGINE_VERSION]);
   assert.equal(await getEngineVersion(), result.engineVersion, 'la misma con la que se busca qué reutilizar');
 });
 

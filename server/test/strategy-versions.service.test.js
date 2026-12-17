@@ -529,6 +529,17 @@ test('con una lista propia y un uso dudoso, han de estar todos los indicadores',
   assert.equal((await save(['usado', 'extra', 'no-usado'])).id, saved.id);
 });
 
+test('el contrato de la versión es el de su código, y entra en su huella', { skip }, async (t) => {
+  await setup(t);
+  const scriptSource = 'module.exports.onBar = () => [];';
+  const v2 = await versions.saveVersion(1, 1, { content: { scriptSource } });
+  assert.equal(v2.contract, 'v2');
+  assert.equal((await versions.saveVersion(1, 1, { content: { scriptSource, contract: 'v2' } })).id, v2.id);
+  await assert.rejects(versions.saveVersion(1, 1, { content: { scriptSource, contract: 'legacy' } }), { status: 400, message: /contrato v2/ });
+  // Compila, pero falla con los parámetros dados.
+  await assert.rejects(versions.saveVersion(1, 1, { content: { scriptSource, params: { x: 1 } } }), { status: 400, message: /no tiene el parámetro x/ });
+});
+
 test('contenido y opciones ajenos a lo esperado dan 400', { skip }, async (t) => {
   const pool = await setup(t);
   const ok = { scriptSource: evaluate('return signal.hold();') };
