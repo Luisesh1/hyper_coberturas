@@ -2,6 +2,7 @@ import { Link } from 'react-router-dom';
 import { formatDay, plural } from '../lib/labFormat';
 import { METRICS, readMetric } from '../lib/runView';
 import { isActive } from '../hooks/useExperiments';
+import { isReal } from '../lib/botUse';
 import { strategyPath } from '../labRoutes';
 import { statusLabel, versionLabel } from '../../Bots/botView';
 import ui from '../Lab.module.css';
@@ -48,7 +49,7 @@ export function StrategyCard({ strategy, experiments, isPartialList, bots }) {
       <span className={ui.row}>
         {(bots || []).map((bot) => (
           <span key={bot.id} className={ui.row}>
-            {['active', 'paused', 'error'].includes(bot.status) ? <Tag tone="real">Real</Tag> : <Tag>Bot</Tag>}
+            {isReal(bot) ? <Tag tone="real">Real</Tag> : <Tag>Bot</Tag>}
             <span className={ui.muted}>#{bot.id}, {versionLabel(bot)} · {statusLabel(bot.status).toLowerCase()}</span>
           </span>
         ))}

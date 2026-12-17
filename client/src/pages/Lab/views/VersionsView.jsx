@@ -4,8 +4,8 @@ import { EmptyState } from '../../../components/shared/EmptyState';
 import { SkeletonCardList } from '../../../components/shared/Skeleton';
 import { useTradingContext } from '../../../context/TradingContext';
 import { useDetailParam } from '../../../hooks/useDetailParam';
-import { strategyPath } from '../labRoutes';
-import { botsOf, usedBy } from '../lib/botUse';
+import { chartPath, strategyPath } from '../labRoutes';
+import { botsOf, isReal, usedBy } from '../lib/botUse';
 import { formatMoment, formatPeriod, plural, signedUsd, toneOf } from '../lib/labFormat';
 import { statusOf } from '../lib/runView';
 import ui from '../Lab.module.css';
@@ -38,7 +38,7 @@ export function VersionsView({ strategy, versions, bots, experiments, decisions,
   }
 
   const tagsOf = (version) => {
-    const using = botsOf(version.id, bots).some(({ status }) => status === 'active');
+    const using = botsOf(version.id, bots).some(isReal);
     const last = decisions.items.find(({ versionId }) => versionId === version.id); // vienen de la más reciente
     return [...(using ? [{ tone: 'real', text: 'Real' }] : []), ...(last?.decision === 'descartar' ? [{ tone: 'bad', text: 'Descartada' }] : [])];
   };
@@ -71,6 +71,7 @@ export function VersionsView({ strategy, versions, bots, experiments, decisions,
             <button type="button" className="btn btn-primary" onClick={() => onNewExperiment(version.id)}>Probar</button>
             <button type="button" className="btn btn-secondary" onClick={() => onEdit(version)}>Editar a partir de esta</button>
             <Link className="btn btn-secondary" to={strategyPath(strategy.id, 'despliegue', { version: version.id })}>Poner a operar</Link>
+            <Link className="btn btn-secondary" to={chartPath('simulation', version.id, { symbol: strategy.assetUniverse?.find((asset) => asset !== '*'), timeframe: strategy.timeframe })}>Ver en gráfica</Link>
           </div>
           <Segment label={`Qué ver de la v${version.number}`} options={PANELS} value={panel} onChange={setPanel} />
           {panel === 'diff' && <VersionChanges version={version} versions={list} />}

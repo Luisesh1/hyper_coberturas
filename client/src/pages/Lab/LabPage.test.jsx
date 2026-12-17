@@ -183,6 +183,7 @@ describe('versiones', () => {
     expect(within(tree).getByRole('button', { name: /^v5/ }).getAttribute('aria-current')).toBe('true');
     expect(screen.getByRole('heading', { name: 'Versión 5' })).toBeTruthy();
     expect(tree.scrollTop).toBeGreaterThan(20 * 72);
+    expect(screen.getByRole('link', { name: 'Ver en gráfica' }).getAttribute('href')).toBe('/trading-view?layer=simulation%3A45&symbol=BTC&datasource=hyperliquid&tf=1h');
   });
 
   it('señala la que opera con dinero real y las descartadas', async () => {
@@ -249,6 +250,7 @@ describe('pruebas', () => {
     renderLab('/laboratorio/7/experimentos');
     expect(await screen.findByText('Ganó +$20.00')).toBeTruthy();
     expect(screen.getByText('Perdió −$5.00')).toBeTruthy();
+    expect(screen.getByRole('link', { name: 'Ver en gráfica' }).getAttribute('href')).toBe('/trading-view?layer=experiment%3A331');
     await click('Perdidas');
     expect(screen.queryByText('Ganó +$20.00')).toBeNull();
   });

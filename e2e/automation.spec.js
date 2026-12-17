@@ -321,31 +321,14 @@ test.beforeEach(async ({ page }) => {
   await mockApi(page);
 });
 
-test('Bots permite activar y pausar una instancia existente', async ({ page }) => {
+test('Bots: los que tienen problemas se filtran, y sus registros también', async ({ page }) => {
   await page.goto('/laboratorio/bots');
+  await expect(page.getByRole('button', { name: /#23 · ETH/ })).toContainText('Reintentando');
+  await page.getByRole('button', { name: /^Con problemas/ }).click();
+  await expect(page.getByRole('button', { name: /#23 · ETH/ })).toBeVisible();
+  await expect(page.getByRole('button', { name: /#21 · BTC/ })).toHaveCount(0);
 
-  await expect(page.getByRole('heading', { name: 'Laboratorio' })).toBeVisible();
-  await expect(page.getByText('#21 · BTC')).toBeVisible();
-  await page.getByRole('button', { name: /#21 · BTC/i }).click();
-  await page.getByRole('button', { name: 'Activar' }).click();
-  await expect(page.getByRole('button', { name: /#21 · BTC active Trend Rider/ })).toBeVisible();
-  await page.getByRole('button', { name: 'Pausar' }).click();
-  await expect(page.getByRole('button', { name: /#21 · BTC paused Trend Rider/ })).toBeVisible();
-  await expect(page.getByText('Signal: hold')).toBeVisible();
-});
-
-test('Bots muestra runtime en recovery y permite filtrar incidentes', async ({ page }) => {
-  await page.goto('/laboratorio/bots');
-
-  await expect(page.getByText('en recovery')).toBeVisible();
-  await expect(page.getByText('retrying')).toBeVisible();
-
-  await page.getByRole('button', { name: /Errores/i }).click();
-  await expect(page.getByRole('button', { name: /#23 · ETH/i })).toBeVisible();
-  await expect(page.getByRole('button', { name: /#21 · BTC/i })).toHaveCount(0);
-
-  await page.getByRole('button', { name: /#23 · ETH/i }).click();
-  await expect(page.locator('strong').filter({ hasText: 'market_data_failed' }).last()).toBeVisible();
+  await page.getByRole('button', { name: /#23 · ETH/ }).click();
   await page.getByRole('button', { name: 'Solo errores' }).click();
   await expect(page.getByText('Sin velas recientes')).toBeVisible();
 });

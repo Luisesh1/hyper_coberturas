@@ -1,4 +1,7 @@
-/** Qué bots usan una estrategia o una versión. */
+/** Qué bots usan una estrategia o una versión, y cuáles mueven dinero ahora mismo. */
+
+/** Parado pero con una posición abierta también es dinero en juego. */
+export const isReal = (bot) => bot.status === 'active' || Boolean(bot.managedPosition);
 export function archiveReason(bots) {
   const active = bots.filter(({ status }) => status === 'active').map(({ id }) => `#${id}`);
   if (!active.length) return null;

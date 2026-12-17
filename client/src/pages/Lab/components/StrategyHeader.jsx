@@ -8,7 +8,7 @@ import styles from './StrategyHeader.module.css';
 /** Nombre de la estrategia y sus cuatro vistas. `counts`: cuántas hay en cada una, si se sabe. */
 export function StrategyHeader({ strategy, view, counts = {}, menu = [] }) {
   const tabs = useRef(null);
-  // En el teléfono no caben las cuatro: la que se mira tiene que quedar a la vista.
+  // Con la letra ampliada pueden no caber las cuatro: la que se mira tiene que quedar a la vista.
   useEffect(() => {
     const list = tabs.current;
     const current = list.querySelector('[aria-current]');

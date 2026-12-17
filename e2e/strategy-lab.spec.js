@@ -63,7 +63,7 @@ for (const size of SIZES) {
           await expect(page.getByRole('dialog').locator('.cm-content')).toBeVisible();
           await check('codigo-editor');
         }
-        await (isPhone ? page.getByRole('dialog') : page).locator('.cm-content').click();
+        await (isPhone ? page.getByRole('dialog') : page).locator('.cm-content').first().click();
         await page.keyboard.press('Control+End');
         await page.keyboard.type('\n// mío');
         if (isPhone) await page.getByRole('button', { name: 'Listo' }).click();

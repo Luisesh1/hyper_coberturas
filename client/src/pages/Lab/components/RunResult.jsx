@@ -1,7 +1,9 @@
 import { useMemo, useState } from 'react';
+import { Link } from 'react-router-dom';
 import { Notice } from '../../../components/shared/Notice';
 import { Skeleton } from '../../../components/shared/Skeleton';
 import { useRun } from '../hooks/useRun';
+import { chartPath } from '../labRoutes';
 import { formatPeriod, signedUsd, toneOf } from '../lib/labFormat';
 import { METRICS, NO_FUNDING, lastStretch, operationRows, readMetric, runNotices } from '../lib/runView';
 import ui from '../Lab.module.css';
@@ -61,9 +63,12 @@ export function RunResult({ run, experiment }) {
       {full?.operations && (
         <>
           {rows.length > 0 && (
-            <button type="button" className={`btn btn-secondary ${styles.price}`} aria-expanded={showPrice} onClick={() => { setShowPrice(!showPrice); setFocused(null); }}>
-              {showPrice ? 'Ocultar el precio' : 'Ver en el precio'}
-            </button>
+            <div className={ui.actions}>
+              <button type="button" className="btn btn-secondary" aria-expanded={showPrice} onClick={() => { setShowPrice(!showPrice); setFocused(null); }}>
+                {showPrice ? 'Ocultar el precio' : 'Ver en el precio'}
+              </button>
+              <Link className="btn btn-secondary" to={chartPath('experiment', run.id)}>Ver en gráfica</Link>
+            </div>
           )}
           {showPrice && <RunPrice run={full} focused={focused} />}
           <OperationList rows={rows} selectedId={focused?.id} onSelect={select} />

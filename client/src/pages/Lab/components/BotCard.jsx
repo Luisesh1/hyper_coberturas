@@ -1,6 +1,7 @@
 import { Link } from 'react-router-dom';
 import { describeError, describeMixedAccount, describePendingStop, positionLabel, statusLabel, versionLabel } from '../../Bots/botView';
 import { formatUsd } from '../../../utils/hyperliquidAccounts';
+import { isReal } from '../lib/botUse';
 import { botPath } from '../labRoutes';
 import ui from '../Lab.module.css';
 import { Tag } from './Tag';
@@ -12,10 +13,10 @@ const TONES = { active: 'ok', paused: 'warn', error: 'bad' };
 export function BotCard({ bot, account }) {
   const problem = describeMixedAccount(bot, account) || describeError(bot, account) || describePendingStop(bot);
   return (
-    <article className={`${styles.card} ${bot.status === 'active' ? styles.real : ''}`}>
+    <article className={`${styles.card} ${isReal(bot) ? styles.real : ''}`}>
       <div className={ui.spread}>
         <span className={ui.row}>
-          {bot.status === 'active' && <Tag tone="real">Real</Tag>}
+          {isReal(bot) && <Tag tone="real">Real</Tag>}
           <strong>#{bot.id} · {versionLabel(bot)}</strong>
         </span>
         <Tag tone={TONES[bot.status]}>{statusLabel(bot.status)}</Tag>
