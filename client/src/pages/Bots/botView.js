@@ -102,7 +102,8 @@ export const PARITY_CHANGES = [
   'Al invertir, si el cierre se ejecuta solo en parte no se abre la contraria: lo que queda conserva su SL/TP y el cierre se reintenta en la vela siguiente.',
   'Si al ejecutarse la entrada el precio ya pasó su SL o TP, la posición se cierra en ese momento.',
   'Puede abrir con un tamaño en % del capital de la cuenta.',
-  'Hace lo mismo que el backtest y la sombra: las mismas acciones, en el mismo orden.',
+  'Tras la salida parcial, el SL/TP pasa a lo que queda (y el stop a la entrada, si la estrategia lo pide) en cuanto el bot la ve ejecutada, en pocos segundos; el backtest lo hace en el mismo instante, así que con un movimiento muy rápido el resultado puede ser distinto.',
+  'Hace lo mismo que el backtest y la sombra: las mismas acciones, en el mismo orden, salvo esos segundos de espera.',
 ];
 
 /** Si guardar o actualizar este bot lo pasa a la ejecución nueva: hay que avisar antes. */

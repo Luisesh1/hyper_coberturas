@@ -11,7 +11,7 @@ const config = require('../config');
 const logger = require('./logger.service');
 const { AppError, NotFoundError, ValidationError } = require('../errors/app-error');
 const { protectionMethods } = require('./bot-protection.mixin');
-const { UNCONFIRMED_NOTICE, parityMethods } = require('./bot-parity.mixin');
+const { KNOWN_EXECUTION_PROFILES, UNCONFIRMED_NOTICE, parityMethods } = require('./bot-parity.mixin');
 const {
   assertOwnPosition, findPosition, managedPositionMethods, readPosition, unclosedSize,
 } = require('./bot-managed-position');
@@ -84,7 +84,8 @@ function mapBotRow(row) {
     stopLossPct: row.stop_loss_pct != null ? Number(row.stop_loss_pct) : null,
     takeProfitPct: row.take_profit_pct != null ? Number(row.take_profit_pct) : null,
     // 'legacy': applySignal, como siempre. 'parity': las acciones de la estrategia (bot-parity.mixin.js).
-    executionProfile: row.execution_profile === 'parity' ? 'parity' : 'legacy',
+    // Uno que esta versión no conoce se conserva tal cual: el bot no se evalúa (KNOWN_EXECUTION_PROFILES).
+    executionProfile: row.execution_profile ?? 'legacy',
     sizingMode: row.sizing_mode === 'pct_equity' ? 'pct_equity' : 'usd',
     pctEquity: row.pct_equity != null ? Number(row.pct_equity) : null,
     strategyState: parseJson(row.strategy_state_json, null),
@@ -701,6 +702,36 @@ class BotRuntime extends EventEmitter {
     return this.version;
   }
 
+  /**
+   * Un perfil de ejecución que este servidor no conoce (de una versión posterior,
+   * tras volver atrás): operarlo como legacy cambiaría lo que hace. No se evalúa,
+   * no se toca su posición y queda en error hasta que lo revise una persona.
+   */
+  async _haltUnknownProfile() {
+    const message = `Este bot usa una ejecución que esta versión del servidor no conoce (${this.bot.executionProfile}): no se evalúa ni se tocan sus órdenes. Vuelve a la versión que lo creó o revísalo en Hyperliquid`;
+    const now = Date.now();
+    logger.error('bot unknown execution profile', { botId: this.bot?.id, executionProfile: this.bot.executionProfile });
+    await this._inTurn(() => this._persistEvaluation({
+      status: 'error',
+      lastError: message,
+      lastEvaluatedAt: now,
+      runtime: {
+        ...this._runtime(),
+        state: 'paused_by_system',
+        nextRetryAt: null,
+        lastRecoveryAt: now,
+        lastRecoveryAction: 'execution_profile_unknown',
+        systemPauseReason: message,
+      },
+    })).run;
+    if (this.bot.status !== 'error') return;
+    const actionTaken = 'El bot deja de evaluar en esta versión del servidor';
+    await this.appendRun('error', 'execution_profile_unknown', null, null, { stage: 'execution_profile', message, actionTaken })
+      .catch((err) => logger.warn('bot appendRun failed', { botId: this.bot?.id, error: err.message }));
+    this.emit('status', this.bot);
+    this._emitRuntimeEvent('runtime_paused', { stage: 'execution_profile', message, actionTaken });
+  }
+
   /** Sin versión no se sabe qué ejecutar: deja de evaluar hasta que se le asigne una. */
   async _haltWithoutVersion() {
     const message = botsRepository.NO_VERSION;
@@ -1189,6 +1220,10 @@ class BotRuntime extends EventEmitter {
       const botRow = await botsRepository.getById(this.userId, this.bot.id);
       if (!botRow) return null;
       this._loadRow(botRow);
+      if (!KNOWN_EXECUTION_PROFILES.includes(this.bot.executionProfile)) {
+        await this._haltUnknownProfile();
+        return null;
+      }
       if (this._unsavedMarker) await this._saveUnsavedMarker();
       if (this._unsavedManaged) await this._setManagedPosition(this._unsavedManaged.record);
       await this._discardInvalidMarker();
@@ -1223,6 +1258,8 @@ class BotRuntime extends EventEmitter {
       // Antes de leer la cuenta: qué fue de las órdenes de las que no se supo nada.
       const unresolvedOrders = isParity ? await this._settleParityOrders(latestCandle) : 0;
       const isOldCandle = !force && this.bot.lastCandleAt && latestCandle.closeTime <= this.bot.lastCandleAt;
+      // Entre velas: la salida parcial ya ejecutada y los SL/TP a medio cambiar.
+      if (isOldCandle && isParity && !unresolvedOrders) await this._runParityPending(latestCandle);
       if (isOldCandle && !unresolvedOrders && this._runtime().context.unownedPosition?.kind === UNCONFIRMED_NOTICE) {
         await this._markHealthy({ latestCandle: null, notice: null });
         return null;

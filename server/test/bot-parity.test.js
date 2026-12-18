@@ -135,8 +135,120 @@ test('parity con una estrategia v2: recibe su state de la vela anterior y lo gua
   assert.deepEqual(exchange.triggers(), [{ kind: 'sl', size: 0.25, triggerPx: 2100 }]);
 });
 
+test('parity: entre velas, ejecutada la parcial, el stop pasa a la entrada sin esperar a la vela', async (t) => {
+  const exchange = createFakeExchange({ mid: 2000 });
+  const harness = createBotHarness(t, {
+    exchange,
+    row: { ...PARITY, stop_loss_pct: 2 },
+    decide: (step) => ({ signal: step === 1 ? { type: 'long', partialTarget: 2100, partialPercent: 50 } : { type: 'hold' } }),
+  });
+  await harness.next();
+  assert.deepEqual(exchange.triggers(), [{ kind: 'sl', size: 0.5, triggerPx: 1960 }, { kind: 'tp', size: 0.25, triggerPx: 2100 }]);
+  // Un tick sin nada nuevo: solo consulta la parcial.
+  await harness.again();
+  assert.deepEqual(exchange.sent().filter((call) => call.method !== 'orderStatus').length, 3);
+
+  exchange.state.mid = 2100;
+  exchange.state.mark = 2100;
+  exchange.fire((item) => item.kind === 'tp');
+  await harness.again(); // misma vela: el bucle del bot, cada pocos segundos
+  assert.deepEqual(exchange.triggers(), [{ kind: 'sl', size: 0.25, triggerPx: 2000 }]);
+  assert.equal(runsOf(harness).at(-1).action, 'partial_filled');
+});
+
+test('parity: una pausa a mitad de vela no pierde el state de la estrategia de las órdenes ya enviadas', async (t) => {
+  const exchange = createFakeExchange({ mid: 2000 });
+  const requests = [];
+  let harness;
+  harness = createBotHarness(t, {
+    exchange,
+    row: PARITY,
+    version: { contract: 'v2' },
+    decide: (step, request) => {
+      requests.push(request.context.state);
+      const intents = step === 1 ? [{ kind: 'open', side: 'long', stop: 1900, reason: 'a' }] : [];
+      return { contract: 'v2', intents, state: { count: (request.context.state.count ?? 0) + 1 }, plots: {} };
+    },
+  });
+  // La persona pausa justo cuando sale la orden.
+  const original = exchange.hl.placeOrder;
+  exchange.hl.placeOrder = async (params) => {
+    harness.row = { ...harness.row, status: 'paused' };
+    return original(params);
+  };
+  await harness.next();
+  assert.equal(exchange.position().qty, 0.5);
+  assert.deepEqual(parse(harness.row.strategy_state_json).strategy, { count: 1 }, 'guardado antes de enviar');
+  exchange.hl.placeOrder = original;
+
+  // Se reanuda (en memoria también, como hace activar).
+  harness.row = { ...harness.row, status: 'active' };
+  harness.runtime.bot.status = 'active';
+  await harness.next();
+  assert.deepEqual(requests, [{}, { count: 1 }]);
+});
+
+test('parity: repetir la misma vela tras un reinicio parte del state de antes de ella', async (t) => {
+  const exchange = createFakeExchange({ mid: 2000 });
+  const requests = [];
+  const harness = createBotHarness(t, {
+    exchange,
+    row: PARITY,
+    version: { contract: 'v2' },
+    decide: (_step, request) => {
+      requests.push(request.context.state);
+      return { contract: 'v2', intents: [], state: { count: (request.context.state.count ?? 0) + 1 }, plots: {} };
+    },
+  });
+  await harness.next();
+  harness.row = { ...harness.row, last_candle_at: null };
+  await harness.again(harness.restart());
+  assert.deepEqual(requests, [{}, {}]);
+  assert.deepEqual(parse(harness.row.strategy_state_json).strategy, { count: 1 });
+});
+
+test('un bot con una ejecución que este servidor no conoce no se evalúa, ni como legacy', async (t) => {
+  const exchange = createFakeExchange({ mid: 2000 });
+  let decided = 0;
+  const harness = createBotHarness(t, {
+    exchange, row: { execution_profile: 'parity-v9', stop_loss_pct: 2 }, decide: () => { decided += 1; return { signal: { type: 'long' } }; },
+  });
+  await harness.next();
+  assert.equal(decided, 0);
+  assert.deepEqual(exchange.sent(), []);
+  assert.equal(harness.row.status, 'error');
+  assert.match(harness.row.last_error, /no conoce \(parity-v9\)/);
+  assert.equal(runsOf(harness).at(-1).action, 'execution_profile_unknown');
+});
+
+test('parity: el TP que falta se repone por la posición entera; la parcial no cuenta como TP', async (t) => {
+  const exchange = createFakeExchange({ mid: 2000 });
+  const harness = createBotHarness(t, {
+    exchange,
+    row: { ...PARITY, stop_loss_pct: 2, take_profit_pct: 10 },
+    decide: () => ({ signal: { type: 'long', partialTarget: 2100, partialPercent: 50 } }),
+  });
+  exchange.failNext('placeTP', 'reject'); // el TP; la parcial sí entra
+  await harness.next();
+  assert.deepEqual(exchange.triggers(), [{ kind: 'sl', size: 0.5, triggerPx: 1960 }, { kind: 'tp', size: 0.25, triggerPx: 2100 }]);
+  harness.runtime.bot.runtime.nextRetryAt = Date.now() - 1;
+  await harness.again();
+  assert.deepEqual(exchange.triggers(), [
+    { kind: 'sl', size: 0.5, triggerPx: 1960 }, { kind: 'tp', size: 0.25, triggerPx: 2100 }, { kind: 'tp', size: 0.5, triggerPx: 2200 },
+  ]);
+});
+
 test('la pantalla enseña los mismos cambios que pide aceptar el servidor', () => {
   const { PARITY_CHANGES } = require('../src/services/bots.service');
   const screen = require('node:fs').readFileSync(require('node:path').join(__dirname, '../../client/src/pages/Bots/botView.js'), 'utf8');
   for (const change of PARITY_CHANGES) assert.ok(screen.includes(change), change);
+});
+
+test('un bot con una ejecución desconocida no se puede cambiar aquí, ni por una persona ni por un agente', () => {
+  const { resolveProfile } = require('../src/services/bots.service');
+  const current = { executionProfile: 'parity-v9' };
+  for (const actor of ['person', 'agent']) {
+    assert.throws(() => resolveProfile(current, { sizingMode: 'usd' }, { actor, acceptParity: true }), (error) => error.code === 'EXECUTION_PROFILE_UNKNOWN' && error.status === 409);
+  }
+  assert.equal(resolveProfile({ executionProfile: 'parity' }, { sizingMode: 'usd' }, { actor: 'person' }), 'parity');
 });

@@ -26,8 +26,18 @@
  *   candleTime, actions   la vela en curso y sus acciones; tras un reinicio se
  *     usan estas y no las que vuelva a dar la estrategia
  *   orders: { [clave]: { cloid, status: 'sent' | 'done' | 'failed', result } }
- *   protection: { side, entryPrice, stop, takeProfit, partial } | null
- *   pendingClose: { side, reason } | null
+ *   protection: { side, entryPrice, stop, takeProfit, partial, orders } | null
+ *     orders: { sl: [{ oid, cloid }], tp: [...] } las órdenes vivas de cada nivel;
+ *     se quitan por su identidad, nunca por su precio
+ *     partial: { price, qty, remaining, breakEven, filled, ref, attempt }; si no
+ *     entra se reintenta con otro `cloid` (`partial#n`)
+ *   resize: { id, reason, kinds, attempt, after } | null  SL/TP al tamaño nuevo,
+ *     apuntado antes de la reducción que lo pide (`after`): tras un reinicio se acaba
+ *   pendingClose: { side, reason, candleTime } | null
+ *
+ * `pendingOnly` (entre velas): solo lo pendiente. Detecta la parcial ejecutada
+ * (consultando su orden) y pasa el SL/TP al resto, con el stop a la entrada si se
+ * pidió, como el simulador; reintenta la parcial y termina un cambio de SL/TP.
  *
  * `hooks` (todos opcionales) conecta con el bot (bot-parity.mixin.js): guardar el
  * estado, el registro de la posición propia y la marca de SL/TP pendiente, y
@@ -38,7 +48,6 @@ const {
   checkAction, findCrossedLevel, planReduction, resolveLevel, resolveOpenSize,
 } = require('../../strategy-runner/contract/reducer');
 const { deriveCloid } = require('../../utils/cloid');
-const { formatPrice } = require('../../utils/format');
 
 const STATE_VERSION = 1;
 const DUST = 1e-9;
@@ -49,6 +58,8 @@ const ROLE = { open: 'entry', reduce: 'exit', close: 'exit', sl: 'stop', tp: 'ta
 const WIDER_SLIPPAGE = 'wider-slippage';
 
 const clean = (qty) => Number(qty.toFixed(8));
+/** Un oid de Hyperliquid (entero positivo), o null. */
+const asOid = (value) => (Number.isSafeInteger(Number(value)) && Number(value) > 0 && typeof value !== 'object' ? Number(value) : null);
 const toQty = (value) => (value == null || value === '' || !Number.isFinite(Number(value)) ? null : Number(value));
 /** Lo ejecutado según la respuesta, la consulta o lo ya apuntado; null si no se sabe. */
 const filledOf = (sent) => toQty(sent.response?.closedSize ?? sent.response?.filledQty ?? sent.status?.filledQty ?? sent.filledQty);
@@ -63,7 +74,9 @@ function orderKeyOf(candleTime, action, leg) {
 }
 
 function emptyState() {
-  return { version: STATE_VERSION, candleTime: null, actions: [], orders: {}, protection: null, pendingClose: null };
+  return {
+    version: STATE_VERSION, candleTime: null, actions: [], orders: {}, protection: null, resize: null, seq: 0, pendingClose: null,
+  };
 }
 
 /** Estado guardado, o uno vacío si no hay o no es de esta versión. */
@@ -82,7 +95,9 @@ function readState(raw) {
  */
 function startCandle(state, candleTime, actions) {
   if (state.candleTime === candleTime) return state;
-  const unresolved = Object.fromEntries(Object.entries(state.orders).filter(([, order]) => order.status === 'sent'));
+  // Quedan las que no se sabe si llegaron y la que espera el cambio de SL/TP pendiente.
+  const unresolved = Object.fromEntries(Object.entries(state.orders)
+    .filter(([key, order]) => order.status === 'sent' || key === state.resize?.after));
   return { ...state, candleTime, actions: structuredClone(actions), orders: unresolved };
 }
 
@@ -181,6 +196,26 @@ async function settleOrders({ state: rawState, trading, candleTime = null, hooks
 }
 
 /**
+ * Lo que queda por hacer entre velas: 'act' (un cambio de SL/TP a medias, o la
+ * parcial sin poner), 'watch' (la parcial puesta, por si se ejecuta) o 'none'.
+ */
+function pendingWork(rawState) {
+  const state = readState(rawState);
+  if (!state.protection) return 'none';
+  const partial = state.protection.partial;
+  if (state.resize || (partial && !partial.filled && !partial.ref)) return 'act';
+  return partial && !partial.filled ? 'watch' : 'none';
+}
+
+/** Si la orden de la parcial ya se ejecutó. Sin poder saberlo, false. */
+async function partialFilled(rawState, trading) {
+  const ref = readState(rawState).protection?.partial?.ref;
+  if (!ref) return false;
+  const status = await queryOrder(trading, ref.cloid);
+  return ['filled', 'triggered'].includes(status.status);
+}
+
+/**
  * Aplica las acciones de la vela, en orden, sobre la posición real.
  *
  * - `position`: la posición propia leída justo antes, { side, qty, entryPrice } o null.
@@ -194,21 +229,25 @@ async function settleOrders({ state: rawState, trading, candleTime = null, hooks
  */
 async function executeActions({
   bot, actions, candle, trading, position = null, isConfirmed = true, market = {}, equity = null,
-  ownSize = null, managed = null, state: rawState = null, hooks = {},
+  ownSize = null, managed = null, state: rawState = null, hooks = {}, pendingOnly = false,
 }) {
-  const state = startCandle(readState(rawState), candle.closeTime, actions);
+  const saved = readState(rawState);
+  // Solo lo pendiente (entre velas): sigue la vela guardada y no repite sus acciones.
+  const time = pendingOnly ? (saved.candleTime ?? candle.closeTime) : candle.closeTime;
+  const isNewCandle = saved.candleTime !== time;
+  const state = pendingOnly ? saved : startCandle(saved, time, actions);
   const results = [];
   const missingProtection = new Set();
   let current = position && position.qty > DUST ? { ...position } : null;
   let record = managed;
-  let unconfirmed = !isConfirmed || unresolvedOrders(state).some(([, order]) => order.candleTime !== candle.closeTime);
+  let unconfirmed = !isConfirmed || unresolvedOrders(state).some(([, order]) => order.candleTime !== time);
   const asset = bot.asset;
   const save = async () => { await hooks.save?.(state); };
   const setManaged = async (next) => {
     record = next;
     await hooks.setManaged?.(next);
   };
-  const orderKey = (action, leg) => orderKeyOf(candle.closeTime, action, leg);
+  const orderKey = (action, leg) => orderKeyOf(time, action, leg);
   const heldQty = () => (ownSize != null ? Math.min(ownSize, current?.qty ?? ownSize) : current?.qty);
 
   async function priceNow() {
@@ -230,22 +269,22 @@ async function executeActions({
       const outcome = { done: 'done', failed: 'rejected', sent: 'unconfirmed' }[prior.status];
       return { outcome, repeated: true, cloid: prior.cloid, oid: prior.oid ?? null, filledQty: prior.filledQty ?? null, price: prior.price ?? null };
     }
-    const cloid = orderCloid(bot.id, candle.closeTime, action.intentIndex, action.type, leg);
+    const cloid = orderCloid(bot.id, time, action.intentIndex, action.type, leg);
     const role = options.role ?? ROLE[leg] ?? ROLE[action.type];
-    state.orders[key] = { cloid, leg, role, candleTime: candle.closeTime, status: 'sent' };
+    state.orders[key] = { cloid, leg, role, candleTime: time, status: 'sent' };
     try {
       await save();
     } catch (error) {
       delete state.orders[key];
       return { outcome: 'unsaved', error };
     }
-    hooks.track?.(role, cloid, { candleTime: candle.closeTime });
+    hooks.track?.(role, cloid, { candleTime: time });
     const sent = await sendOnce(trading, cloid, () => send(cloid), {
       ...options, ...(options.isClose && { alsoQuery: deriveCloid(cloid, WIDER_SLIPPAGE) }),
     });
     if (sent.outcome === 'rejected') hooks.trackFailure?.(cloid, sent.error);
-    const oid = sent.response?.result?.oid ?? sent.response?.result?.[`${leg}Oid`] ?? sent.status?.oid ?? null;
-    if (oid) hooks.track?.(role, cloid, { oid, candleTime: candle.closeTime });
+    const oid = asOid(sent.response?.result?.oid) ?? asOid(sent.response?.result?.[`${options.kind ?? leg}Oid`]) ?? asOid(sent.status?.oid);
+    if (oid) hooks.track?.(role, cloid, { oid, candleTime: time });
     if (sent.outcome !== 'unconfirmed') {
       state.orders[key] = {
         ...state.orders[key],
@@ -261,29 +300,63 @@ async function executeActions({
     return { ...sent, cloid, oid };
   }
 
-  /** Pone un SL o TP. Devuelve su oid o null si no quedó puesto. */
+  /**
+   * Pone un SL o TP. Devuelve { ref, outcome }: `ref` ({ oid, cloid }) si quedó
+   * puesto, para quitarlo después por su identidad y no por su precio.
+   */
   async function placeLevel(action, kind, price, size, leg = kind) {
     const placed = await order(action, leg, (cloid) => trading.setSLTP({
       asset, side: current.side, size, [`${kind}Price`]: price, [`${kind}Cloid`]: cloid, exactSteps: true,
-    }), { isTrigger: true });
-    if (placed.outcome !== 'done') return null;
-    return placed.oid ?? placed.response?.result?.[`${kind}Oid`] ?? true;
+    }), { isTrigger: true, kind });
+    if (placed.outcome !== 'done') return { ref: null, outcome: placed.outcome };
+    const oid = asOid(placed.oid) ?? asOid(placed.response?.result?.[`${kind}Oid`]);
+    return { ref: { oid, cloid: placed.cloid }, outcome: 'done' };
   }
 
-  /** Quita las órdenes `kind` de un nivel anterior, ya puesto el nuevo. No lanza. */
-  async function cancelLevel(kind, price, keepOid) {
-    if (price == null) return;
-    try {
-      const orders = await trading.getProtectionOrders({ asset, side: current.side });
-      const target = Number(formatPrice(price));
-      for (const item of orders) {
-        if (item.kind !== kind || item.oid === keepOid) continue;
-        if (Math.abs(item.triggerPx - target) > target * 1e-6) continue;
-        await trading.cancelOrder(asset, item.oid);
+  /** Las órdenes vivas de un nivel, guardadas en `state.protection.orders`. */
+  function refsOf(kind) {
+    const protection = state.protection;
+    protection.orders = protection.orders ?? { sl: [], tp: [] };
+    protection.orders[kind] = protection.orders[kind] ?? [];
+    return protection.orders[kind];
+  }
+
+  function remember(kind, ref) {
+    const refs = refsOf(kind);
+    if (!refs.some((item) => item.cloid === ref.cloid)) refs.push(ref);
+  }
+
+  /** El `oid` de una orden propia; si no se apuntó, se pregunta por su `cloid`. */
+  async function oidOf(ref) {
+    if (ref.oid) return ref.oid;
+    const status = await trading.getOrderStatus({ cloid: ref.cloid });
+    return status.oid ?? null;
+  }
+
+  /**
+   * Quita las órdenes `kind` anteriores, ya puesta `keep`. Solo las del bot, por su
+   * identidad: nunca otra orden al mismo precio (la parcial, o una manual). No lanza.
+   */
+  async function cancelLevel(kind, keep) {
+    const kept = [];
+    for (const ref of refsOf(kind)) {
+      if (ref.cloid === keep.cloid) {
+        kept.push(ref);
+        continue;
       }
-    } catch (error) {
-      results.push({ index: null, kind: 'cancel', status: 'warning', message: `No se pudo quitar el ${kind.toUpperCase()} anterior: ${error.message}` });
+      try {
+        const oid = await oidOf(ref);
+        if (oid) await trading.cancelOrder(asset, oid);
+      } catch (error) {
+        // Ya ejecutada o quitada: no queda nada que quitar.
+        const status = await queryOrder(trading, ref.cloid);
+        if (['open', 'unreadable'].includes(status.status)) {
+          kept.push(ref);
+          results.push({ index: null, kind: 'cancel', status: 'warning', message: `No se pudo quitar el ${kind.toUpperCase()} anterior: ${error.message}` });
+        }
+      }
     }
+    state.protection.orders[kind] = kept;
   }
 
   /** Cierre total de lo que es del bot. Devuelve true si no queda nada suyo. */
@@ -302,7 +375,7 @@ async function executeActions({
       return false;
     }
     if (sent.outcome === 'rejected') {
-      state.pendingClose = { side: current.side, reason, candleTime: candle.closeTime };
+      state.pendingClose = { side: current.side, reason, candleTime: time };
       results.push(failure(action, 'close_rejected', { error: sent.error?.message }));
       return false;
     }
@@ -312,7 +385,7 @@ async function executeActions({
     if (left > DUST) {
       current = { ...current, qty: clean(current.qty - closed) };
       if (record) await setManaged({ ...record, size: clean(Math.min(record.size, left)) });
-      state.pendingClose = { side: current.side, reason, candleTime: candle.closeTime };
+      state.pendingClose = { side: current.side, reason, candleTime: time };
       results.push(failure(action, 'close_rejected', { qty: closed, price, remaining: left }));
       return false;
     }
@@ -320,6 +393,7 @@ async function executeActions({
     const isWhole = ownSize == null;
     current = null;
     state.protection = null;
+    state.resize = null;
     state.pendingClose = null;
     await setManaged(null);
     // Solo con la posición entera cerrada deja de hacer falta su SL/TP pendiente.
@@ -330,13 +404,30 @@ async function executeActions({
     return true;
   }
 
+  /**
+   * Pone la orden de la salida parcial. Cada intento lleva su `cloid` (`partial`,
+   * `partial#1`...): uno rechazado no impide el siguiente. Devuelve true si quedó.
+   */
+  async function placePartial() {
+    const partial = state.protection.partial;
+    const leg = partial.attempt ? `partial#${partial.attempt}` : 'partial';
+    const { ref, outcome } = await placeLevel({ type: 'partial', intentIndex: 'partial' }, 'tp', partial.price, partial.qty, leg);
+    if (ref) {
+      partial.ref = ref;
+      return true;
+    }
+    // Sin saber si entró, se espera a la consulta; rechazada, el próximo intento es otro.
+    if (outcome !== 'unconfirmed') partial.attempt = (partial.attempt ?? 0) + 1;
+    return false;
+  }
+
   /** SL, TP y salida parcial de una posición recién abierta. Devuelve los que faltan. */
   async function protectEntry(action, entryPrice) {
     const levels = {
       stop: resolveLevel('stop', action.stop, current.side, entryPrice),
       takeProfit: resolveLevel('takeProfit', action.takeProfit, current.side, entryPrice),
     };
-    state.protection = { side: current.side, entryPrice, ...levels, partial: null };
+    state.protection = { side: current.side, entryPrice, ...levels, partial: null, orders: { sl: [], tp: [] } };
     const crossed = findCrossedLevel(levels, current.side, entryPrice);
     if (crossed) {
       // Ya alcanzado al ejecutarse: cuenta como tocado y se cierra en el momento.
@@ -348,7 +439,9 @@ async function executeActions({
     for (const kind of KINDS) {
       const price = levels[LEVEL_OF[kind]];
       if (price == null) continue;
-      if (!(await placeLevel(action, kind, price, current.qty))) missing.push(kind);
+      const { ref } = await placeLevel(action, kind, price, current.qty);
+      if (ref) remember(kind, ref);
+      else missing.push(kind);
     }
     if (action.partial) {
       const { price, percent, breakEven } = action.partial;
@@ -356,11 +449,103 @@ async function executeActions({
       if (plan.type === 'skip') {
         results.push({ index: action.intentIndex, kind: 'partial', status: 'failed', code: plan.code, message: MESSAGES[plan.code] });
       } else {
-        state.protection.partial = { price, qty: plan.qty, remaining: plan.remaining, breakEven: breakEven === true, filled: false };
-        if (!(await placeLevel(action, 'tp', price, plan.qty, 'partial'))) missing.push('partial');
+        state.protection.partial = {
+          price, qty: plan.qty, remaining: plan.remaining, breakEven: breakEven === true, filled: false, ref: null, attempt: 0,
+        };
+        // Se guarda antes de enviarla: si no entra, se reintenta (pendingPartial).
+        if (!(await placePartial())) missing.push('partial');
       }
     }
     return missing;
+  }
+
+  /**
+   * SL/TP al tamaño de ahora: es un paso propio (`state.resize`), guardado antes de
+   * la reducción que lo provoca, así que tras un reinicio se termina. Primero el
+   * nuevo y después se quita el anterior. Un stop que el precio ya pasó cierra.
+   */
+  async function runResize() {
+    const resize = state.resize;
+    if (!resize) return;
+    if (resize.after) {
+      const cause = state.orders[resize.after];
+      // La reducción no salió: nada que cambiar. Sin saberlo aún, se espera.
+      if (!cause || cause.status === 'failed') {
+        state.resize = null;
+        return;
+      }
+      if (cause.status === 'sent') return;
+      resize.after = null;
+    }
+    if (!current || !state.protection || current.side !== state.protection.side) {
+      state.resize = null;
+      return;
+    }
+    const action = { type: 'resize', intentIndex: `resize:${resize.id}` };
+    const stop = state.protection.stop;
+    if (stop != null && resize.kinds.includes('sl')) {
+      let mark;
+      try {
+        mark = await trading.getMarkPrice({ asset });
+      } catch {
+        mark = null;
+      }
+      if (mark > 0 && findCrossedLevel({ stop }, current.side, mark)) {
+        await closeAll({ type: 'close', intentIndex: `resize:${resize.id}` }, 'stop_loss', 'crossed');
+        return;
+      }
+    }
+    const left = [];
+    let waiting = false;
+    for (const kind of resize.kinds) {
+      const level = state.protection[LEVEL_OF[kind]];
+      if (level == null) continue;
+      const { ref, outcome } = await placeLevel(action, kind, level, heldQty(), `${kind}#${resize.attempt}`);
+      if (!ref) {
+        left.push(kind);
+        missingProtection.add(kind);
+        if (outcome === 'unconfirmed') waiting = true;
+        continue;
+      }
+      remember(kind, ref);
+      await save().catch(() => {});
+      await cancelLevel(kind, ref);
+    }
+    if (!left.length) {
+      state.resize = null;
+      results.push({ index: action.intentIndex, kind: 'resize', status: 'done', reason: resize.reason, qty: heldQty() });
+      return;
+    }
+    state.resize = { ...resize, kinds: left, attempt: waiting ? resize.attempt : resize.attempt + 1 };
+  }
+
+  function scheduleResize(reason, after = null) {
+    const kinds = KINDS.filter((kind) => state.protection?.[LEVEL_OF[kind]] != null);
+    if (!kinds.length) return;
+    state.seq = (state.seq ?? 0) + 1;
+    state.resize = { id: state.seq, reason, kinds, attempt: 0, after };
+  }
+
+  /**
+   * La salida parcial, si ya se ejecutó: por su orden (consultada por su `cloid`) o
+   * porque la posición ya es la que queda. Entonces el SL/TP pasa al resto y, si se
+   * pidió, el stop a la entrada: como el simulador, sin esperar a la vela.
+   */
+  async function checkPartial() {
+    const partial = state.protection?.partial;
+    if (!partial || partial.filled || !current) return;
+    let filled = !partial.ref && current.qty <= partial.remaining * (1 + 1e-6);
+    if (partial.ref) {
+      const status = await queryOrder(trading, partial.ref.cloid);
+      filled = ['filled', 'triggered'].includes(status.status);
+    }
+    if (!filled) return;
+    partial.filled = true;
+    current = { ...current, qty: clean(Math.min(current.qty, partial.remaining)) };
+    const { entryPrice } = state.protection;
+    if (partial.breakEven && entryPrice != null) state.protection.stop = entryPrice;
+    scheduleResize(partial.breakEven ? 'break_even' : 'partial');
+    results.push({ index: 'partial', kind: 'partial', status: 'done', price: partial.price, remaining: current.qty });
   }
 
   async function open(action) {
@@ -377,13 +562,13 @@ async function executeActions({
       requestedSize: qty,
       referencePrice: price,
       midPrice: price,
-      entryId: orderCloid(bot.id, candle.closeTime, action.intentIndex, action.type, 'order'),
+      entryId: orderCloid(bot.id, time, action.intentIndex, action.type, 'order'),
       previous: previous || null,
     };
     const levelSpec = { ...(action.stop && { stop: action.stop }), ...(action.takeProfit && { takeProfit: action.takeProfit }) };
     let begun;
     try {
-      begun = await (hooks.beginEntry ? hooks.beginEntry({ record: pending, levelSpec, candleTime: candle.closeTime }) : true);
+      begun = await (hooks.beginEntry ? hooks.beginEntry({ record: pending, levelSpec, candleTime: time }) : true);
     } catch (error) {
       return results.push(failure(action, 'order_unsaved', { error: error.message }));
     }
@@ -431,33 +616,35 @@ async function executeActions({
     const plan = planReduction(held, action.fraction, { ...market, price });
     if (plan.type === 'skip') return results.push(failure(action, plan.code));
     if (plan.type === 'close') return closeAll(action, action.reason);
+    const key = orderKey(action, 'order');
+    // El cambio de SL/TP se apunta con la reducción, antes de enviarla.
+    if (state.protection && state.resize?.after !== key) scheduleResize('reduce', key);
     const sent = await order(action, 'order', (cloid) => trading.closePosition({
       accountId: bot.accountId, asset, side: current.side, size: plan.qty, cloid, exactSteps: true,
     }), { isClose: true, role: 'exit' });
-    if (sent.outcome === 'unsaved') return results.push(failure(action, 'order_unsaved', { error: sent.error.message }));
+    if (sent.outcome === 'unsaved') {
+      if (state.resize?.after === key) state.resize = null;
+      return results.push(failure(action, 'order_unsaved', { error: sent.error.message }));
+    }
     if (sent.outcome === 'unconfirmed') {
       unconfirmed = true;
       return results.push(failure(action, 'order_unconfirmed'));
     }
     if (sent.outcome === 'rejected') {
+      if (state.resize?.after === key) state.resize = null;
       return results.push(failure(action, 'close_rejected', { error: sent.error?.message }));
     }
     const closed = clean(filledOf(sent) ?? plan.qty);
     current = { ...current, qty: clean(current.qty - closed) };
     if (record) await setManaged({ ...record, size: clean(Math.max(0, record.size - closed)) });
+    // La parcial pendiente se mide sobre lo que queda.
+    const partial = state.protection?.partial;
+    if (partial && !partial.filled) partial.remaining = clean(Math.max(0, partial.remaining - closed));
     results.push({
       index: action.intentIndex, kind: 'reduce', status: 'done', side: current.side, qty: closed, requestedQty: plan.qty, remaining: current.qty, price: Number(sent.response?.closePrice) || null, cloid: sent.cloid, repeated: sent.repeated === true,
     });
-    // SL/TP al nuevo tamaño: primero el nuevo, después se quita el anterior.
-    const protection = state.protection;
-    if (!protection || current.qty <= DUST) return null;
-    for (const kind of KINDS) {
-      const level = protection[LEVEL_OF[kind]];
-      if (level == null) continue;
-      const oid = await placeLevel(action, kind, level, current.qty);
-      if (oid) await cancelLevel(kind, level, oid);
-      else missingProtection.add(kind);
-    }
+    if (current.qty <= DUST) state.resize = null;
+    else await runResize();
     return null;
   }
 
@@ -474,45 +661,65 @@ async function executeActions({
       await closeAll(action, crossed === 'stop' ? 'stop_loss' : 'take_profit', 'crossed');
       return;
     }
-    const protection = state.protection ?? { side: current.side, entryPrice: current.entryPrice ?? null, stop: null, takeProfit: null, partial: null };
+    if (!state.protection) {
+      state.protection = {
+        side: current.side, entryPrice: current.entryPrice ?? null, stop: null, takeProfit: null, partial: null, orders: { sl: [], tp: [] },
+      };
+    }
+    const protection = state.protection;
     const done = [];
     for (const kind of KINDS) {
       const level = levels[LEVEL_OF[kind]];
       if (level == null) continue;
-      const oid = await placeLevel(action, kind, level, heldQty());
-      if (!oid) {
+      const { ref } = await placeLevel(action, kind, level, heldQty());
+      if (!ref) {
         missingProtection.add(kind);
         results.push(failure(action, 'protection_failed', { level: kind }));
         continue;
       }
       // El anterior se quita solo con el nuevo ya puesto.
-      if (protection[LEVEL_OF[kind]] !== level) await cancelLevel(kind, protection[LEVEL_OF[kind]], oid);
+      remember(kind, ref);
+      await save().catch(() => {});
+      await cancelLevel(kind, ref);
       protection[LEVEL_OF[kind]] = level;
       done.push(kind);
     }
-    state.protection = protection;
     if (done.length) results.push({ index: action.intentIndex, kind: 'set_protection', status: 'done', side: current.side, levels: done });
   }
 
-  // Salida parcial ejecutada desde la última vela: si se pidió, el stop pasa a la entrada.
-  const partial = state.protection?.partial;
-  if (state.protection && current?.side !== state.protection.side) state.protection = null;
-  const breakEven = [];
-  if (partial && !partial.filled && current && current.qty <= partial.remaining * (1 + 1e-6)) {
-    partial.filled = true;
-    const { entryPrice, stop } = state.protection;
-    if (partial.breakEven && entryPrice != null && stop !== entryPrice) {
-      breakEven.push({ type: 'set_protection', side: current.side, stop: { price: entryPrice }, reason: 'break_even', intentIndex: 'break_even' });
+  /** Lo que quedó a medias de antes: la parcial, su efecto y el cambio de SL/TP. */
+  async function runPending() {
+    if (state.protection && current?.side !== state.protection.side) {
+      state.protection = null;
+      state.resize = null;
     }
+    if (!state.protection) return;
+    const partial = state.protection.partial;
+    if (partial && !partial.filled && !partial.ref && !(await placePartial())) missingProtection.add('partial');
+    await checkPartial();
+    await runResize();
+  }
+
+  if (!pendingOnly && isNewCandle) {
+    // La vela empieza guardada (con el `state` de la estrategia, si lo lleva) antes
+    // de enviar nada: una pausa a mitad no deja órdenes sin su estado.
+    await save().catch(() => {});
+  }
+  await runPending();
+  if (pendingOnly) {
+    await save().catch(() => {});
+    return {
+      results, failed: [], managedPosition: record, position: current, state, unconfirmed, missingProtection: [...missingProtection],
+    };
   }
 
   // Un cierre fallido se reintenta en la vela siguiente, no al repetir la misma.
-  const retry = state.pendingClose && current?.side === state.pendingClose.side && state.pendingClose.candleTime < candle.closeTime
+  const retry = state.pendingClose && current?.side === state.pendingClose.side && state.pendingClose.candleTime < time
     ? [{ type: 'close', side: current.side, reason: state.pendingClose.reason, intentIndex: 'retry' }]
     : [];
   if (state.pendingClose && !current) state.pendingClose = null;
 
-  for (const action of [...breakEven, ...retry, ...state.actions]) {
+  for (const action of [...retry, ...state.actions]) {
     // Ya enviada en esta vela, antes de un reinicio: la posición leída ya la refleja.
     const prior = state.orders[orderKey(action, 'order')];
     if (prior && prior.status !== 'sent') {
@@ -552,6 +759,8 @@ module.exports = {
   STATE_VERSION,
   executeActions,
   orderCloid,
+  partialFilled,
+  pendingWork,
   readState,
   settleOrders,
 };

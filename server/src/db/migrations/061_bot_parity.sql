@@ -1,7 +1,11 @@
 -- Bots que ejecutan las intenciones de la estrategia (execution_profile = 'parity').
 -- Solo añade columnas con valores por defecto constantes: la versión anterior del
--- servidor puede correr sobre este esquema y sigue operando sus bots igual. Se
--- puede repetir.
+-- servidor puede correr sobre este esquema y opera sus bots legacy igual. Los
+-- `parity` los operaría como legacy: antes de volver atrás, pausarlos
+-- (docs/runbooks/bots-parity-rollback.md). Se puede repetir.
+-- Todo va en la transacción de la migración: NOT VALID + VALIDATE no evitaría el
+-- bloqueo, que dura hasta el COMMIT. Si un bot tiene la tabla ocupada más de 10 s,
+-- la migración falla (migration_failed) y el arranque se detiene sin cambios.
 SET LOCAL lock_timeout = '10s';
 
 -- `strategy`: el `state` de una estrategia v2 entre velas. `operator`: las órdenes
@@ -18,7 +22,6 @@ BEGIN
     ALTER TABLE bot_instances
       ADD CONSTRAINT bot_instances_sizing_mode_check
       CHECK (sizing_mode IN ('usd', 'pct_equity')
-             AND (sizing_mode = 'usd' OR (pct_equity > 0 AND pct_equity <= 100))) NOT VALID;
+             AND (sizing_mode = 'usd' OR (pct_equity > 0 AND pct_equity <= 100)));
   END IF;
 END $$;
-ALTER TABLE bot_instances VALIDATE CONSTRAINT bot_instances_sizing_mode_check;

@@ -29,6 +29,9 @@ const { legacyToIntents } = require('../strategy-runner/contract/legacy-adapter'
 const { findPosition } = require('./bot-managed-position');
 
 const UNCONFIRMED_NOTICE = 'orders_unconfirmed';
+// Las ejecuciones que conoce esta versión. Un bot con otra no se evalúa ni se edita:
+// tras volver a una versión anterior no se operaría como legacy (runbook bots-parity-rollback).
+const KNOWN_EXECUTION_PROFILES = Object.freeze(['legacy', 'parity']);
 // Las velas que ve el bot como mínimo, igual que hoy.
 const BASE_CANDLES = 300;
 // Lo que se pide como mucho de una serie extra, como en el editor.
@@ -64,9 +67,17 @@ const parityMethods = {
     return tradingFactory.getTradingService(this.userId, this.bot.accountId, { origin: 'bot' });
   },
 
-  _operatorHooks(candle) {
+  /**
+   * `strategy`: el `state` nuevo de una v2 en esta vela. Se guarda con el diario del
+   * operador desde su primera escritura, antes de enviar nada, junto al de partida
+   * (`strategyBefore`) por si la vela se repite tras un reinicio.
+   */
+  _operatorHooks(candle, strategy = null) {
+    const withStrategy = strategy ? {
+      strategy: strategy.state, strategyBefore: strategy.before, strategyCandle: candle.closeTime,
+    } : {};
     return {
-      save: (state) => this._saveStrategyState({ ...this._strategyState(), operator: state }),
+      save: (state) => this._saveStrategyState({ ...this._strategyState(), ...withStrategy, operator: state }),
       setManaged: (record) => this._setManagedPosition(record),
       setProtectionMarker: (marker) => this._setPendingProtection(marker),
       track: (role, cloid, info = {}) => this._trackOrder(role, cloid, info),
@@ -146,6 +157,7 @@ const parityMethods = {
       entryPrice,
       requestedSize: qty,
       levels: { sl: protection.stop ?? null, tp: protection.takeProfit ?? null },
+      ...(protection.partial && { partialPrice: protection.partial.price }),
       missing: stillMissing,
       lastRetryError: 'No se pudo poner en Hyperliquid tras la entrada',
     });
@@ -163,6 +175,58 @@ const parityMethods = {
       state, trading, candleTime: candle?.closeTime ?? null, hooks: this._operatorHooks(candle),
     });
     return unresolved.length;
+  },
+
+  /**
+   * Entre velas: lo que el operador dejó pendiente (liveOperator.pendingWork). Si
+   * solo hay que vigilar la salida parcial, basta con consultar su orden; con algo
+   * que hacer se lee la cuenta y se hace. No lanza: lo pendiente sigue para la próxima.
+   */
+  async _runParityPending(candle) {
+    const state = this._strategyState().operator;
+    const work = liveOperator.pendingWork(state);
+    if (work === 'none') return null;
+    try {
+      const trading = await this._operatorTrading();
+      if (work === 'watch' && !(await liveOperator.partialFilled(state, trading))) return null;
+      const snapshot = await this._getSnapshot(true);
+      if (snapshot.isFallback) return null;
+      const position = this._positionForSignal(snapshot);
+      const ownership = this._classifyPosition(position, true);
+      if (!['none', 'own', 'larger'].includes(ownership)) return null;
+      const market = await trading.getMarketLimits({ asset: this.bot.asset });
+      const result = await liveOperator.executeActions({
+        bot: this.bot,
+        actions: [],
+        candle,
+        trading,
+        position: toOperatorPosition(position, this.managed),
+        market,
+        equity: Number(snapshot.accountValue),
+        ownSize: ownership === 'larger' ? this.managed?.size ?? null : null,
+        managed: this.managed,
+        state,
+        hooks: this._operatorHooks(candle),
+        pendingOnly: true,
+      });
+      if (result.results.length) {
+        const closed = result.results.find((item) => item.kind === 'close' && item.status === 'done');
+        const partial = result.results.find((item) => item.kind === 'partial' && item.status === 'done');
+        let action = 'protection_resized';
+        if (closed) action = 'close';
+        else if (partial) action = 'partial_filled';
+        await this.appendRun('success', action, null, candle, {
+          executionProfile: 'parity',
+          pending: true,
+          results: result.results,
+          ...(result.missingProtection.length && { missingProtection: result.missingProtection }),
+        }).catch((error) => logger.warn('bot appendRun failed', { botId: this.bot?.id, error: error.message }));
+      }
+      return result;
+    } catch (error) {
+      logger.warn('bot parity pending failed', { botId: this.bot?.id, error: error.message });
+      return null;
+    }
   },
 
   /** Series extra de una v2, ya cerradas. */
@@ -206,6 +270,10 @@ const parityMethods = {
     }
     const definition = await this._loadDefinition(version);
     const own = toOperatorPosition(position, this.managed);
+    // La misma vela otra vez (reinicio): se parte del `state` de antes de ella.
+    const saved = this._strategyState();
+    const candleTime = closedCandles.at(-1)?.closeTime ?? null;
+    const before = (saved.strategyCandle === candleTime ? saved.strategyBefore : saved.strategy) ?? {};
     const openedAt = this.managed && !this.managed.pending ? this.managed.openedAt : null;
     const context = {
       market: { candles: closedCandles },
@@ -213,11 +281,11 @@ const parityMethods = {
       equity: Number(snapshot.accountValue) || null,
       barsSinceEntry: own && openedAt ? closedCandles.filter((item) => item.closeTime > openedAt).length : null,
       params: version.params,
-      state: this._strategyState().strategy ?? {},
+      state: before,
       extraSeries: await this._loadExtraSeries(definition),
     };
     const result = await this._evaluateStrategy(version, closedCandles, position, { contract: 'v2', context });
-    return { contract: 'v2', intents: result.intents, state: result.state };
+    return { contract: 'v2', intents: result.intents, state: result.state, stateBefore: before };
   },
 
   /**
@@ -265,13 +333,8 @@ const parityMethods = {
       ownSize: ownership === 'larger' ? this.managed?.size ?? null : null,
       managed: this.managed,
       state: this._strategyState().operator ?? null,
-      hooks: this._operatorHooks(candle),
+      hooks: this._operatorHooks(candle, evaluation.contract === 'v2' ? { state: evaluation.state, before: evaluation.stateBefore } : null),
     });
-    // El `state` de la estrategia vale desde que la vela termina.
-    if (evaluation.contract === 'v2') {
-      await this._saveStrategyState({ ...this._strategyState(), strategy: evaluation.state, operator: result.state })
-        .catch((error) => logger.warn('bot strategy state persist failed', { botId: this.bot?.id, error: error.message }));
-    }
     const opened = result.results.find((item) => item.kind === 'open' && item.status === 'done');
     const closed = result.results.find((item) => item.kind === 'close' && item.status === 'done');
     let action = 'hold';
@@ -300,4 +363,6 @@ const parityMethods = {
   },
 };
 
-module.exports = { UNCONFIRMED_NOTICE, parityMethods, toOperatorPosition };
+module.exports = {
+  KNOWN_EXECUTION_PROFILES, UNCONFIRMED_NOTICE, parityMethods, toOperatorPosition,
+};

@@ -326,8 +326,11 @@ const protectionMethods = {
     // Aceptada hace un momento y aún sin listar: ya está puesta.
     if (oid && !listed && Date.now() - marker[`${kind}PlacedAt`] < ORDER_LIST_LAG_MS) return 0;
     const ownPrice = Number(formatPrice(trigger));
+    // La salida parcial de un bot `parity` es un TP, pero no cubre la posición.
+    const partialPrice = kind === 'tp' && marker.partialPrice ? Number(formatPrice(marker.partialPrice)) : null;
     const covered = orders
       .filter((order) => order.kind === kind)
+      .filter((order) => partialPrice == null || (oid && order.oid === oid) || Math.abs(order.triggerPx - partialPrice) > partialPrice * 1e-6)
       // Un SL/TP anterior a la entrada es de otra posición, salvo que su precio sea el nuestro.
       .filter((order) => (oid && order.oid === oid)
         || order.timestamp >= marker.since - EXCHANGE_CLOCK_SKEW_MS

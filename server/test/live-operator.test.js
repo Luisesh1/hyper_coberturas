@@ -36,7 +36,12 @@ function setup(t, options = {}) {
       bot: BOT, actions, candle, trading, position, market: MARKET, equity: 10_000, managed: store.managed, state: store.state, hooks, ...extra,
     });
   };
-  return { exchange, trading, store, hooks, run };
+  /** Entre velas: solo lo pendiente (la parcial, su efecto, un cambio de SL/TP). */
+  const pending = (extra = {}) => executeActions({
+    bot: BOT, actions: [], candle: CANDLE, trading, position: exchange.position(), market: MARKET, equity: 10_000,
+    managed: store.managed, state: store.state, hooks, pendingOnly: true, ...extra,
+  });
+  return { exchange, trading, store, hooks, run, pending };
 }
 
 test('el cloid sale del bot, la vela y la acción, y no de su posición en la lista', () => {
@@ -291,10 +296,10 @@ test('salida parcial de legacy: TP reduce-only por la parte; ejecutada, el stop 
   }], { sizing: { stopLossPct: 2, contract: 'legacy' } });
   assert.deepEqual(exchange.triggers(), [{ kind: 'sl', size: 0.5, triggerPx: 1960 }, { kind: 'tp', size: 0.25, triggerPx: 2100 }]);
   // Salta el TP parcial.
-  exchange.state.position.qty = 0.25;
-  exchange.state.triggers = exchange.state.triggers.filter((item) => item.kind !== 'tp');
   exchange.state.mid = 2100;
   exchange.state.mark = 2100;
+  exchange.fire((item) => item.kind === 'tp');
+  assert.equal(exchange.position().qty, 0.25);
   const next = { closeTime: CANDLE.closeTime + 3_600_000, close: 2100 };
   await run([], { candle: next });
   assert.deepEqual(exchange.triggers(), [{ kind: 'sl', size: 0.25, triggerPx: 2000 }]);
@@ -343,4 +348,169 @@ test('propiedad: en secuencias al azar nunca se repite un cloid ni queda una pos
       assert.ok(stops === 0 || stops >= held.qty - 1e-9, `ronda ${round}: stop ${stops} para ${held.qty}`);
     }
   }
+});
+
+const PARTIAL_OPEN = [{
+  kind: 'open', side: 'long', size: { usd: 1_000 }, reason: 'a', partial: { price: 2100, percent: 50, breakEven: true },
+}];
+const LEGACY_SL = { sizing: { stopLossPct: 2, contract: 'legacy' } };
+
+test('entre velas: ejecutada la parcial, el stop pasa a la entrada en ese momento, sin esperar al cierre', async (t) => {
+  const { exchange, run, pending } = setup(t);
+  await run(PARTIAL_OPEN, LEGACY_SL);
+  // Sin ejecutarse, mirar no envía nada.
+  const before = exchange.sent().length;
+  await pending();
+  assert.equal(exchange.sent().length, before);
+
+  exchange.state.mid = 2100;
+  exchange.state.mark = 2100;
+  exchange.fire((item) => item.kind === 'tp');
+  const result = await pending();
+  assert.deepEqual(exchange.triggers(), [{ kind: 'sl', size: 0.25, triggerPx: 2000 }]);
+  assert.deepEqual(result.results.map(({ kind, status }) => [kind, status]), [['partial', 'done'], ['resize', 'done']]);
+  // Ya hecho: la vela siguiente no lo repite.
+  const after = exchange.sent().length;
+  await run([], { candle: { closeTime: CANDLE.closeTime + 3_600_000, close: 2100 } });
+  assert.equal(exchange.sent().length, after);
+});
+
+test('entre velas: si el precio ya volvió por debajo de la entrada, se cierra como el stop del simulador', async (t) => {
+  const { exchange, run, pending } = setup(t);
+  await run(PARTIAL_OPEN, LEGACY_SL);
+  exchange.state.mid = 2100;
+  exchange.fire((item) => item.kind === 'tp');
+  exchange.state.mid = 1995;
+  exchange.state.mark = 1995;
+  const result = await pending();
+  assert.equal(exchange.position(), null);
+  assert.equal(result.results.at(-1).reason, 'stop_loss');
+});
+
+test('la orden parcial que no entra se reintenta con otro cloid hasta quedar puesta', async (t) => {
+  const { exchange, store, trading, hooks, run, pending } = setup(t);
+  exchange.failNext('placeTP', 'reject');
+  const result = await run(PARTIAL_OPEN, LEGACY_SL);
+  assert.deepEqual(result.missingProtection, ['partial']);
+  assert.deepEqual(exchange.triggers(), [{ kind: 'sl', size: 0.5, triggerPx: 1960 }]);
+  const first = exchange.sent().filter((call) => call.method === 'placeTP')[0].cloid;
+
+  exchange.failNext('placeTP', 'rate-limit');
+  exchange.state.statusDown = true;
+  await pending();
+  // Sin saber si entró, no se manda otra; el bot la consulta antes (settleOrders).
+  const waiting = exchange.sent().length;
+  await pending();
+  assert.equal(exchange.sent().length, waiting);
+  exchange.state.statusDown = false;
+  store.state = (await settleOrders({ state: store.state, trading, candleTime: CANDLE.closeTime, hooks })).state;
+  const retried = await pending();
+  assert.deepEqual(retried.missingProtection, []);
+  const cloids = exchange.sent().filter((call) => call.method === 'placeTP').map((call) => call.cloid);
+  // El rechazado y el siguiente intento llevan cloids distintos; el que no se supo, el mismo al reenviarse.
+  assert.deepEqual(cloids.map((cloid) => cloids.indexOf(cloid)), [0, 1, 1]);
+  assert.notEqual(cloids.at(-1), first);
+  assert.deepEqual(exchange.triggers(), [{ kind: 'sl', size: 0.5, triggerPx: 1960 }, { kind: 'tp', size: 0.25, triggerPx: 2100 }]);
+  assert.ok(store.state.protection.partial.ref);
+});
+
+test('el SL/TP al nuevo tamaño tras reducir es un paso propio: tras un reinicio se termina', async (t) => {
+  const { exchange, store, hooks, run } = setup(t);
+  await run([{ kind: 'open', side: 'long', size: { usd: 1_000 }, reason: 'a' }], { sizing: { stopLossPct: 2 } });
+  // Lo guardado justo tras ejecutarse la reducción: ahí se cae el proceso.
+  let crashPoint = null;
+  const save = hooks.save;
+  hooks.save = async (state) => {
+    await save(state);
+    const reduced = Object.values(state.orders).some((item) => item.role === 'exit' && item.status === 'done');
+    if (reduced && state.resize && !crashPoint) crashPoint = structuredClone(state);
+  };
+  exchange.failNext('placeSL', 'reject');
+  const next = { closeTime: CANDLE.closeTime + 3_600_000, close: 2000 };
+  const intents = [{ kind: 'close', fraction: 0.5, reason: 'b' }];
+  await run(intents, { candle: next });
+  assert.equal(exchange.position().qty, 0.25);
+  // El SL sigue por el tamaño de antes.
+  assert.deepEqual(exchange.triggers(), [{ kind: 'sl', size: 0.5, triggerPx: 1960 }]);
+
+  store.state = crashPoint;
+  const before = exchange.orders().length;
+  const result = await run(intents, { candle: next });
+  assert.equal(exchange.orders().length, before, 'la reducción no se repite');
+  assert.deepEqual(exchange.triggers(), [{ kind: 'sl', size: 0.25, triggerPx: 1960 }]);
+  assert.equal(result.results.find((item) => item.kind === 'resize').status, 'done');
+  assert.equal(store.state.resize, null);
+});
+
+test('cambiar el TP quita solo la orden del bot de ese nivel, no la parcial ni otra al mismo precio', async (t) => {
+  const { exchange, run } = setup(t);
+  await run([{
+    kind: 'open', side: 'long', size: { usd: 1_000 }, reason: 'a', partial: { price: 2100, percent: 50, breakEven: false },
+  }], { sizing: { stopLossPct: 2, takeProfitPct: 5, contract: 'legacy' } });
+  // TP del bot en 2100 y la parcial también en 2100.
+  assert.deepEqual(exchange.triggers().map(({ kind, triggerPx }) => [kind, triggerPx]), [['sl', 1960], ['tp', 2100], ['tp', 2100]]);
+  const next = { closeTime: CANDLE.closeTime + 3_600_000, close: 2000 };
+  await run([{ kind: 'protect', takeProfit: 2200, reason: 'b' }], { candle: next });
+  assert.deepEqual(exchange.triggers(), [
+    { kind: 'sl', size: 0.5, triggerPx: 1960 }, { kind: 'tp', size: 0.25, triggerPx: 2100 }, { kind: 'tp', size: 0.5, triggerPx: 2200 },
+  ]);
+});
+
+test('propiedad: con parciales, saltos y pasadas entre velas, un solo SL del tamaño de la posición y ningún cloid repetido', async (t) => {
+  let seed = 7;
+  const random = () => {
+    seed = (seed * 1103515245 + 12345) % 2147483648;
+    return seed / 2147483648;
+  };
+  const modes = ['timeout-applied', 'timeout-lost', 'rate-limit', 'reject'];
+  const methods = ['placeOrder', 'placeSL', 'placeTP'];
+  const seen = { checked: 0, fired: 0, resized: 0 };
+  for (let round = 0; round < 40; round += 1) {
+    const { exchange, store, trading, hooks, run, pending } = setup(t, { liquidity: 1 });
+    for (let bar = 0; bar < 12; bar += 1) {
+      const candle = { closeTime: CANDLE.closeTime + (bar * 3_600_000), close: 2000 };
+      exchange.state.mid = 1950 + Math.floor(random() * 100);
+      exchange.state.mark = exchange.state.mid;
+      if (random() < 0.3) exchange.failNext(methods[Math.floor(random() * 3)], modes[Math.floor(random() * modes.length)]);
+      const pick = random();
+      let intents = [];
+      if (pick < 0.3) {
+        intents = [{
+          kind: 'open', side: 'long', size: { usd: 1_000 }, reason: 'o', partial: { price: 2060, percent: 50, breakEven: random() < 0.5 },
+        }];
+      } else if (pick < 0.5) intents = [{ kind: 'close', fraction: [0.25, 0.5, 1][Math.floor(random() * 3)], reason: 'c' }];
+      const options = { candle, sizing: { stopLossPct: 3, contract: 'legacy' } };
+      await run(intents, options);
+      await run(intents, options);
+      // Entre velas: a veces salta un TP, y se mira lo pendiente.
+      for (let tick = 0; tick < 3; tick += 1) {
+        if (random() < 0.3 && exchange.triggers().some(({ kind }) => kind === 'tp')) {
+          exchange.state.mid = 2060;
+          exchange.fire((item) => item.kind === 'tp');
+          seen.fired += 1;
+          exchange.state.mark = 2060;
+        }
+        store.state = (await settleOrders({ state: store.state, trading, candleTime: store.state?.candleTime ?? null, hooks })).state;
+        const passed = await pending();
+        if (passed.results.some(({ kind }) => kind === 'resize')) seen.resized += 1;
+      }
+    }
+    // Sin fallos por delante, una última pasada deja todo resuelto.
+    exchange.state.failures = [];
+    exchange.state.statusDown = false;
+    store.state = (await settleOrders({ state: store.state, trading, candleTime: store.state?.candleTime ?? null, hooks })).state;
+    await pending();
+    const { executed } = exchange.state;
+    assert.equal(new Set(executed).size, executed.length, `ronda ${round}: un cloid se ejecuta una sola vez`);
+    const held = exchange.position();
+    const stops = exchange.triggers().filter(({ kind }) => kind === 'sl');
+    if (!held) continue;
+    // Una entrada sin confirmar la resuelve el bot (marca de protección), no el operador.
+    if (!store.state?.protection) continue;
+    assert.equal(stops.length, 1, `ronda ${round}: ${JSON.stringify(exchange.triggers())}`);
+    assert.ok(Math.abs(stops[0].size - held.qty) < 1e-9, `ronda ${round}: stop ${stops[0].size} para ${held.qty}`);
+    seen.checked += 1;
+  }
+  t.diagnostic(JSON.stringify(seen));
+  assert.ok(seen.checked >= 10 && seen.fired >= 10 && seen.resized >= 5, JSON.stringify(seen));
 });

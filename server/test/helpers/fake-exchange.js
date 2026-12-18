@@ -171,8 +171,8 @@ function createFakeExchange({
     },
     async placeTP(params) {
       state.calls.push({ method: 'placeTP', ...params });
-      placeTrigger('tp', params);
-      return { status: 'ok' };
+      // Como hyperliquid.service: devuelve el oid.
+      return placeTrigger('tp', params);
     },
     async getFrontendOpenOrders() {
       return state.triggers.map((item) => ({
@@ -215,6 +215,21 @@ function createFakeExchange({
     /** La posición como la lee el operador. */
     position: () => (state.position ? { side: state.position.side, qty: state.position.qty, entryPrice: state.position.entryPx } : null),
     triggers: () => state.triggers.map(({ kind, size, triggerPx }) => ({ kind, size, triggerPx })),
+    /**
+     * Salta el SL/TP que cumpla `match`: reduce-only a mercado en su precio, como
+     * mucho la posición. SIN VERIFICAR en testnet: el estado que queda (`filled`).
+     */
+    fire(match) {
+      const item = state.triggers.find(match);
+      if (!item) throw new Error('No hay ese SL/TP');
+      state.triggers = state.triggers.filter((other) => other !== item);
+      const held = Math.abs(signed());
+      const qty = Math.min(item.size, held);
+      if (qty > 0) applyFill(item.isBuy, qty, item.triggerPx);
+      const entry = state.orders.get(item.cloid);
+      state.orders.set(item.cloid, { ...entry, sz: '0', status: 'filled' });
+      return qty;
+    },
   };
 }
 

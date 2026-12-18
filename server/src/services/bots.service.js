@@ -13,6 +13,7 @@ const { getActivationBlock } = require('./bot-activation');
 const botRegistry = require('./bot.registry');
 const { readPendingChanges } = require('./lab/pending-changes');
 const { matchManagedPosition, publicManagedPosition, readPosition } = require('./bot-managed-position');
+const { KNOWN_EXECUTION_PROFILES } = require('./bot-parity.mixin');
 const { AppError, ValidationError, NotFoundError } = require('../errors/app-error');
 
 const ANY_ASSET = '*';
@@ -28,7 +29,8 @@ const PARITY_CHANGES = [
   'Al invertir, si el cierre se ejecuta solo en parte no se abre la contraria: lo que queda conserva su SL/TP y el cierre se reintenta en la vela siguiente.',
   'Si al ejecutarse la entrada el precio ya pasó su SL o TP, la posición se cierra en ese momento.',
   'Puede abrir con un tamaño en % del capital de la cuenta.',
-  'Hace lo mismo que el backtest y la sombra: las mismas acciones, en el mismo orden.',
+  'Tras la salida parcial, el SL/TP pasa a lo que queda (y el stop a la entrada, si la estrategia lo pide) en cuanto el bot la ve ejecutada, en pocos segundos; el backtest lo hace en el mismo instante, así que con un movimiento muy rápido el resultado puede ser distinto.',
+  'Hace lo mismo que el backtest y la sombra: las mismas acciones, en el mismo orden, salvo esos segundos de espera.',
 ];
 const PARITY_REQUIRED = 'Este bot usa la ejecución anterior. Al guardarlo pasará a la nueva, que cambia cómo opera: revisa los cambios y confirma.';
 
@@ -74,7 +76,7 @@ function mapBot(row, hasPendingChanges = null) {
     sizeUsd,
     sizingMode: row.sizing_mode === 'pct_equity' ? 'pct_equity' : 'usd',
     pctEquity: row.pct_equity != null ? Number(row.pct_equity) : null,
-    executionProfile: row.execution_profile === 'parity' ? 'parity' : 'legacy',
+    executionProfile: row.execution_profile ?? 'legacy',
     stopLossPct: row.stop_loss_pct != null ? Number(row.stop_loss_pct) : null,
     takeProfitPct: row.take_profit_pct != null ? Number(row.take_profit_pct) : null,
     status: row.status,
@@ -273,6 +275,10 @@ async function assertNoPosition(userId, row, action) {
  */
 function resolveProfile(current, bot, { actor, acceptParity }) {
   const profile = current?.executionProfile ?? 'legacy';
+  // De una versión posterior del servidor: aquí no se sabe qué cambiaría.
+  if (!KNOWN_EXECUTION_PROFILES.includes(profile)) {
+    throw new AppError(`Este bot usa una ejecución que esta versión del servidor no conoce (${profile}): no se puede cambiar aquí`, { status: 409, code: 'EXECUTION_PROFILE_UNKNOWN' });
+  }
   if (actor !== 'person') {
     if (bot.sizingMode === 'pct_equity' && profile !== 'parity') {
       throw new ValidationError('El tamaño en % del capital solo funciona con la ejecución nueva');
@@ -426,5 +432,6 @@ module.exports = {
   mapBot,
   mapRun,
   updateBot,
+  resolveProfile,
   updateBotVersion,
 };
