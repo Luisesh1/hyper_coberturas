@@ -1,6 +1,6 @@
 const db = require('../db');
 
-/** Bloques de tasas de funding ya cerrados (migración 058). Son datos de mercado, sin dueño. */
+/** Bloques de tasas de funding ya cerrados (migración 060). Son datos de mercado, sin dueño. */
 
 /** Los guardados entre dos inicios de bloque, inclusive: Map de inicio a { rates, fetchedAt }. */
 async function getBlocks(asset, from, to) {
