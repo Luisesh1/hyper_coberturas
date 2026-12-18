@@ -252,7 +252,8 @@ test('un nivel que la ejecución ya pasó cierra en el momento, con sus costes',
   assert.equal(trades[0].reason, 'take_profit');
   assert.equal(trades[0].exitTime, HOUR);
   assert.equal(trades[0].entryPrice, 101);
-  assert.equal(trades[0].exitPrice, 99.99);
+  // Sale al cierre (100) con un solo deslizamiento, no desde la entrada ya deslizada.
+  assert.equal(trades[0].exitPrice, 99);
   assert.ok(trades[0].pnl < -10);
 });
 

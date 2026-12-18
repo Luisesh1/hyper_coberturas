@@ -76,7 +76,9 @@ function describeMetrics(engineMetrics) {
  * Comparativas, de una en una. Que falle una no invalida la prueba ni la otra:
  * queda en `error`, el primer fallo. Si lo que falla es el ejecutor, lanza: repetir
  * la prueba dará las dos. Un script que muere a mitad ('killed') no es ese caso.
- * El funding también es un coste: `noCosts` no lo lleva.
+ * Lo que compara cada una: `buyHold` (comprar y mantener) paga comisión,
+ * deslizamiento y funding, como la estrategia; `noCosts` (la misma estrategia sin
+ * costes) no lleva ninguno de los tres, tampoco el funding.
  */
 async function runBenchmarks(run, { strategy, actualFrom, signal }) {
   const inputs = {

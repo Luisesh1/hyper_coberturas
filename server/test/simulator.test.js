@@ -80,6 +80,19 @@ test('el parcial a la apertura es mejor, y si la vela vuelve a la entrada se cie
   assert.deepEqual([trade.exitPrice, trade.qty, trade.pnl, trade.sizeUsd], [101.6, 10, 16, 1_000]);
 });
 
+test('una entrada que ya pasó su propio nivel se cierra al cierre de la vela, deslizado una sola vez', () => {
+  for (const side of ['long', 'short']) {
+    const sim = simulator({ costs: { slippageRate: 0.01 } });
+    const first = bar(0, 100);
+    sim.onCandle(first);
+    // El objetivo está del lado bueno del cierre, pero la entrada deslizada (101 o 99) ya lo pasa.
+    const takeProfit = side === 'long' ? 100.5 : 99.5;
+    const { actions } = sim.reduce([{ kind: 'open', side, takeProfit, reason: 'x' }], first);
+    const { trades } = sim.apply(actions, first);
+    assert.deepEqual(exits(trades), [['take_profit', side === 'long' ? 99 : 101]]);
+  }
+});
+
 test('sin precio de apertura no hay hueco que mirar', () => {
   const { trades } = afterOpen('long', { ...bar(1, 90, 99, 85, 98), open: null }, { stopLossPct: 5 });
   assert.deepEqual(exits(trades), [['stop_loss', 95]]);

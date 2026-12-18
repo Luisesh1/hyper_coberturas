@@ -234,8 +234,9 @@ function createSimulator({ sizing: { leverage = 1, marginMode = 'cross', ...sizi
     trackRisk(candle.closeTime);
 
     // La ejecución pudo pasar un nivel propio. En legacy salta en la vela siguiente.
+    // Sale al cierre de la vela: el deslizamiento de la salida se aplica una sola vez.
     const crossed = isV2 && crossedAt(price);
-    if (crossed) closeAtLevel(crossed, price, candle);
+    if (crossed) closeAtLevel(crossed, referencePrice, candle);
     return null;
   }
 
