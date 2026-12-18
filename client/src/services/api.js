@@ -59,6 +59,13 @@ export const agentConsentApi = {
   decide:  (authRequest, ticket, decision)   => request('POST', '/agent-access/consent/decision', { request: authRequest, ticket, decision }),
 };
 
+// Ajustes › Acceso de agentes
+export const agentAccessApi = {
+  status: ()   => request('GET', '/agent-access/status'),
+  grants: ()   => request('GET', '/agent-access/grants'),
+  revoke: (id) => request('DELETE', `/agent-access/grants/${encodeURIComponent(id)}`),
+};
+
 // ------------------------------------------------------------------
 // Usuarios (gestión por superuser)
 // ------------------------------------------------------------------

@@ -704,6 +704,17 @@ test('un fallo de la base no se confunde con un token malo', { skip }, async (t)
 
 // ── Concesiones ─────────────────────────────────────────────────────────────
 
+test('estado para Ajustes: la dirección del MCP, o que está apagado, sin el motivo', { skip }, async (t) => {
+  const ctx = await start(t);
+  const status = () => ctx.call('/api/agent-access/status', { token: sessionOf(1) });
+  assert.equal((await ctx.call('/api/agent-access/status')).status, 401);
+  assert.deepEqual((await status()).body, { success: true, data: { enabled: true, url: ctx.resource } });
+  const before = { ...config.agentOauth };
+  t.after(() => Object.assign(config.agentOauth, before));
+  Object.assign(config.agentOauth, resolveAgentOauth({}, true));
+  assert.deepEqual((await status()).body, { success: true, data: { enabled: false, url: null } });
+});
+
 test('ver y revocar las propias; las ajenas, como si no existieran', { skip }, async (t) => {
   const ctx = await start(t);
   const mine = await ctx.connect({ clientName: 'ChatGPT' });

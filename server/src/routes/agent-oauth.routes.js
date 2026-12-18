@@ -134,6 +134,10 @@ accessRouter.post('/consent/decision', validate(consentDecisionSchema), asyncHan
   res.json({ success: true, data: await service.decideConsent(req.user, req.body) });
 }));
 
+accessRouter.get('/status', (_req, res) => {
+  res.json({ success: true, data: service.accessStatus() });
+});
+
 accessRouter.get('/grants', asyncHandler(async (req, res) => {
   res.json({ success: true, data: await service.listGrants(req.user.userId) });
 }));

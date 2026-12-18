@@ -418,6 +418,11 @@ async function verifyAccessToken(raw) {
 
 // ── Concesiones ──────────────────────────────────────────────────────────────
 
+/** Para Ajustes: la dirección que se pega en la aplicación, o que está apagado. */
+function accessStatus() {
+  return oauth().enabled ? { enabled: true, url: oauth().resource } : { enabled: false, url: null };
+}
+
 async function listGrants(userId) {
   const grants = await repository.listGrants(userId, Date.now());
   return grants.map(({ redirectUri, ...grant }) => ({ ...grant, redirectHost: new URL(redirectUri).host }));
@@ -433,6 +438,7 @@ module.exports = {
   OAuthError,
   OFFERED_SCOPES,
   SCOPES,
+  accessStatus,
   authorizationServerMetadata,
   decideConsent,
   exchangeToken,

@@ -2,7 +2,7 @@ import { useState, useEffect, useCallback } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { useTradingContext } from '../../context/TradingContext';
 import { useConfirmAction } from '../../hooks/useConfirmAction';
-import { settingsApi } from '../../services/api';
+import { agentAccessApi, settingsApi } from '../../services/api';
 import { ConfirmDialog } from '../../components/shared/ConfirmDialog';
 import { SettingsSidebar } from './components/SettingsSidebar';
 import { HyperliquidAccountsSection } from './components/HyperliquidAccountsSection';
@@ -13,9 +13,10 @@ import { AlchemySection } from './components/AlchemySection';
 import { DrpcSection } from './components/DrpcSection';
 import { DeltaNeutralRiskSection } from './components/DeltaNeutralRiskSection';
 import { BinanceOptionsSection } from './components/BinanceOptionsSection';
+import { AgentAccessSection } from './components/AgentAccessSection';
 import styles from './SettingsPage.module.css';
 
-const SECTION_KEYS = new Set(['accounts', 'binanceOptions', 'deltaNeutralRisk', 'telegram', 'etherscan', 'alchemy', 'drpc']);
+const SECTION_KEYS = new Set(['accounts', 'agents', 'binanceOptions', 'deltaNeutralRisk', 'telegram', 'etherscan', 'alchemy', 'drpc']);
 
 function SettingsPage() {
   const { accounts, accountsError, refreshAccounts, addNotification } = useTradingContext();
@@ -34,6 +35,7 @@ function SettingsPage() {
   const [hasDrpc, setHasDrpc] = useState(false);
   const [deltaNeutralRiskControls, setDeltaNeutralRiskControls] = useState(null);
   const [binanceOptions, setBinanceOptions] = useState({ configured: false, alias: null });
+  const [agents, setAgents] = useState(null); // { enabled, connected }
 
   // Fetch status for hero badges
   useEffect(() => {
@@ -50,6 +52,9 @@ function SettingsPage() {
       .catch(() => {});
     settingsApi.getAlchemy()
       .then((d) => setHasAlchemy(d?.hasApiKey || false))
+      .catch(() => {});
+    Promise.all([agentAccessApi.status(), agentAccessApi.grants()])
+      .then(([status, grants]) => setAgents({ enabled: status.enabled, connected: grants.length }))
       .catch(() => {});
   }, []);
 
@@ -94,6 +99,10 @@ function SettingsPage() {
     binanceOptions: {
       ok: !!binanceOptions?.configured,
       text: binanceOptions?.configured ? (binanceOptions.alias || 'Configurada') : 'Sin configurar',
+    },
+    agents: {
+      ok: !!agents?.enabled && agents.connected > 0,
+      text: !agents ? '—' : (!agents.enabled ? 'Apagado' : (agents.connected === 1 ? '1 conectada' : `${agents.connected} conectadas`)),
     },
     telegram: { ok: telegramEnabled, text: telegramEnabled ? 'Activo' : 'Inactivo' },
     etherscan: { ok: hasEtherscan, text: hasEtherscan ? 'Configurada' : 'Sin configurar' },
@@ -146,6 +155,7 @@ function SettingsPage() {
               onDeleteAccount={handleDeleteAccount}
             />
           )}
+          {section === 'agents' && <AgentAccessSection onStatusChange={setAgents} />}
           {section === 'binanceOptions' && (
             <BinanceOptionsSection onStatusChange={setBinanceOptions} />
           )}
