@@ -12,6 +12,7 @@ const config = require('../config');
 const { placePositionProtection } = require('./protection.service');
 const balanceCacheService = require('./balance-cache.service');
 const { formatPrice, formatSize } = require('../utils/format');
+const { formatSteps } = require('../utils/size-steps');
 const { computeExtractableSlotSurplusUsd } = require('../utils/isolated-margin');
 const logger = require('./logger.service');
 const leverageMutex = require('./leverage.mutex');
@@ -84,7 +85,7 @@ class TradingService {
     }
   }
 
-  async _openPosition({ asset, side, size, leverage, marginMode, limitPrice, maxSlippageBps, cloid = null }, progress) {
+  async _openPosition({ asset, side, size, leverage, marginMode, limitPrice, maxSlippageBps, cloid = null, exactSteps = false }, progress) {
     const assetName = asset.toUpperCase();
     const isBuy = side === 'long';
     const lev = leverage || config.trading.defaultLeverage;
@@ -186,7 +187,7 @@ class TradingService {
       const result = await this.hl.placeOrder({
         assetIndex,
         isBuy,
-        size: formatSize(size, szDecimals),
+        size: exactSteps ? formatSteps(size, szDecimals) : formatSize(size, szDecimals),
         price: orderPrice,
         reduceOnly: false,
         tif: limitPrice ? 'Gtc' : 'Ioc',
@@ -216,8 +217,11 @@ class TradingService {
     });
   }
 
-  /** `side`: si se indica y la posición es del otro lado, no envía nada. */
-  async closePosition({ asset, side = null, size, maxSlippageBps, cloid = null }) {
+  /**
+   * `side`: si se indica y la posición es del otro lado, no envía nada.
+   * `exactSteps`: la cantidad ya está en pasos del activo (bots `parity`); sin él, formatSize.
+   */
+  async closePosition({ asset, side = null, size, maxSlippageBps, cloid = null, exactSteps = false }) {
     const assetName = asset.toUpperCase();
 
     const state = await this.hl.getClearinghouseState();
@@ -251,6 +255,7 @@ class TradingService {
     const midPrice = parseFloat(mids[assetName]);
     if (!midPrice) throw new Error(`Precio no disponible para ${assetName}`);
 
+    const wireSize = exactSteps ? formatSteps(closeSize, szDecimals) : formatSize(closeSize, szDecimals);
     const slippage = resolveOrderSlippage(maxSlippageBps);
     const closePrice = isLong
       ? formatPrice(midPrice * (1 - slippage))
@@ -259,7 +264,7 @@ class TradingService {
     let result = await this.hl.placeOrder({
       assetIndex,
       isBuy: !isLong,
-      size: formatSize(closeSize, szDecimals),
+      size: wireSize,
       price: closePrice,
       reduceOnly: true,
       tif: 'Ioc',
@@ -281,7 +286,7 @@ class TradingService {
       result = await this.hl.placeOrder({
         assetIndex,
         isBuy: !isLong,
-        size: formatSize(closeSize, szDecimals),
+        size: wireSize,
         price: aggressivePrice,
         reduceOnly: true,
         tif: 'Ioc',
@@ -402,8 +407,9 @@ class TradingService {
   }
 
   /** `result.slOid` y `result.tpOid`: el `oid` de cada orden. `slCloid`/`tpCloid`: el identificador que ponerles. */
-  async setSLTP({ asset, side, size, slPrice, tpPrice, slCloid = null, tpCloid = null }) {
+  async setSLTP({ asset, side, size, slPrice, tpPrice, slCloid = null, tpCloid = null, exactSteps = false }) {
     const result = await placePositionProtection({
+      exactSteps,
       hl: this.hl,
       asset,
       side,

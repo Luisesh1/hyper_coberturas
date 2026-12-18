@@ -264,7 +264,7 @@ async function executeActions({
   /** Pone un SL o TP. Devuelve su oid o null si no quedó puesto. */
   async function placeLevel(action, kind, price, size, leg = kind) {
     const placed = await order(action, leg, (cloid) => trading.setSLTP({
-      asset, side: current.side, size, [`${kind}Price`]: price, [`${kind}Cloid`]: cloid,
+      asset, side: current.side, size, [`${kind}Price`]: price, [`${kind}Cloid`]: cloid, exactSteps: true,
     }), { isTrigger: true });
     if (placed.outcome !== 'done') return null;
     return placed.oid ?? placed.response?.result?.[`${kind}Oid`] ?? true;
@@ -290,7 +290,7 @@ async function executeActions({
   async function closeAll(action, reason, leg = 'order') {
     const size = heldQty();
     const sent = await order(action, leg, (cloid) => trading.closePosition({
-      accountId: bot.accountId, asset, side: current.side, size, cloid,
+      accountId: bot.accountId, asset, side: current.side, size, cloid, exactSteps: true,
     }), { isClose: true, role: 'exit' });
     if (sent.outcome === 'unsaved') {
       results.push(failure(action, 'order_unsaved', { error: sent.error.message }));
@@ -391,7 +391,7 @@ async function executeActions({
     record = pending;
 
     const sent = await order(action, 'order', (cloid) => trading.openPosition({
-      accountId: bot.accountId, asset, side: action.side, size: qty, leverage: bot.leverage, marginMode: bot.marginMode, cloid,
+      accountId: bot.accountId, asset, side: action.side, size: qty, leverage: bot.leverage, marginMode: bot.marginMode, cloid, exactSteps: true,
     }));
     if (sent.outcome === 'unsaved' || sent.outcome === 'rejected') {
       // Seguro que no entró: vuelve el registro de antes (null tras cerrar al invertir).
@@ -432,7 +432,7 @@ async function executeActions({
     if (plan.type === 'skip') return results.push(failure(action, plan.code));
     if (plan.type === 'close') return closeAll(action, action.reason);
     const sent = await order(action, 'order', (cloid) => trading.closePosition({
-      accountId: bot.accountId, asset, side: current.side, size: plan.qty, cloid,
+      accountId: bot.accountId, asset, side: current.side, size: plan.qty, cloid, exactSteps: true,
     }), { isClose: true, role: 'exit' });
     if (sent.outcome === 'unsaved') return results.push(failure(action, 'order_unsaved', { error: sent.error.message }));
     if (sent.outcome === 'unconfirmed') {
