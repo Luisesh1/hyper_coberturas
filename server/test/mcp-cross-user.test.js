@@ -2,7 +2,7 @@
  * Prueba cruzada de dos personas sobre TODAS las herramientas del MCP, sacadas del
  * registro: una herramienta nueva sin su caso aquí hace fallar la prueba.
  *
- * Ana tiene de todo (estrategia, versiones, pruebas, decisión y bot), marcado con
+ * Ana tiene de todo (estrategia, versiones, pruebas, decisión, indicador propio y bot), marcado con
  * ANA-PRIVADO. Beto, superuser y con su propia aplicación conectada, lo intenta con
  * cada herramienta: recibe lo mismo que si no existiera, no ve nada de Ana y no
  * cambia nada suyo. Sus cupos y su turno de velas son suyos. Con solo lectura, nada
@@ -29,6 +29,7 @@ async function snapshotOf(pool, userId) {
     experiment_runs: 'user_id = $1',
     strategy_decisions: 'strategy_id IN (SELECT id FROM strategies WHERE user_id = $1)',
     bot_instances: 'user_id = $1',
+    strategy_indicators: 'user_id = $1',
     agent_grants: 'user_id = $1',
   };
   // De una concesión cuenta qué permite y si sigue viva; su último uso cambia al usarla.
@@ -41,12 +42,25 @@ async function snapshotOf(pool, userId) {
   return parts.join('\n');
 }
 
-/** Ana con estrategia, dos versiones, una prueba terminada, otra en cola, una decisión y un bot. */
+/** Un indicador propio que se puede usar con `ctx.indicators.custom(slug, …)`. */
+async function indicatorOf(pool, userId, slug, mark) {
+  await pool.query(`INSERT INTO strategy_indicators(user_id,name,slug,script_source,created_at,updated_at) VALUES ($1,$2,$3,$4,1,1)`,
+    [userId, `${mark} indicador`, slug, `// ${mark} indicador\nmodule.exports.compute = (input) => input.map((candle) => candle.close);`]);
+}
+
+/** Código que usa el indicador propio `slug`. */
+const usesIndicator = (slug) => `module.exports.evaluate = async function evaluate(ctx) {
+  const values = ctx.indicators.custom('${slug}', ctx.market.candles({ limit: 20 }), {});
+  return Array.isArray(values) ? signal.hold() : signal.long();
+};`;
+
+/** Ana con estrategia, dos versiones, una prueba terminada, otra en cola, una decisión, un indicador y un bot. */
 async function anaWithEverything({ pool, ana, connect }) {
+  await indicatorOf(pool, ana, 'ana-ind', SECRET);
   await pool.query('UPDATE strategies SET name = $2, description = $3, script_source = $4 WHERE user_id = $1',
     [ana, `${SECRET} estrategia`, `${SECRET} descripción`, `// ${SECRET} código\nmodule.exports.evaluate = async () => signal.hold();`]);
   const owner = await connect(ana, ['read', 'research']);
-  const second = await owner.ok('save_version', { strategyId: 1, code: `// ${SECRET} v2\n${LONG}`, changeNote: `${SECRET} v2`, parentVersionId: 1001 });
+  const second = await owner.ok('save_version', { strategyId: 1, code: `// ${SECRET} v2\n${usesIndicator('ana-ind')}`, changeNote: `${SECRET} v2`, parentVersionId: 1001 });
   const done = await owner.ok('run_experiment', { versionId: 1001, idempotencyKey: 'hecha', hypothesis: `${SECRET} hipótesis`, config: PERIOD });
   const runId = await finish(done.experimentId);
   const pending = await owner.ok('run_experiment', { versionId: second.versionId, idempotencyKey: 'en-cola', hypothesis: `${SECRET} en cola`, config: PERIOD });
@@ -70,7 +84,10 @@ test('cada herramienta del registro, con lo de otra persona: como si no existier
   // identificadores se comprueban aparte, en `own`.
   const foreign = {
     get_strategy: ['code', 'versions', 'experiments', 'decisions', 'indicators', undefined].map((section) => [{ strategyId: 1, section }, { strategyId: MISSING, section }]),
-    get_version: [[{ versionId: 1001 }, { versionId: MISSING }], [{ versionId: a.v2 }, { versionId: MISSING }]],
+    get_version: [
+      ...['overview', 'code', 'params'].map((section) => [{ versionId: 1001, section }, { versionId: MISSING, section }]),
+      [{ versionId: a.v2, section: 'indicator', indicator: 'ana-ind' }, { versionId: MISSING, section: 'indicator', indicator: 'ana-ind' }],
+    ],
     diff_versions: [
       [{ fromVersionId: 1001, toVersionId: a.v2 }, { fromVersionId: MISSING, toVersionId: MISSING - 1 }],
       [{ fromVersionId: 1002, toVersionId: 1001 }, { fromVersionId: 1002, toVersionId: MISSING }],
@@ -95,6 +112,11 @@ test('cada herramienta del registro, con lo de otra persona: como si no existier
     list_strategies: async () => {
       const result = await stranger.call('list_strategies');
       assert.deepEqual(result.data.items.map(({ id }) => id), [2]);
+      return result;
+    },
+    get_strategy: async () => {
+      const result = await stranger.call('get_strategy', { strategyId: 2, section: 'indicators' });
+      assert.deepEqual(result.data.items, [], 'Beto no tiene indicadores: los de Ana no aparecen');
       return result;
     },
     get_bot_status: async () => {
@@ -185,4 +207,36 @@ test('con solo lectura, ninguna herramienta de escritura del registro hace nada;
   }
   assert.equal(await snapshotOf(pool, ana), before, 'nada ha cambiado');
   assert.equal((await experiments.getExperiment(ana, a.pending)).status, 'pending');
+});
+
+test('los indicadores propios son de cada persona: no se listan, no se copian ni se ejecutan en otra cuenta', { skip }, async (t) => {
+  const ctx = await start(t, { realEngine: true });
+  const { pool, ana, beto, connect } = ctx;
+  await indicatorOf(pool, ana, 'ana-ind', SECRET);
+  await indicatorOf(pool, beto, 'beto-ind', 'De Beto');
+  const stranger = await connect(beto, ['read', 'research']);
+  const before = await snapshotOf(pool, ana);
+
+  const listed = await stranger.ok('get_strategy', { strategyId: 2, section: 'indicators' });
+  assert.deepEqual(listed.items.map(({ slug }) => slug), ['beto-ind']);
+
+  // Con el suyo funciona: así, si falla con el de Ana, es por ser de Ana.
+  await stranger.ok('validate_strategy', { strategyId: 2, code: usesIndicator('beto-ind'), asset: 'BTC', timeframe: '1h' });
+  const own = await stranger.ok('save_version', { strategyId: 2, code: usesIndicator('beto-ind') });
+
+  const answers = [listed];
+  const validation = await stranger.call('validate_strategy', { strategyId: 2, code: usesIndicator('ana-ind'), asset: 'BTC', timeframe: '1h' });
+  assert.equal(validation.isError, true, JSON.stringify(validation.data));
+  assert.match(validation.data.error.message, /ana-ind/);
+  const saved = await stranger.call('save_version', { strategyId: 2, code: usesIndicator('ana-ind'), parentVersionId: own.versionId });
+  assert.equal(saved.isError, true, JSON.stringify(saved.data));
+  assert.match(saved.data.error.message, /no existen: ana-ind/);
+  answers.push(validation, saved);
+
+  const leaked = answers.filter(({ data, meta }) => JSON.stringify({ data, meta }).includes(SECRET));
+  assert.deepEqual(leaked, [], 'nada de Ana en ninguna respuesta');
+  const { rows } = await pool.query(`SELECT id FROM strategy_versions
+    WHERE strategy_id IN (SELECT id FROM strategies WHERE user_id = $1) AND (indicators_json::text || script_source) LIKE '%' || $2 || '%'`, [beto, SECRET]);
+  assert.deepEqual(rows, [], 'ninguna versión de Beto lleva el código de Ana');
+  assert.equal(await snapshotOf(pool, ana), before, 'nada de Ana ha cambiado');
 });
