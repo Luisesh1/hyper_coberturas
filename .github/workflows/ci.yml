@@ -124,6 +124,7 @@ jobs:
           test/lab-ownership.test.js
           test/agent-oauth.test.js
           test/mcp.test.js
+          test/mcp-cross-user.test.js
           test/session-version.test.js
           test/pin-legacy-bots.test.js
           test/wallet-usage.sql.test.js
