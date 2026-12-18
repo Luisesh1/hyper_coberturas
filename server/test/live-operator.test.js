@@ -467,6 +467,7 @@ test('propiedad: con parciales, saltos y pasadas entre velas, un solo SL del tam
   const seen = { checked: 0, fired: 0, resized: 0 };
   for (let round = 0; round < 40; round += 1) {
     const { exchange, store, trading, hooks, run, pending } = setup(t, { liquidity: 1 });
+    const fired = [];
     for (let bar = 0; bar < 12; bar += 1) {
       const candle = { closeTime: CANDLE.closeTime + (bar * 3_600_000), close: 2000 };
       exchange.state.mid = 1950 + Math.floor(random() * 100);
@@ -486,16 +487,28 @@ test('propiedad: con parciales, saltos y pasadas entre velas, un solo SL del tam
       for (let tick = 0; tick < 3; tick += 1) {
         if (random() < 0.3 && exchange.triggers().some(({ kind }) => kind === 'tp')) {
           exchange.state.mid = 2060;
-          exchange.fire((item) => item.kind === 'tp');
+          // A veces su orden a mercado se llena solo en parte, o nada, de momento.
+          const fraction = [1, 1, 0.4, 0][Math.floor(random() * 4)];
+          const cloid = exchange.fire((item) => item.kind === 'tp', { fraction });
+          if (fraction < 1) fired.push(cloid);
           seen.fired += 1;
           exchange.state.mark = 2060;
         }
         store.state = (await settleOrders({ state: store.state, trading, candleTime: store.state?.candleTime ?? null, hooks })).state;
         const passed = await pending();
         if (passed.results.some(({ kind }) => kind === 'resize')) seen.resized += 1;
+        // Nunca un SL menor que la posición.
+        const now = exchange.position();
+        const stop = exchange.triggers().filter(({ kind }) => kind === 'sl').reduce((sum, { size }) => sum + size, 0);
+        if (now && store.state?.protection && !store.state.resize && stop > 0) {
+          assert.ok(stop >= now.qty - 1e-9, `ronda ${round}: stop ${stop} para ${now.qty}`);
+        }
       }
     }
-    // Sin fallos por delante, una última pasada deja todo resuelto.
+    // Las parciales a medias terminan, y sin fallos por delante una última pasada lo resuelve.
+    for (const cloid of fired) {
+      if (exchange.state.orders.get(cloid).status === 'triggered') exchange.settleFired(cloid, { status: 'filled' });
+    }
     exchange.state.failures = [];
     exchange.state.statusDown = false;
     store.state = (await settleOrders({ state: store.state, trading, candleTime: store.state?.candleTime ?? null, hooks })).state;
@@ -513,4 +526,100 @@ test('propiedad: con parciales, saltos y pasadas entre velas, un solo SL del tam
   }
   t.diagnostic(JSON.stringify(seen));
   assert.ok(seen.checked >= 10 && seen.fired >= 10 && seen.resized >= 5, JSON.stringify(seen));
+});
+
+test('una parcial que saltó pero no se llenó no cuenta: el SL entero sigue y no se quita nada', async (t) => {
+  const { exchange, run, pending } = setup(t);
+  await run(PARTIAL_OPEN, LEGACY_SL);
+  exchange.state.mid = 2100;
+  exchange.state.mark = 2100;
+  const cloid = exchange.fire((item) => item.kind === 'tp', { fraction: 0 });
+  assert.equal(exchange.position().qty, 0.5);
+  const before = exchange.sent().length;
+  await pending();
+  await pending();
+  assert.equal(exchange.sent().length, before, 'ni SL nuevo ni cancelación');
+  assert.deepEqual(exchange.triggers(), [{ kind: 'sl', size: 0.5, triggerPx: 1960 }]);
+
+  // Su orden a mercado se llena después: ahora sí.
+  exchange.settleFired(cloid, { qty: 0.25 });
+  await pending();
+  assert.deepEqual(exchange.triggers(), [{ kind: 'sl', size: 0.25, triggerPx: 2000 }]);
+});
+
+test('una parcial llenada solo en parte: el SL nunca baja de la posición leída', async (t) => {
+  const { exchange, run, pending } = setup(t);
+  await run(PARTIAL_OPEN, LEGACY_SL);
+  exchange.state.mid = 2100;
+  exchange.state.mark = 2100;
+  const cloid = exchange.fire((item) => item.kind === 'tp', { fraction: 0.4 });
+  assert.equal(exchange.position().qty, 0.4);
+  await pending();
+  // 'triggered' y la posición aún por encima de lo que quedaría: el SL entero sigue.
+  assert.deepEqual(exchange.triggers(), [{ kind: 'sl', size: 0.5, triggerPx: 1960 }]);
+
+  // Hyperliquid la da por terminada sin llenar el resto: el SL cubre lo que hay de verdad.
+  exchange.settleFired(cloid, { qty: 0, status: 'filled' });
+  await pending();
+  assert.deepEqual(exchange.triggers(), [{ kind: 'sl', size: 0.4, triggerPx: 2000 }]);
+});
+
+test('el cambio de SL/TP se dimensiona con la posición leída aunque lo calculado sea menor', async (t) => {
+  const { exchange, hooks, run } = setup(t);
+  await run([{ kind: 'open', side: 'long', size: { usd: 1_000 }, reason: 'a' }], { sizing: { stopLossPct: 2 } });
+  // La reducción informa más llenado del que la posición refleja (lectura de la cuenta por delante).
+  const original = exchange.hl.placeOrder;
+  exchange.hl.placeOrder = async (params) => ({ ...(await original(params)), filledSz: 0.4 });
+  const read = hooks.readPosition;
+  hooks.readPosition = async () => read();
+  await run([{ kind: 'close', fraction: 0.5, reason: 'b' }], { candle: { closeTime: CANDLE.closeTime + 3_600_000, close: 2000 } });
+  assert.equal(exchange.position().qty, 0.25);
+  assert.deepEqual(exchange.triggers(), [{ kind: 'sl', size: 0.25, triggerPx: 1960 }]);
+});
+
+test('una parcial cancelada fuera del bot se vuelve a poner con otro cloid', async (t) => {
+  const { exchange, store, run, pending } = setup(t);
+  await run(PARTIAL_OPEN, LEGACY_SL);
+  const first = store.state.protection.partial.ref.cloid;
+  exchange.cancelTrigger((item) => item.kind === 'tp');
+  const result = await pending();
+  assert.equal(result.results[0].status, 'warning');
+  assert.deepEqual(exchange.triggers(), [{ kind: 'sl', size: 0.5, triggerPx: 1960 }, { kind: 'tp', size: 0.25, triggerPx: 2100 }]);
+  assert.notEqual(store.state.protection.partial.ref.cloid, first);
+});
+
+test('una parcial que se rechaza siempre se deja tras unos intentos y se avisa', async (t) => {
+  const { exchange, store, run, pending } = setup(t);
+  for (let i = 0; i < 10; i += 1) exchange.failNext('placeTP', 'reject');
+  await run(PARTIAL_OPEN, LEGACY_SL);
+  const results = [];
+  for (let i = 0; i < 8; i += 1) results.push(...(await pending()).results);
+  const tries = exchange.sent().filter((call) => call.method === 'placeTP').length;
+  assert.equal(tries, 5);
+  assert.equal(store.state.protection.partial.abandoned, true);
+  assert.deepEqual(results.filter((item) => item.code === 'partial_abandoned').length, 1);
+  assert.equal(require('../src/services/lab/live-operator').pendingWork(store.state), 'none');
+  assert.deepEqual(exchange.triggers(), [{ kind: 'sl', size: 0.5, triggerPx: 1960 }]);
+});
+
+test('un SL nuevo sin confirmar no se manda otra vez al cambiar de vela; al saberse, se quita el anterior', async (t) => {
+  const { exchange, store, trading, hooks, run } = setup(t);
+  await run([{ kind: 'open', side: 'long', size: { usd: 1_000 }, reason: 'a' }], { sizing: { stopLossPct: 2 } });
+  exchange.failNext('placeSL', 'timeout-applied');
+  exchange.state.statusDown = true;
+  const next = { closeTime: CANDLE.closeTime + 3_600_000, close: 2000 };
+  await run([{ kind: 'close', fraction: 0.5, reason: 'b' }], { candle: next });
+  const slSent = () => exchange.sent().filter((call) => call.method === 'placeSL').length;
+  assert.equal(slSent(), 2);
+
+  const later = { closeTime: next.closeTime + 3_600_000, close: 2000 };
+  await run([], { candle: later });
+  assert.equal(slSent(), 2, 'sin saber si entró, no se manda otro');
+
+  exchange.state.statusDown = false;
+  store.state = (await settleOrders({ state: store.state, trading, candleTime: later.closeTime, hooks })).state;
+  await run([], { candle: later });
+  assert.equal(slSent(), 2);
+  assert.deepEqual(exchange.triggers(), [{ kind: 'sl', size: 0.25, triggerPx: 1960 }]);
+  assert.equal(store.state.resize, null);
 });

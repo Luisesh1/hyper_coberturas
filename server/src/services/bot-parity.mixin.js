@@ -188,7 +188,7 @@ const parityMethods = {
     if (work === 'none') return null;
     try {
       const trading = await this._operatorTrading();
-      if (work === 'watch' && !(await liveOperator.partialFilled(state, trading))) return null;
+      if (work === 'watch' && !(await liveOperator.partialChanged(state, trading))) return null;
       const snapshot = await this._getSnapshot(true);
       if (snapshot.isFallback) return null;
       const position = this._positionForSignal(snapshot);
@@ -222,11 +222,24 @@ const parityMethods = {
           ...(result.missingProtection.length && { missingProtection: result.missingProtection }),
         }).catch((error) => logger.warn('bot appendRun failed', { botId: this.bot?.id, error: error.message }));
       }
+      this._warnAbandonedPartial(result.results);
       return result;
     } catch (error) {
       logger.warn('bot parity pending failed', { botId: this.bot?.id, error: error.message });
       return null;
     }
+  },
+
+  /** Una salida parcial que ya no se reintenta se avisa en el bot. */
+  _warnAbandonedPartial(results) {
+    const abandoned = results.find((item) => item.code === 'partial_abandoned');
+    if (!abandoned) return;
+    logger.warn('bot parity partial abandoned', { botId: this.bot?.id, error: abandoned.error });
+    this._emitRuntimeEvent('runtime_warning', {
+      stage: 'protection',
+      message: abandoned.message,
+      actionTaken: abandoned.error ? `Último rechazo: ${abandoned.error}` : 'Sin más reintentos',
+    });
   },
 
   /** Series extra de una v2, ya cerradas. */
@@ -335,6 +348,7 @@ const parityMethods = {
       state: this._strategyState().operator ?? null,
       hooks: this._operatorHooks(candle, evaluation.contract === 'v2' ? { state: evaluation.state, before: evaluation.stateBefore } : null),
     });
+    this._warnAbandonedPartial(result.results);
     const opened = result.results.find((item) => item.kind === 'open' && item.status === 'done');
     const closed = result.results.find((item) => item.kind === 'close' && item.status === 'done');
     let action = 'hold';

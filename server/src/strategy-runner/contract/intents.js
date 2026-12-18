@@ -60,6 +60,7 @@ const MESSAGES = {
   order_unsaved: 'No se envía la orden porque no se pudo guardar su registro',
   bot_halted: 'No se abre: el bot se pausó o se paró mientras tanto',
   protection_failed: 'No se pudo poner el SL/TP en la bolsa: se sigue intentando',
+  partial_abandoned: 'La salida parcial se rechazó varias veces y ya no se reintenta: la posición sigue con su SL/TP entero',
 };
 
 const FIELDS = {

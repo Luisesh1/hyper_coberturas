@@ -50,6 +50,8 @@ const {
 const { deriveCloid } = require('../../utils/cloid');
 
 const STATE_VERSION = 1;
+// Intentos rechazados de la orden parcial antes de dejarla: el motivo se repetiría.
+const MAX_PARTIAL_ATTEMPTS = 5;
 const DUST = 1e-9;
 const KINDS = ['sl', 'tp'];
 const LEVEL_OF = { sl: 'stop', tp: 'takeProfit' };
@@ -100,6 +102,9 @@ function startCandle(state, candleTime, actions) {
     .filter(([key, order]) => order.status === 'sent' || key === state.resize?.after));
   return { ...state, candleTime, actions: structuredClone(actions), orders: unresolved };
 }
+
+/** SL, TP o parcial, con o sin número de intento (`sl#2`, `partial#1`). */
+const isTriggerLeg = (leg) => [...KINDS, 'partial'].includes(String(leg).split('#')[0]);
 
 const unresolvedOrders = (state) => Object.entries(state.orders).filter(([, order]) => order.status === 'sent');
 
@@ -174,7 +179,7 @@ async function settleOrders({ state: rawState, trading, candleTime = null, hooks
   const state = readState(rawState);
   let changed = false;
   for (const [key, order] of unresolvedOrders(state)) {
-    const read = readStatus(await queryOrder(trading, order.cloid), { isTrigger: KINDS.includes(order.leg) });
+    const read = readStatus(await queryOrder(trading, order.cloid), { isTrigger: isTriggerLeg(order.leg) });
     if (read.outcome === 'unconfirmed') continue;
     changed = true;
     if (read.outcome === 'unknown') {
@@ -203,16 +208,21 @@ function pendingWork(rawState) {
   const state = readState(rawState);
   if (!state.protection) return 'none';
   const partial = state.protection.partial;
-  if (state.resize || (partial && !partial.filled && !partial.ref)) return 'act';
-  return partial && !partial.filled ? 'watch' : 'none';
+  const watching = partial && !partial.filled && !partial.abandoned;
+  if (state.resize || (watching && !partial.ref)) return 'act';
+  return watching ? 'watch' : 'none';
 }
 
-/** Si la orden de la parcial ya se ejecutó. Sin poder saberlo, false. */
-async function partialFilled(rawState, trading) {
+/**
+ * Si la orden de la parcial ya no está simplemente esperando su precio: saltó,
+ * se ejecutó, o se canceló o rechazó. Entonces hay que leer la posición. Sin poder
+ * saberlo, false.
+ */
+async function partialChanged(rawState, trading) {
   const ref = readState(rawState).protection?.partial?.ref;
   if (!ref) return false;
   const status = await queryOrder(trading, ref.cloid);
-  return ['filled', 'triggered'].includes(status.status);
+  return ['filled', 'triggered', 'canceled', 'rejected'].includes(status.status);
 }
 
 /**
@@ -263,28 +273,31 @@ async function executeActions({
    * Si en esta vela ya se hizo, devuelve lo apuntado sin enviar nada.
    */
   async function order(action, leg, send, options = {}) {
-    const key = orderKey(action, leg);
+    // `options.time`: la de un paso que sigue de una vela a otra (cambio de SL/TP,
+    // parcial), para que su `cloid` no cambie y no se mande dos veces.
+    const at = options.time ?? time;
+    const key = orderKeyOf(at, action, leg);
     const prior = state.orders[key];
     if (prior) {
       const outcome = { done: 'done', failed: 'rejected', sent: 'unconfirmed' }[prior.status];
       return { outcome, repeated: true, cloid: prior.cloid, oid: prior.oid ?? null, filledQty: prior.filledQty ?? null, price: prior.price ?? null };
     }
-    const cloid = orderCloid(bot.id, time, action.intentIndex, action.type, leg);
+    const cloid = orderCloid(bot.id, at, action.intentIndex, action.type, leg);
     const role = options.role ?? ROLE[leg] ?? ROLE[action.type];
-    state.orders[key] = { cloid, leg, role, candleTime: time, status: 'sent' };
+    state.orders[key] = { cloid, leg, role, candleTime: at, status: 'sent' };
     try {
       await save();
     } catch (error) {
       delete state.orders[key];
       return { outcome: 'unsaved', error };
     }
-    hooks.track?.(role, cloid, { candleTime: time });
+    hooks.track?.(role, cloid, { candleTime: at });
     const sent = await sendOnce(trading, cloid, () => send(cloid), {
       ...options, ...(options.isClose && { alsoQuery: deriveCloid(cloid, WIDER_SLIPPAGE) }),
     });
     if (sent.outcome === 'rejected') hooks.trackFailure?.(cloid, sent.error);
     const oid = asOid(sent.response?.result?.oid) ?? asOid(sent.response?.result?.[`${options.kind ?? leg}Oid`]) ?? asOid(sent.status?.oid);
-    if (oid) hooks.track?.(role, cloid, { oid, candleTime: time });
+    if (oid) hooks.track?.(role, cloid, { oid, candleTime: at });
     if (sent.outcome !== 'unconfirmed') {
       state.orders[key] = {
         ...state.orders[key],
@@ -304,11 +317,11 @@ async function executeActions({
    * Pone un SL o TP. Devuelve { ref, outcome }: `ref` ({ oid, cloid }) si quedó
    * puesto, para quitarlo después por su identidad y no por su precio.
    */
-  async function placeLevel(action, kind, price, size, leg = kind) {
+  async function placeLevel(action, kind, price, size, leg = kind, at = undefined) {
     const placed = await order(action, leg, (cloid) => trading.setSLTP({
       asset, side: current.side, size, [`${kind}Price`]: price, [`${kind}Cloid`]: cloid, exactSteps: true,
-    }), { isTrigger: true, kind });
-    if (placed.outcome !== 'done') return { ref: null, outcome: placed.outcome };
+    }), { isTrigger: true, kind, ...(at != null && { time: at }) });
+    if (placed.outcome !== 'done') return { ref: null, outcome: placed.outcome, error: placed.error };
     const oid = asOid(placed.oid) ?? asOid(placed.response?.result?.[`${kind}Oid`]);
     return { ref: { oid, cloid: placed.cloid }, outcome: 'done' };
   }
@@ -411,14 +424,27 @@ async function executeActions({
   async function placePartial() {
     const partial = state.protection.partial;
     const leg = partial.attempt ? `partial#${partial.attempt}` : 'partial';
-    const { ref, outcome } = await placeLevel({ type: 'partial', intentIndex: 'partial' }, 'tp', partial.price, partial.qty, leg);
+    const { ref, outcome, error } = await placeLevel(
+      { type: 'partial', intentIndex: 'partial' }, 'tp', partial.price, partial.qty, leg, partial.time ?? time,
+    );
     if (ref) {
       partial.ref = ref;
       return true;
     }
     // Sin saber si entró, se espera a la consulta; rechazada, el próximo intento es otro.
-    if (outcome !== 'unconfirmed') partial.attempt = (partial.attempt ?? 0) + 1;
+    if (outcome !== 'unconfirmed') nextPartialAttempt(error?.message);
     return false;
+  }
+
+  /** Un intento más de la parcial; tras MAX_PARTIAL_ATTEMPTS se deja y se avisa. */
+  function nextPartialAttempt(reason) {
+    const partial = state.protection.partial;
+    partial.attempt = (partial.attempt ?? 0) + 1;
+    if (partial.attempt < MAX_PARTIAL_ATTEMPTS) return;
+    partial.abandoned = true;
+    results.push({
+      index: 'partial', kind: 'partial', status: 'failed', code: 'partial_abandoned', message: MESSAGES.partial_abandoned, error: reason ?? null,
+    });
   }
 
   /** SL, TP y salida parcial de una posición recién abierta. Devuelve los que faltan. */
@@ -450,7 +476,7 @@ async function executeActions({
         results.push({ index: action.intentIndex, kind: 'partial', status: 'failed', code: plan.code, message: MESSAGES[plan.code] });
       } else {
         state.protection.partial = {
-          price, qty: plan.qty, remaining: plan.remaining, breakEven: breakEven === true, filled: false, ref: null, attempt: 0,
+          price, qty: plan.qty, remaining: plan.remaining, breakEven: breakEven === true, filled: false, ref: null, attempt: 0, time,
         };
         // Se guarda antes de enviarla: si no entra, se reintenta (pendingPartial).
         if (!(await placePartial())) missing.push('partial');
@@ -495,12 +521,16 @@ async function executeActions({
         return;
       }
     }
+    // Del tamaño leído en Hyperliquid, nunca menor que lo calculado: uno de más es
+    // reduce-only y Hyperliquid lo limita a la posición; uno de menos la deja sin stop.
+    const size = await resizeQty();
+    if (size == null) return;
     const left = [];
     let waiting = false;
     for (const kind of resize.kinds) {
       const level = state.protection[LEVEL_OF[kind]];
       if (level == null) continue;
-      const { ref, outcome } = await placeLevel(action, kind, level, heldQty(), `${kind}#${resize.attempt}`);
+      const { ref, outcome } = await placeLevel(action, kind, level, size, `${kind}#${resize.attempt}`, resize.time ?? time);
       if (!ref) {
         left.push(kind);
         missingProtection.add(kind);
@@ -513,17 +543,65 @@ async function executeActions({
     }
     if (!left.length) {
       state.resize = null;
-      results.push({ index: action.intentIndex, kind: 'resize', status: 'done', reason: resize.reason, qty: heldQty() });
+      results.push({ index: action.intentIndex, kind: 'resize', status: 'done', reason: resize.reason, qty: size });
       return;
     }
     state.resize = { ...resize, kinds: left, attempt: waiting ? resize.attempt : resize.attempt + 1 };
+  }
+
+  /**
+   * El tamaño al que poner el SL/TP: la posición leída ahora, nunca menos que la
+   * calculada. null si no se puede leer o ya no es la misma: se reintenta después y
+   * mientras tanto sigue el SL/TP anterior, mayor.
+   */
+  async function resizeQty() {
+    let real = current.qty;
+    if (hooks.readPosition) {
+      let read;
+      try {
+        read = await hooks.readPosition();
+      } catch {
+        return null;
+      }
+      if (!read || read.side !== current.side || !(read.qty > DUST)) return null;
+      real = Math.max(real, read.qty);
+    }
+    return ownSize != null ? Math.min(ownSize, real) : real;
   }
 
   function scheduleResize(reason, after = null) {
     const kinds = KINDS.filter((kind) => state.protection?.[LEVEL_OF[kind]] != null);
     if (!kinds.length) return;
     state.seq = (state.seq ?? 0) + 1;
-    state.resize = { id: state.seq, reason, kinds, attempt: 0, after };
+    state.resize = { id: state.seq, reason, kinds, attempt: 0, after, time };
+  }
+
+  /**
+   * La orden parcial acabó cancelada o rechazada (a mano, o por Hyperliquid): se
+   * vuelve a poner por lo que le faltaba, contando como un intento más. Si lo que
+   * falta no llega a la orden mínima, se da por hecha: devuelve true.
+   */
+  function replacePartial(status) {
+    const partial = state.protection.partial;
+    const done = Number(status.filledQty) || 0;
+    partial.ref = null;
+    partial.qty = clean(Math.max(0, partial.qty - done));
+    results.push({
+      index: 'partial', kind: 'partial', status: 'warning', message: `La salida parcial quedó ${status.status === 'canceled' ? 'cancelada' : 'rechazada'} en Hyperliquid: se vuelve a poner`,
+    });
+    const minQty = market.minOrderUsd && partial.price ? market.minOrderUsd / partial.price : 0;
+    if (done > DUST && (partial.qty <= DUST || partial.qty < minQty)) return true;
+    nextPartialAttempt(`orden ${status.status}`);
+    return false;
+  }
+
+  async function cancelPartial(ref) {
+    try {
+      const oid = await oidOf(ref);
+      if (oid) await trading.cancelOrder(asset, oid);
+    } catch (error) {
+      results.push({ index: 'partial', kind: 'cancel', status: 'warning', message: `No se pudo quitar la salida parcial: ${error.message}` });
+    }
   }
 
   /**
@@ -533,15 +611,25 @@ async function executeActions({
    */
   async function checkPartial() {
     const partial = state.protection?.partial;
-    if (!partial || partial.filled || !current) return;
-    let filled = !partial.ref && current.qty <= partial.remaining * (1 + 1e-6);
-    if (partial.ref) {
-      const status = await queryOrder(trading, partial.ref.cloid);
-      filled = ['filled', 'triggered'].includes(status.status);
+    if (!partial || partial.filled || partial.abandoned || !current) return;
+    const status = partial.ref ? await queryOrder(trading, partial.ref.cloid) : null;
+    if (['canceled', 'rejected'].includes(status?.status)) {
+      if (replacePartial(status)) finishPartial();
+      return;
     }
-    if (!filled) return;
+    // Hecha solo si su orden está ejecutada o la posición leída ya es lo que queda.
+    // 'triggered' no basta: su orden a mercado puede no llenarse, o solo en parte.
+    const reached = current.qty <= partial.remaining * (1 + 1e-6);
+    if (status?.status !== 'filled' && !reached) return;
+    // La posición bajó por otra vía (a mano) con la parcial aún puesta: ya sobra.
+    if (status?.status === 'open') await cancelPartial(partial.ref);
+    finishPartial();
+  }
+
+  /** Parcial hecha: el SL/TP pasa a lo que quede y, si se pidió, el stop a la entrada. */
+  function finishPartial() {
+    const partial = state.protection.partial;
     partial.filled = true;
-    current = { ...current, qty: clean(Math.min(current.qty, partial.remaining)) };
     const { entryPrice } = state.protection;
     if (partial.breakEven && entryPrice != null) state.protection.stop = entryPrice;
     scheduleResize(partial.breakEven ? 'break_even' : 'partial');
@@ -694,9 +782,9 @@ async function executeActions({
       state.resize = null;
     }
     if (!state.protection) return;
-    const partial = state.protection.partial;
-    if (partial && !partial.filled && !partial.ref && !(await placePartial())) missingProtection.add('partial');
     await checkPartial();
+    const partial = state.protection?.partial;
+    if (partial && !partial.filled && !partial.abandoned && !partial.ref && !(await placePartial())) missingProtection.add('partial');
     await runResize();
   }
 
@@ -759,7 +847,7 @@ module.exports = {
   STATE_VERSION,
   executeActions,
   orderCloid,
-  partialFilled,
+  partialChanged,
   pendingWork,
   readState,
   settleOrders,

@@ -219,16 +219,37 @@ function createFakeExchange({
      * Salta el SL/TP que cumpla `match`: reduce-only a mercado en su precio, como
      * mucho la posición. SIN VERIFICAR en testnet: el estado que queda (`filled`).
      */
-    fire(match) {
+    fire(match, { fraction = 1, status = null } = {}) {
       const item = state.triggers.find(match);
       if (!item) throw new Error('No hay ese SL/TP');
       state.triggers = state.triggers.filter((other) => other !== item);
       const held = Math.abs(signed());
-      const qty = Math.min(item.size, held);
+      // `fraction` < 1: su orden a mercado se llena solo en parte (o nada), y queda
+      // 'triggered' salvo que se diga otro estado. SIN VERIFICAR en testnet (item 12).
+      const qty = Math.min(Number((item.size * fraction).toFixed(szDecimals)), held);
       if (qty > 0) applyFill(item.isBuy, qty, item.triggerPx);
       const entry = state.orders.get(item.cloid);
-      state.orders.set(item.cloid, { ...entry, sz: '0', status: 'filled' });
-      return qty;
+      const left = Number((item.size - qty).toFixed(szDecimals));
+      state.orders.set(item.cloid, {
+        ...entry, sz: String(left), status: status ?? (left > 0 ? 'triggered' : 'filled'), fired: item,
+      });
+      return item.cloid;
+    },
+    /** Lo que sigue de un SL/TP que saltó: `qty` más ejecutado y su estado final. */
+    settleFired(cloid, { qty = 0, status = 'filled' } = {}) {
+      const entry = state.orders.get(cloid);
+      const held = Math.abs(signed());
+      const fill = Math.min(qty, held);
+      if (fill > 0) applyFill(entry.fired.isBuy, fill, entry.fired.triggerPx);
+      const left = Number((Number(entry.sz) - fill).toFixed(szDecimals));
+      state.orders.set(cloid, { ...entry, sz: String(left), status });
+    },
+    /** Una persona (o Hyperliquid) quita un SL/TP: queda 'canceled'. */
+    cancelTrigger(match) {
+      const item = state.triggers.find(match);
+      state.triggers = state.triggers.filter((other) => other !== item);
+      state.orders.set(item.cloid, { ...state.orders.get(item.cloid), status: 'canceled' });
+      return item.cloid;
     },
   };
 }

@@ -238,6 +238,23 @@ test('parity: el TP que falta se repone por la posición entera; la parcial no c
   ]);
 });
 
+test('parity: una salida parcial que se rechaza siempre deja de reintentarse y el bot lo avisa', async (t) => {
+  const exchange = createFakeExchange({ mid: 2000 });
+  const harness = createBotHarness(t, {
+    exchange,
+    row: { ...PARITY, stop_loss_pct: 2 },
+    decide: (step) => ({ signal: step === 1 ? { type: 'long', partialTarget: 2100, partialPercent: 50 } : { type: 'hold' } }),
+  });
+  const warnings = [];
+  harness.runtime.on('runtime_warning', (_bot, payload) => warnings.push(payload));
+  for (let i = 0; i < 10; i += 1) exchange.failNext('placeTP', 'reject');
+  await harness.next();
+  for (let i = 0; i < 8; i += 1) await harness.again();
+  assert.equal(exchange.sent().filter((call) => call.method === 'placeTP').length, 5);
+  assert.ok(warnings.some((item) => /ya no se reintenta/.test(item.message)));
+  assert.ok(runsOf(harness).some((row) => (row.details.results ?? []).some((item) => item.code === 'partial_abandoned')));
+});
+
 test('la pantalla enseña los mismos cambios que pide aceptar el servidor', () => {
   const { PARITY_CHANGES } = require('../src/services/bots.service');
   const screen = require('node:fs').readFileSync(require('node:path').join(__dirname, '../../client/src/pages/Bots/botView.js'), 'utf8');
