@@ -324,14 +324,15 @@ test('simulateBacktest ejecuta parcial ATR del meta y mueve SL a BE', async () =
     leverage: 1,
   });
 
-  assert.ok(result.trades.length >= 2, 'esperaba parcial + cierre');
-  assert.equal(result.trades[0].reason, 'partial_atr');
-  assert.equal(result.trades[0].meta.kind, 'partial');
-  assert.ok(result.trades[0].pnl > 0, 'la parcial cierra en target con ganancia');
-  const finalTrade = result.trades[result.trades.length - 1];
-  assert.equal(finalTrade.reason, 'stop_loss');
-  assert.ok(Math.abs(finalTrade.exitPrice - result.trades[0].entryPrice) < 0.01,
-    'el cierre final debe ser cerca de BE');
+  // Una posición es una operación; sus dos salidas van en `fills`.
+  assert.equal(result.trades.length, 1);
+  const [trade] = result.trades;
+  const [partial, last] = trade.fills;
+  assert.equal(trade.fills.length, 2, 'esperaba parcial + cierre');
+  assert.equal(partial.reason, 'partial_atr');
+  assert.ok(partial.pnl > 0, 'la parcial cierra en target con ganancia');
+  assert.equal(last.reason, 'stop_loss');
+  assert.ok(Math.abs(last.price - trade.entryPrice) < 0.01, 'el cierre final debe ser cerca de BE');
 });
 
 test('simulateBacktest expone entryBarsAgo en position para la evaluate', async () => {

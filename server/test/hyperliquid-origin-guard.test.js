@@ -255,7 +255,7 @@ const SIGNERS = {
   'services/options/options-backtest.service.js': 'simulación',
   'services/options/options-live-execution.service.js': 'Binance',
   'services/options/options-strategy-runner.service.js': 'Binance',
-  'services/strategy-engine.core.js': 'simulación',
+  'strategy-runner/simulator.js': 'simulación',
 };
 
 // Los que obtienen un cliente sin origen: solo consultan.
