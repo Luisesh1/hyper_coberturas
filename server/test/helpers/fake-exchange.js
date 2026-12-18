@@ -36,8 +36,14 @@ function decimalsOf(text) {
 
 function createFakeExchange({
   asset = 'ETH', szDecimals = 4, mid = 2000, liquidity = 1, impact = 0, minAppliesToReduceOnly = true,
-  withdrawable = 1_000_000, position = null,
+  withdrawable = 1_000_000, position = null, exactPrices = false,
 } = {}) {
+  // Con `exactPrices`, como el simulador: el precio con `impact`, a 8 decimales, también
+  // en los SL/TP (que se ejecutan a mercado). Sin él, a 5 cifras como Hyperliquid.
+  const priceOf = (price, isBuy) => {
+    const moved = isBuy ? price * (1 + state.impact) : price * (1 - state.impact);
+    return exactPrices ? Number(moved.toFixed(8)) : Number(moved.toPrecision(5));
+  };
   const state = {
     mid,
     mark: mid,
@@ -115,7 +121,7 @@ function createFakeExchange({
       throw rejected('IOC sin contrapartida');
     }
     // Los precios de Hyperliquid tienen como mucho 5 cifras significativas.
-    const price = Number((isBuy ? state.mid * (1 + state.impact) : state.mid * (1 - state.impact)).toPrecision(5));
+    const price = priceOf(state.mid, isBuy);
     applyFill(isBuy, filled, price, { cloid });
     state.executed.push(cloid);
     const left = Number((Number(size) - filled).toFixed(szDecimals));
@@ -240,7 +246,8 @@ function createFakeExchange({
       // `fraction` < 1: su orden a mercado se llena solo en parte (o nada), y queda
       // 'triggered' salvo que se diga otro estado. SIN VERIFICAR en testnet (item 12).
       const qty = Math.min(Number((item.size * fraction).toFixed(szDecimals)), held);
-      if (qty > 0) applyFill(item.isBuy, qty, price ?? item.triggerPx, { kind: item.kind, cloid: item.cloid });
+      const at = price ?? item.triggerPx;
+      if (qty > 0) applyFill(item.isBuy, qty, exactPrices ? priceOf(at, item.isBuy) : at, { kind: item.kind, cloid: item.cloid });
       const entry = state.orders.get(item.cloid);
       const left = Number((item.size - qty).toFixed(szDecimals));
       state.orders.set(item.cloid, {

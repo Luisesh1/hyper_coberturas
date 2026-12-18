@@ -17,19 +17,26 @@
  * - PRICE_STEP: Hyperliquid redondea el precio de disparo a 5 cifras (formatPrice);
  *   el simulador sale al nivel exacto. Con precios de 5 cifras enteras, un SL/TP en
  *   % o un objetivo parcial de una estrategia legacy sale hasta 0,5 por debajo o por
- *   encima. Las velas tienen sus extremos en n + 0,4995, así que el redondeo nunca
- *   cambia si se toca o no. Las estrategias v2 ponen niveles enteros: coinciden.
+ *   encima. Las velas tienen sus extremos en n + 0,4995: con esta semilla, el
+ *   redondeo no cambia si se toca o no (no lo garantiza: un nivel con decimales
+ *   entre ,4995 y ,5 lo cambiaría). Las estrategias v2 ponen niveles enteros: coinciden.
+ * - partial_target_slippage: el mismo con 2 pb de deslizamiento, y el Hyperliquid de
+ *   mentira ejecuta con ese mismo impacto (a 8 decimales). Así la entrada no es el
+ *   cierre, y un SL/TP calculado desde el cierre y no desde la ejecución se nota.
+ *   SIZE_AT_MID: el bot calcula la cantidad con el precio medio antes de enviar la
+ *   orden; el histórico, con el precio ya deslizado. Con 2 pb, unos 8e-7 de 0,0039.
  * - QTY_STEP: el histórico legacy no redondea al paso del activo (no tiene límites de
  *   mercado); el operador sí. Con szDecimals 8, hasta un paso de diferencia.
  * - END_OF_RANGE: el histórico cierra al final lo que quede abierto; el operador no.
  * - SESSION: vela a vela y el operador preguntan a la estrategia en una sola sesión
  *   (como el histórico), no cargándola en cada vela como el bot. Que cargarla de
  *   nuevo con la ventana del bot (300 velas) da lo mismo se comprueba cada
- *   FRESH_EVERY velas, salvo en partial_target_sl_tp: cuenta todas las velas
+ *   FRESH_EVERY velas y en la vela tras cada entrada, reducción o parcial, salvo en
+ *   las partial_target: cuenta todas las velas
  *   recibidas, y el histórico le da toda la serie mientras que el bot solo le da
  *   las 300 últimas. Ahí el bot abre en otras velas: es una diferencia real entre
  *   el histórico y el bot en las estrategias legacy, pendiente de decidir.
- * - sqzmom_ema55 cuesta unos 4 ms por vela y ejecutor: se evalúan sus 450 últimas.
+ * - sqzmom_ema55 cuesta unos 4 ms por vela y ejecutor: se evalúan sus 300 últimas.
  */
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -54,7 +61,7 @@ const HOUR = 3_600_000;
 const COUNT = 1_000;
 const WARMUP = 100;
 const LIVE_WINDOW = 300;
-const FRESH_EVERY = 25;
+const FRESH_EVERY = 50;
 const EXTREME = 0.4995;
 const PRICE_STEP = 0.5;
 const QTY_STEP = 1e-8;
@@ -167,13 +174,21 @@ module.exports.onBar = function onBar(ctx) {
   return [];
 };`;
 
+// Más velas en posición de las que carga el bot: sale por tiempo a las 350.
+const V2_LONG_HOLD_SOURCE = `module.exports.data = { warmup: 20 };
+module.exports.onBar = function onBar(ctx) {
+  if (!ctx.position) return [{ kind: 'open', side: 'long', size: { usd: 300 }, reason: 'entra' }];
+  if (ctx.barsSinceEntry >= 350) return [{ kind: 'close', reason: 'tiempo' }];
+  return [];
+};`;
+
 const LEGACY = { contract: 'legacy', market: MARKET_LEGACY, priceTolerance: PRICE_STEP, qtyTolerance: QTY_STEP };
 const V2 = { contract: 'v2', market: MARKET_V2, priceTolerance: 0, qtyTolerance: 0 };
 
 const CASES = {
   ema_9_21: { ...LEGACY, source: EMA_SOURCE, bot: { sizingMode: 'usd', sizeUsd: 100, leverage: 1 } },
   sqzmom_ema55: {
-    ...LEGACY, warmup: 550, source: SQZMOM_SOURCE, params: getSqzmomParams(), bot: { sizingMode: 'usd', sizeUsd: 100, leverage: 2 },
+    ...LEGACY, warmup: 700, source: SQZMOM_SOURCE, params: getSqzmomParams(), bot: { sizingMode: 'usd', sizeUsd: 100, leverage: 2 },
   },
   partial_target_sl_tp: {
     ...LEGACY,
@@ -183,11 +198,26 @@ const CASES = {
       sizingMode: 'usd', sizeUsd: 200, leverage: 3, stopLossPct: 1.5, takeProfitPct: 2,
     },
   },
+  partial_target_slippage: {
+    ...LEGACY,
+    // El redondeo de Hyperliquid del disparo, más el impacto sobre él.
+    priceTolerance: PRICE_STEP * (1 + (2 / 10_000)),
+    qtyTolerance: 1e-6, // SIZE_AT_MID
+    source: PARTIAL_SOURCE,
+    fresh: false,
+    slippageBps: 2,
+    bot: {
+      sizingMode: 'usd', sizeUsd: 200, leverage: 3, stopLossPct: 1.5, takeProfitPct: 2,
+    },
+  },
   custom_indicator: {
     ...LEGACY, source: CUSTOM_SOURCE, indicators: [MEAN5_INDICATOR], bot: { sizingMode: 'pct_equity', pctEquity: 20, leverage: 1 },
   },
   v2_cross: { ...V2, source: V2_CROSS_SOURCE, bot: { sizingMode: 'usd', sizeUsd: 1_000, leverage: 2 } },
   v2_partial_break_even: { ...V2, source: V2_PARTIAL_SOURCE, bot: { sizingMode: 'usd', sizeUsd: 1_000, leverage: 2 } },
+  v2_long_hold: {
+    ...V2, source: V2_LONG_HOLD_SOURCE, timeExits: 2, bot: { sizingMode: 'usd', sizeUsd: 1_000, leverage: 1 },
+  },
 };
 
 const isV2 = (spec) => spec.contract === 'v2';
@@ -209,7 +239,7 @@ function payloadOf(spec, candles) {
     stopLossPct: bot.stopLossPct,
     takeProfitPct: bot.takeProfitPct,
     feeBps: 0,
-    slippageBps: 0,
+    slippageBps: spec.slippageBps ?? 0,
     warmupBars: warmupOf(spec),
   };
 }
@@ -282,7 +312,8 @@ async function runStepped(spec, candles) {
   const { ask, replies } = recordingAsk();
   const session = await openSession(spec, candles, ask);
   const sizing = simulatorSizing(spec);
-  const fresh = () => createSimulator({ sizing, firstIndex: warmupOf(spec) });
+  const costs = { slippageRate: (spec.slippageBps ?? 0) / 10_000 };
+  const fresh = () => createSimulator({ sizing, costs, firstIndex: warmupOf(spec) });
   const trades = [];
   const steps = [];
   const touches = [];
@@ -359,7 +390,13 @@ async function runOperator(t, spec, candles) {
   t.mock.method(balanceCacheService, 'refreshSnapshot', async () => {});
   const { ask, replies } = recordingAsk();
   const session = await openSession(spec, candles, ask);
-  const exchange = createFakeExchange({ asset: 'ETH', szDecimals: spec.market.szDecimals, mid: candles[warmupOf(spec)].close });
+  const exchange = createFakeExchange({
+    asset: 'ETH',
+    szDecimals: spec.market.szDecimals,
+    mid: candles[warmupOf(spec)].close,
+    impact: (spec.slippageBps ?? 0) / 10_000,
+    exactPrices: Boolean(spec.slippageBps),
+  });
   const trading = new TradingService(1, { id: 3, alias: 'bots' }, exchange.hl, { notifyTradeOpen() {}, notifyTradeClose() {} });
   const market = await trading.getMarketLimits({ asset: 'ETH' });
   assert.deepEqual(market, spec.market);
@@ -460,6 +497,8 @@ async function runOperator(t, spec, candles) {
   }
 
   let tagged = 0;
+  let changedLast = false;
+  let freshChecks = 0;
   for (let index = warmupOf(spec); index < candles.length; index += 1) {
     const candle = candles[index];
     await duringCandle(candle);
@@ -469,9 +508,14 @@ async function runOperator(t, spec, candles) {
 
     const held = accountPosition();
     const closedCandles = candles.slice(0, index + 1);
+    // Como el bot: solo las últimas velas (BASE_CANDLES o el calentamiento de la v2).
+    const liveWindow = closedCandles.slice(-Math.max(LIVE_WINDOW, session.definition?.data.warmup ?? 0));
     const seen = strategyPosition({
-      contract, position: held, managed: store.managed, protection: store.state?.protection, closedCandles,
+      contract, position: held, managed: store.managed, protection: store.state?.protection, closedCandles: liveWindow, interval: HOUR,
     });
+    // Recargarla también justo después de una entrada, una reducción o una parcial.
+    const isFreshCandle = (index - warmupOf(spec)) % FRESH_EVERY === 0
+      || fills.slice(tagged).some(({ kind }) => kind === 'partial') || changedLast;
     const equity = equityAt(candle.close);
     let intents;
     if (isV2(spec)) {
@@ -484,7 +528,7 @@ async function runOperator(t, spec, candles) {
       });
       ({ intents } = result);
       strategyState = result.state;
-      if (spec.fresh !== false && (index - warmupOf(spec)) % FRESH_EVERY === 0) {
+      if (spec.fresh !== false && isFreshCandle) {
         const again = await runValidation({
           contract: 'v2',
           source: spec.source,
@@ -498,16 +542,18 @@ async function runOperator(t, spec, candles) {
           },
         });
         assert.deepEqual({ intents: again.intents, state: again.state }, { intents, state: strategyState }, `vela ${index}: cargada de nuevo`);
+        freshChecks += 1;
       }
     } else {
       const reply = await ask('evaluate', { candles: session.visible(index), account: { position: seen.position }, now: candle.closeTime });
-      if (spec.fresh !== false && (index - warmupOf(spec)) % FRESH_EVERY === 0) {
+      if (spec.fresh !== false && isFreshCandle) {
         const again = await runValidation({
           source: spec.source,
           customIndicators: spec.indicators ?? [],
           context: { market: { candles: closedCandles.slice(-LIVE_WINDOW) }, account: { position: seen.position }, params: spec.params ?? {} },
         });
         assert.deepEqual(again.signal, reply.signal, `vela ${index}: cargada de nuevo`);
+        freshChecks += 1;
       }
       intents = legacyToIntents(reply.signal, held && { side: held.side });
     }
@@ -516,6 +562,7 @@ async function runOperator(t, spec, candles) {
       contract, price: Number(candle.close), equity, market,
     }));
     const result = await operate(candle, actions);
+    changedLast = fills.length > tagged;
     for (const fill of fills.slice(tagged)) fill.index = index;
     tagged = fills.length;
     const protection = store.state?.protection;
@@ -547,7 +594,9 @@ async function runOperator(t, spec, candles) {
       ...(!fill.opening && { entryPrice: entry }),
     });
   }
-  return { replies, steps, events };
+  return {
+    replies, steps, events, freshChecks,
+  };
 }
 
 function assertClose(actual, expected, tolerance, message) {
@@ -592,6 +641,7 @@ for (const [name, spec] of Object.entries(CASES)) {
 
     // 1. Lo que responde la estrategia en cada vela.
     assert.equal(historical.replies.length, COUNT - warmupOf(spec));
+    assert.ok(historical.result.trades.length >= 3, `${historical.result.trades.length} operaciones`);
     assert.deepEqual(stepped.replies, historical.replies, 'vela a vela: las mismas respuestas');
     assert.deepEqual(operator.replies, historical.replies, 'operador: las mismas respuestas');
 
@@ -618,6 +668,11 @@ for (const [name, spec] of Object.entries(CASES)) {
     // 4. Las ejecuciones del operador, las del simulador (sin el cierre al final).
     const expectedEvents = simulatorEvents(stepped.trades, indexOf);
     assertSameEvents(operator.events, expectedEvents, spec);
+    if (spec.timeExits) {
+      const exits = expectedEvents.filter(({ type, via }) => type === 'exit' && via === 'market');
+      assert.ok(exits.length >= spec.timeExits, `salidas por tiempo: ${exits.length}`);
+    }
+    if (spec.fresh !== false) assert.ok(operator.freshChecks >= 15, `recargas: ${operator.freshChecks}`);
 
     // 5. Los niveles en cada vela, y en Hyperliquid redondeados y por toda la posición.
     operator.steps.forEach((step, at) => {
@@ -646,7 +701,9 @@ for (const [name, spec] of Object.entries(CASES)) {
         assert.equal(exits[0]?.via, 'sl', `vela ${index}: SL y objetivo tocados, gana el stop`);
       } else {
         coverage.gaps += 1;
-        assert.equal(exits[0]?.price, candles[index].open, `vela ${index}: el hueco se ejecuta a la apertura`);
+        // A la apertura, con el deslizamiento si lo hay.
+        const slip = (candles[index].open * (spec.slippageBps ?? 0)) / 10_000;
+        assert.ok(Math.abs(exits[0].price - candles[index].open) <= slip + 1e-6, `vela ${index}: el hueco se ejecuta a la apertura`);
       }
     }
     for (const event of expectedEvents) {
@@ -669,4 +726,28 @@ test('la prueba cubre huecos, SL y TP en la misma vela, parciales y break-even',
   assert.ok(coverage.reduces >= 2, `cierres de una parte (v2): ${coverage.reduces}`);
   assert.ok(coverage.protects >= 2, `cambios de stop (v2): ${coverage.protects}`);
   assert.ok(coverage.reverses >= 1, `inversiones: ${coverage.reverses}`);
+});
+
+test('el histórico avisa si la estrategia decidiría otra cosa con las velas que tendrá en vivo', async () => {
+  const counted = { ...CASES.partial_target_sl_tp, warmup: 100 };
+  const messages = [];
+  const ask = createAsk({ onMessage: (message) => messages.push(message.op) });
+  const result = await core.runBacktest({ ...payloadOf(counted, candles), liveWindowCheck: true }, ask);
+  assert.equal(result.warnings.length, 1);
+  const [warning] = result.warnings;
+  assert.equal(warning.message, 'Esta estrategia usa más historial del que tendrá en vivo; en vivo puede abrir en otras velas.');
+  assert.ok(warning.checked > 12 && warning.checked <= 20, `${warning.checked} velas repetidas`);
+  assert.ok(warning.differing >= 1);
+  assert.equal(warning.window, LIVE_WINDOW);
+  // Acotado: una carga por vela repetida, y las mismas operaciones que sin la comprobación.
+  assert.equal(messages.filter((op) => op === 'load').length, 1 + warning.checked);
+  const plain = await core.runBacktest(payloadOf(counted, candles), createAsk());
+  assert.equal(plain.warnings, undefined);
+  assert.deepEqual(result.trades, plain.trades);
+
+  // Las que solo miran las últimas velas no avisan.
+  for (const name of ['custom_indicator']) {
+    const quiet = await core.runBacktest({ ...payloadOf(CASES[name], candles), liveWindowCheck: true }, createAsk());
+    assert.equal(quiet.warnings, undefined, name);
+  }
 });
