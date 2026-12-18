@@ -24,15 +24,10 @@ describe('copias de lo que no se ha guardado', () => {
     expect(localStorage.length).toBe(0);
   });
 
-  it.each([
-    `const k = '0x${'ab'.repeat(32)}'`, `clave ${'1f'.repeat(32)}`, 'const apiKey = "abcd"', "{ privateKey: 'x1' }", '{"secret": "x"}', 'password = `hola`',
-  ])('nunca guarda algo que parezca una clave: %s', (scriptSource) => {
-    expect(writeCopy(1, 'estrategia:7', copy('a', { scriptSource }))).toBe(false);
+  it('algo que parece una clave no se guarda (los casos, en secrets.test.js)', () => {
+    expect(writeCopy(1, 'estrategia:7', copy('a', { scriptSource: 'cfg["privateKey"] = "zzz"' }))).toBe(false);
     expect(localStorage.length).toBe(0);
-  });
-
-  it('un código normal no se confunde con una clave', () => {
-    expect(writeCopy(1, 'estrategia:7', copy('a', { scriptSource: 'const key = candles.map((c) => c.close); // sin secretos: 0xabc' }))).toBe(true);
+    expect(writeCopy(1, 'estrategia:7', copy('a', { scriptSource: 'const tokenCount = 3;' }))).toBe(true);
   });
 
   it('con el navegador lleno hace sitio y reintenta; si no puede, lo dice', () => {

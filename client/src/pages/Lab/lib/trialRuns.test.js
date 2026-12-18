@@ -60,4 +60,38 @@ describe('ensayos de este navegador', () => {
     expect(trialDifferences(trial(1), other)).toMatchObject({ code: true, params: true, data: true, period: false });
     expect(trialDifferences(trial(1), trial(2))).toMatchObject({ code: false, params: false, data: false, config: [] });
   });
+
+  it('unos parámetros con algo que parece una clave no se guardan; el ensayo sí', () => {
+    const secret = { fast: 9, apiKey: 'zzz-clave' };
+    const full = { ...result(4), config: { asset: 'BTC', params: secret, overlayRequests: [{ slug: 'x', params: secret }] }, benchmarks: { buyHold: { label: 'x', metrics: {}, config: { asset: 'BTC', params: secret } } } };
+    const kept = toTrialRun(payload({ params: secret }), full);
+    expect(JSON.stringify(kept)).not.toMatch(/zzz-clave/);
+    expect(kept).toMatchObject({ withoutParams: true, result: { metrics: { netPnl: 4 }, config: { asset: 'BTC' }, benchmarks: { buyHold: { label: 'x' } } } });
+    expect(full.config.params).toEqual(secret); // el resultado en pantalla no se toca
+    expect(trialDifferences(kept, trial(1)).params).toBe(null); // no se sabe
+    expect(trial(1).withoutParams).toBeUndefined();
+  });
+
+  it('lo que no tiene la forma de un ensayo se ignora, y los demás siguen', () => {
+    saveTrial(7, trial(1));
+    const [good] = readTrials(7);
+    const broken = [
+      { id: 'a', result: {} }, { ...good, config: undefined }, { ...good, config: [] }, { ...good, at: 'ayer' }, { ...good, at: null }, { ...good, result: { metrics: null } }, { ...good, result: [] }, null, 'x',
+      { ...good, result: { metrics: {}, trades: {} } }, { ...good, result: { metrics: {}, trades: [null] } }, { ...good, result: { metrics: {}, candles: 'x' } }, { ...good, config: { asset: {}, timeframe: '1h' } },
+      { ...good, result: { metrics: {}, benchmarks: 'x', equitySeries: 3 } },
+    ];
+    localStorage.setItem('hl_lab_trials:1:7', JSON.stringify([...broken, good]));
+    expect(readTrials(7)).toEqual([good]);
+    localStorage.setItem('hl_lab_trials:1:9', JSON.stringify(broken));
+    expect(dropOldestTrial()).toBe(true); // lo roto no impide hacer sitio
+  });
+
+  it('el usuario es el que se indica, aunque ahora haya otro', () => {
+    signIn(2);
+    saveTrial(7, trial(1), 1);
+    expect(readTrials(7)).toEqual([]);
+    expect(readTrials(7, 1)).toHaveLength(1);
+    expect(dropOldestTrial(2)).toBe(false);
+    expect(dropOldestTrial(1)).toBe(true);
+  });
 });

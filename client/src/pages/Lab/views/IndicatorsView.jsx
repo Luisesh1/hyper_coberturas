@@ -29,7 +29,7 @@ export default function IndicatorsView() {
   const { data, error, isLoading, retry, setData } = useRequest(loadIndicators);
   const list = data || [];
   const { dialog, confirm } = useConfirmAction();
-  const reload = useCallback(async () => { setData(await indicatorsApi.list()); }, [setData]);
+  const reload = useCallback(async () => { const next = await indicatorsApi.list(); setData(next); return next; }, [setData]);
   const editor = useIndicatorForm({ indicators: list, onReload: reload, addNotification });
   const { selectedId, select } = editor;
   const guard = useLeaveGuard({
@@ -47,8 +47,8 @@ export default function IndicatorsView() {
     else guard.allow(route.clear);
   }, [data, route.value, selectedId, select]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const save = async () => {
-    const saved = await editor.save();
+  const save = async (options) => {
+    const saved = await editor.save(options);
     if (saved) guard.allow(() => route.open(saved.id));
   };
   const remove = async () => {
@@ -82,7 +82,7 @@ export default function IndicatorsView() {
             {isOpening ? <SkeletonCardList count={1} height={320} /> : (
               <IndicatorEditor
                 key={selectedId ?? NEW} form={editor.form} errors={editor.errors} saveError={editor.saveError} isDirty={editor.isDirty} isSaving={editor.isSaving}
-                onUpdate={editor.update} onSave={save} onDelete={remove}
+                onUpdate={editor.update} onSave={() => save()} onKeepMine={() => save({ overwrite: true })} onLoadSaved={editor.loadSaved} onDelete={remove}
               />
             )}
           </div>

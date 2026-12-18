@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useMemo, useRef, useState } from 'react';
 import { useUnsavedCopy } from '../../../hooks/useUnsavedCopy';
 import { indicatorsApi } from '../../../services/api';
 import { safeJsonParse, stringifyJson } from '../../../utils/json';
@@ -24,6 +24,7 @@ function fromApi(ind) {
   return { id: ind.id, name: ind.name, slug: ind.slug, parameterSchema: stringifyJson(ind.parameterSchema), scriptSource: ind.scriptSource || INDICATOR_TEMPLATE };
 }
 
+/** `onReload`: vuelve a leer la lista y la devuelve. */
 export function useIndicatorForm({ indicators, onReload, addNotification }) {
   const [form, setForm] = useState(blank);
   const [saved, setSaved] = useState(form);
@@ -31,6 +32,10 @@ export function useIndicatorForm({ indicators, onReload, addNotification }) {
   const [selectedId, setSelectedId] = useState(null);
   const [errors, setErrors] = useState({});
   const [isSaving, setIsSaving] = useState(false);
+  const [readAt, setReadAt] = useState(null); // el `updatedAt` de lo guardado de lo que se parte
+
+  const current = useRef(null);
+  current.current = form.id;
 
   const selected = useMemo(
     () => indicators.find((i) => Number(i.id) === Number(selectedId)) || null,
@@ -51,6 +56,7 @@ export function useIndicatorForm({ indicators, onReload, addNotification }) {
     setSelectedId(indicator?.id || null);
     setForm(next);
     setSaved(next);
+    setReadAt(indicator?.updatedAt ?? null);
     setErrors({});
     setSaveError(null);
   }, []);
@@ -60,13 +66,14 @@ export function useIndicatorForm({ indicators, onReload, addNotification }) {
     setErrors((prev) => { if (!prev[field]) return prev; const n = { ...prev }; delete n[field]; return n; });
   }, []);
 
-  const save = useCallback(async () => {
+  /** Con `overwrite`, aunque se haya guardado desde otro sitio después de leerlo. */
+  const save = useCallback(async ({ overwrite = false } = {}) => {
     if (!validate()) return null;
     setIsSaving(true);
     setSaveError(null);
     try {
       const payload = { name: form.name, slug: form.slug, parameterSchema: safeJsonParse(form.parameterSchema, {}), scriptSource: form.scriptSource };
-      const result = form.id ? await indicatorsApi.update(form.id, payload) : await indicatorsApi.create(payload);
+      const result = form.id ? await indicatorsApi.update(form.id, { ...payload, ...(!overwrite && readAt !== null && { expectedUpdatedAt: readAt }) }) : await indicatorsApi.create(payload);
       await onReload();
       select(result);
       addNotification('success', `Indicador guardado: @${result.slug}`);
@@ -77,7 +84,7 @@ export function useIndicatorForm({ indicators, onReload, addNotification }) {
     } finally {
       setIsSaving(false);
     }
-  }, [form, validate, onReload, addNotification, select]);
+  }, [form, readAt, validate, onReload, addNotification, select]);
 
   const remove = useCallback(async () => {
     if (!selected) return false;
@@ -95,6 +102,23 @@ export function useIndicatorForm({ indicators, onReload, addNotification }) {
 
   const isDirty = JSON.stringify(form) !== JSON.stringify(saved);
   const recover = useCallback((copy) => { setForm((prev) => ({ ...prev, ...copy.form, id: prev.id })); setErrors({}); }, []);
-  const copy = useUnsavedCopy({ scope: `indicador:${form.id ?? 'nuevo'}`, form, saved, isDirty, onRecover: recover, makeRoom: dropOldestTrial });
-  return { copy, form, errors, saveError, isDirty, selected, selectedId, isSaving, select, update, save, remove };
+  const copy = useUnsavedCopy({ scope: `indicador:${form.id ?? 'nuevo'}`, form, saved, isDirty, base: readAt, onRecover: recover, makeRoom: dropOldestTrial });
+
+  /** Se queda con lo que se guardó desde otro sitio. Lo de aquí pasa a ser una copia que se puede recuperar. */
+  const { setAside } = copy;
+  const loadSaved = useCallback(async () => {
+    setIsSaving(true);
+    try {
+      const stored = (await onReload()).find(({ id }) => id === form.id);
+      if (current.current !== form.id) return;
+      if (!stored) throw Object.assign(new Error('Indicador no encontrado'), { code: 'NOT_FOUND' });
+      setAside();
+      select(stored);
+    } catch (err) {
+      setSaveError(err);
+    } finally {
+      setIsSaving(false);
+    }
+  }, [form.id, onReload, setAside, select]);
+  return { copy, loadSaved, form, errors, saveError, isDirty, selected, selectedId, isSaving, select, update, save, remove };
 }

@@ -180,6 +180,59 @@ describe('lo que no se ha guardado', () => {
     await waitFor(() => expect(strategiesApi.update.mock.calls[1][1]).toMatchObject({ expectedUpdatedAt: 99 }));
   });
 
+  it('una copia de antes de lo último que se guardó lo dice, también al recuperarla por segunda vez', async () => {
+    signIn();
+    renderLab('/laboratorio/7/codigo');
+    await codeBox();
+    await editCode('// vieja');
+    cleanup();
+    strategiesApi.getById.mockResolvedValue(strategy({ scriptSource: 'module.exports = "más nuevo"', updatedAt: 99 }));
+    for (let i = 0; i < 2; i += 1) {
+      renderLab('/laboratorio/7/codigo');
+      expect(await screen.findByText(/Después se guardaron otros/)).toBeTruthy();
+      await click('Recuperar');
+      expect((await codeBox()).value).toMatch(/vieja/);
+      cleanup(); // la sesión caduca otra vez antes de guardar
+    }
+  });
+
+  it('en un indicador también lo dice, y no pisa lo que se guardó desde otro sitio', async () => {
+    signIn();
+    const indicator = (extra) => ({ id: 3, name: 'Media', slug: 'media', parameterSchema: {}, scriptSource: 'module.exports = "uno"', updatedAt: 10, ...extra });
+    const newer = indicator({ scriptSource: 'module.exports = "nuevo"', updatedAt: 20 });
+    api.indicatorsApi.list.mockResolvedValue([indicator()]);
+    renderLab('/laboratorio/indicadores?indicador=3');
+    await userEvent.type(await screen.findByLabelText('Nombre'), ' mía');
+    cleanup();
+    api.indicatorsApi.list.mockResolvedValue([newer]);
+    renderLab('/laboratorio/indicadores?indicador=3');
+    expect(await screen.findByText(/Después se guardaron otros/)).toBeTruthy();
+    await click('Recuperar');
+    api.indicatorsApi.update.mockRejectedValueOnce(failure('x', { status: 409, code: 'INDICATOR_CHANGED' })).mockImplementation(async (id, payload) => ({ ...newer, ...payload, updatedAt: 40 }));
+    await click('Guardar');
+    expect(api.indicatorsApi.update.mock.calls[0]).toMatchObject([3, { scriptSource: 'module.exports = "uno"', expectedUpdatedAt: 20 }]);
+    expect((await screen.findByRole('alert')).textContent).toMatch(/desde otro sitio/);
+
+    api.indicatorsApi.list.mockResolvedValue([indicator({ name: 'La otra', updatedAt: 30 })]);
+    await click('Cargar lo guardado');
+    await waitFor(() => expect(screen.getByLabelText('Nombre').value).toBe('La otra'));
+    await click('Recuperar'); // lo mío sigue disponible
+    expect(screen.getByLabelText('Nombre').value).toBe('Media mía');
+    await click('Guardar');
+    await waitFor(() => expect(api.indicatorsApi.update.mock.calls[1][1]).toMatchObject({ name: 'Media mía', expectedUpdatedAt: 30 }));
+  });
+
+  it('guardar lo mío en un indicador lo guarda aunque haya otra cosa', async () => {
+    api.indicatorsApi.list.mockResolvedValue([{ id: 3, name: 'Media', slug: 'media', parameterSchema: {}, scriptSource: 'x', updatedAt: 10 }]);
+    api.indicatorsApi.update.mockRejectedValueOnce(failure('x', { status: 409, code: 'INDICATOR_CHANGED' })).mockImplementation(async (id, payload) => ({ id, ...payload, updatedAt: 40 }));
+    renderLab('/laboratorio/indicadores?indicador=3');
+    await userEvent.type(await screen.findByLabelText('Nombre'), ' mía');
+    await click('Guardar');
+    await click('Guardar lo mío');
+    await waitFor(() => expect(api.indicatorsApi.update).toHaveBeenCalledTimes(2));
+    expect(api.indicatorsApi.update.mock.calls[1][1]).not.toHaveProperty('expectedUpdatedAt');
+  });
+
   it('una versión guarda lo que se ve, aunque otra pestaña haya cambiado el borrador', async () => {
     strategiesApi.saveVersion.mockResolvedValue(version(3));
     renderLab('/laboratorio/7/codigo');
@@ -290,5 +343,37 @@ describe('ensayos de este navegador', () => {
     } finally {
       setItem.mockRestore();
     }
+  });
+
+  it('uno a medio escribir o de otro formato no esconde el código', async () => {
+    signIn();
+    localStorage.setItem('hl_lab_trials:1:7', JSON.stringify([{ id: 'a', at: 1, result: { metrics: {} } }]));
+    renderLab('/laboratorio/7/codigo');
+    expect(await codeBox()).toBeTruthy();
+    expect(screen.queryByText(/Ensayos de este navegador/)).toBeNull();
+  });
+
+  it('si en los parámetros hay algo que parece una clave se guarda sin ellos, y lo dice', async () => {
+    signIn();
+    strategiesApi.getById.mockResolvedValue(strategy({ defaultParams: { fast: 9, apiKey: 'zzz-clave' } }));
+    renderLab('/laboratorio/7/codigo');
+    await codeBox();
+    await rehearse(12, { config: { asset: 'BTC', timeframe: '1h', params: { apiKey: 'zzz-clave' } } });
+    await rehearse(30);
+    expect(Object.values({ ...localStorage }).join()).not.toMatch(/zzz-clave/);
+    await userEvent.click(await screen.findByText(/Ensayos de este navegador \(2\)/));
+    for (const box of screen.getAllByRole('checkbox', { name: /^Comparar el ensayo/ })) await userEvent.click(box);
+    expect(within(screen.getByRole('region', { name: 'Comparar ensayos' })).getByText(/No se sabe si cambian los parámetros/)).toBeTruthy();
+    await userEvent.click(screen.getAllByText(/\$12\.00 en 3 operaciones/)[0]);
+    expect((await screen.findAllByText(/algo que parece una clave/)).length).toBeGreaterThan(0);
+  });
+
+  it('si entra otro usuario mientras se calcula, se guarda en el de antes', async () => {
+    signIn(1);
+    renderLab('/laboratorio/7/codigo');
+    await codeBox();
+    signIn(2);
+    await rehearse(12);
+    expect(Object.keys(localStorage).filter((key) => key.startsWith('hl_lab_trials'))).toEqual(['hl_lab_trials:1:7']);
   });
 });

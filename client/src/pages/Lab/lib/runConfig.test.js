@@ -21,6 +21,12 @@ describe('con qué se prueba', () => {
     // La estrategia pasa a otra temporalidad: lo recordado era para la de antes.
     expect(initialRunForm({ ...own, timeframe: '1d' })).toMatchObject({ asset: 'ETH', timeframe: '1d', sizeUsd: '20' });
   });
+  it('no recuerda unos indicadores con algo que parece una clave', () => {
+    const overlay = (params) => ({ id: 'a', kind: 'custom', slug: 'x', params });
+    rememberRunForm({ ...initialRunForm(strategy), overlays: [overlay('{"apiKey": "zzz-clave"}'), overlay('{"period": 7}')] }, strategy);
+    expect(localStorage.getItem('hl_lab_run_config')).not.toMatch(/zzz-clave/);
+    expect(initialRunForm(strategy).overlays).toEqual([overlay('{"period": 7}')]);
+  });
   it('sigue con lo último de la pantalla anterior si era de esta estrategia', () => {
     localStorage.setItem('hl_backtesting_config', JSON.stringify({ strategyId: '7', asset: 'SOL', timeframe: '5m', rangeMode: 'custom', from: '2026-01-01T00:00', to: '2026-01-03T00:00' }));
     expect(initialRunForm({ ...strategy, id: 7 })).toMatchObject({ asset: 'SOL', timeframe: '5m', range: 'custom', from: '2026-01-01T00:00' });

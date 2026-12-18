@@ -12,14 +12,16 @@ const WARNINGS = [
   ['engine', 'Se calcularon con versiones distintas del programa.'],
 ];
 
-/** Qué cambia entre los resultados. `isFair`: si tiene sentido decir cuál salió mejor. */
+/** Qué cambia entre los resultados. `differences.params`: null si no se sabe. `isFair`: si tiene sentido decir cuál salió mejor. */
 export function readDifferences(differences) {
   const warnings = WARNINGS.filter(([key]) => differences[key]).map(([, text]) => text);
   const changes = [
     differences.version && 'la versión', differences.code && 'el código', differences.params && 'los parámetros',
     ...(differences.config || []).filter((key) => !['from', 'to'].includes(key)).map(configLabel),
   ].filter(Boolean);
-  return { warnings, changes, isFair: warnings.length === 0 };
+  const isUnsure = differences.params === null;
+  const text = changes.length ? `Cambia ${changes.join(', ')}.` : `Tienen el mismo código${isUnsure ? ' y' : ', parámetros y'} ajustes.`;
+  return { warnings, text: isUnsure ? `${text} No se sabe si cambian los parámetros: no se guardaron.` : text, isFair: warnings.length === 0 };
 }
 
 function bestIndex(runs, { key, better }) {
@@ -32,11 +34,11 @@ function bestIndex(runs, { key, better }) {
 
 /** `runs`: `[{ id, name, title, metrics, from, to, points }]`; `title` es `name` con más detalle, para la tabla. */
 export function ComparisonTable({ runs, differences }) {
-  const { warnings, changes, isFair } = readDifferences(differences);
+  const { warnings, text, isFair } = readDifferences(differences);
   return (
     <div className={ui.stack}>
       {warnings.length > 0 && <Notice tone="warn"><strong>{warnings.join(' ')}</strong> Por eso no se señala cuál salió mejor: la diferencia puede venir de ahí y no de la estrategia.</Notice>}
-      <p>{changes.length ? `Cambia ${changes.join(', ')}.` : 'Tienen el mismo código, parámetros y ajustes.'}</p>
+      <p>{text}</p>
       <EquityChart series={runs.map(({ name, points }) => ({ label: name, points }))} />
       <table className={styles.table}>
         <thead>

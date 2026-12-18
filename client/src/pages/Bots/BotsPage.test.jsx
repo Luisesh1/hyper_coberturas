@@ -1,4 +1,4 @@
-import { act, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { createMemoryRouter, Link, RouterProvider, useLocation } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -269,6 +269,75 @@ describe('BotsPage', () => {
     expect(screen.getByLabelText(/Monto/).value).toBe('1000');
     expect(resume.disabled).toBe(false);
     expect(botsApi.activate).not.toHaveBeenCalled();
+  });
+
+  describe('si la configuración se guardó desde otro sitio', () => {
+    const size = () => screen.getByLabelText(/Monto en USD/);
+    const press = async (name) => userEvent.click(await screen.findByRole('button', { name }));
+    beforeEach(() => {
+      localStorage.clear();
+      localStorage.setItem('hl_token', 't');
+      localStorage.setItem('hl_user', JSON.stringify({ id: 1 }));
+      strategiesApi.list.mockResolvedValue([{ id: 11, name: 'Trend Rider', timeframe: '15m', assetUniverse: ['SOL'] }]);
+      botsApi.update.mockReset().mockImplementation(async (id, payload) => buildBot({ ...payload, status: 'paused', updatedAt: 50 }));
+    });
+
+    it('no la pisa: se elige, y lo escrito se puede recuperar', async () => {
+      botsApi.list.mockResolvedValue([buildBot({ status: 'paused', sizeUsd: 100 })]);
+      renderPage('/laboratorio/bots?bot=21');
+      await userEvent.type(await screen.findByLabelText(/Monto en USD/), '5');
+      botsApi.list.mockResolvedValue([buildBot({ status: 'paused', sizeUsd: 100, leverage: 3, updatedAt: 30 })]);
+      await press('Guardar cambios');
+      expect((await screen.findByRole('alert')).textContent).toMatch(/desde otro sitio/);
+      expect(botsApi.update).not.toHaveBeenCalled();
+      await press('Cargar lo guardado');
+      await waitFor(() => expect(screen.getByLabelText('Apalancamiento').value).toBe('3'));
+      expect(size().value).toBe('100');
+      await press('Recuperar');
+      expect(size().value).toBe('1005');
+      await press('Guardar cambios');
+      await waitFor(() => expect(botsApi.update).toHaveBeenCalledWith(21, expect.objectContaining({ sizeUsd: 1005, expectedUpdatedAt: 30 })));
+    });
+
+    it('guardar lo mío lo guarda igualmente', async () => {
+      botsApi.list.mockResolvedValue([buildBot({ status: 'paused', sizeUsd: 100 })]);
+      renderPage('/laboratorio/bots?bot=21');
+      await userEvent.type(await screen.findByLabelText(/Monto en USD/), '5');
+      botsApi.list.mockResolvedValue([buildBot({ status: 'paused', sizeUsd: 100, leverage: 3, updatedAt: 30 })]);
+      await press('Guardar cambios');
+      await press('Guardar lo mío');
+      await waitFor(() => expect(botsApi.update).toHaveBeenCalledWith(21, expect.objectContaining({ sizeUsd: 1005, leverage: 10 })));
+      expect(botsApi.update.mock.calls[0][1]).not.toHaveProperty('expectedUpdatedAt');
+    });
+
+    it('pausar o evaluar cambia la fecha del bot, no su configuración: se guarda sin preguntar', async () => {
+      botsApi.list.mockResolvedValue([buildBot({ status: 'active', sizeUsd: 100 })]);
+      const paused = buildBot({ status: 'paused', sizeUsd: 100, updatedAt: 1710000099999 });
+      botsApi.pause.mockResolvedValue(paused);
+      renderPage('/laboratorio/bots?bot=21');
+      await userEvent.type(await screen.findByLabelText(/Monto en USD/), '5');
+      botsApi.list.mockResolvedValue([paused]);
+      await press('Pausar');
+      await press('Guardar cambios');
+      await waitFor(() => expect(botsApi.update).toHaveBeenCalledWith(21, expect.objectContaining({ sizeUsd: 1005, expectedUpdatedAt: paused.updatedAt })));
+    });
+
+    it('una copia de antes de ese cambio lo dice; la de antes de una pausa, no', async () => {
+      const open = async (bot) => {
+        botsApi.list.mockResolvedValue([buildBot({ status: 'paused', sizeUsd: 100, ...bot })]);
+        renderPage('/laboratorio/bots?bot=21');
+        await screen.findByLabelText(/Monto en USD/);
+      };
+      await open();
+      await userEvent.type(size(), '5');
+      cleanup();
+      await open({ updatedAt: 1710000099999 });
+      await screen.findByText(/que no se guardaron/);
+      expect(screen.queryByText(/Después se guardaron otros/)).toBeNull();
+      cleanup();
+      await open({ leverage: 3 });
+      expect(await screen.findByText(/Después se guardaron otros/)).toBeTruthy();
+    });
   });
 
   it('reanudar confirma con lo que hay guardado ahora en el servidor', async () => {

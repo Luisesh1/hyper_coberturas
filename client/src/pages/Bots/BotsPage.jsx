@@ -12,6 +12,7 @@ import { AccountAutocomplete } from '../../components/shared/AccountAutocomplete
 import { Skeleton } from '../../components/shared/Skeleton';
 import { Notice } from '../../components/shared/Notice';
 import { ReasonedAction } from '../../components/shared/ReasonedAction';
+import { SaveConflict } from '../../components/shared/SaveConflict';
 import { UnsavedOffer } from '../../components/shared/UnsavedOffer';
 import { LabHome } from '../Lab/components/LabHome';
 import { LAB_BOTS } from '../Lab/labRoutes';
@@ -179,9 +180,8 @@ function BotsPage({ selectedAsset }) {
     await botForm.action(act, updatedAt);
   };
 
-  const handleSave = async (e) => {
-    e.preventDefault();
-    const id = await botForm.save();
+  const save = async (options) => {
+    const id = await botForm.save(options);
     if (id) guard.allow(() => route.open(id));
   };
 
@@ -255,7 +255,7 @@ function BotsPage({ selectedAsset }) {
 
           {!isOpening && route.value !== null && <UnsavedOffer copy={botForm.copy} />}
 
-          {!isOpening && <form className={styles.card} onSubmit={handleSave}>
+          {!isOpening && <form className={styles.card} onSubmit={(event) => { event.preventDefault(); save(); }}>
             <div className={styles.cardHeader}>
               <h2 className={styles.cardTitle}>{form.id ? 'Configuración' : 'Nuevo bot'}</h2>
               {botForm.isDirty && <span className={styles.dirty}>Sin guardar</span>}
@@ -353,6 +353,7 @@ function BotsPage({ selectedAsset }) {
               {errors.params && <span className={styles.fieldError}>{errors.params}</span>}
             </label>
 
+            {botForm.isConflict && <SaveConflict title="La configuración de este bot se guardó desde otro sitio" disabled={botForm.isSaving} onLoadSaved={botForm.loadSaved} onKeepMine={() => save({ overwrite: true })} />}
             {!selected && botForm.actionError && <Notice tone="error" role="alert">{botForm.actionError}</Notice>}
             <div className={styles.saveRow}>
               <ReasonedAction type="submit" className="btn-primary" reason={saveBlock(selected)} disabled={botForm.isSaving}>

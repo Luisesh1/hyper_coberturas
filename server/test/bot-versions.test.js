@@ -12,7 +12,9 @@ const authService = require('../src/services/auth.service');
 const botsService = require('../src/services/bots.service');
 const botRegistry = require('../src/services/bot.registry');
 const botsRepository = require('../src/repositories/bots.repository');
+const indicatorsService = require('../src/services/indicators.service');
 const strategiesService = require('../src/services/strategies.service');
+const strategyEngine = require('../src/services/strategy-engine.service');
 const versions = require('../src/services/lab/strategy-versions.service');
 const { BotRuntime } = require('../src/services/bot.service');
 const { assertOwnPosition, matchManagedPosition } = require('../src/services/bot-managed-position');
@@ -225,6 +227,45 @@ test('guardar el borrador con la fecha que se leyó no pisa lo que guardó otra 
   assert.equal((await strategiesService.updateStrategy(1, 1, { name: 'Sin fecha' })).name, 'Sin fecha');
   await pool.query('UPDATE strategies SET archived_at = 1 WHERE id = 1');
   await rejects(strategiesService.updateStrategy(1, 1, late), 404);
+});
+
+test('un indicador guardado con la fecha que se leyó no pisa lo que guardó otra pestaña', { skip }, async (t) => {
+  await setupLab(t, DATABASE_URL);
+  t.mock.method(strategyEngine, 'validateIndicator', async () => []);
+  const read = async () => (await indicatorsService.listIndicators(1)).find(({ slug }) => slug === 'usado');
+  const opened = await read();
+  const save = (changes) => indicatorsService.updateIndicator(1, opened.id, changes);
+  const first = await save({ name: 'Primera', expectedUpdatedAt: opened.updatedAt });
+  assert.ok(first.updatedAt > opened.updatedAt);
+  const late = { name: 'Tarde', expectedUpdatedAt: opened.updatedAt };
+  await assert.rejects(save(late), { status: 409, code: 'INDICATOR_CHANGED' });
+  assert.equal((await read()).name, 'Primera');
+  // Dos a la vez con la misma fecha: solo entra una.
+  const results = await Promise.allSettled(['a', 'b'].map((name) => save({ name, expectedUpdatedAt: first.updatedAt })));
+  assert.deepEqual(results.map(({ status }) => status).sort(), ['fulfilled', 'rejected']);
+  assert.equal(results.find(({ status }) => status === 'rejected').reason.code, 'INDICATOR_CHANGED');
+  assert.equal((await save({ name: 'Sin fecha' })).name, 'Sin fecha');
+  await rejects(save({ expectedUpdatedAt: 'ayer' }), 400, /expectedUpdatedAt/);
+  await rejects(indicatorsService.updateIndicator(2, opened.id, late), 404);
+});
+
+test('un bot guardado con la fecha que se leyó no pisa lo que guardó otra pestaña', { skip }, async (t) => {
+  const { botRow } = await setupLab(t, DATABASE_URL);
+  const opened = await botsService.createBot(1, INPUT);
+  const save = (changes) => botsService.updateBot(1, opened.id, changes);
+  await save({ leverage: 3, expectedUpdatedAt: opened.updatedAt });
+  await assert.rejects(save({ sizeUsd: 500, expectedUpdatedAt: opened.updatedAt }), { status: 409, code: 'BOT_CHANGED' });
+  const row = await botRow(opened.id);
+  assert.deepEqual([Number(row.leverage), Number(row.size)], [3, 100]);
+  assert.equal((await save({ sizeUsd: 200 })).sizeUsd, 200);
+  await rejects(save({ expectedUpdatedAt: 'ayer' }), 400, /expectedUpdatedAt/);
+});
+
+test('un bot nace siempre sin activar, pida lo que pida', { skip }, async (t) => {
+  await setupLab(t, DATABASE_URL);
+  for (const status of ['paused', 'stopped', 'active', 'error', undefined]) {
+    assert.equal((await botsService.createBot(1, { ...INPUT, status })).status, 'draft', status);
+  }
 });
 
 test('editar: los parámetros crean versión con el mismo código; el tamaño no toca la versión ni exige estar sin posición', { skip }, async (t) => {

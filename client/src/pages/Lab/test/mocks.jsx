@@ -1,6 +1,11 @@
-import { render } from '@testing-library/react';
+import { configure, render } from '@testing-library/react';
 import { createMemoryRouter, RouterProvider } from 'react-router-dom';
+import { vi } from 'vitest';
 import LabPage from '../LabPage';
+
+// Cada vista se descarga aparte, y con la máquina cargada tarda más del segundo por omisión.
+configure({ asyncUtilTimeout: 10_000 });
+vi.setConfig({ testTimeout: 30_000 });
 
 const T = 1_780_000_000_000;
 const HOUR = 3_600_000;

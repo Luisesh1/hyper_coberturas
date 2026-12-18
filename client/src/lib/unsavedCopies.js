@@ -1,4 +1,5 @@
 import { readSession } from '../services/sessionStore';
+import { looksSecret } from './secrets';
 
 /**
  * Copias en este navegador de lo que se escribe y aún no se ha guardado: la sesión
@@ -6,12 +7,10 @@ import { readSession } from '../services/sessionStore';
  * «estrategia:7», «bot:nuevo»). Cada pestaña escribe la suya; las demás se ofrecen.
  */
 const PREFIX = 'hl_unsaved:';
-const MAX_COPIES = 3;
-// Nada de esto debería estar en un código ni en unos parámetros. Si lo está, no se copia.
-const SECRET = /(?:^|[^0-9a-z])(?:0x)?[0-9a-f]{64}(?![0-9a-z])|(?:private_?key|secret|mnemonic|seed_?phrase|password|api_?key)\\?["']?\s*[:=]\s*\\?["'`][^"'`\\]/i;
+export const MAX_COPIES = 3;
 
 export const currentUserId = () => { const { user } = readSession(); return user?.id ?? user?.userId ?? null; };
-const keyOf = (userId, scope) => `${PREFIX}${userId}:${scope}`;
+export const keyOf = (userId, scope) => `${PREFIX}${userId}:${scope}`;
 
 export function readCopies(userId, scope) {
   if (userId === null) return [];
@@ -23,9 +22,9 @@ export function readCopies(userId, scope) {
   }
 }
 
-/** Devuelve si se ha podido guardar. `makeRoom()` libera sitio y dice si vale la pena reintentar. */
+/** Devuelve si se ha podido guardar; algo que parece una clave no se guarda. `makeRoom()` libera sitio y dice si vale la pena reintentar. */
 export function writeCopy(userId, scope, copy, makeRoom = () => false) {
-  if (userId === null || SECRET.test(JSON.stringify(copy.form))) return false;
+  if (userId === null || looksSecret(copy.form)) return false;
   const list = [copy, ...readCopies(userId, scope).filter(({ id }) => id !== copy.id)].slice(0, MAX_COPIES);
   for (;;) {
     try {

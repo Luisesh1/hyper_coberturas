@@ -2,8 +2,8 @@ import { Notice } from './Notice';
 
 const when = (at) => new Date(at).toLocaleString('es-MX', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
 
-/** Ofrece lo que quedó sin guardar en este navegador. `copy`: lo que devuelve `useUnsavedCopy`. `note`: algo más que convenga saber. */
-export function UnsavedOffer({ copy, note = null }) {
+/** Ofrece lo que quedó sin guardar en este navegador. `copy`: lo que devuelve `useUnsavedCopy`. */
+export function UnsavedOffer({ copy }) {
   return (
     <>
       {copy.offer && (
@@ -16,10 +16,14 @@ export function UnsavedOffer({ copy, note = null }) {
             </>
           )}
         >
-          <strong>Hay cambios del {when(copy.offer.at)} que no se guardaron.</strong> Este navegador tiene una copia.{note && ` ${note}`}
+          <strong>Hay cambios del {when(copy.offer.at)} que no se guardaron.</strong> Este navegador tiene una copia.{copy.isOlder && ' Después se guardaron otros: si la recuperas, míralo antes de guardar.'}
         </Notice>
       )}
-      {copy.isFailing && <Notice tone="warn">Este navegador no puede guardar una copia de lo que escribes. Guarda a menudo para no perderlo.</Notice>}
+      {copy.failure && (
+        <Notice tone="warn">
+          {copy.failure === 'secret' ? 'Lo que has escrito contiene algo que parece una clave, así que este navegador no guarda copia.' : 'Este navegador no puede guardar una copia de lo que escribes.'} Guarda a menudo para no perderlo.
+        </Notice>
+      )}
     </>
   );
 }

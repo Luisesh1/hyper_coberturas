@@ -109,6 +109,12 @@ async function mockApi(page, state, theme = 'dark') {
       return send(created, 201);
     }
     if (at === '/bots') return send(state.bots);
+    if ((m = at.match(/^\/bots\/(\d+)$/)) && method === 'PUT') {
+      const bot = state.bots.find((b) => b.id === Number(m[1]));
+      const { expectedUpdatedAt, ...changes } = body;
+      if (expectedUpdatedAt && expectedUpdatedAt !== bot.updatedAt) return fail(409, 'El bot cambió mientras se guardaba. Vuelve a intentarlo.', 'BOT_CHANGED');
+      return send(Object.assign(bot, changes, { size: changes.sizeUsd, updatedAt: (bot.updatedAt || 0) + 1 }));
+    }
     if ((m = at.match(/^\/bots\/(\d+)$/))) return send(state.bots.find((b) => b.id === Number(m[1])));
     if (/^\/bots\/\d+\/activate$/.test(at)) return fail(400, 'Hay una posición abierta que no abrió este bot');
     if ((m = at.match(/^\/bots\/(\d+)\/pause$/))) return send(Object.assign(state.bots.find((b) => b.id === Number(m[1])), { status: 'paused' }));
@@ -131,6 +137,12 @@ async function mockApi(page, state, theme = 'dark') {
     if (at === '/strategies/validate-draft') return send({ asset: 'BTC', timeframe: '15m', signal: { type: 'long' }, diagnostics: { candles: 250 } });
     if (/^\/strategies\/(?!11\b)\d+\/versions$/.test(at) && method === 'GET') return send([]);
     if (at === '/indicators' && method === 'GET') return send(state.indicators);
+    if ((m = at.match(/^\/indicators\/(\d+)$/)) && method === 'PUT') {
+      const indicator = state.indicators.find(({ id }) => id === Number(m[1]));
+      const { expectedUpdatedAt, ...changes } = body;
+      if (expectedUpdatedAt && expectedUpdatedAt !== indicator.updatedAt) return fail(409, 'El indicador ha cambiado', 'INDICATOR_CHANGED');
+      return send(Object.assign(indicator, changes, { updatedAt: indicator.updatedAt + 1 }));
+    }
     if (at === '/strategies/11' && method === 'PUT') {
       const { expectedUpdatedAt, ...changes } = body;
       if (expectedUpdatedAt && expectedUpdatedAt !== state.strategies[0].updatedAt) return fail(409, 'El borrador ha cambiado', 'STRATEGY_CHANGED');

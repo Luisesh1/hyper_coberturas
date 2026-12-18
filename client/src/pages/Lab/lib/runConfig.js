@@ -1,4 +1,5 @@
 import { loadStoredForm, parseJsonObject } from '../../../components/Backtesting/backtesting-utils';
+import { looksSecret } from '../../../lib/secrets';
 import { TIMEFRAME_VALUES } from '../../../config/timeframes';
 
 /** Con qué se prueba: lo que se escribe en el formulario y lo que se envía. */
@@ -72,6 +73,7 @@ export function rememberRunForm(form, strategy) {
   try {
     const { range: previous, byStrategy = {} } = readStorage() || {};
     const shared = pick(form, SHARED);
+    if (shared.overlays) shared.overlays = shared.overlays.filter((overlay) => !looksSecret(overlay));
     // Unas fechas concretas solo sirven en su estrategia.
     if (shared.range === 'custom') { if (previous) shared.range = previous; else delete shared.range; }
     const { [strategy?.id]: _replaced, ...others } = byStrategy;

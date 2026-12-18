@@ -291,7 +291,7 @@ async function createBot(userId, input) {
   const row = await botsRepository.create(userId, toRow(bot, {
     strategyVersionId: version.id,
     emptyWallet,
-    status: input.status && ['draft', 'paused', 'stopped'].includes(input.status) ? input.status : 'draft',
+    status: 'draft', // nace siempre sin activar, pida lo que pida
   }));
   return getBot(userId, row.id);
 }
@@ -299,10 +299,12 @@ async function createBot(userId, input) {
 /**
  * Cambiar de estrategia fija su borrador; cambiar los ajustes mantiene el código
  * ya fijado. El código nuevo solo entra con updateBotVersion, o al guardar un bot
- * que aún no tiene versión.
+ * que aún no tiene versión. `expectedUpdatedAt`: el `updatedAt` que se leyó; si ya es otro, 409.
  */
-async function updateBot(userId, botId, input) {
+async function updateBot(userId, botId, { expectedUpdatedAt = null, ...input }) {
+  if (expectedUpdatedAt !== null && !Number.isSafeInteger(expectedUpdatedAt)) throw new ValidationError('expectedUpdatedAt debe ser un entero');
   const row = await getBotRow(userId, botId);
+  if (expectedUpdatedAt !== null && Number(row.updated_at) !== expectedUpdatedAt) throw botsRepository.changedMeanwhile('guardaba');
   const current = mapBot(row);
   if (current.status === 'active') {
     throw new ValidationError('No se puede editar un bot activo. Paúsalo primero.');

@@ -63,6 +63,7 @@ function SavedTrial({ trial }) {
       {isOpen && (
         <div className={ui.detailsBody}>
           {!candles && <p className={ui.muted}>Para que quepan más, los ensayos antiguos no guardan las velas ni los indicadores: no se puede dibujar el precio.</p>}
+          {trial.withoutParams && <p className={ui.muted}>Se guardó sin los parámetros: tenían algo que parece una clave.</p>}
           <BacktestResult result={trial.result} />
         </div>
       )}

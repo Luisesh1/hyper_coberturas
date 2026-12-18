@@ -254,6 +254,45 @@ for (const size of SIZES) {
         await expect(page.getByRole('dialog', { name: 'Hay cambios sin guardar' })).toBeVisible();
       });
 
+      test('indicadores y bots: lo que se guardó desde otro sitio no se pisa sin decirlo', async () => {
+        const [indicator] = state.indicators;
+        indicator.updatedAt = 1_765_900_000_000;
+        await page.goto(`/laboratorio/indicadores?indicador=${indicator.id}`);
+        await page.getByLabel('Nombre', { exact: true }).fill('El mío');
+        await page.waitForTimeout(600); // la copia se escribe al dejar de teclear
+        Object.assign(indicator, { name: 'El de la otra', updatedAt: indicator.updatedAt + 5 });
+        await page.getByRole('button', { name: 'Guardar', exact: true }).click();
+        await expect(page.getByRole('alert')).toContainText('desde otro sitio');
+        await check('indicador-cambiado');
+        await page.getByRole('button', { name: 'Cargar lo guardado' }).click();
+        await expect(page.getByLabel('Nombre', { exact: true })).toHaveValue('El de la otra');
+        await expect(page.getByText(/Después se guardaron otros/)).toBeVisible();
+        await check('copia-anterior');
+        await page.getByRole('button', { name: 'Borrar la copia' }).click();
+
+        const bot = state.bots.find(({ status }) => status !== 'active');
+        await page.goto(`/laboratorio/bots?bot=${bot.id}`);
+        await page.getByLabel(/Monto en USD/).fill('77');
+        bot.leverage = 3;
+        await page.getByRole('button', { name: 'Guardar cambios' }).click();
+        await expect(page.getByText(/configuración de este bot se guardó desde otro sitio/)).toBeVisible();
+        await check('bot-cambiado');
+        await page.getByRole('button', { name: 'Guardar lo mío' }).click();
+        await expect(page.getByRole('button', { name: 'Guardar lo mío' })).toHaveCount(0);
+        expect(bot.sizeUsd).toBe(77);
+      });
+
+      test('una clave en los parámetros: no se copia, y el ensayo se guarda sin ellos', async () => {
+        state.strategies[0].defaultParams = { fast: 9, apiKey: 'zzz-clave' };
+        await page.goto('/laboratorio/11/codigo');
+        await page.getByRole('button', { name: 'Ensayar' }).click();
+        await page.getByText(/Ensayos de este navegador \(1\)/).click();
+        await page.getByRole('listitem').getByText(/operaci/).first().click();
+        await expect(page.getByText(/Se guardó sin los parámetros/)).toBeVisible();
+        await check('ensayo-sin-parametros');
+        expect(await page.evaluate(() => JSON.stringify(localStorage))).not.toContain('zzz-clave');
+      });
+
       test('un fallo al cargar no dice que no hay nada', async () => {
         await page.route(/\/api\/strategies$/, (route) => route.fulfill({ status: 503, contentType: 'application/json', body: '{"success":false,"error":"x"}' }));
         await page.goto('/laboratorio');

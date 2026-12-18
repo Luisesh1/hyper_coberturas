@@ -133,6 +133,6 @@ export function useStrategyDraft({ strategy, onSaved, addNotification }) {
     form, saved, errors, saveError, isDirty, isSaving, isValidating,
     validation: validation?.key === key ? validation : null, // de otro código no dice nada
     update, validate, persist, save, loadSaved, loadVersion, runValidation,
-    copy, isCopyOlder: Boolean(copy.offer) && copy.offer.base !== readAt.current, // el borrador se guardó después de hacerla
+    copy,
   };
 }

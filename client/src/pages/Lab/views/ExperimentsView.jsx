@@ -39,10 +39,12 @@ export function ExperimentsView({ strategy, versions, experiments, decisions, on
   const askedId = Number(route.value) || null;
   // En el ordenador siempre hay una abierta: la última terminada, o la primera que haya.
   // Elegida una vez, no cambia hasta que llegue a la dirección, aunque entretanto termine otra.
+  // Se olvida solo tras pintarse: un render de una transición que React descarta (el
+  // cambio de dirección lo es) no debe borrarla, o el siguiente elegiría otra.
   const first = useRef(null);
-  if (isNarrow || askedId !== null) first.current = null;
-  else first.current ??= (items.find(({ status }) => status === 'completed') || items[0])?.id ?? null;
-  const fallback = first.current;
+  useEffect(() => { if (isNarrow || askedId !== null) first.current = null; }, [isNarrow, askedId]);
+  if (!isNarrow && askedId === null) first.current ??= (items.find(({ status }) => status === 'completed') || items[0])?.id ?? null;
+  const fallback = isNarrow || askedId !== null ? null : first.current;
   const selectedId = askedId ?? fallback;
   // La elegida por defecto pasa a la dirección: si no, al terminar otra cambiaría lo que se está leyendo.
   useEffect(() => {
