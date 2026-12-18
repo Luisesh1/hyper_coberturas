@@ -50,6 +50,10 @@ function createFakeExchange({
     failures: [],
     calls: [],
     executed: [], // cloid de cada orden que se ejecutó
+    // Cada ejecución: { kind: 'market' | 'sl' | 'tp', cloid, isBuy, qty, price, opening }.
+    fills: [],
+    // Resultado cerrado, sin comisiones, redondeado en cada ejecución como el simulador.
+    realizedPnl: 0,
     nextOid: 100,
   };
 
@@ -60,9 +64,17 @@ function createFakeExchange({
   };
   const signed = () => (state.position ? (state.position.side === 'long' ? 1 : -1) * state.position.qty : 0);
 
-  function applyFill(isBuy, qty, price) {
+  function applyFill(isBuy, qty, price, { kind = 'market', cloid = null } = {}) {
     const delta = isBuy ? qty : -qty;
     const before = signed();
+    state.fills.push({
+      kind, cloid, isBuy, qty, price, opening: before === 0,
+    });
+    if (before !== 0 && Math.sign(delta) !== Math.sign(before)) {
+      const closed = Math.min(qty, Math.abs(before));
+      const gross = (price - state.position.entryPx) * Math.sign(before) * closed;
+      state.realizedPnl += Number(gross.toFixed(4));
+    }
     const after = Number((before + delta).toFixed(10));
     if (after === 0) {
       state.position = null;
@@ -104,7 +116,7 @@ function createFakeExchange({
     }
     // Los precios de Hyperliquid tienen como mucho 5 cifras significativas.
     const price = Number((isBuy ? state.mid * (1 + state.impact) : state.mid * (1 - state.impact)).toPrecision(5));
-    applyFill(isBuy, filled, price);
+    applyFill(isBuy, filled, price, { cloid });
     state.executed.push(cloid);
     const left = Number((Number(size) - filled).toFixed(szDecimals));
     state.orders.set(cloid, { oid, origSz: size, sz: String(left), status: left > 0 ? 'canceled' : 'filled' });
@@ -218,8 +230,9 @@ function createFakeExchange({
     /**
      * Salta el SL/TP que cumpla `match`: reduce-only a mercado en su precio, como
      * mucho la posición. SIN VERIFICAR en testnet: el estado que queda (`filled`).
+     * `price`: al que se ejecuta, si no es el de disparo (un hueco que lo pasó).
      */
-    fire(match, { fraction = 1, status = null } = {}) {
+    fire(match, { fraction = 1, status = null, price = null } = {}) {
       const item = state.triggers.find(match);
       if (!item) throw new Error('No hay ese SL/TP');
       state.triggers = state.triggers.filter((other) => other !== item);
@@ -227,7 +240,7 @@ function createFakeExchange({
       // `fraction` < 1: su orden a mercado se llena solo en parte (o nada), y queda
       // 'triggered' salvo que se diga otro estado. SIN VERIFICAR en testnet (item 12).
       const qty = Math.min(Number((item.size * fraction).toFixed(szDecimals)), held);
-      if (qty > 0) applyFill(item.isBuy, qty, item.triggerPx);
+      if (qty > 0) applyFill(item.isBuy, qty, price ?? item.triggerPx, { kind: item.kind, cloid: item.cloid });
       const entry = state.orders.get(item.cloid);
       const left = Number((item.size - qty).toFixed(szDecimals));
       state.orders.set(item.cloid, {
@@ -240,7 +253,7 @@ function createFakeExchange({
       const entry = state.orders.get(cloid);
       const held = Math.abs(signed());
       const fill = Math.min(qty, held);
-      if (fill > 0) applyFill(entry.fired.isBuy, fill, entry.fired.triggerPx);
+      if (fill > 0) applyFill(entry.fired.isBuy, fill, entry.fired.triggerPx, { kind: entry.fired.kind, cloid });
       const left = Number((Number(entry.sz) - fill).toFixed(szDecimals));
       state.orders.set(cloid, { ...entry, sz: String(left), status });
     },

@@ -15,6 +15,7 @@ function createAsk({ onMessage } = {}) {
 const run = (job) => (payload, options) => job(payload, createAsk(options));
 
 module.exports = {
+  createAsk,
   runBacktest: run(core.runBacktest),
   runDescription: run(core.runDescription),
   runValidation: run(core.runValidation),

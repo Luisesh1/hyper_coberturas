@@ -566,6 +566,9 @@ async function runBacktest(payload, ask) {
 
 module.exports = {
   buildBacktestMetrics,
+  // Para quien pregunta vela a vela con un mismo proceso (la sombra, la prueba de paridad).
+  createBarSession,
+  loadDefinition,
   runBacktest,
   runDescription,
   runIndicatorValidation,
