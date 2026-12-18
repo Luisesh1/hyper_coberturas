@@ -8,7 +8,7 @@ const { once } = require('node:events');
 const { setTimeout: sleep } = require('node:timers/promises');
 
 const { createGovernor, parseGovernorConfig, parseAvailableMemory, parsePressure, readMachinePressure } = require('../src/strategy-runner/governor');
-const { createRunner } = require('../src/strategy-runner/run-job');
+const { createRunner, readProcessUsage } = require('../src/strategy-runner/run-job');
 const { createRunnerClient } = require('../src/strategy-runner/client');
 const { HOLD, PROCESS, RUNNER_ENTRY, SERVER_DIR, evaluate, job, startRunnerProcess, tempDir } = require('./helpers/strategy-runner');
 
@@ -222,6 +222,33 @@ test('ir y venir del umbral por su propia carga no da menos tiempo que los turno
     active += governor.slots() ? 2_000 : 0;
   });
   assert.ok(active / (4 * 60 * MINUTE) >= 0.16, `activo un ${active / (4 * 60 * MINUTE)}`);
+});
+
+test('una sola bajada de memoria con el backtest congelado por CPU no lo devuelve', () => {
+  // Una lectura corta de 2 s cada 9 min: antes, 53 devoluciones y ningún backtest acabado en 4 h.
+  const { shed } = fourHours({ cpu: 95, available: 2_000 * MB }, (machine, time) => {
+    machine.available = time % (9 * MINUTE) < 2_000 && time > 0 ? 640 * MB : 2_000 * MB;
+  });
+  assert.equal(shed, 0);
+  // Ni una bajada de memoria sin llegar a faltar.
+  const notShort = simulate({ cpu: 95, available: 2_000 * MB });
+  notShort.advance(MINUTE);
+  notShort.advance(2 * MINUTE, () => { notShort.machine.available -= 4 * MB; });
+  assert.equal(notShort.events.shed, 0);
+});
+
+test('bajar cuenta solo si falta memoria los 30 s enteros, desde que empieza a faltar', () => {
+  const { machine, events, advance } = simulate({ cpu: 95, available: 2_000 * MB });
+  advance(MINUTE);
+  machine.available = 600 * MB; // empieza a faltar
+  advance(20_000, () => { machine.available -= 2 * MB; });
+  machine.available = 1_500 * MB; // un respiro
+  advance(2_000);
+  machine.available = 540 * MB;
+  advance(28_000, () => { machine.available -= 2 * MB; });
+  assert.equal(events.shed, 0);
+  advance(4_000, () => { machine.available -= 2 * MB; });
+  assert.equal(events.shed, 1);
 });
 
 test('una pérdida lenta de memoria también cuenta como bajar', () => {
@@ -476,8 +503,8 @@ test('si el kernel mata a un congelado, vuelve a la cola: no es culpa del script
 
 const { LANES: RUNNER_LANES } = require('../src/strategy-runner/run-job');
 const FOREVER = 'while (true) {}';
-/** Lo que vería el ejecutor si la máquina no le diera nada de CPU al hijo. */
-const starved = () => ({ cpuMs: 0, isWaiting: true });
+/** Lo que vería el ejecutor si la máquina no le diera nada de CPU al hijo: todo el tiempo, en cola. */
+const starved = () => ({ queuedMs: performance.now() });
 
 test('con un núcleo disputado, el backtest tarda más pero no falla por plazo', { skip: spawnSync('taskset', ['-V']).error !== undefined }, async (t) => {
   // Todo en el mismo núcleo: el hijo, con nice 10, recibe un 10 %. Lo demás que corra en
@@ -496,10 +523,12 @@ test('con un núcleo disputado, el backtest tarda más pero no falla por plazo',
 });
 
 test('sin CPU acaba en «máquina ocupada», nunca en un error del script', async () => {
+  const ends = [];
   const short = { maxWallFactor: 3, maxWallMinMs: 0 };
   const runner = createRunner({
     governor: manualGovernor(1),
     readUsage: starved,
+    onJobEnd: (info) => ends.push(info),
     lanes: { ...RUNNER_LANES, batch: { ...RUNNER_LANES.batch, ...short }, interactive: { ...RUNNER_LANES.interactive, ...short } },
   });
   const started = Date.now();
@@ -507,6 +536,7 @@ test('sin CPU acaba en «máquina ocupada», nunca en un error del script', asyn
     assert.rejects(runner.run(batch(FOREVER, { timeoutMs: 500 })), { code: 'RUNNER_REQUEUE', message: /ocupada/ }),
     assert.rejects(runner.run(raw(job(FOREVER, { lane: 'interactive', timeoutMs: 500 }))), { code: 'RUNNER_UNAVAILABLE', reason: 'busy', message: /ocupada/ }),
   ]);
+  assert.deepEqual(ends.map(({ outcome }) => outcome), ['starved', 'starved']);
   assert.ok(Date.now() - started >= 1_500);
 });
 
@@ -523,6 +553,49 @@ test('un script que duerme termina por su plazo, sin esperar al tope', async () 
   const started = Date.now();
   await assert.rejects(runner.run(raw(job(sleepy, { lane: 'interactive', timeoutMs: 1_000 }))), { code: 'VALIDATION_ERROR', message: /timeout/ });
   assert.ok(Date.now() - started < 8_000, `${Date.now() - started} ms`);
+});
+
+// Un script que despierta cada pocos ms no está esperando a la máquina: su plazo es el suyo.
+const BURSTS = {
+  'un temporizador cada 5 ms': `${PROCESS} req('node:timers').setInterval(() => {}, 5); await new Promise(() => {}); ${HOLD}`,
+  '2 ms de CPU cada 100 ms': `${PROCESS} req('node:timers').setInterval(() => { const end = Date.now() + 2; while (Date.now() < end); }, 100); await new Promise(() => {}); ${HOLD}`,
+};
+for (const [name, body] of Object.entries(BURSTS)) {
+  test(`${name}: plazo del script, sin retener el hueco hasta el tope`, async () => {
+    const runner = createRunner({ governor: manualGovernor(1) });
+    const started = Date.now();
+    await Promise.all([
+      assert.rejects(runner.run(batch(body, { timeoutMs: 2_000 })), { code: 'VALIDATION_ERROR', message: /timeout/ }),
+      assert.rejects(runner.run(raw(job(body, { lane: 'interactive', timeoutMs: 2_000 }))), { code: 'VALIDATION_ERROR', message: /timeout/ }),
+    ]);
+    assert.ok(Date.now() - started < 8_000, `${Date.now() - started} ms`);
+  });
+}
+
+test('si al final no se puede leer /proc, no se culpa al script', async () => {
+  let reads = 0;
+  // Muy en cola hasta que deja de poderse leer, justo cuando acabaría el tope.
+  const readUsage = () => { reads += 1; return reads < 4 ? { queuedMs: performance.now() } : null; };
+  const short = { maxWallFactor: 3, maxWallMinMs: 0 };
+  const runner = createRunner({ governor: manualGovernor(1), readUsage, lanes: { ...RUNNER_LANES, batch: { ...RUNNER_LANES.batch, ...short } } });
+  await assert.rejects(runner.run(batch(FOREVER, { timeoutMs: 500 })), { code: 'RUNNER_REQUEUE' });
+});
+
+test('al acabar cada trabajo de la cola dice cuánto estuvo activo y en cola, y cómo acabó', async () => {
+  const ends = [];
+  const runner = createRunner({ governor: manualGovernor(1), onJobEnd: (info) => ends.push(info) });
+  await runner.run(batch(spin(5_000), { timeoutMs: 300 })).catch(() => {});
+  await runner.run(batch(HOLD, { timeoutMs: 2_000 }));
+  assert.equal(ends.length, 2);
+  assert.deepEqual([ends[0].lane, ends[0].type, ends[0].outcome], ['batch', 'validate', 'VALIDATION_ERROR']);
+  assert.ok(ends[0].activeMs >= 300 && ends[0].queuedMs >= 0, JSON.stringify(ends[0]));
+  assert.equal(ends[1].outcome, 'ok');
+});
+
+test('lee de /proc el tiempo en cola del hilo principal', () => {
+  const usage = readProcessUsage(process.pid);
+  assert.ok(Number.isFinite(usage.queuedMs) && usage.queuedMs >= 0, JSON.stringify(usage));
+  assert.equal(readProcessUsage(2 ** 30), null);
 });
 
 test('el kernel pone un tope de CPU a cada hijo, por si el ejecutor desaparece', async (t) => {
@@ -638,10 +711,14 @@ test('por el socket: cae la memoria, el batch se congela y vuelve con RUNNER_REQ
   );
   const [pid] = await waitFor(() => { const list = childrenOf(runner.child.pid); return list.length && list; }, 'hijo');
   let available = 500 * MB;
+  // Se para aquí: los `after` borran antes la carpeta en la que escribe.
   const drop = setInterval(() => { available -= 5 * MB; runner.write({ available }); }, 1_000);
-  t.after(() => clearInterval(drop));
-  await waitFor(() => processState(pid) === 'T', 'congelado');
-  await pending;
+  try {
+    await waitFor(() => processState(pid) === 'T', 'congelado');
+    await pending;
+  } finally {
+    clearInterval(drop);
+  }
   assert.equal(processState(pid), 'muerto');
 });
 

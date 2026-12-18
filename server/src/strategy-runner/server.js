@@ -80,7 +80,8 @@ async function handle(req, res, { token, runner, governor }) {
       // Los bytes del hijo tal cual: volver a serializarlos puede triplicarlos.
       deliver: (line) => send(res, 200, line),
       signal: abort.signal,
-      // Solo a quien los pide. Son respuestas 1xx, anteriores a la definitiva.
+      // Solo a quien los pide. Son respuestas 1xx, anteriores a la definitiva. Sin `link`,
+      // Node no las envía; no significa nada más.
       onState: params.get('states') !== '1' ? undefined : (state) => {
         if (!res.headersSent && !res.destroyed) res.writeEarlyHints({ link: '</jobs>; rel=status', 'x-job-state': state });
       },
@@ -132,7 +133,9 @@ async function startServer({ socketPath, lanes, childUid, governorConfig }) {
     readOwnMemory: () => readProcessMemory(runner.batchPids()),
     config: { ...governorConfig, maxSlots: lanes.batch.slots },
   });
-  runner = createRunner({ lanes, childUid, governor });
+  // Para revisar tras desplegar: cuánto esperó núcleo cada trabajo y cómo acabó.
+  const onJobEnd = (info) => { if (info.activeMs !== undefined) console.log(`[strategy-runner] trabajo ${JSON.stringify(info)}`); };
+  runner = createRunner({ lanes, childUid, governor, onJobEnd });
   governor?.start();
 
   // Un solo ejecutor por volumen: lo que haya aquí es de un arranque anterior.

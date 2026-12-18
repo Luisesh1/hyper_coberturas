@@ -261,19 +261,21 @@ memoria disponible y la presion de **toda** la maquina, no solo la suya:
   modo en uno.
 - Si la CPU esta llena, el contenedor de los backtests recibe la ultima parte (`cpu_shares: 64`
   frente a 1024). Incluye los del editor, que entonces tambien tardan mas.
-- El plazo de un backtest cuenta la CPU que recibe, no el reloj: con la maquina ocupada tarda
-  mas, pero no falla por eso. El tope de reloj es 10 veces el plazo, sin contar lo congelado (3 veces en
-  el editor, y 10 s como poco). Si llega a el, vuelve a la cola con `RUNNER_REQUEUE`; en el editor
-  se avisa de que la maquina esta ocupada. Un script que duerme si agota su plazo.
+- El plazo de un backtest no cuenta el tiempo que espera un nucleo libre (lo dice el kernel en
+  `/proc/<pid>/task/<pid>/schedstat`): con la maquina ocupada tarda mas, pero no falla por eso.
+  Dormir o despertar a ratos si cuenta. El tope de reloj es 10 veces el plazo, sin contar lo
+  congelado (3 veces en el editor, y 10 s como poco). Si llega a el y mas de la mitad fue espera de
+  nucleo, vuelve a la cola con `RUNNER_REQUEUE` («maquina muy ocupada»; en el editor se avisa de
+  que la maquina esta ocupada); si no, es un fallo de plazo del script.
 - Con un solo backtest a la vez (por defecto), `ahorro` no cambia nada: solo avisa.
 - Los bots en real no se regulan nunca. El backtest y las validaciones del editor tampoco:
   hay una persona esperando.
 - **Si la CPU la ocupan otros durante horas**, tras 5 min parado un backtest avanza 1 min de
   cada 6, con la prioridad mas baja. Ese minuto tambien es compartido: con todos los nucleos
   llenos recibe en torno a una decima parte, y uno de 1 min de calculo puede tardar una hora.
-- **Si falta memoria** no hay turnos, porque un proceso congelado la sigue ocupando. Si baja
-  durante 30 s, o tras 10 min parado con falta de memoria en algun momento, se detiene el mas
-  reciente con el codigo `RUNNER_REQUEUE`: no es un fallo del script ni cuenta como intento.
+- **Si falta memoria** no hay turnos, porque un proceso congelado la sigue ocupando. Si sigue
+  faltando y bajando durante 30 s seguidos, o tras 10 min parado con falta de memoria en algun
+  momento, se detiene el mas reciente con el codigo `RUNNER_REQUEUE`: no es un fallo del script ni cuenta como intento.
 - La presion es `some avg10` de `/proc/pressure/cpu`: el porcentaje del tiempo en que algo
   espera turno. Este servidor ronda el 20 % sin problemas; por eso los umbrales estan en 40 y
   70. Si lo habitual sube, subirlos: `cat /proc/pressure/cpu`. Con `100`, la CPU casi nunca los para.
@@ -285,6 +287,19 @@ Para ver el modo y el motivo:
 docker compose -f docker-compose.prod.yml exec strategy-runner node -e \
   "require('http').get({socketPath:'/run/strategy/runner.sock',path:'/health'},r=>r.pipe(process.stdout))"
 ```
+
+**Comprobaciones tras desplegar.** Con `STRATEGY_RUNNER_BATCH_SLOTS=1` hasta tenerlas; dos a
+la vez no estan probados. Cada trabajo de la cola y del editor deja una linea
+`[strategy-runner] trabajo {...}` en `docker compose -f docker-compose.prod.yml logs strategy-runner`,
+con `activeMs` (tiempo activo, sin lo congelado), `queuedMs` (esperando nucleo) y `outcome`.
+
+- Latencia p95 de los bots en real, alternando ratos con y sin backtests.
+- 24 h de presion de CPU y de memoria libre (`/proc/pressure/cpu`, `MemAvailable`).
+- Contadores `oom_kill` de `memory.events` de cada contenedor.
+- Tiempo en cada modo y numero de backtests devueltos a la cola (`RUNNER_REQUEUE`).
+- Cuantos se devuelven por «maquina muy ocupada»: lineas con `"outcome":"starved"` (las
+  devueltas por falta de memoria dicen `"requeue"`).
+- Por trabajo, `queuedMs` frente a `activeMs`: cuanto espera nucleo un backtest normal.
 
 **Experimentos del Laboratorio.** Tambien van en el `.env` de la raiz, pero los lee el
 servidor: para aplicarlos hay que recrear el contenedor `server`. Un valor fuera de rango se

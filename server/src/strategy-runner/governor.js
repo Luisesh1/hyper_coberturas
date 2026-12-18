@@ -173,9 +173,13 @@ function createGovernor({
     else if (turnUntil === null && waited >= settings.turnEveryMs) turnUntil = time + settings.turnMs;
   }
 
-  /** Si la memoria baja: nuevo mínimo tras `fallingMs` sin recuperar lo que había. */
-  function isFalling(available, time) {
-    if (level !== WAIT || available === null) {
+  /**
+   * Si la memoria baja mientras falta: nuevo mínimo tras `fallingMs` faltando sin
+   * parar, sin recuperar lo que había al empezar a faltar. Con memoria de sobra,
+   * congelado por CPU, una bajada no cuenta.
+   */
+  function isFalling(short, available, time) {
+    if (!short || available === null) {
       mark = null;
       return false;
     }
@@ -188,14 +192,14 @@ function createGovernor({
   /** Si hay que soltar un backtest para que su memoria vuelva a la máquina. */
   function mustShed(short, available, time) {
     wasShort ||= short;
-    const falling = isFalling(available, time) && short;
+    const falling = isFalling(short, available, time);
     const isStuck = level === WAIT && turnUntil === null && wasShort && waited >= settings.memoryGiveUpMs;
     if (!falling && !isStuck) return false;
     if (isStuck) {
       waited = 0;
       wasShort = short;
     }
-    mark = available === null ? null : { at: time, available, low: available };
+    mark = available === null || !short ? null : { at: time, available, low: available };
     return true;
   }
 

@@ -48,7 +48,7 @@ const MAX_LANE_PENDING_BYTES = 96 * MB;
 // `killFirst`: si falta memoria, el kernel elige a estos hijos antes que al
 // ejecutor, que puede ocupar más que ellos con los datos y resultados de todos.
 // `governed`: cede el paso al resto de la máquina (governor.js).
-// `maxWallFactor`: el plazo cuenta la CPU recibida y no el reloj, hasta tantas
+// `maxWallFactor`: el plazo no cuenta el tiempo que el hijo espera núcleo, hasta tantas
 // veces más de reloj (y como poco `maxWallMinMs`). Los bots siguen con el reloj:
 // una señal tardía no les sirve.
 const LANES = {
@@ -260,29 +260,22 @@ function parseResult(buffer) {
   }
 }
 
-// El kernel da siempre los tiempos de /proc en centésimas.
-const TICK_MS = 10;
-const IDLE_CHECK_MS = 200;
-const IDLE_CHECKS = 5;
+const CHECK_MIN_MS = 200;
 const MAX_CHECK_MS = 5_000;
+// Lecturas fallidas seguidas antes de dar por buena la última: el hijo suele estar saliendo.
+const MAX_MISSES = 5;
 
 /**
- * CPU que ha gastado un proceso y si alguno de sus hilos quiere más: corriendo,
- * esperando turno (R) o disco (D). Null si no se puede leer.
+ * Tiempo que lleva el hilo principal de un proceso listo para correr y esperando
+ * núcleo, según el kernel (schedstat; incluye el límite de CPU de Docker). Es el que
+ * ejecuta el script: el de los demás hilos lo puede provocar el propio script. Null si
+ * no se puede leer.
  */
 function readProcessUsage(pid) {
-  // El nombre va entre paréntesis y puede llevar espacios.
-  const fields = (file) => {
-    const text = fs.readFileSync(file, 'latin1');
-    return text.slice(text.lastIndexOf(')') + 2).split(' ');
-  };
   try {
-    const stat = fields(`/proc/${pid}/stat`);
-    const states = fs.readdirSync(`/proc/${pid}/task`).map((tid) => fields(`/proc/${pid}/task/${tid}/stat`)[0]);
-    return {
-      cpuMs: (Number(stat[11]) + Number(stat[12])) * TICK_MS,
-      isWaiting: states.some((state) => state === 'R' || state === 'D'),
-    };
+    const [, queuedNs] = fs.readFileSync(`/proc/${pid}/task/${pid}/schedstat`, 'latin1').split(' ');
+    const queuedMs = Number(queuedNs) / 1e6;
+    return Number.isFinite(queuedMs) ? { queuedMs } : null;
   } catch {
     return null;
   }
@@ -329,7 +322,7 @@ function createDeadline() {
  * lo que le pasa: 'started', 'frozen' o 'resumed'. `wallMs`: ver maxWallMs.
  */
 function runChild({
-  execPath, type, body, timeoutMs, wallMs, busyError, readUsage, nice, killFirst, uid, signal, onSpawn, onState,
+  execPath, type, body, timeoutMs, wallMs, busyError, readUsage, nice, killFirst, uid, signal, onSpawn, onState, onEnd,
 }) {
   return new Promise((resolve, reject) => {
     let child;
@@ -346,8 +339,15 @@ function runChild({
     const notStarted = (cause) => new RunnerUnavailableError(
       'No se pudo ejecutar el script', { cause }, cause === 'SIGKILL' ? 'killed' : 'unreachable',
     );
+    let usage = null; // { activeMs, queuedMs } de la última comprobación del plazo
+    let starved = null; // el error de «máquina muy ocupada», si acabó así
     const finish = () => {
       deadline.clear();
+      try {
+        // «Máquina muy ocupada» aparte de las demás devoluciones a la cola.
+        const { error } = outcome;
+        onEnd?.({ outcome: error ? (error === starved && 'starved') || error.reason || error.code : 'ok', ...usage });
+      } catch { /* solo informa */ }
       signal?.removeEventListener('abort', onAbort);
       runningChildren.delete(child);
       if (outcome.error) reject(outcome.error);
@@ -366,27 +366,34 @@ function runChild({
     const timeOut = () => settle({ error: new ValidationError('La ejecución del script excedió el timeout permitido') });
 
     /**
-     * Vigila el plazo en CPU. Si el hijo no gasta y ninguno de sus hilos quiere
-     * CPU, duerme porque quiere: se le aplica el reloj. Si la quiere y no se la
-     * dan, sigue hasta `wallMs`, y entonces la culpa es de la máquina.
+     * El plazo cuenta el tiempo activo (sin el congelado) menos el que el hijo pasó
+     * esperando núcleo: dormir o despertar a ratos es cosa del script. Si llega al
+     * tope de reloj (`wallMs`) sin agotar su plazo, la culpa es de la máquina cuando
+     * más de la mitad fue espera; si no, del script.
      */
     function watchCpu() {
-      const base = readUsage(child.pid)?.cpuMs ?? 0;
+      const base = readUsage(child.pid)?.queuedMs ?? 0;
       let activeMs = 0;
-      let lastCpu = null;
-      let idle = 0;
+      let queuedMs = 0;
+      let misses = 0;
       const arm = (ms) => deadline.set(() => {
         activeMs += ms;
-        const usage = readUsage(child.pid);
-        const used = usage ? usage.cpuMs - base : activeMs;
-        idle = usage && !usage.isWaiting && used === lastCpu ? idle + 1 : 0;
-        lastCpu = used;
-        if (used >= timeoutMs || idle >= IDLE_CHECKS) timeOut();
-        else if (activeMs >= wallMs) settle({ error: busyError() });
-        else {
-          const next = usage.isWaiting ? Math.min(MAX_CHECK_MS, timeoutMs - used) : 0;
-          arm(Math.min(Math.max(next, IDLE_CHECK_MS), wallMs - activeMs));
+        const reading = readUsage(child.pid);
+        if (reading) {
+          misses = 0;
+          queuedMs = Math.min(Math.max(reading.queuedMs - base, 0), activeMs);
+        } else if ((misses += 1) < MAX_MISSES) {
+          // Lo normal es que esté saliendo: su `close` llega antes.
+          arm(Math.min(CHECK_MIN_MS, Math.max(wallMs - activeMs, 1)));
+          return;
         }
+        usage = { activeMs: Math.round(activeMs), queuedMs: Math.round(queuedMs) };
+        const charged = activeMs - queuedMs;
+        if (charged >= timeoutMs && activeMs < wallMs) timeOut();
+        else if (activeMs >= wallMs) {
+          if (queuedMs * 2 > activeMs) settle({ error: starved = busyError() });
+          else timeOut();
+        } else arm(Math.min(Math.max(timeoutMs - charged, CHECK_MIN_MS), MAX_CHECK_MS, wallMs - activeMs));
       }, ms);
       arm(timeoutMs);
     }
@@ -477,9 +484,13 @@ function runChild({
  * con este proceso y solo los contiene --permission.
  * `governor`: cuántos hijos de los carriles `governed` pueden avanzar a la vez
  * (governor.js). Los que sobran se congelan, empezando por el más reciente.
- * `readUsage`: de dónde sale la CPU de cada hijo.
+ * `readUsage`: de dónde sale el tiempo en cola de cada hijo (readProcessUsage).
+ * `onJobEnd({ lane, type, outcome, activeMs, queuedMs })`: al acabar cada trabajo con
+ * plazo sin reloj; `outcome` es 'ok', el código o el motivo del error.
  */
-function createRunner({ lanes = LANES, execPath = process.execPath, childUid, governor, readUsage = readProcessUsage } = {}) {
+function createRunner({
+  lanes = LANES, execPath = process.execPath, childUid, governor, readUsage = readProcessUsage, onJobEnd,
+} = {}) {
   let slotCount = 0;
   const states = new Map(Object.entries(lanes).map(([name, { slots }]) => {
     const freeSlots = Array.from({ length: slots }, () => slotCount++);
@@ -581,7 +592,7 @@ function createRunner({ lanes = LANES, execPath = process.execPath, childUid, go
         const { nice, killFirst } = lanes[lane];
         const line = await (isGoverned(lane) ? runGoverned : runChild)({
           execPath, type, body, timeoutMs, wallMs: maxWallMs(lanes[lane], timeoutMs), busyError: () => starvedError(lane), readUsage,
-          nice, killFirst, uid, signal, onState,
+          nice, killFirst, uid, signal, onState, onEnd: onJobEnd && ((info) => onJobEnd({ lane, type, ...info })),
         });
         await assertSafeResult(line, type, { signal });
         await deliver?.(line);
@@ -601,5 +612,5 @@ function createRunner({ lanes = LANES, execPath = process.execPath, childUid, go
 
 module.exports = {
   LANES, MAX_CANDLES, MAX_LIST_LENGTH, MAX_REQUEST_BYTES, RESULT_LIMITS, UNSUPPORTED_TYPE,
-  assertJob, assertSafeResult, createRunner, lanesWithBatchSlots, maxWallMs, parseResult,
+  assertJob, assertSafeResult, createRunner, lanesWithBatchSlots, maxWallMs, parseResult, readProcessUsage,
 };
