@@ -209,10 +209,14 @@ async function listGrants(userId, now) {
   }));
 }
 
-/** Borra códigos y tokens caducados antes de `expiredBefore` y aplicaciones sin usar creadas antes de `unusedBefore`. */
-async function purge({ expiredBefore, unusedBefore }) {
+/**
+ * Borra códigos y tokens caducados antes de `expiredBefore`, aplicaciones sin usar
+ * creadas antes de `unusedBefore` y el registro de los agentes anterior a `auditBefore`.
+ */
+async function purge({ expiredBefore, unusedBefore, auditBefore }) {
   await db.query('DELETE FROM oauth_codes WHERE expires_at < $1', [expiredBefore]);
   await db.query('DELETE FROM agent_tokens WHERE expires_at < $1', [expiredBefore]);
+  await db.query('DELETE FROM mcp_audit_log WHERE created_at < $1', [auditBefore]);
   await deleteUnusedClients(unusedBefore);
 }
 

@@ -334,6 +334,20 @@ test('pedir autorizaciones sin sesión no mantiene vivas las aplicaciones sin us
   assert.equal((await register()).status, 201, 'se puede volver a registrar');
 });
 
+test('el registro de lo que hacen los agentes se guarda 90 días', { skip }, async (t) => {
+  const ctx = await start(t);
+  await ctx.connect();
+  const { rows: [{ id: grantId }] } = await ctx.pool.query('SELECT id FROM agent_grants');
+  const now = Date.now();
+  const ages = { viejo: 91 * DAY, justo: 89 * DAY, hoy: 0 };
+  for (const [tool, age] of Object.entries(ages)) {
+    await ctx.pool.query('INSERT INTO mcp_audit_log (user_id, grant_id, tool, ok, created_at) VALUES (1, $1, $2, true, $3)', [grantId, tool, now - age]);
+  }
+  await service.purgeExpired(now);
+  const { rows } = await ctx.pool.query('SELECT tool FROM mcp_audit_log ORDER BY id');
+  assert.deepEqual(rows.map(({ tool }) => tool), ['justo', 'hoy']);
+});
+
 test('registro: cupo por IP, y las aplicaciones sin usar caducan', { skip }, async (t) => {
   const { pool, register, connect } = await start(t);
   const { clientId } = await connect();

@@ -87,6 +87,8 @@ CREATE TABLE IF NOT EXISTS mcp_audit_log (
     FOREIGN KEY (user_id, grant_id) REFERENCES agent_grants (user_id, id) ON DELETE RESTRICT
 );
 CREATE INDEX IF NOT EXISTS mcp_audit_log_grant_idx ON mcp_audit_log (grant_id, id);
+-- Para borrar lo de más de 90 días (agent-oauth.service.js).
+CREATE INDEX IF NOT EXISTS mcp_audit_log_created_idx ON mcp_audit_log (created_at);
 
 -- Qué experimentos lanzó un agente, y con qué clave: repetirla devuelve el mismo.
 CREATE TABLE IF NOT EXISTS agent_experiments (

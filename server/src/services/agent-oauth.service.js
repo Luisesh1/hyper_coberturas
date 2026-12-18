@@ -28,6 +28,8 @@ const ACCESS_TTL_MS = 60 * MINUTE_MS;
 const REFRESH_TTL_MS = 30 * DAY_MS;
 const CONSENT_TTL_MS = 10 * MINUTE_MS;
 const UNUSED_CLIENT_TTL_MS = 7 * DAY_MS;
+// Lo que hicieron los agentes: solo identificadores, y se guarda tres meses.
+const AUDIT_RETENTION_MS = 90 * DAY_MS;
 const PURGE_INTERVAL_MS = 60 * MINUTE_MS;
 const MAX_REDIRECT_URIS = 10;
 const MAX_NAME_LENGTH = 80;
@@ -98,7 +100,7 @@ function authorizationServerMetadata() {
 let nextPurgeAt = 0;
 
 async function purgeExpired(now = Date.now()) {
-  await repository.purge({ expiredBefore: now - DAY_MS, unusedBefore: now - UNUSED_CLIENT_TTL_MS });
+  await repository.purge({ expiredBefore: now - DAY_MS, unusedBefore: now - UNUSED_CLIENT_TTL_MS, auditBefore: now - AUDIT_RETENTION_MS });
 }
 
 /** Como mucho una vez por hora, y sin estropear la petición que la lanza. */
