@@ -624,6 +624,35 @@ test('con el ejecutor en espera no reclama nada, y dice por qué en su estado', 
   assert.equal(worker.status().waiting, null);
 });
 
+test('su propio trabajo en marcha no es «máquina ocupada»', { skip }, async (t) => {
+  await setup(t, DATABASE_URL);
+  const { worker, sim } = fakeWorker(t, { config: { concurrency: 2 } });
+  sim.runner = { mode: 'normal', reason: 'La máquina tiene margen', slots: 1, freeSlots: 1 };
+  sim.run = sim.hang;
+  await enqueue(1, asset('A'));
+  await enqueue(1, asset('B'));
+  worker.start();
+  await until(() => sim.calls.length === 1);
+  sim.runner = { ...sim.runner, freeSlots: 0 }; // el hueco es el suyo
+  const checks = sim.statusChecks;
+  for (let i = 0; i < 3; i += 1) worker.wake();
+  await until(() => sim.statusChecks > checks + 1);
+  assert.deepEqual([sim.calls.length, worker.status().waiting], [1, null]);
+});
+
+test('si otros backtests llenan los huecos de la cola, lo dice sin culpar a la máquina', { skip }, async (t) => {
+  await setup(t, DATABASE_URL);
+  const { worker, sim } = fakeWorker(t);
+  sim.runner = { mode: 'normal', reason: 'La máquina tiene margen', slots: 1, freeSlots: 0 };
+  const { id } = await enqueue(1);
+  worker.start();
+  await until(() => sim.statusChecks >= 2);
+  assert.deepEqual([sim.calls.length, worker.status().waiting], [0, { code: 'BACKTEST_BUSY', until: null }]);
+  sim.runner = { ...sim.runner, freeSlots: 1 };
+  await untilStatus(1, id, 'completed');
+  assert.equal(worker.status().waiting, null);
+});
+
 test('no manda más trabajos que huecos libres tiene el ejecutor', { skip }, async (t) => {
   await setup(t, DATABASE_URL);
   const { worker, sim } = fakeWorker(t, { config: { concurrency: 2 } });

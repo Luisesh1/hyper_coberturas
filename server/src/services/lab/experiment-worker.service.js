@@ -113,7 +113,9 @@ function createExperimentWorker({
   let pauseCode = null;
   let pauses = 0;
   let isRunnerInDoubt = false; // no ha respondido a una prueba: antes de reclamar otra se le pregunta
-  let machineBusy = null; // motivo del ejecutor para no aceptar más, o null
+  // Por qué el ejecutor no acepta más, o null: { code: 'MACHINE_BUSY', reason } si es la
+  // máquina, { code: 'BACKTEST_BUSY' } si otros backtests llenan sus huecos.
+  let runnerBusy = null;
   let loading = Promise.resolve();
 
   const sleep = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });
@@ -317,13 +319,22 @@ function createExperimentWorker({
     try {
       status = await getRunnerStatus();
     } catch {
-      machineBusy = null;
+      runnerBusy = null;
       return true;
     }
     const { mode, reason, slots, freeSlots } = status ?? {};
-    const isFull = mode === 'espera' || (freeSlots != null && freeSlots <= 0) || (slots != null && jobs.size >= slots);
-    machineBusy = isFull ? reason || 'La máquina está ocupada' : null;
-    return !isFull;
+    runnerBusy = null;
+    if (mode === 'espera') {
+      runnerBusy = { code: 'MACHINE_BUSY', reason: reason || 'La máquina está ocupada' };
+      return false;
+    }
+    // Los huecos los ocupan las suyas: eso no es esperar.
+    if (slots != null && jobs.size >= slots) return false;
+    if (freeSlots != null && freeSlots <= 0) {
+      if (!jobs.size) runnerBusy = { code: 'BACKTEST_BUSY' };
+      return false;
+    }
+    return true;
   }
 
   /** Reclama hasta llenar los huecos. */
@@ -422,12 +433,13 @@ function createExperimentWorker({
   /**
    * `waiting`: por qué no se reclama nada ahora mismo y hasta cuándo, o null. Con la
    * máquina ocupada, `{ code: 'MACHINE_BUSY', reason, until: null }`: `reason`, en
-   * español, es el del ejecutor, y se vuelve a mirar sin plazo fijo.
+   * español, es el del ejecutor. Con los huecos de la cola llenos de otros backtests,
+   * `{ code: 'BACKTEST_BUSY', until: null }`.
    */
   function status() {
     const isWaiting = pauseCode !== null && Date.now() < pausedUntil;
     if (isWaiting) return { running: jobs.size, waiting: { code: pauseCode, until: pausedUntil } };
-    return { running: jobs.size, waiting: machineBusy && { code: 'MACHINE_BUSY', reason: machineBusy, until: null } };
+    return { running: jobs.size, waiting: runnerBusy && { ...runnerBusy, until: null } };
   }
 
   return { cancel, start, status, stop, wake };
