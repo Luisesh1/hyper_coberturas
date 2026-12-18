@@ -16,6 +16,7 @@ const defaultCandleSets = require('./candle-sets.service');
 const defaultSimulation = require('./simulation.service');
 const defaultEvents = require('./lab-events');
 const strategyEngine = require('../strategy-engine.service');
+const runnerClient = require('../../strategy-runner/client');
 const { AppError, JobAbortedError } = require('../../errors/app-error');
 
 const TIMINGS = {
@@ -94,6 +95,7 @@ function createExperimentWorker({
   simulation = defaultSimulation,
   events = defaultEvents,
   isRunnerUp = strategyEngine.isRunnerUp,
+  getRunnerStatus = runnerClient.getRunnerStatus,
   config = defaultConfig.lab,
   logger = defaultLogger,
   timings,
@@ -111,6 +113,7 @@ function createExperimentWorker({
   let pauseCode = null;
   let pauses = 0;
   let isRunnerInDoubt = false; // no ha respondido a una prueba: antes de reclamar otra se le pregunta
+  let machineBusy = null; // motivo del ejecutor para no aceptar más, o null
   let loading = Promise.resolve();
 
   const sleep = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });
@@ -304,6 +307,25 @@ function createExperimentWorker({
     return true;
   }
 
+  /**
+   * Si el ejecutor tiene sitio para otra: no en espera, con algún hueco libre y sin
+   * pasar de los que deja usar ahora (cuentan las de este proceso que aún cargan velas).
+   * Si no se le puede preguntar, o no se regula, como antes: lo decide `concurrency`.
+   */
+  async function hasRunnerRoom() {
+    let status;
+    try {
+      status = await getRunnerStatus();
+    } catch {
+      machineBusy = null;
+      return true;
+    }
+    const { mode, reason, slots, freeSlots } = status ?? {};
+    const isFull = mode === 'espera' || (freeSlots != null && freeSlots <= 0) || (slots != null && jobs.size >= slots);
+    machineBusy = isFull ? reason || 'La máquina está ocupada' : null;
+    return !isFull;
+  }
+
   /** Reclama hasta llenar los huecos. */
   async function fill() {
     while (started && jobs.size < concurrency && Date.now() >= pausedUntil) {
@@ -312,6 +334,7 @@ function createExperimentWorker({
       await Promise.all([...jobs.values()].map(renew));
       await recover();
       if (!await waitForRunner() || !started) return;
+      if (!await hasRunnerRoom() || !started) return;
       // null también puede ser «todo está bloqueado ahora»: se vuelve a mirar.
       const run = await repository.claimNextRun({ leaseMs, maxAttempts });
       if (!run) return;
@@ -396,10 +419,15 @@ function createExperimentWorker({
     }
   }
 
-  /** `waiting`: por qué no se reclama nada ahora mismo y hasta cuándo, o null. */
+  /**
+   * `waiting`: por qué no se reclama nada ahora mismo y hasta cuándo, o null. Con la
+   * máquina ocupada, `{ code: 'MACHINE_BUSY', reason, until: null }`: `reason`, en
+   * español, es el del ejecutor, y se vuelve a mirar sin plazo fijo.
+   */
   function status() {
     const isWaiting = pauseCode !== null && Date.now() < pausedUntil;
-    return { running: jobs.size, waiting: isWaiting ? { code: pauseCode, until: pausedUntil } : null };
+    if (isWaiting) return { running: jobs.size, waiting: { code: pauseCode, until: pausedUntil } };
+    return { running: jobs.size, waiting: machineBusy && { code: 'MACHINE_BUSY', reason: machineBusy, until: null } };
   }
 
   return { cancel, start, status, stop, wake };

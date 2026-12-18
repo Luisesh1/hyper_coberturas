@@ -268,6 +268,12 @@ memoria disponible y la presion de **toda** la maquina, no solo la suya:
   nucleo, vuelve a la cola con `RUNNER_REQUEUE` («maquina muy ocupada»; en el editor se avisa de
   que la maquina esta ocupada); si no, es un fallo de plazo del script.
 - Con un solo backtest a la vez (por defecto), `ahorro` no cambia nada: solo avisa.
+- Los experimentos del Laboratorio solo se mandan al ejecutor si tiene un hueco libre y no
+  esta en `espera`. Mientras, esperan en la cola y la pantalla dice por que (el motivo del
+  ejecutor). Un backtest congelado deja su memoria del servidor a quien espera un backtest en
+  pantalla, y la recupera, antes que nadie, al seguir y antes de leer su resultado.
+- Un experimento devuelto a la cola por la maquina (`RUNNER_REQUEUE`) no gasta intento. Tras
+  20 devoluciones acaba fallido con un mensaje de falta de recursos, no de error del script.
 - Los bots en real no se regulan nunca. El backtest y las validaciones del editor tampoco:
   hay una persona esperando.
 - **Si la CPU la ocupan otros durante horas**, tras 5 min parado un backtest avanza 1 min de
@@ -307,7 +313,7 @@ ignora y queda el valor por defecto.
 
 | Variable | Por defecto | Valores |
 |---|---|---|
-| `LAB_CONCURRENCY` | `STRATEGY_RUNNER_BATCH_SLOTS` | Experimentos a la vez: `1` o `2`. Mas que los huecos del ejecutor no acelera nada y ocupa memoria del servidor. |
+| `LAB_CONCURRENCY` | `STRATEGY_RUNNER_BATCH_SLOTS` (`1` sin Docker) | Experimentos a la vez: `1` o `2`. Mas que los huecos del ejecutor no acelera nada y ocupa memoria del servidor. Dos a la vez no estan probados en el servidor. |
 | `LAB_MAX_PENDING_PER_USER` | `20` | Experimentos en cola por usuario. |
 | `LAB_MAX_COMBINATIONS` | `200` | Combinaciones por barrido (aun sin uso). |
 | `LAB_MAX_CANDLES` | `20000` | Velas por prueba, hasta `20000`. |

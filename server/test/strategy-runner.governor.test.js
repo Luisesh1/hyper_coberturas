@@ -10,6 +10,7 @@ const { setTimeout: sleep } = require('node:timers/promises');
 const { createGovernor, parseGovernorConfig, parseAvailableMemory, parsePressure, readMachinePressure } = require('../src/strategy-runner/governor');
 const { createRunner, readProcessUsage } = require('../src/strategy-runner/run-job');
 const { createRunnerClient } = require('../src/strategy-runner/client');
+const { withBacktestBudget } = require('../src/services/backtest-budget');
 const { HOLD, PROCESS, RUNNER_ENTRY, SERVER_DIR, evaluate, job, startRunnerProcess, tempDir } = require('./helpers/strategy-runner');
 
 const MB = 1024 * 1024;
@@ -345,7 +346,7 @@ const processState = (pid) => {
 };
 async function waitFor(check, what, ms = 8_000) {
   for (const end = Date.now() + ms; Date.now() < end; await sleep(20)) {
-    const value = check();
+    const value = await check();
     if (value) return value;
   }
   throw new Error(`No llegó a ocurrir: ${what}`);
@@ -683,24 +684,31 @@ test('/health cuenta el modo y el motivo, y el cliente los lee', async (t) => {
   const status = await runner.getRunnerStatus();
   assert.equal(status.mode, 'espera');
   assert.match(status.reason, /CPU/);
+  assert.deepEqual([status.slots, status.freeSlots], [0, 0]);
   runner.write({ cpu: 5 });
   await runner.runJob(job(HOLD, { lane: 'interactive' }));
+  // Al salir de espera: el hueco de la cola, libre y luego ocupado.
+  await waitFor(async () => (await runner.getRunnerStatus()).slots === 1, 'un hueco', 30_000);
+  assert.equal((await runner.getRunnerStatus()).freeSlots, 1);
+  const pending = runner.runJob(job(spin(3_000), { lane: 'batch' }));
+  await waitFor(async () => (await runner.getRunnerStatus()).freeSlots === 0, 'ocupado');
+  await pending;
 });
 
 test('un ejecutor solo de live no se regula', async (t) => {
   const runner = await governedRunner(t, 'live', { cpu: 100, available: 10 * MB });
-  assert.deepEqual(await runner.getRunnerStatus(), { mode: null, reason: null });
+  assert.deepEqual(await runner.getRunnerStatus(), { mode: null, reason: null, slots: null, freeSlots: null });
   assert.equal((await runner.runJob(job(HOLD))).signal.type, 'hold');
 });
 
 test('getRunnerStatus: en embedded y con un ejecutor anterior no hay modo; sin ejecutor, falla', async (t) => {
-  assert.deepEqual(await createRunnerClient({ mode: 'embedded' }).getRunnerStatus(), { mode: null, reason: null });
+  assert.deepEqual(await createRunnerClient({ mode: 'embedded' }).getRunnerStatus(), { mode: null, reason: null, slots: null, freeSlots: null });
   const socketPath = path.join(tempDir(t), 'runner.sock');
   await assert.rejects(createRunnerClient({ mode: 'socket', socketPath }).getRunnerStatus(), { code: 'RUNNER_UNAVAILABLE' });
   const old = http.createServer((_req, res) => res.end('{"ok":true}')).listen(socketPath);
   t.after(() => old.close());
   await once(old, 'listening');
-  assert.deepEqual(await createRunnerClient({ mode: 'socket', socketPath }).getRunnerStatus(), { mode: null, reason: null });
+  assert.deepEqual(await createRunnerClient({ mode: 'socket', socketPath }).getRunnerStatus(), { mode: null, reason: null, slots: null, freeSlots: null });
 });
 
 test('por el socket: cae la memoria, el batch se congela y vuelve con RUNNER_REQUEUE', async (t) => {
@@ -720,6 +728,64 @@ test('por el socket: cae la memoria, el batch se congela y vuelve con RUNNER_REQ
     clearInterval(drop);
   }
   assert.equal(processState(pid), 'muerto');
+});
+
+// ── Memoria del servidor mientras espera ──────────────────────────────
+
+// 15.000 velas reservan unos 150 MB de los 230: no caben dos.
+const BIG = 15_000;
+const onScreen = (task, waitMs = 3_000) => withBacktestBudget(BIG, { onScreen: true, userId: 7, waitMs }, task);
+
+test('congelado, su memoria pasa a quien espera en pantalla, y la recupera antes de leer el resultado', async (t) => {
+  const runner = await governedRunner(t, 'interactive,batch', {});
+  const states = [];
+  const order = [];
+  const queued = withBacktestBudget(BIG, { waitMs: 10_000 }, (lease) => runner.runJob({
+    ...job(spin(2_500), { lane: 'batch', timeoutMs: 20_000 }), lease, onState: (state) => states.push(state),
+  })).then((result) => { order.push('cola'); return result; });
+  await waitFor(() => states.includes('started'), 'inicio');
+  runner.write({ cpu: 90 });
+  await waitFor(() => states.includes('frozen'), 'congelado');
+  await onScreen(async () => {
+    order.push('pantalla');
+    runner.write({ cpu: 5 }); // sigue mientras esta aún ocupa la memoria
+    await waitFor(() => states.includes('resumed'), 'sigue', 40_000);
+    await sleep(4_000); // de sobra para acabar: el resultado espera a que se libere
+    order.push('pantalla libera');
+  });
+  assert.equal((await queued).signal.type, 'hold');
+  assert.deepEqual(order, ['pantalla', 'pantalla libera', 'cola']);
+  await onScreen(async () => {}, 0); // y nada queda reservado de más
+});
+
+test('esperando turno en el ejecutor conserva su memoria: si no, llegarían resultados sin reserva', async (t) => {
+  const runner = await governedRunner(t, 'interactive,batch', { cpu: 90 });
+  const queued = withBacktestBudget(BIG, { waitMs: 10_000 }, (lease) => runner.runJob({ ...job(HOLD, { lane: 'batch', timeoutMs: 20_000 }), lease }));
+  await sleep(1_000);
+  await assert.rejects(onScreen(async () => {}, 1_000), { code: 'BACKTEST_BUSY' });
+  runner.write({ cpu: 5 });
+  assert.equal((await queued).signal.type, 'hold');
+});
+
+test('si se aborta mientras espera recuperar su memoria, la deja libre', async (t) => {
+  const runner = await governedRunner(t, 'interactive,batch', {});
+  const controller = new AbortController();
+  const states = [];
+  const queued = withBacktestBudget(BIG, { waitMs: 10_000 }, (lease) => runner.runJob({
+    ...job(spin(4_000), { lane: 'batch', timeoutMs: 20_000 }), lease, signal: controller.signal, onState: (state) => states.push(state),
+  }));
+  await waitFor(() => states.includes('started'), 'inicio');
+  runner.write({ cpu: 90 });
+  await waitFor(() => states.includes('frozen'), 'congelado');
+  await onScreen(async () => {
+    runner.write({ cpu: 5 });
+    await waitFor(() => states.includes('resumed'), 'sigue', 40_000);
+    await sleep(6_000); // ha acabado y espera su memoria: se aborta
+    controller.abort();
+    await assert.rejects(queued, { code: 'JOB_ABORTED' });
+  });
+  await onScreen(async () => {}, 0);
+  await onScreen(async () => {}, 0);
 });
 
 test('al parar el ejecutor o irse el cliente, un hijo congelado muere', async (t) => {

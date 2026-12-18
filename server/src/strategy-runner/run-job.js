@@ -607,7 +607,19 @@ function createRunner({
     }
   }
 
-  return { run, batchPids: () => governed.map(({ pid }) => pid) };
+  /**
+   * Huecos de la cola: los que deja usar ahora el regulador (`slots`) y cuántos de
+   * ellos no ocupa nadie, ni en marcha, ni congelado, ni esperando (`freeSlots`).
+   * Null sin regulador.
+   */
+  function batchRoom() {
+    if (!governor || !lanes.batch) return { slots: null, freeSlots: null };
+    const slots = governor.slots();
+    const taken = lanes.batch.slots - states.get('batch').freeSlots.length + states.get('batch').queue.length;
+    return { slots, freeSlots: Math.max(0, slots - taken) };
+  }
+
+  return { run, batchRoom, batchPids: () => governed.map(({ pid }) => pid) };
 }
 
 module.exports = {

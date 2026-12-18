@@ -172,8 +172,20 @@ function createRunnerClient({ mode, socketPath, liveSocketPath, batchSlots }) {
     const notify = onState && ((state) => {
       try { onState(state); } catch { /* es cosa suya */ }
     });
+    // De la cola: congelado, su memoria queda para quien espera en pantalla. La recupera
+    // al seguir, y siempre antes de leer el resultado. Esperando turno en el ejecutor la
+    // conserva: si no, todos los de la cola reservarían a la vez y sus resultados
+    // llegarían sin memoria reservada. Congelados solo puede haber tantos como huecos.
+    const isHeld = Boolean(lease?.suspend && LANES[lane].governed);
+    const follow = !isHeld ? notify : (state) => {
+      if (state === 'frozen') lease.suspend();
+      else if (state === 'resumed') lease.restore({ signal }).catch(() => {});
+      notify?.(state);
+    };
     try {
-      return await readResult(await execute({ type, lane, timeoutMs, body, signal, onState: notify }), type, { lease, signal });
+      const line = await execute({ type, lane, timeoutMs, body, signal, onState: follow });
+      if (isHeld) await lease.restore({ signal });
+      return await readResult(line, type, { lease, signal });
     } catch (error) {
       throw signal?.aborted ? new JobAbortedError() : error;
     }
@@ -181,12 +193,15 @@ function createRunnerClient({ mode, socketPath, liveSocketPath, batchSlots }) {
 
   /**
    * Cómo van los backtests de la cola: `mode` es normal, ahorro o espera, y
-   * `reason` lo explica en español. Los dos, null si no se regulan (embedded,
-   * apagado o un ejecutor anterior). Rechaza con RunnerUnavailableError.
+   * `reason` lo explica en español; `slots`, cuántos deja correr ahora, y `freeSlots`,
+   * cuántos de esos no ocupa nadie. Todos null si no se regulan (embedded, apagado o
+   * un ejecutor anterior). Rechaza con RunnerUnavailableError.
    */
   async function getRunnerStatus() {
-    const { mode: current = null, reason = null } = local ? {} : await healthOverSocket(socketPath);
-    return { mode: current, reason };
+    const {
+      mode: current = null, reason = null, slots = null, freeSlots = null,
+    } = local ? {} : await healthOverSocket(socketPath);
+    return { mode: current, reason, slots, freeSlots };
   }
 
   /**
