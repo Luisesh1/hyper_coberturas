@@ -204,6 +204,58 @@ describe('versiones', () => {
   });
 });
 
+describe('lo que hizo una aplicación', () => {
+  const HOSTILE = '<img src=x onerror=alert(1)>\u202Egnp.exe';
+
+  it('una versión guardada por una aplicación lo dice, y el nombre es solo texto', async () => {
+    strategiesApi.listVersions.mockResolvedValue([version(2, 1, { createdByApp: HOSTILE }), version(1, null, { createdByApp: null })]);
+    renderLab('/laboratorio/7/versiones?version=42');
+    const tree = await screen.findByTestId('version-tree');
+    expect(within(tree).getByRole('button', { name: /^v2/ }).textContent).toMatch(/Aplicación/);
+    expect(within(tree).getByRole('button', { name: /^v1/ }).textContent).not.toMatch(/Aplicación/);
+    const detail = screen.getByRole('region', { name: 'Versión 2' });
+    expect(detail.textContent).toContain(`Guardada por la aplicación «${HOSTILE}»`);
+    expect(within(detail).getByText(HOSTILE).tagName).toBe('BDI');
+    expect(document.body.querySelector('img')).toBeNull();
+    await click(/^v1/);
+    expect(screen.getByRole('region', { name: 'Versión 1' }).textContent).not.toMatch(/aplicación/);
+  });
+
+  it('una decisión anotada por una aplicación lo dice; las tuyas no', async () => {
+    labApi.listDecisions.mockResolvedValue(page([
+      { id: 2, versionId: 42, decision: 'continuar', reason: 'mejora', experimentIds: [], createdAt: 2, createdByApp: 'ChatGPT' },
+      { id: 1, versionId: 42, decision: 'continuar', reason: 'mía', experimentIds: [], createdAt: 1, createdByApp: null },
+    ]));
+    renderLab('/laboratorio/7/versiones?version=42');
+    await click('Decisiones');
+    const [byApp, mine] = await screen.findAllByRole('article');
+    expect(byApp.textContent).toContain('Anotada por la aplicación «ChatGPT»');
+    expect(mine.textContent).not.toMatch(/aplicación/);
+  });
+
+  it('una prueba de una aplicación lo dice y avisa de que empieza después de las tuyas', async () => {
+    labApi.listExperiments.mockResolvedValue(page([
+      experiment(34, { status: 'pending', createdByApp: 'Claude', runs: [run(334, { status: 'pending', metrics: null })] }),
+      experiment(33, { status: 'pending', createdByApp: null, runs: [run(333, { status: 'pending', metrics: null })] }),
+      experiment(32, { createdByApp: 'Claude' }),
+    ]));
+    renderLab('/laboratorio/7/experimentos?prueba=34');
+    const queue = within(await screen.findByRole('region', { name: 'Cola' }));
+    const [mine, agent] = queue.getAllByRole('listitem');
+    expect(mine.textContent).toContain('Prueba 33');
+    expect(mine.textContent).not.toMatch(/aplicación|después/);
+    expect(agent.textContent).toContain('Prueba 34');
+    expect(agent.textContent).toContain('Lanzada por la aplicación «Claude»');
+    expect(agent.textContent).toMatch(/Empieza después de las tuyas/);
+    const detail = screen.getByRole('region', { name: 'Prueba 34' });
+    expect(detail.textContent).toContain('Lanzada por la aplicación «Claude»');
+    expect(detail.textContent).toMatch(/Las pruebas que piden las aplicaciones empiezan después de las tuyas/);
+    const done = within(screen.getByRole('region', { name: 'Resultados' })).getByRole('listitem');
+    expect(done.textContent).toContain('Lanzada por la aplicación «Claude»');
+    expect(done.textContent).not.toMatch(/después/);
+  });
+});
+
 describe('pruebas', () => {
   it('recargar conserva la vista, la prueba abierta y la cola', async () => {
     labApi.listExperiments.mockResolvedValue(page([

@@ -13,6 +13,7 @@ import ui from '../Lab.module.css';
 import { DecisionDialog } from '../components/DecisionDialog';
 import { DecisionList } from '../components/DecisionList';
 import { LoadError } from '../components/LoadError';
+import { ByApp } from '../components/ByApp';
 import { Segment } from '../components/Segment';
 import { Tag } from '../components/Tag';
 import { VersionChanges, VersionCode } from '../components/VersionContent';
@@ -41,7 +42,11 @@ export function VersionsView({ strategy, versions, bots, experiments, decisions,
   const tagsOf = (version) => {
     const using = botsOf(version.id, bots).some(isReal);
     const last = decisions.items.find(({ versionId }) => versionId === version.id); // vienen de la más reciente
-    return [...(using ? [{ tone: 'real', text: 'Real' }] : []), ...(last?.decision === 'descartar' ? [{ tone: 'bad', text: 'Descartada' }] : [])];
+    return [
+      ...(using ? [{ tone: 'real', text: 'Real' }] : []),
+      ...(last?.decision === 'descartar' ? [{ tone: 'bad', text: 'Descartada' }] : []),
+      ...(version.createdByApp ? [{ tone: 'info', text: 'Aplicación' }] : []),
+    ];
   };
   const version = list.find(({ id }) => String(id) === route.value) || list[0];
   const parent = list.find(({ id }) => id === version.parentVersionId);
@@ -67,6 +72,7 @@ export function VersionsView({ strategy, versions, bots, experiments, decisions,
           <div>
             <p style={{ overflowWrap: 'anywhere' }}>{version.changeNote || 'Sin nota'}</p>
             <p className={ui.muted}>{formatMoment(version.createdAt)}{parent && ` · parte de la v${parent.number}`}{users && ` · ${users}`}</p>
+            {version.createdByApp && <p className={ui.muted}><ByApp verb="Guardada" name={version.createdByApp} /></p>}
           </div>
           <div className={ui.actions}>
             <button type="button" className="btn btn-primary" onClick={() => onNewExperiment(version.id)}>Probar</button>

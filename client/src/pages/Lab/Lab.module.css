@@ -10,6 +10,8 @@
 .spread { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px 12px; }
 .actions { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 8px; }
 .muted { color: var(--text-secondary); font-size: 0.82rem; overflow-wrap: anywhere; }
+.byApp { overflow-wrap: anywhere; }
+.byApp bdi { unicode-bidi: isolate; font-weight: 600; color: var(--text-primary); }
 .error { color: var(--status-error); font-size: 0.8rem; font-weight: 600; }
 .up { color: var(--status-ok); }
 .down { color: var(--status-error); }
