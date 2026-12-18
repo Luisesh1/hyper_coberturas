@@ -10,6 +10,7 @@
  * - getUserById(): obtiene usuario por ID
  */
 
+const { EventEmitter } = require('node:events');
 const bcrypt = require('bcryptjs');
 const jwt    = require('jsonwebtoken');
 const db     = require('../db');
@@ -23,9 +24,13 @@ const {
 
 const SALT_ROUNDS = config.auth.saltRounds;
 
+// Las conexiones en tiempo real escuchan aquí para cerrarse con las sesiones.
+const sessions = new EventEmitter();
+
+/** `tv`: la versión de las sesiones de la persona. Un token sin ella es de antes y vale como 0. */
 function signToken(user) {
   return jwt.sign(
-    { userId: user.id, username: user.username, name: user.name, role: user.role },
+    { userId: user.id, username: user.username, name: user.name, role: user.role, tv: user.token_version ?? 0 },
     config.jwt.secret,
     { expiresIn: config.jwt.expiresIn }
   );
@@ -44,16 +49,18 @@ function rowToUser(row) {
   };
 }
 
-async function getActiveUserById(id) {
+async function getActiveUserRow(id) {
   const { rows } = await db.query(
     'SELECT * FROM users WHERE id = $1',
     [id]
   );
   const user = rows[0];
-  if (!user || !user.active) {
-    return null;
-  }
-  return rowToUser(user);
+  return user?.active ? user : null;
+}
+
+async function getActiveUserById(id) {
+  const row = await getActiveUserRow(id);
+  return row ? rowToUser(row) : null;
 }
 
 async function validateSessionToken(token) {
@@ -64,12 +71,12 @@ async function validateSessionToken(token) {
     throw new AuthError('Token inválido o expirado');
   }
 
-  const user = await getActiveUserById(decoded.userId);
-  if (!user) {
+  const user = await getActiveUserRow(decoded.userId);
+  if (!user || (decoded.tv ?? 0) !== (user.token_version ?? 0)) {
     throw new AuthError('Sesión inválida');
   }
 
-  return user;
+  return rowToUser(user);
 }
 
 async function login(username, password) {
@@ -119,17 +126,34 @@ async function createUser({ username, password, name, role = 'user' }) {
 }
 
 /**
- * Aplica `sql` a la persona y, con `reason`, desconecta sus agentes en la misma
- * transacción: quien entró con la contraseña anterior no conserva el acceso.
+ * Aplica `sql` a la persona. Con `reason`, cierra también sus sesiones web (sube
+ * token_version) y desconecta sus agentes, en la misma transacción: quien entró con la
+ * contraseña anterior no conserva el acceso.
  */
 async function changeUser(id, sql, values, reason) {
   const row = await db.transaction(async (client) => {
     const { rows } = await client.query(sql, values);
-    if (rows[0] && reason) await agentOauthRepository.revokeUserGrants(client, id, reason, Date.now());
+    if (!rows[0] || !reason) return rows[0];
+    await client.query('UPDATE users SET token_version = token_version + 1 WHERE id = $1', [id]);
+    await agentOauthRepository.revokeUserGrants(client, id, reason, Date.now());
     return rows[0];
   });
   if (!row) throw new NotFoundError('Usuario no encontrado');
+  if (reason) sessions.emit('revoked', id);
   return rowToUser(row);
+}
+
+/** Una sesión nueva para quien acaba de cambiar su contraseña: la suya se cerró con las demás. */
+async function issueSession(id) {
+  const row = await getActiveUserRow(id);
+  if (!row) throw new AuthError('Sesión inválida');
+  return signToken(row);
+}
+
+/** `listener(userId)` cada vez que se cierran las sesiones de alguien. Devuelve cómo dejar de escuchar. */
+function onSessionsRevoked(listener) {
+  sessions.on('revoked', listener);
+  return () => sessions.off('revoked', listener);
 }
 
 async function updateUser(id, { name, password, username }) {
@@ -192,6 +216,8 @@ async function getUserById(id) {
 }
 
 module.exports = {
+  issueSession,
+  onSessionsRevoked,
   login,
   createUser,
   updateUser,

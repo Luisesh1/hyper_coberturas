@@ -4,6 +4,7 @@ import { useTradingContext } from '../../context/TradingContext';
 import { useConfirmAction } from '../../hooks/useConfirmAction';
 import { ConfirmDialog } from '../../components/shared/ConfirmDialog';
 import { usersApi } from '../../services/api';
+import { readSession, setSession } from '../../services/sessionStore';
 import { EmptyState } from '../../components/shared/EmptyState';
 import UserFormModal from './components/UserFormModal';
 import styles from './UsersPage.module.css';
@@ -121,7 +122,9 @@ export default function UsersPage() {
     if (existingUser?.id) {
       const payload = { name: form.name.trim() };
       if (form.password) payload.password = form.password;
-      const updated = await usersApi.update(existingUser.id, payload);
+      const { sessionToken, ...updated } = await usersApi.update(existingUser.id, payload);
+      // Cambiar la propia contraseña cierra todas las sesiones, también esta: sigue con la nueva.
+      if (sessionToken) setSession({ token: sessionToken, user: readSession().user });
       setUsers((prev) => prev.map((u) => u.id === updated.id ? updated : u));
       addNotification('success', `Usuario "${updated.name}" actualizado`);
     } else {
