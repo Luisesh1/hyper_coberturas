@@ -324,3 +324,67 @@ test('un backtest v2 da lo mismo en un proceso que en dos', async () => {
   assert.ok(direct.trades.flatMap((trade) => trade.fills ?? [trade]).length > 20);
   assert.ok(direct.trades.some(({ fills }) => fills?.some(({ reason }) => reason === 'parcial')));
 });
+
+// --- Ronda 1 de la revisión de la tarea 2 -------------------------------------
+
+test('una serie extra con horas de cierre que no cuadran no se usa: podría enseñar una vela abierta', async () => {
+  const base = series(10);
+  const source = v2('return [];', "module.exports.data = { extra: [{ timeframe: '4h' }] };");
+  const higher = () => series(3, (i) => 1_000 + i, { step: 4 * HOUR });
+  const broken = {
+    'cierre igual a la apertura (Yahoo)': (c) => c.map((x) => ({ ...x, closeTime: x.time })),
+    'sin cierre': (c) => c.map((x, i) => (i === 1 ? { ...x, closeTime: null } : x)),
+    'cierre en la última hora de las cuatro': (c) => c.map((x) => ({ ...x, closeTime: x.time + HOUR })),
+    desordenada: (c) => [c[1], c[0], c[2]],
+  };
+  for (const [name, change] of Object.entries(broken)) {
+    await assert.rejects(run(source, base, { extraSeries: [{ timeframe: '4h', candles: change(higher()) }] }), /Las velas de 4h no son válidas/, name);
+  }
+  // Las de verdad: Hyperliquid cierra 1 ms antes de la siguiente; un día con cambio de hora dura 23 h.
+  const hyperliquid = higher().map((x) => ({ ...x, closeTime: x.closeTime - 1 }));
+  await run(source, base, { extraSeries: [{ timeframe: '4h', candles: hyperliquid }] });
+  const daily = v2('return [];', "module.exports.data = { extra: [{ timeframe: '1d' }] };");
+  const days = series(2, (i) => 1_000 + i, { step: 24 * HOUR });
+  days[0].closeTime -= HOUR;
+  await run(daily, series(50), { extraSeries: [{ timeframe: '1d', candles: days }] });
+});
+
+test('lo que devuelve una vela tiene el mismo límite en la prueba y en real', async () => {
+  const live = (body) => strategyEngine.validateStrategy({ source: v2(body), contract: 'v2', lane: 'live', context: { market: { candles: series(2) } } });
+  const many = "return Array.from({ length: 150 }, () => ({ kind: 'close', reason: 'x' }));";
+  const backtest = await run(v2(many), series(2));
+  assert.deepEqual(backtest.signals[0].meta.rejected.map(({ code }) => code), ['too_many_intents']);
+  assert.equal((await live(many)).intents.length, 11); // el bot las rechaza igual, todas
+  const nested = `let x = 1; for (let i = 0; i < 12; i += 1) x = { x }; return [{ kind: 'close', reason: 'x', extra: x }];`;
+  for (const body of ["return [{ kind: 'close', reason: 'x'.repeat(33_000) }];", nested]) {
+    await assert.rejects(run(v2(body), series(2)), /ocupan demasiado/);
+    await assert.rejects(live(body), /ocupan demasiado/);
+  }
+});
+
+test('data, params o plots con funciones se rechazan en vez de quedarse en los valores por defecto', async () => {
+  for (const declared of ['module.exports.data = () => ({ warmup: 5 });', "module.exports.params = { n: { type: 'number', default: () => 3 } };"]) {
+    await assert.rejects(describe(v2('return [];', declared)), /debe ser un valor, no una función/);
+  }
+  // En legacy no se leen: un script viejo con una función `params` sigue valiendo.
+  await describe('module.exports.params = () => 1; module.exports.evaluate = async () => signal.hold();');
+});
+
+test('una respuesta falsificada, pequeña y muy anidada, da un error claro', async () => {
+  const { createStrategyClient } = require('../src/strategy-runner/strategy-client');
+  const deep = `{"seq":1,"intents":${'['.repeat(10_000)}${']'.repeat(10_000)}}`;
+  const ask = createStrategyClient(async () => Buffer.from(deep));
+  await assert.rejects(ask('evaluate', {}), /más de 32 niveles anidados/);
+  // Los corchetes dentro de un texto no cuentan.
+  const text = createStrategyClient(async () => Buffer.from(`{"seq":1,"reason":"${'['.repeat(100)}\\"["}`));
+  assert.equal((await text('evaluate', {})).reason, `${'['.repeat(100)}"[`);
+});
+
+test('legacy: un tamaño que se redondea a nada no abre, y la fila no dice que abrió', async () => {
+  const flat = series(4, () => 100_000);
+  const tiny = await runBacktest({ source: 'module.exports.evaluate = async () => signal.long();', baseContext: { market: { candles: flat }, params: {} }, sizeUsd: 1e-7 });
+  assert.deepEqual([tiny.trades.length, tiny.signals[0].action], [0, 'open_skip']);
+  // Un deslizamiento del 200 % en un short da un precio negativo: no abre.
+  const negative = await runBacktest({ source: 'module.exports.evaluate = async () => signal.short();', baseContext: { market: { candles: flat }, params: {} }, sizeUsd: 100, slippageBps: 20_000 });
+  assert.deepEqual([negative.trades.length, negative.signals[0].action], [0, 'open_skip']);
+});

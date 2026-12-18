@@ -10,7 +10,8 @@ const { legacyToIntents } = require('../strategy-runner/contract/legacy-adapter'
 const { readDefinition, resolveParams } = require('../strategy-runner/contract/params');
 const { normalizeSizing } = require('../strategy-runner/contract/reducer');
 const { MAX_STATE_BYTES } = require('../strategy-runner/contract/runtime-v2');
-const { createSeriesCursor } = require('../strategy-runner/contract/series-view');
+const { readAnswerIntents } = require('../strategy-runner/contract/answer-limits');
+const { assertClosedSeries, createSeriesCursor } = require('../strategy-runner/contract/series-view');
 const { createSimulator, round } = require('../strategy-runner/simulator');
 const { StrategyGoneError } = require('../strategy-runner/strategy-client');
 
@@ -257,6 +258,7 @@ function openExtraSeries({ data }, series = []) {
     if (!Array.isArray(found?.candles) || found.timeframe !== timeframe || (found.asset ?? null) !== (asset ?? null)) {
       throw new Error(`Faltan las velas de ${asset ? `${asset} ` : ''}${timeframe} que declara data.extra`);
     }
+    assertClosedSeries(found.candles, `${asset ? `${asset} ` : ''}${timeframe}`, timeframe);
     return createSeriesCursor(found.candles);
   });
 }
@@ -305,7 +307,7 @@ function createBarSession(ask, { definition, params, extraSeries, state = {} }) 
       ...(setup && { setup }),
     });
     setup = null;
-    const result = { intents: reply.intents, state: readState(reply.state), plots: readPlots(reply.plots) };
+    const result = { intents: readAnswerIntents(reply.intents), state: readState(reply.state), plots: readPlots(reply.plots) };
     savedState = reply.state;
     return result;
   };
@@ -468,11 +470,13 @@ async function runBacktest(payload, ask) {
     const currentSignal = readSignal(reply.signal);
     const { actions, rejected } = simulator.reduce(legacyToIntents(currentSignal, position), candle);
     const meta = { ...currentSignal, candleIndex: index };
-    trades.push(...simulator.apply(actions, candle, meta).trades);
+    const { failed, trades: closed } = simulator.apply(actions, candle, meta);
+    trades.push(...closed);
+    const done = actions.filter(({ type, intentIndex }) => !failed.some((item) => item.kind === type && item.index === intentIndex));
     return {
       type: ['long', 'short', 'close'].includes(currentSignal.type) ? currentSignal.type : 'hold',
       meta,
-      action: describeLegacyAction(actions, rejected),
+      action: describeLegacyAction(done, [...rejected, ...failed]),
     };
   }
 

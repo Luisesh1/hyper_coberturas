@@ -42,13 +42,12 @@ async function backtestStrategy({ source, baseContext, customIndicators = [], tr
 /**
  * El ejecutor se despliega aparte. Uno que no dice su versión es anterior al
  * calentamiento: lo evaluaría también. Antes que dar ese resultado por bueno, se
- * reintenta. Con código propio: un script que altere los arrays del motor acaba
- * pareciendo lo mismo, y eso no es un fallo del ejecutor.
+ * reintenta. Un script no puede causarlo: no corre en el proceso del motor.
  */
 function assertWarmupApplied(result, candleCount, warmupBars) {
   if (!result.engineVersion || result.candles.length !== candleCount - warmupBars) {
     throw new AppError(
-      'El ejecutor está desactualizado, o el script modifica objetos básicos de JavaScript.',
+      'El ejecutor de estrategias está desactualizado. Vuelve a intentarlo en unos minutos.',
       { status: 503, code: 'RUNNER_OUTDATED' },
     );
   }

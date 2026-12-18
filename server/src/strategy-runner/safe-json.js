@@ -22,7 +22,8 @@ const RESULT_LIMITS = {
   backtest: { bytes: 32 * MB, memory: 160 * MB },
 };
 const MAX_CANDLES = 20_000;
-// Operaciones: como mucho, una salida parcial y un cierre en cada vela.
+// Operaciones: cada una es una posición. Una estrategia que abre y cierra varias veces
+// en cada vela puede pasar de aquí: su resultado se rechaza, con un mensaje claro.
 const MAX_LIST_LENGTH = (2 * MAX_CANDLES) + 1;
 const MAX_JSON_DEPTH = 32;
 const MAX_SHAPES = 5_000;
@@ -35,6 +36,8 @@ const tooLarge = (type) => new ValidationError(
 const unreadable = () => new ValidationError('El script devolvió un resultado que no se puede leer');
 
 const tooComplex = (reason) => new ValidationError(`El resultado del script es demasiado complejo: ${reason}`);
+
+const tooDeep = () => tooComplex(`tiene más de ${MAX_JSON_DEPTH} niveles anidados`);
 
 // Semilla por proceso: un script no puede preparar cadenas que colisionen.
 const HASH_SEED = randomInt(2 ** 31);
@@ -155,7 +158,7 @@ async function assertSafeResult(buffer, type, { maxMemory = Infinity, signal } =
       if (byte <= 0x20 || literal > MAX_NUMBER_LENGTH) throw unreadable();
     }
     if (depth < 0) throw unreadable();
-    if (depth > MAX_JSON_DEPTH) throw tooComplex(`tiene más de ${MAX_JSON_DEPTH} niveles anidados`);
+    if (depth > MAX_JSON_DEPTH) throw tooDeep();
     if (lengths[depth] > MAX_LIST_LENGTH) throw tooComplex(`una lista tiene más de ${MAX_LIST_LENGTH} elementos`);
     if (shapeCount > MAX_SHAPES) throw tooComplex(`usa más de ${MAX_SHAPES} combinaciones de claves distintas`);
     if (strings > MAX_DISTINCT_STRINGS) throw tooComplex(`tiene más de ${MAX_DISTINCT_STRINGS} textos distintos`);
@@ -166,7 +169,23 @@ async function assertSafeResult(buffer, type, { maxMemory = Infinity, signal } =
   return memory;
 }
 
-/** Interpreta lo que ya pasó por assertSafeResult. */
+/** Solo la parte de los niveles, para respuestas pequeñas: con miles, recorrerla agota la pila. */
+function assertDepth(buffer) {
+  let depth = 0;
+  let isText = false;
+  for (let i = 0; i < buffer.length; i += 1) {
+    const byte = buffer[i];
+    if (isText) {
+      if (byte === 0x5c) i += 1;
+      else if (byte === 0x22) isText = false;
+    } else if (byte === 0x22) isText = true;
+    else if (byte === 0x5b || byte === 0x7b) depth += 1;
+    else if (byte === 0x5d || byte === 0x7d) depth -= 1;
+    if (depth > MAX_JSON_DEPTH) throw tooDeep();
+  }
+}
+
+/** Interpreta lo que ya pasó por assertSafeResult o assertDepth. */
 function parseResult(buffer) {
   try {
     return JSON.parse(buffer.toString('utf8'));
@@ -176,5 +195,5 @@ function parseResult(buffer) {
 }
 
 module.exports = {
-  MAX_CANDLES, MAX_LIST_LENGTH, RESULT_LIMITS, assertSafeResult, parseResult, tooLarge, unreadable,
+  MAX_CANDLES, MAX_LIST_LENGTH, RESULT_LIMITS, assertDepth, assertSafeResult, parseResult, tooLarge, unreadable,
 };

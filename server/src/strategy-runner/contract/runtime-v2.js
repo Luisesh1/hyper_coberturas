@@ -14,10 +14,19 @@ const { createSeriesView } = require('./series-view');
 const MAX_STATE_BYTES = 16 * 1024;
 const MAX_STATE_DEPTH = 8; // el mismo que admite schemas.js en lo que devuelve un bot
 
+/** Una función o un símbolo desaparecen al pasar a JSON: quedarían los valores por defecto, sin aviso. */
+function assertDeclarable(value, path, depth = 0) {
+  if (['function', 'symbol'].includes(typeof value)) throw new Error(`${path} debe ser un valor, no una función`);
+  if (typeof value !== 'object' || value === null || depth >= MAX_STATE_DEPTH) return;
+  for (const key of Object.keys(value)) assertDeclarable(value[key], `${path}.${key.slice(0, 40)}`, depth + 1);
+}
+
 /** Lo que declara el módulo, sin validar: lo hace el motor (params.js). */
 function describeModule(exports) {
+  const hasOnBar = typeof exports?.onBar === 'function';
+  if (hasOnBar) for (const name of ['data', 'params', 'plots']) assertDeclarable(exports[name], name);
   return {
-    hasOnBar: typeof exports?.onBar === 'function',
+    hasOnBar,
     hasEvaluate: typeof exports?.evaluate === 'function',
     data: exports?.data,
     params: exports?.params,

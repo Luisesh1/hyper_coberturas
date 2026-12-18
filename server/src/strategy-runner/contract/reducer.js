@@ -88,6 +88,8 @@ function resolveOpenSize(size, { price, equity, ...market }) {
   }
   if (!isPositive(qty) || !isPositive(qty * price)) return { code: 'invalid_size' };
   if (szDecimals !== undefined) qty = fromSteps(toSteps(qty, szDecimals), szDecimals);
+  // Sin decimales de mercado, los que se guardan: si no llega, abriría una posición de 0.
+  else if (round(qty) === 0) return { code: 'invalid_size' };
   const usd = qty * price;
   return qty === 0 || isBelowMinimum(usd, minOrderUsd) ? { code: 'size_below_minimum' } : { qty, usd };
 }

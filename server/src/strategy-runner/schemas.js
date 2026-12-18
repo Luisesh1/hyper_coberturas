@@ -1,12 +1,12 @@
 const { z } = require('zod');
 const { MAX_FILLS, MAX_RISK_SEGMENTS } = require('./simulator');
 const { MAX_CANDLES, MAX_LIST_LENGTH: MAX_TRADES } = require('./safe-json');
+const { FREEFORM_DEPTH, fits, fitsIntents } = require('./contract/answer-limits');
 const { MAX_PLOTS, readDefinition } = require('./contract/params');
 
 const MAX_METRICS = 100;
 const MAX_OVERLAYS = 50;
 const MAX_SERIES = 50;
-const FREEFORM_DEPTH = 8;
 
 /** `undefined` si el valor es válido, o su primer problema. */
 function firstIssue(schema, value) {
@@ -33,19 +33,6 @@ function list(item, max) {
       }
     }
   });
-}
-
-/** Recorre un valor libre y se detiene al agotar el presupuesto. */
-function fits(value, budget, depth = 0) {
-  budget.values -= 1;
-  if (typeof value === 'string') budget.characters -= value.length;
-  if (budget.values < 0 || budget.characters < 0 || depth > FREEFORM_DEPTH) return false;
-  if (!value || typeof value !== 'object') return true;
-  for (const key in value) {
-    budget.characters -= key.length;
-    if (!fits(value[key], budget, depth + 1)) return false;
-  }
-  return true;
 }
 
 /** Datos que el script escribe con la forma que quiera, con presupuesto propio. */
@@ -109,7 +96,7 @@ const resultSchemas = {
     diagnostics: strict({ candles: z.number(), positionSide: text.nullish() }),
     // Solo con el contrato v2. Las intenciones van sin validar: las lee el reductor.
     contract: z.literal('v2').optional(),
-    intents: z.unknown().refine(...freeform(500, 32_000)).optional(),
+    intents: z.unknown().refine(fitsIntents, { error: 'ocupan demasiado' }).optional(),
     // El motor ya lo limita a 16 KB. Holgura: aquí cuentan también los índices de las listas.
     state: z.looseObject({}).refine(...freeform(10_000, 64_000)).optional(),
     plots: z.record(z.string(), z.number()).optional(),
