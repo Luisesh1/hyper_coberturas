@@ -56,16 +56,77 @@ token de la aplicación o solo da datos públicos.
    sesión: las sesiones web abiertas siguen valiendo hasta que esa persona cambie su
    contraseña.
 4. **HTTPS en el puerto 443.** Claude lo exige, y `MCP_PUBLIC_URL` tiene que ser `https://`.
-5. **¿Hay otro proxy delante del contenedor de nginx?** Por ejemplo, el que termina TLS o
-   el de Authelia. El servidor confía en un solo salto (`trust proxy` = 1). Si hay otro
-   delante, verá la IP de ese proxy y **todas** las aplicaciones compartirán los límites
-   de OAuth: 20 registros por hora y 120 peticiones por minuto. Antes de abrir, haz una de
-   estas dos cosas:
-   - que el nginx del contenedor tome la IP real (`set_real_ip_from <IP del proxy>` y
-     `real_ip_header X-Forwarded-For`);
-   - o que nada se ponga delante.
+5. **Puerta obligatoria: el servidor ve la IP real de quien conecta.** No definas
+   `MCP_PUBLIC_URL` hasta que los pasos de abajo salgan como se indica. Ver la sección 2.1.
 
-   Requiere decisión del operador. No está comprobado.
+### 2.1. La IP real (puerta obligatoria)
+
+**Por qué.** Los límites por IP (los de nginx y los del servidor) solo protegen si cada
+cliente tiene su IP. El contenedor de nginx publica los puertos 80 y 443, pero su bloque
+HTTPS está comentado y no lleva Authelia. Así que, si el dominio tiene HTTPS y Authelia,
+**hay otro proxy delante**, y sin ajustes nginx ve la IP de ese proxy para todo el mundo.
+El servidor confía en un solo salto (`trust proxy` = 1) y toma esa misma IP. Entonces:
+
+- `/oauth/register`: 20 por hora **para todo el mundo**;
+- `/oauth/*`: 120 por minuto para todo el mundo, y el límite general de la API, 100 por
+  minuto para todo el mundo;
+- los tokens rechazados en `/mcp` (60 por minuto) se cuentan juntos: quien pruebe tokens
+  falsos hace que los demás tokens falsos reciban 429. Los tokens válidos entran siempre;
+- las zonas de nginx (`api` para la web y `mcp` para los agentes) tendrían una sola
+  clave: la web de todas las personas compartiría 10 peticiones por segundo.
+
+**Qué hace hoy `docker-compose.prod.yml`.** Publica `${NGINX_PORT:-80}:80` y
+`${NGINX_TLS_PORT:-443}:443` en **todas** las interfaces de la máquina (IPv4 e IPv6).
+Ningún otro servicio publica puertos. No sé qué hay delante en producción: no lo he
+comprobado.
+
+**Pasos** (unos minutos; el 1 y el 4, desde **fuera**: otra red, por ejemplo el móvil sin
+wifi):
+
+1. Anota tu IP pública de esa red (la que te dé tu operador o un servicio como
+   `ifconfig.me`) y pide una página con una marca:
+
+   ```sh
+   curl -s -o /dev/null "https://tudominio.com/?comprobar-ip=$(date +%s)"
+   ```
+
+2. En el servidor, mira quién llegó según nginx. El primer campo de la línea es la IP:
+
+   ```sh
+   docker logs --since 5m testbot-nginx-prod 2>&1 | grep comprobar-ip | tail -n1
+   ```
+
+3. Según lo que salga:
+   - **Tu IP pública:** no hay proxy delante, o ya está bien configurado. Sigue al paso 4.
+   - **Otra IP** (`172.x`, `10.x`, `127.0.0.1`…): esa es la del proxy de delante.
+     1. En `nginx/nginx.prod.conf`, descomenta el bloque «IP real detrás de otro proxy» y
+        pon en `set_real_ip_from` **esa IP exacta** (nunca `0.0.0.0/0` ni una red que no
+        controles). Deja `real_ip_header X-Forwarded-For` y `real_ip_recursive off`.
+        No cambies `trust proxy` en el servidor: con esto, la última dirección de
+        `X-Forwarded-For` que le llega es la del cliente.
+     2. El proxy de delante tiene que **añadir** la IP de quien conecta a
+        `X-Forwarded-For` (Caddy lo hace por defecto; con nginx,
+        `proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for`) o sobrescribirla.
+     3. Si ese proxy está en la misma máquina y llega a nginx por `127.0.0.1`, pon
+        `NGINX_BIND=127.0.0.1:` (con los dos puntos) en el `.env` de la raíz. Así nadie
+        llega a la aplicación por el puerto 80 o 443 de la máquina sin pasar por él (ni
+        por Authelia). Si llega por otra dirección, cierra esos puertos en el cortafuegos
+        para todo lo que no sea el proxy.
+     4. Despliega nginx (`docker compose -f docker-compose.prod.yml up -d --build nginx`)
+        y repite los pasos 1 y 2 hasta que salga tu IP pública.
+4. Desde fuera, comprueba que no se puede falsear ni saltar:
+
+   ```sh
+   curl -s -o /dev/null -H 'X-Forwarded-For: 203.0.113.9' "https://tudominio.com/?comprobar-ip=falsa"
+   curl -s -m 5 -o /dev/null -w '%{http_code}\n' http://<IP pública de la máquina>/
+   ```
+
+   - En el registro (paso 2, con `grep comprobar-ip=falsa`) tiene que salir **tu IP**,
+     no `203.0.113.9`.
+   - Si hay proxy delante, la segunda orden **no** debe responder (`000`, sin conexión).
+     Si responde, la aplicación está abierta sin pasar por el proxy: vuelve al paso 3.3.
+
+Hasta que los cuatro pasos salgan así, `MCP_PUBLIC_URL` se queda sin definir.
 
 ## 3. Activarlo
 
@@ -129,6 +190,10 @@ Requisitos:
   Authelia. Está bien así: la persona inicia sesión antes de dar el permiso.
 - Las reglas con `methods` necesitan una versión de Authelia que los admita: comprueba la
   tuya.
+- **Authelia compara la ruta con la consulta incluida.** `POST /mcp?x=1` no encaja en
+  `^/mcp$` y va a la página de inicio de sesión (comprobado con Authelia 4.39). Está bien
+  así: las aplicaciones no añaden nada a la dirección. **No lo «arregles» aflojando la
+  expresión** (`^/mcp`, `^/mcp(\?.*)?$`…).
 
 ## 5. Conectar una aplicación
 
@@ -151,17 +216,23 @@ cambian a menudo:
   permitan. En Plus y Pro no está confirmado.
 - **Claude (claude.ai).** Fuente: support.claude.com, artículo 11175166.
   1. claude.ai/customize/connectors › **+ Add** › **Add custom connector**.
-  2. La dirección › **Continue**. En **Sign-in method**, OAuth › **Add** › **Connect**.
+  2. La dirección › **Continue**. En **Sign-in method**, OAuth y, entre las opciones de
+     cliente, **Automatic registration (DCR)**: el servidor solo admite el registro
+     automático. «Claude's OAuth client (CIMD)» y «Your own OAuth client» no funcionan.
+  3. **Add** › **Connect**.
 
-  Está en Free (un conector), Pro, Max, Team y Enterprise. En Team y Enterprise lo añade
-  el propietario y cada persona pulsa **Connect**. Funciona en el móvil una vez añadido.
+  Está en Free (un conector), Pro, Max, Ultra, Team y Enterprise. En Team y Enterprise lo
+  añade el propietario en **Organization settings › Connectors**, y cada persona pulsa
+  **Connect**. Funciona en el móvil una vez añadido.
 - **Claude Code.** Fuente: code.claude.com/docs/en/mcp.
 
   ```sh
-  claude mcp add --transport http hypercover https://tudominio.com/mcp
+  claude mcp add --transport http --scope user hypercover https://tudominio.com/mcp
   ```
 
-  Después, `/mcp` dentro de Claude Code para iniciar sesión en el navegador.
+  `--scope user` la deja para todos tus proyectos (sin él, solo para el de la carpeta
+  actual). Después, `/mcp` dentro de Claude Code para iniciar sesión en el navegador. Si
+  trabajas por SSH, sin navegador: `claude mcp login hypercover --no-browser`.
 
 La conexión se mantiene sola. Caduca si la aplicación pasa 30 días sin usarse.
 
@@ -177,8 +248,40 @@ La conexión se mantiene sola. Caduca si la aplicación pasa 30 días sin usarse
 
 Lo que hizo una aplicación (versiones, pruebas, decisiones) se queda, con su nombre al lado.
 
-**Emergencia** (apagarlo para todos): quita `MCP_PUBLIC_URL` de `server/.env` y reinicia el
-servidor. `/mcp` y las rutas de OAuth desaparecen (404) y ningún token vale.
+### 6.1. Emergencia
+
+Son dos pasos distintos. **Pausar** no revoca nada; **revocar todo** sí.
+
+1. **Pausar** (para todos, al momento): quita `MCP_PUBLIC_URL` de `server/.env` y reinicia
+   el servidor. `/mcp` y las rutas de OAuth desaparecen (404). Las conexiones siguen en la
+   base: **al volver a definirla con la misma dirección, todos los tokens de renovación
+   (30 días) vuelven a valer.** Sirve si el problema es del servidor, no de un token.
+2. **Revocar todo** (si se filtró un token, hay una aplicación que no debía o no sabes qué
+   pasó): con el MCP pausado, en el servidor:
+
+   ```sh
+   docker compose -f docker-compose.prod.yml exec -T server npm run agents:revoke-all            # solo cuenta
+   docker compose -f docker-compose.prod.yml exec -T server npm run agents:revoke-all -- --apply # revoca
+   ```
+
+   Revoca cada conexión viva con el motivo `emergency` y anula los códigos aprobados sin
+   canjear. Ningún token de acceso ni de renovación vuelve a valer, tampoco al encender el
+   MCP. No borra nada: versiones, pruebas y decisiones conservan el nombre de la aplicación.
+   Cada persona tendrá que volver a conectar las suyas. El resultado sale en una línea:
+   `left` tiene que ser `{"grants":0,"codes":0}`.
+
+   Sin el script, lo mismo en SQL, en una sola transacción y en este orden:
+
+   ```sql
+   BEGIN;
+   UPDATE oauth_codes SET expires_at = <ms ahora> WHERE grant_id IS NULL AND expires_at > <ms ahora>;
+   UPDATE agent_grants SET revoked_at = <ms ahora>, revoked_reason = 'emergency' WHERE revoked_at IS NULL;
+   COMMIT;
+   ```
+
+   (`<ms ahora>`: milisegundos desde 1970, por ejemplo `date +%s%3N`.) Cambiar
+   `MCP_PUBLIC_URL` a otra dirección también deja sin valor todo lo emitido (sección 3).
+3. **Volver a encender:** solo después de entender qué pasó; repite la sección 7.
 
 ## 7. Comprobación tras desplegar
 
@@ -189,7 +292,10 @@ scripts/check-mcp-exposure.sh https://tudominio.com          # con Authelia dela
 scripts/check-mcp-exposure.sh https://tudominio.com --sin-portal   # sin portal de acceso
 ```
 
-No usa tokens ni crea nada: el registro y el token se prueban con datos que no valen. Comprueba:
+No usa tokens ni crea nada: el registro y el token se prueban con datos que no valen. Cada
+vez gasta 1 de los 20 registros por hora de la red desde la que lo lanzas (y, si el
+servidor no ve las IP reales, de todo el mundo: sección 2.1), así que no lo repitas en
+bucle. Comprueba:
 
 1. **Lo público responde como debe:**
    - los metadatos con el `issuer` y el `resource` de `MCP_PUBLIC_URL`;
@@ -212,6 +318,7 @@ Sale con 0 si todo está bien. Si algo falla, quita `MCP_PUBLIC_URL` hasta corre
 |---|---|
 | La aplicación dice que no encuentra cómo autorizarse | `MCP_PUBLIC_URL` sin definir o distinta del dominio, o Authelia sin las reglas de la sección 4. |
 | La aplicación vuelve a pedir permiso cada hora | No renueva: comprueba que `/oauth/token` es público (POST) y que los metadatos anuncian `offline_access`. |
-| «No se pueden registrar más aplicaciones» o 429 en `/oauth/register` | Se llegó al límite. Si les pasa a todas, revisa el punto 5 de la sección 2: el proxy de delante. |
+| «No se pueden registrar más aplicaciones» o 429 en `/oauth/register` | Se llegó al límite. Si les pasa a todas, revisa la sección 2.1: el proxy de delante. |
+| La web va lenta o da 503 cuando hay muchas personas, o todas reciben 429 a la vez | El servidor no ve las IP reales: sección 2.1. |
 | Las comprobaciones de código de las aplicaciones fallan | El ejecutor no tiene el carril `agent`: despliega el ejecutor (sección 2, punto 2). |
 | La aplicación recibe 401 `invalid_token` o «Esta aplicación ya no está conectada» | Se desconectó, se cambió la contraseña o caducó. Vuelve a conectarla desde la aplicación. |

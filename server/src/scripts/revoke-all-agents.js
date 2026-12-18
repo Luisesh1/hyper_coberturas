@@ -16,7 +16,7 @@ const service = require('../services/agent-oauth.service');
  * sin canjear: ningún token de acceso ni de renovación vuelve a valer, tampoco al
  * volver a encender el MCP. Cada persona tendrá que conectar de nuevo sus
  * aplicaciones. No borra nada: versiones y decisiones siguen citando su concesión.
- * Ver docs/runbooks/strategy-lab-mcp.md, sección 8.
+ * Ver docs/runbooks/strategy-lab-mcp.md, sección 6.1.
  */
 async function main() {
   const apply = process.argv.slice(2).includes('--apply');

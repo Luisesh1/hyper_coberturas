@@ -3,6 +3,9 @@
 # como estaba. No usa tokens ni crea nada: el registro y el token se prueban con datos
 # que no valen, a propósito. Guía: docs/runbooks/strategy-lab-mcp.md, sección 7.
 #
+# Cada vez gasta 1 de los 20 registros por hora de tu red en /oauth/register (se rechaza
+# antes de guardar nada, pero cuenta) y 2 de los 60 tokens rechazados por minuto en /mcp.
+#
 #   scripts/check-mcp-exposure.sh https://tudominio.com            # con portal de acceso (Authelia)
 #   scripts/check-mcp-exposure.sh http://localhost:5174 --sin-portal
 #
@@ -63,9 +66,11 @@ req POST /oauth/token -H 'content-type: application/x-www-form-urlencoded' --dat
 if [[ "$STATUS" =~ ^(400|401)$ ]] && body_has '"error"'; then ok "POST /oauth/token con datos que no valen: $STATUS de OAuth"
 else bad "POST /oauth/token: esperaba 400 o 401 con error de OAuth, llegó $STATUS"; fi
 
+# Con una aplicación que no existe el servidor responde 401 invalid_client. Un 401 pelado
+# (sin el JSON de OAuth) sería del portal, no del servidor.
 req POST /oauth/revoke -H 'content-type: application/x-www-form-urlencoded' --data 'client_id=hcc_no-existe&token=no-vale'
-if [[ "$STATUS" =~ ^(200|400|401)$ ]] && ! [[ "$(header location)" ]]; then ok "POST /oauth/revoke: $STATUS del servidor, sin redirigir"
-else bad "POST /oauth/revoke: esperaba 200, 400 o 401 sin redirección, llegó $STATUS $(header location)"; fi
+if [[ "$STATUS" =~ ^(400|401)$ ]] && body_has '"error"' && ! [[ "$(header location)" ]]; then ok "POST /oauth/revoke: $STATUS de OAuth, sin redirigir"
+else bad "POST /oauth/revoke: esperaba 400 o 401 con error de OAuth y sin redirección, llegó $STATUS $(header location)"; fi
 
 echo "2. Lo que sigue detrás del inicio de sesión"
 req GET '/oauth/authorize?response_type=code&client_id=hcc_no-existe'
