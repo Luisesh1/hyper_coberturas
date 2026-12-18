@@ -54,6 +54,12 @@ const MESSAGES = {
   close_rejected: 'La bolsa rechazó el cierre: la posición sigue abierta y se vuelve a intentar',
   position_mismatch: 'La posición real no es del lado sobre el que actúa esta acción',
   take_profit_wrong_side: 'El take profit debe quedar por encima del precio en un long y por debajo en un short',
+  // Solo del operador de Hyperliquid (live-operator.js).
+  open_rejected: 'La bolsa rechazó la apertura: el bot queda sin posición',
+  order_unconfirmed: 'No se pudo confirmar si la orden llegó a la bolsa: el bot no abrirá nada hasta saberlo, pero puede cerrar',
+  order_unsaved: 'No se envía la orden porque no se pudo guardar su registro',
+  bot_halted: 'No se abre: el bot se pausó o se paró mientras tanto',
+  protection_failed: 'No se pudo poner el SL/TP en la bolsa: se sigue intentando',
 };
 
 const FIELDS = {

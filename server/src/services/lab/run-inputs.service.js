@@ -2,6 +2,7 @@
  * Lo que necesita una simulación además de las velas del activo: funding, límites del
  * mercado y, si la estrategia las declara en `data.extra`, otras series de velas.
  */
+const { HYPERLIQUID_MIN_ORDER_USD } = require('../../utils/hyperliquid-limits');
 const { createHash } = require('node:crypto');
 const hyperliquid = require('../marketdata-providers/hyperliquid.provider');
 const candleSets = require('./candle-sets.service');
@@ -15,8 +16,6 @@ const MINUTE = 60_000;
  * datos de entrada: en la reserva de memoria cuentan mucho menos que las evaluadas.
  */
 const MAX_EXTRA_CANDLES = 20_000;
-// Hyperliquid rechaza las órdenes de menos de 10 USD.
-const HYPERLIQUID_MIN_ORDER_USD = 10;
 // En otras fuentes no se opera: sin orden mínima y con los decimales máximos del motor.
 const NO_LIMITS = { szDecimals: 8, minOrderUsd: 0 };
 const UNIVERSE_TTL_MS = 60 * MINUTE;

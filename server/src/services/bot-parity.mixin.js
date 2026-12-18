@@ -1,0 +1,303 @@
+/**
+ * bot-parity.mixin.js
+ *
+ * Bots con `execution_profile = 'parity'`: la estrategia da intenciones (las de
+ * una v2, o las de una legacy pasadas por legacy-adapter.js), reducer.js las
+ * convierte en acciones y lab/live-operator.js las ejecuta en Hyperliquid, como
+ * el simulador las aplica en un backtest. Los bots `legacy` siguen con
+ * applySignal (bot.service.js) y no pasan por aquí.
+ *
+ * Lo de siempre se conserva: de quién es la posición (bot-managed-position.js),
+ * la marca de SL/TP pendiente y sus reintentos (bot-protection.mixin.js), y el
+ * registro de órdenes y ejecuciones. El operador guarda su estado en
+ * `strategy_state_json.operator`; el `state` de una v2 va en `.strategy` y solo se
+ * da por bueno cuando la vela termina: al reiniciar a mitad, la estrategia vuelve a
+ * empezar desde el anterior y el operador usa las acciones ya guardadas.
+ *
+ * Se mezcla en BotRuntime.prototype via Object.assign.
+ */
+
+const botsRepository = require('../repositories/bots.repository');
+const balanceCacheService = require('./balance-cache.service');
+const marketDataService = require('./market-data.service');
+const strategyEngine = require('./strategy-engine.service');
+const tradingFactory = require('./trading.factory');
+const logger = require('./logger.service');
+const liveOperator = require('./lab/live-operator');
+const { reduceIntents } = require('../strategy-runner/contract/reducer');
+const { legacyToIntents } = require('../strategy-runner/contract/legacy-adapter');
+const { findPosition } = require('./bot-managed-position');
+
+const UNCONFIRMED_NOTICE = 'orders_unconfirmed';
+// Las velas que ve el bot como mínimo, igual que hoy.
+const BASE_CANDLES = 300;
+// Lo que se pide como mucho de una serie extra, como en el editor.
+const MAX_EXTRA_LIMIT = 2_000;
+
+/** La posición del bot para el operador: { side, qty, entryPrice } o null. */
+function toOperatorPosition(position, record) {
+  if (!position) return null;
+  const seen = position.size == null ? null : Math.abs(Number(position.size));
+  const qty = seen ?? record?.size ?? null;
+  if (!(qty > 0)) return null;
+  return { side: position.side, qty, entryPrice: Number(position.entryPrice) || record?.entryPrice || null };
+}
+
+const parityMethods = {
+  _isParity() {
+    return this.bot.executionProfile === 'parity';
+  },
+
+  _strategyState() {
+    const value = this.bot.strategyState;
+    return value && typeof value === 'object' ? value : {};
+  },
+
+  /** Lanza si no se puede guardar: el operador no envía una orden sin su registro. */
+  async _saveStrategyState(next) {
+    const row = await botsRepository.updateStrategyState(this.userId, this.bot.id, next, Date.now());
+    if (!row) throw new Error('El bot ya no está activo');
+    this.bot.strategyState = next;
+  },
+
+  _operatorTrading() {
+    return tradingFactory.getTradingService(this.userId, this.bot.accountId, { origin: 'bot' });
+  },
+
+  _operatorHooks(candle) {
+    return {
+      save: (state) => this._saveStrategyState({ ...this._strategyState(), operator: state }),
+      setManaged: (record) => this._setManagedPosition(record),
+      setProtectionMarker: (marker) => this._setPendingProtection(marker),
+      track: (role, cloid, info = {}) => this._trackOrder(role, cloid, info),
+      trackFailure: (cloid, error) => this._trackFailure(cloid, error),
+      isHalted: () => this._isEvaluationHalted(),
+      readPosition: async () => {
+        const snapshot = await balanceCacheService.getSnapshot(this.userId, this.bot.accountId, { force: true });
+        const position = findPosition(snapshot, this.bot.asset);
+        return toOperatorPosition(position, null);
+      },
+      beginEntry: ({ record, levelSpec, candleTime }) => this._beginParityEntry(record, levelSpec, candleTime),
+      endEntry: (outcome) => this._endParityEntry(outcome, candle),
+    };
+  },
+
+  /**
+   * Antes de enviar una apertura: su registro y, si lleva SL/TP, la marca que
+   * permite ponerlos tras una caída. Devuelve false si el bot ya no está activo.
+   */
+  async _beginParityEntry(record, levelSpec, candleTime) {
+    this._parityMarker = null;
+    const entry = await this._beginManagedEntry({
+      side: record.side,
+      size: record.size,
+      referencePrice: record.referencePrice,
+      midPrice: record.midPrice,
+      since: record.openedAt,
+      entryId: record.entryId,
+    });
+    if (!entry) return false;
+    if (!levelSpec || !Object.keys(levelSpec).length) return true;
+    let marker;
+    try {
+      marker = await this._beginProtectedEntry({
+        side: record.side,
+        referencePrice: record.referencePrice,
+        requestedSize: record.size,
+        midPrice: record.midPrice,
+        since: record.openedAt,
+        candleTime,
+        levelSpec,
+      });
+    } catch (error) {
+      await this._setManagedPosition(entry.previous);
+      throw error;
+    }
+    if (!marker) {
+      await this._setManagedPosition(entry.previous);
+      return false;
+    }
+    this._parityMarker = marker;
+    return true;
+  },
+
+  async _endParityEntry({ outcome, protection = null, missing = [], qty, entryPrice }, candle) {
+    const marker = this._parityMarker;
+    this._parityMarker = null;
+    if (!marker) return;
+    if (outcome === 'rejected') {
+      await this._cancelProtectedEntry(marker);
+      return;
+    }
+    if (outcome === 'unconfirmed') {
+      await this._setPendingProtection({ ...marker, settleFrom: Date.now() });
+      return;
+    }
+    const stillMissing = missing.filter((kind) => kind === 'sl' || kind === 'tp');
+    if (!protection || !stillMissing.length) {
+      // Puesta, o cerrada al momento por un nivel ya alcanzado.
+      await this._setPendingProtection(null, { operatedCandle: candle.closeTime });
+      return;
+    }
+    await this._setPendingProtection({
+      ...marker,
+      filled: true,
+      settleFrom: Date.now(),
+      entryPrice,
+      requestedSize: qty,
+      levels: { sl: protection.stop ?? null, tp: protection.takeProfit ?? null },
+      missing: stillMissing,
+      lastRetryError: 'No se pudo poner en Hyperliquid tras la entrada',
+    });
+  },
+
+  /**
+   * Órdenes de las que no se supo si llegaron: se consultan antes de leer la
+   * cuenta. Devuelve cuántas siguen sin saberse.
+   */
+  async _settleParityOrders(candle) {
+    const state = this._strategyState().operator;
+    if (!state?.orders || !Object.values(state.orders).some((order) => order.status === 'sent')) return 0;
+    const trading = await this._operatorTrading();
+    const { unresolved } = await liveOperator.settleOrders({
+      state, trading, candleTime: candle?.closeTime ?? null, hooks: this._operatorHooks(candle),
+    });
+    return unresolved.length;
+  },
+
+  /** Series extra de una v2, ya cerradas. */
+  async _loadExtraSeries(definition) {
+    const extra = [];
+    for (const series of definition.data.extra) {
+      const candles = await marketDataService.getCandles(series.asset ?? this.bot.asset, series.timeframe, {
+        limit: Math.min(definition.data.warmup, MAX_EXTRA_LIMIT),
+      });
+      extra.push({ ...series, candles: candles.filter((item) => item.closeTime < Date.now()) });
+    }
+    return extra;
+  },
+
+  /** Lo que declara la versión fijada; no cambia, así que se lee una vez. */
+  async _loadDefinition(version) {
+    if (this._definition?.versionId !== version.id) {
+      const described = await strategyEngine.describeStrategy({
+        source: version.scriptSource, customIndicators: version.indicators, lane: 'live',
+      });
+      this._definition = { versionId: version.id, ...described };
+    }
+    return this._definition;
+  },
+
+  /** Velas que pide el bot: las de siempre, o el calentamiento que declare una v2. */
+  async _parityCandleLimit(version) {
+    if (version.contract !== 'v2') return BASE_CANDLES;
+    const definition = await this._loadDefinition(version);
+    return Math.max(BASE_CANDLES, definition.data.warmup);
+  },
+
+  /**
+   * La decisión de la vela: { intents, state, contract }. En legacy, la señal de
+   * siempre pasada a intenciones.
+   */
+  async _evaluateIntents(version, closedCandles, position, snapshot) {
+    if (version.contract !== 'v2') {
+      const { signal } = await this._evaluateStrategy(version, closedCandles, position);
+      return { contract: 'legacy', signal, intents: legacyToIntents(signal, position && { side: position.side }) };
+    }
+    const definition = await this._loadDefinition(version);
+    const own = toOperatorPosition(position, this.managed);
+    const openedAt = this.managed && !this.managed.pending ? this.managed.openedAt : null;
+    const context = {
+      market: { candles: closedCandles },
+      position: own && { side: own.side, qty: own.qty, entryPrice: own.entryPrice, entryTime: openedAt },
+      equity: Number(snapshot.accountValue) || null,
+      barsSinceEntry: own && openedAt ? closedCandles.filter((item) => item.closeTime > openedAt).length : null,
+      params: version.params,
+      state: this._strategyState().strategy ?? {},
+      extraSeries: await this._loadExtraSeries(definition),
+    };
+    const result = await this._evaluateStrategy(version, closedCandles, position, { contract: 'v2', context });
+    return { contract: 'v2', intents: result.intents, state: result.state };
+  },
+
+  /**
+   * Ejecuta las intenciones de la vela. Devuelve lo mismo que applySignal, con
+   * `notice` si quedó alguna orden sin confirmar.
+   */
+  async _applyIntents(evaluation, candle, position, ownership, snapshot) {
+    if (['foreign', 'uncertain'].includes(ownership)) {
+      return { action: 'skip_not_owned', details: { reason: 'position_not_owned', side: position.side } };
+    }
+    const trading = await this._operatorTrading();
+    const market = await trading.getMarketLimits({ asset: this.bot.asset });
+    const equity = Number(snapshot.accountValue);
+    const { actions, rejected } = reduceIntents(position && { side: position.side }, evaluation.intents, {
+      contract: evaluation.contract,
+      price: Number(candle.close),
+      equity,
+      sizingMode: this.bot.sizingMode,
+      sizeUsd: this.bot.sizeUsd,
+      pctEquity: this.bot.pctEquity,
+      stopLossPct: this.bot.stopLossPct,
+      takeProfitPct: this.bot.takeProfitPct,
+      ...market,
+    });
+    const exits = actions.some(({ type }) => type === 'close' || type === 'reduce');
+    // Mayor que la suya y sin confirmar que lo suyo siga: como en legacy, se espera.
+    if (ownership === 'unconfirmed' && exits) {
+      return {
+        action: 'close_deferred',
+        details: { reason: 'ownership_unconfirmed', side: position.side },
+        repeatsCandle: true,
+        isRepeated: this._runtime().context.unownedPosition?.kind === 'unconfirmed',
+      };
+    }
+
+    const result = await liveOperator.executeActions({
+      bot: this.bot,
+      actions,
+      candle,
+      trading,
+      position: toOperatorPosition(position, this.managed),
+      isConfirmed: !snapshot.isFallback && ['none', 'own'].includes(ownership),
+      market,
+      equity,
+      ownSize: ownership === 'larger' ? this.managed?.size ?? null : null,
+      managed: this.managed,
+      state: this._strategyState().operator ?? null,
+      hooks: this._operatorHooks(candle),
+    });
+    // El `state` de la estrategia vale desde que la vela termina.
+    if (evaluation.contract === 'v2') {
+      await this._saveStrategyState({ ...this._strategyState(), strategy: evaluation.state, operator: result.state })
+        .catch((error) => logger.warn('bot strategy state persist failed', { botId: this.bot?.id, error: error.message }));
+    }
+    const opened = result.results.find((item) => item.kind === 'open' && item.status === 'done');
+    const closed = result.results.find((item) => item.kind === 'close' && item.status === 'done');
+    let action = 'hold';
+    if (opened) action = closed ? 'reverse' : `open_${opened.side}`;
+    else if (closed) action = 'close';
+    else if (result.results.some((item) => item.status === 'done')) action = result.results.find((item) => item.status === 'done').kind;
+    else if (rejected.length || result.failed.length) action = 'rejected';
+    return {
+      action,
+      details: {
+        executionProfile: 'parity',
+        actions,
+        rejected,
+        failed: result.failed,
+        results: result.results,
+        ...(result.missingProtection.length && { missingProtection: result.missingProtection }),
+      },
+      ...(result.unconfirmed && {
+        notice: {
+          kind: UNCONFIRMED_NOTICE,
+          side: position?.side ?? null,
+          message: 'No se pudo confirmar si una orden llegó a Hyperliquid: el bot no abrirá nada hasta saberlo, pero puede cerrar. Se vuelve a consultar en un minuto',
+        },
+      }),
+    };
+  },
+};
+
+module.exports = { UNCONFIRMED_NOTICE, parityMethods, toOperatorPosition };

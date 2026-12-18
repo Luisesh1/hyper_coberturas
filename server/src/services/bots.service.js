@@ -13,9 +13,24 @@ const { getActivationBlock } = require('./bot-activation');
 const botRegistry = require('./bot.registry');
 const { readPendingChanges } = require('./lab/pending-changes');
 const { matchManagedPosition, publicManagedPosition, readPosition } = require('./bot-managed-position');
-const { ValidationError, NotFoundError } = require('../errors/app-error');
+const { AppError, ValidationError, NotFoundError } = require('../errors/app-error');
 
 const ANY_ASSET = '*';
+
+/**
+ * Lo que cambia para el usuario al pasar un bot a la ejecución nueva (`parity`).
+ * La pantalla lo enseña antes de guardar; el servidor no cambia un bot `legacy`
+ * sin que la persona lo haya aceptado (`acceptParity`).
+ */
+const PARITY_CHANGES = [
+  'El SL/TP se calcula desde el precio medio al que se ejecuta la entrada, no desde el cierre de la vela.',
+  'Las salidas parciales de la estrategia se ejecutan de verdad, con órdenes reduce-only redondeadas al paso del activo; una parte menor que la orden mínima no se envía y queda registrada.',
+  'Al invertir, si el cierre se ejecuta solo en parte no se abre la contraria: lo que queda conserva su SL/TP y el cierre se reintenta en la vela siguiente.',
+  'Si al ejecutarse la entrada el precio ya pasó su SL o TP, la posición se cierra en ese momento.',
+  'Puede abrir con un tamaño en % del capital de la cuenta.',
+  'Hace lo mismo que el backtest y la sombra: las mismas acciones, en el mismo orden.',
+];
+const PARITY_REQUIRED = 'Este bot usa la ejecución anterior. Al guardarlo pasará a la nueva, que cambia cómo opera: revisa los cambios y confirma.';
 
 function parseJson(value, fallback) {
   if (value == null || value === '') return fallback;
@@ -57,6 +72,9 @@ function mapBot(row, hasPendingChanges = null) {
     marginMode: row.margin_mode,
     size: sizeUsd,
     sizeUsd,
+    sizingMode: row.sizing_mode === 'pct_equity' ? 'pct_equity' : 'usd',
+    pctEquity: row.pct_equity != null ? Number(row.pct_equity) : null,
+    executionProfile: row.execution_profile === 'parity' ? 'parity' : 'legacy',
     stopLossPct: row.stop_loss_pct != null ? Number(row.stop_loss_pct) : null,
     takeProfitPct: row.take_profit_pct != null ? Number(row.take_profit_pct) : null,
     status: row.status,
@@ -153,6 +171,12 @@ async function normalizeInput(userId, input = {}, current = null) {
   const sizeUsd = Number(input.sizeUsd ?? input.size ?? current?.sizeUsd ?? current?.size ?? 0);
   if (!Number.isFinite(leverage) || leverage <= 0) throw new ValidationError('leverage debe ser positivo');
   if (!Number.isFinite(sizeUsd) || sizeUsd <= 0) throw new ValidationError('sizeUsd debe ser positivo');
+  const sizingMode = input.sizingMode ?? current?.sizingMode ?? 'usd';
+  if (!['usd', 'pct_equity'].includes(sizingMode)) throw new ValidationError('sizingMode debe ser usd o pct_equity');
+  const pctEquity = sizingMode === 'pct_equity' ? Number(input.pctEquity ?? current?.pctEquity) : null;
+  if (sizingMode === 'pct_equity' && !(pctEquity > 0 && pctEquity <= 100)) {
+    throw new ValidationError('pctEquity debe estar entre 0 y 100');
+  }
 
   const params = normalizeParams(input.params ?? current?.params ?? {});
   const marginMode = String(input.marginMode ?? current?.marginMode ?? 'cross').trim() || 'cross';
@@ -182,6 +206,8 @@ async function normalizeInput(userId, input = {}, current = null) {
     marginMode,
     size: sizeUsd,
     sizeUsd,
+    sizingMode,
+    pctEquity,
     stopLossPct: normalizedStopLoss,
     takeProfitPct: normalizedTakeProfit,
   };
@@ -240,6 +266,25 @@ async function assertNoPosition(userId, row, action) {
   }
 }
 
+/**
+ * Con qué ejecución queda el bot. Solo una persona lo pasa a `parity` (`actor:
+ * 'person'`, desde la web); un agente no lo cambia y nunca vuelve a `legacy`.
+ * Lanza si una persona va a cambiar un bot `legacy` sin haber aceptado los cambios.
+ */
+function resolveProfile(current, bot, { actor, acceptParity }) {
+  const profile = current?.executionProfile ?? 'legacy';
+  if (actor !== 'person') {
+    if (bot.sizingMode === 'pct_equity' && profile !== 'parity') {
+      throw new ValidationError('El tamaño en % del capital solo funciona con la ejecución nueva');
+    }
+    return current ? null : 'legacy';
+  }
+  if (profile === 'legacy' && current && acceptParity !== true) {
+    throw new AppError(PARITY_REQUIRED, { status: 409, code: 'PARITY_CONFIRMATION_REQUIRED', details: { changes: PARITY_CHANGES } });
+  }
+  return 'parity';
+}
+
 const toRow = (bot, extra) => ({
   ...bot, paramsJson: JSON.stringify(bot.params || {}), now: Date.now(), ...extra,
 });
@@ -263,14 +308,17 @@ async function getBot(userId, botId) {
   return mapBot(row, pending.get(row.id) ?? null);
 }
 
-async function createBot(userId, input) {
+/** `actor: 'person'`: lo crea una persona en la web, y queda con la ejecución nueva. */
+async function createBot(userId, input, { actor = null } = {}) {
   const { strategy, ...bot } = await normalizeInput(userId, input);
+  const executionProfile = resolveProfile(null, bot, { actor });
   const emptyWallet = await checkWallet(userId, bot.accountId);
   // Si algo falla después, queda una versión sin bot, nunca un bot a medias.
   const version = await pinDraft(userId, strategy, bot);
   const row = await botsRepository.create(userId, toRow(bot, {
     strategyVersionId: version.id,
     emptyWallet,
+    executionProfile,
     status: input.status && ['draft', 'paused', 'stopped'].includes(input.status) ? input.status : 'draft',
   }));
   return getBot(userId, row.id);
@@ -281,13 +329,18 @@ async function createBot(userId, input) {
  * ya fijado. El código nuevo solo entra con updateBotVersion, o al guardar un bot
  * que aún no tiene versión.
  */
-async function updateBot(userId, botId, input) {
+/**
+ * `actor: 'person'`: lo guarda una persona en la web; un bot `legacy` pasa a
+ * `parity` solo si `input.acceptParity` (ver resolveProfile).
+ */
+async function updateBot(userId, botId, input, { actor = null } = {}) {
   const row = await getBotRow(userId, botId);
   const current = mapBot(row);
   if (current.status === 'active') {
     throw new ValidationError('No se puede editar un bot activo. Paúsalo primero.');
   }
   const { strategy, ...bot } = await normalizeInput(userId, input, current);
+  const executionProfile = resolveProfile(current, bot, { actor, acceptParity: input.acceptParity });
   const usesDraft = !current.version || bot.strategyId !== current.strategyId;
   const changesParams = !isDeepStrictEqual(bot.params, current.params);
   // Las órdenes de SL/TP de una posición abierta ya están puestas: cambiarlo aquí no las tocaría.
@@ -308,7 +361,7 @@ async function updateBot(userId, botId, input) {
     if (changesParams) strategyVersionId = (await versionsService.deriveVersion(userId, version.id, params)).id;
   }
   const saved = await botsRepository.update(userId, row.id, toRow(bot, {
-    strategyVersionId, withoutPosition, emptyWallet, expectedUpdatedAt: row.updated_at,
+    strategyVersionId, withoutPosition, emptyWallet, expectedUpdatedAt: row.updated_at, executionProfile,
   }));
   if (!saved) throw new NotFoundError('Bot no encontrado');
   await reloadRuntime(userId, row.id, { withoutPosition });
@@ -316,17 +369,18 @@ async function updateBot(userId, botId, input) {
 }
 
 /** «Actualizar bot»: guarda el borrador actual como versión y se la asigna. */
-async function updateBotVersion(userId, botId) {
+async function updateBotVersion(userId, botId, { actor = null, acceptParity = false } = {}) {
   const row = await getBotRow(userId, botId);
   const bot = mapBot(row);
   if (bot.status === 'active') {
     throw new ValidationError('No se puede actualizar un bot activo. Paúsalo primero.');
   }
+  const executionProfile = resolveProfile(bot, bot, { actor, acceptParity });
   const strategy = await ensureStrategy(userId, bot.strategyId);
   await assertNoPosition(userId, row, 'actualizar el bot');
   const version = await pinDraft(userId, strategy, bot, bot.version?.id);
   const saved = await botsRepository.update(userId, row.id, toRow(bot, {
-    strategyVersionId: version.id, withoutPosition: true, expectedUpdatedAt: row.updated_at,
+    strategyVersionId: version.id, withoutPosition: true, expectedUpdatedAt: row.updated_at, executionProfile,
   }));
   if (!saved) throw new NotFoundError('Bot no encontrado');
   await reloadRuntime(userId, row.id, { withoutPosition: true });
@@ -362,6 +416,7 @@ async function listBotRuns(userId, botId) {
 }
 
 module.exports = {
+  PARITY_CHANGES,
   createBot,
   deleteBot,
   duplicateBot,

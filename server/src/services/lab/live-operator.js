@@ -1,0 +1,557 @@
+/**
+ * live-operator.js
+ *
+ * Ejecuta en Hyperliquid las acciones de una vela, las mismas que aplica el
+ * simulador (strategy-runner/simulator.js), con las reglas de reducer.js:
+ *
+ * - Antes de cada acción se comprueba la posición con checkAction. Las
+ *   cantidades se calculan en el momento con resolveOpenSize y planReduction, que
+ *   redondean al paso del activo y rechazan lo que no llega a la orden mínima.
+ * - Los SL/TP salen del precio medio de ejecución (resolveLevel). Si ese precio
+ *   ya pasó un nivel (findCrossedLevel), se cierra en el momento.
+ * - Cada orden lleva un `cloid` que sale del bot, la vela, `intentIndex` y el tipo
+ *   de la acción: reiniciar en la misma vela da los mismos y no repite nada. Antes
+ *   de enviarla se guarda que se va a enviar (`state.orders`).
+ * - Resultado incierto (sin respuesta, ni rechazo claro): se consulta la orden
+ *   por su `cloid` antes de reintentar. Si Hyperliquid no la conoce se reenvía una
+ *   vez con el mismo `cloid`; si no se puede saber, queda `sent` y el bot no abre
+ *   nada hasta resolverla (settleOrders), aunque sí puede cerrar.
+ * - Un SL o TP nuevo se pone antes de quitar el anterior: la posición nunca queda
+ *   sin stop en la bolsa por cambiarlo.
+ * - Invertir con la apertura rechazada deja el bot plano y registrado. Tras un
+ *   cierre a medias no se abre: lo que queda conserva su protección y el cierre se
+ *   reintenta en la vela siguiente (`pendingClose`).
+ *
+ * Estado (`state`, JSON en bot_instances.strategy_state_json.operator):
+ *   candleTime, actions   la vela en curso y sus acciones; tras un reinicio se
+ *     usan estas y no las que vuelva a dar la estrategia
+ *   orders: { [clave]: { cloid, status: 'sent' | 'done' | 'failed', result } }
+ *   protection: { side, entryPrice, stop, takeProfit, partial } | null
+ *   pendingClose: { side, reason } | null
+ *
+ * `hooks` (todos opcionales) conecta con el bot (bot-parity.mixin.js): guardar el
+ * estado, el registro de la posición propia y la marca de SL/TP pendiente, y
+ * apuntar las órdenes para cruzarlas con sus ejecuciones.
+ */
+const { MESSAGES } = require('../../strategy-runner/contract/intents');
+const {
+  checkAction, findCrossedLevel, planReduction, resolveLevel, resolveOpenSize,
+} = require('../../strategy-runner/contract/reducer');
+const { deriveCloid } = require('../../utils/cloid');
+const { formatPrice } = require('../../utils/format');
+
+const STATE_VERSION = 1;
+const DUST = 1e-9;
+const KINDS = ['sl', 'tp'];
+const LEVEL_OF = { sl: 'stop', tp: 'takeProfit' };
+const ROLE = { open: 'entry', reduce: 'exit', close: 'exit', sl: 'stop', tp: 'take_profit' };
+// El cierre de trading.service reintenta una IOC sin llenado con este sufijo.
+const WIDER_SLIPPAGE = 'wider-slippage';
+
+const clean = (qty) => Number(qty.toFixed(8));
+const toQty = (value) => (value == null || value === '' || !Number.isFinite(Number(value)) ? null : Number(value));
+/** Lo ejecutado según la respuesta, la consulta o lo ya apuntado; null si no se sabe. */
+const filledOf = (sent) => toQty(sent.response?.closedSize ?? sent.response?.filledQty ?? sent.status?.filledQty ?? sent.filledQty);
+
+/** `cloid` de una orden: el mismo para la misma acción de la misma vela. */
+function orderCloid(botId, candleTime, intentIndex, type, leg = 'order') {
+  return deriveCloid(`bot:${botId}|candle:${candleTime}|intent:${intentIndex}|${type}`, leg);
+}
+
+function orderKeyOf(candleTime, action, leg) {
+  return `${candleTime}:${action.intentIndex}:${action.type}:${leg}`;
+}
+
+function emptyState() {
+  return { version: STATE_VERSION, candleTime: null, actions: [], orders: {}, protection: null, pendingClose: null };
+}
+
+/** Estado guardado, o uno vacío si no hay o no es de esta versión. */
+function readState(raw) {
+  if (!raw || typeof raw !== 'object' || raw.version !== STATE_VERSION) return emptyState();
+  return {
+    ...emptyState(),
+    ...structuredClone(raw),
+    orders: structuredClone(raw.orders || {}),
+  };
+}
+
+/**
+ * Empieza (o retoma) una vela: de las anteriores solo quedan las órdenes que no
+ * se sabe si llegaron. En la misma vela, las acciones son las ya guardadas.
+ */
+function startCandle(state, candleTime, actions) {
+  if (state.candleTime === candleTime) return state;
+  const unresolved = Object.fromEntries(Object.entries(state.orders).filter(([, order]) => order.status === 'sent'));
+  return { ...state, candleTime, actions: structuredClone(actions), orders: unresolved };
+}
+
+const unresolvedOrders = (state) => Object.entries(state.orders).filter(([, order]) => order.status === 'sent');
+
+/** Un error del que no se sabe si la orden entró. */
+const isUncertain = (error) => !error.orderNotSent && !error.exchangeRejected;
+
+async function queryOrder(trading, cloid) {
+  try {
+    return await trading.getOrderStatus({ cloid });
+  } catch (error) {
+    return { status: 'unreadable', error };
+  }
+}
+
+/** Lo que dice la consulta: { outcome: 'done' | 'rejected' | 'unknown' | 'unconfirmed', status }. */
+function readStatus(status, { isTrigger }) {
+  if (status.status === 'unknown') return { outcome: 'unknown', status };
+  if (status.status === 'filled') return { outcome: 'done', status };
+  // Un SL/TP que espera su precio, o que ya saltó, está puesto. Una IOC no espera.
+  if (isTrigger && ['open', 'triggered'].includes(status.status)) return { outcome: 'done', status };
+  if (['canceled', 'rejected'].includes(status.status)) {
+    return status.filledQty > DUST ? { outcome: 'done', status } : { outcome: 'rejected', status };
+  }
+  return { outcome: 'unconfirmed', status };
+}
+
+/**
+ * Envía una orden con un `cloid` fijo. Si no se sabe qué pasó, la consulta; si
+ * Hyperliquid no la conoce, la reenvía una vez con el mismo `cloid`.
+ * Devuelve { outcome: 'done' | 'rejected' | 'unconfirmed', response?, status?, error? }.
+ */
+async function sendOnce(trading, cloid, send, { isTrigger = false, alsoQuery = null } = {}) {
+  let lastError = null;
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      return { outcome: 'done', response: await send() };
+    } catch (error) {
+      lastError = error;
+      if (!isUncertain(error)) return { outcome: 'rejected', error };
+      let read = readStatus(await queryOrder(trading, cloid), { isTrigger });
+      // La segunda orden de un cierre que no se llenó a la primera.
+      if (alsoQuery && read.outcome === 'rejected') {
+        const second = readStatus(await queryOrder(trading, alsoQuery), { isTrigger });
+        if (second.outcome !== 'unknown') read = second;
+      }
+      if (read.outcome === 'unknown' && attempt === 0) continue;
+      if (read.outcome === 'unknown') return { outcome: 'unconfirmed', error };
+      return { ...read, error };
+    }
+  }
+  return { outcome: 'unconfirmed', error: lastError };
+}
+
+/** Código de una orden que ya consta como fallida en esta vela. */
+function failedCode(action, prior) {
+  const code = prior.code ?? (action.type === 'open' ? 'open_rejected' : 'close_rejected');
+  return { code, message: MESSAGES[code] };
+}
+
+function failure(action, code, extra = {}) {
+  return {
+    index: action.intentIndex, kind: action.type, status: 'failed', code, message: MESSAGES[code], ...extra,
+  };
+}
+
+/**
+ * Las órdenes que quedaron sin saber si llegaron (de esta vela o de otra). Las que
+ * Hyperliquid no conoce pasan a reenviarse si son de la vela en curso y a darse por
+ * no enviadas si son de una anterior. Devuelve { state, unresolved }.
+ */
+async function settleOrders({ state: rawState, trading, candleTime = null, hooks = {} }) {
+  const state = readState(rawState);
+  let changed = false;
+  for (const [key, order] of unresolvedOrders(state)) {
+    const read = readStatus(await queryOrder(trading, order.cloid), { isTrigger: KINDS.includes(order.leg) });
+    if (read.outcome === 'unconfirmed') continue;
+    changed = true;
+    if (read.outcome === 'unknown') {
+      if (order.candleTime === candleTime) delete state.orders[key];
+      else state.orders[key] = { ...order, status: 'failed', code: 'order_unconfirmed', settled: 'not_sent' };
+      continue;
+    }
+    state.orders[key] = {
+      ...order,
+      status: read.outcome === 'done' ? 'done' : 'failed',
+      settled: read.status.status,
+      filledQty: read.status.filledQty ?? null,
+      oid: read.status.oid ?? null,
+    };
+    if (read.status.oid) hooks.track?.(order.role, order.cloid, { oid: read.status.oid });
+  }
+  if (changed) await hooks.save?.(state);
+  return { state, unresolved: unresolvedOrders(state).map(([key]) => key) };
+}
+
+/**
+ * Aplica las acciones de la vela, en orden, sobre la posición real.
+ *
+ * - `position`: la posición propia leída justo antes, { side, qty, entryPrice } o null.
+ * - `isConfirmed`: false si la lectura puede ir atrasada; entonces no abre.
+ * - `market`: { szDecimals, minOrderUsd }. `equity`: el capital, para % del capital.
+ * - `ownSize`: si la posición es mayor que la del bot, lo que es suyo.
+ * - `managed`: el registro de la posición propia (bot-managed-position.js).
+ *
+ * Devuelve { results, failed, managedPosition, state, unconfirmed, missingProtection }.
+ * `failed` tiene la forma de simulator.apply.
+ */
+async function executeActions({
+  bot, actions, candle, trading, position = null, isConfirmed = true, market = {}, equity = null,
+  ownSize = null, managed = null, state: rawState = null, hooks = {},
+}) {
+  const state = startCandle(readState(rawState), candle.closeTime, actions);
+  const results = [];
+  const missingProtection = new Set();
+  let current = position && position.qty > DUST ? { ...position } : null;
+  let record = managed;
+  let unconfirmed = !isConfirmed || unresolvedOrders(state).some(([, order]) => order.candleTime !== candle.closeTime);
+  const asset = bot.asset;
+  const save = async () => { await hooks.save?.(state); };
+  const setManaged = async (next) => {
+    record = next;
+    await hooks.setManaged?.(next);
+  };
+  const orderKey = (action, leg) => orderKeyOf(candle.closeTime, action, leg);
+  const heldQty = () => (ownSize != null ? Math.min(ownSize, current?.qty ?? ownSize) : current?.qty);
+
+  async function priceNow() {
+    try {
+      const mid = await trading.getMidPrice({ asset });
+      if (mid > 0) return mid;
+    } catch { /* sin precio del momento, el del cierre de la vela */ }
+    return Number(candle.close);
+  }
+
+  /**
+   * Una orden de la acción: guarda que se envía, la envía y apunta el resultado.
+   * Si en esta vela ya se hizo, devuelve lo apuntado sin enviar nada.
+   */
+  async function order(action, leg, send, options = {}) {
+    const key = orderKey(action, leg);
+    const prior = state.orders[key];
+    if (prior) {
+      const outcome = { done: 'done', failed: 'rejected', sent: 'unconfirmed' }[prior.status];
+      return { outcome, repeated: true, cloid: prior.cloid, oid: prior.oid ?? null, filledQty: prior.filledQty ?? null, price: prior.price ?? null };
+    }
+    const cloid = orderCloid(bot.id, candle.closeTime, action.intentIndex, action.type, leg);
+    const role = options.role ?? ROLE[leg] ?? ROLE[action.type];
+    state.orders[key] = { cloid, leg, role, candleTime: candle.closeTime, status: 'sent' };
+    try {
+      await save();
+    } catch (error) {
+      delete state.orders[key];
+      return { outcome: 'unsaved', error };
+    }
+    hooks.track?.(role, cloid, { candleTime: candle.closeTime });
+    const sent = await sendOnce(trading, cloid, () => send(cloid), {
+      ...options, ...(options.isClose && { alsoQuery: deriveCloid(cloid, WIDER_SLIPPAGE) }),
+    });
+    if (sent.outcome === 'rejected') hooks.trackFailure?.(cloid, sent.error);
+    const oid = sent.response?.result?.oid ?? sent.response?.result?.[`${leg}Oid`] ?? sent.status?.oid ?? null;
+    if (oid) hooks.track?.(role, cloid, { oid, candleTime: candle.closeTime });
+    if (sent.outcome !== 'unconfirmed') {
+      state.orders[key] = {
+        ...state.orders[key],
+        status: sent.outcome === 'done' ? 'done' : 'failed',
+        oid,
+        filledQty: filledOf(sent),
+        price: Number(sent.response?.result?.avgPx ?? sent.response?.closePrice) || null,
+        ...(sent.error && { error: sent.error.message }),
+      };
+      // La orden ya salió: si no se puede guardar, el `cloid` evita repetirla.
+      await save().catch(() => {});
+    }
+    return { ...sent, cloid, oid };
+  }
+
+  /** Pone un SL o TP. Devuelve su oid o null si no quedó puesto. */
+  async function placeLevel(action, kind, price, size, leg = kind) {
+    const placed = await order(action, leg, (cloid) => trading.setSLTP({
+      asset, side: current.side, size, [`${kind}Price`]: price, [`${kind}Cloid`]: cloid,
+    }), { isTrigger: true });
+    if (placed.outcome !== 'done') return null;
+    return placed.oid ?? placed.response?.result?.[`${kind}Oid`] ?? true;
+  }
+
+  /** Quita las órdenes `kind` de un nivel anterior, ya puesto el nuevo. No lanza. */
+  async function cancelLevel(kind, price, keepOid) {
+    if (price == null) return;
+    try {
+      const orders = await trading.getProtectionOrders({ asset, side: current.side });
+      const target = Number(formatPrice(price));
+      for (const item of orders) {
+        if (item.kind !== kind || item.oid === keepOid) continue;
+        if (Math.abs(item.triggerPx - target) > target * 1e-6) continue;
+        await trading.cancelOrder(asset, item.oid);
+      }
+    } catch (error) {
+      results.push({ index: null, kind: 'cancel', status: 'warning', message: `No se pudo quitar el ${kind.toUpperCase()} anterior: ${error.message}` });
+    }
+  }
+
+  /** Cierre total de lo que es del bot. Devuelve true si no queda nada suyo. */
+  async function closeAll(action, reason, leg = 'order') {
+    const size = heldQty();
+    const sent = await order(action, leg, (cloid) => trading.closePosition({
+      accountId: bot.accountId, asset, side: current.side, size, cloid,
+    }), { isClose: true, role: 'exit' });
+    if (sent.outcome === 'unsaved') {
+      results.push(failure(action, 'order_unsaved', { error: sent.error.message }));
+      return false;
+    }
+    if (sent.outcome === 'unconfirmed') {
+      unconfirmed = true;
+      results.push(failure(action, 'order_unconfirmed'));
+      return false;
+    }
+    if (sent.outcome === 'rejected') {
+      state.pendingClose = { side: current.side, reason, candleTime: candle.closeTime };
+      results.push(failure(action, 'close_rejected', { error: sent.error?.message }));
+      return false;
+    }
+    const closed = filledOf(sent) ?? size;
+    const left = clean(Math.max(0, size - closed));
+    const price = Number(sent.response?.closePrice) || sent.price || null;
+    if (left > DUST) {
+      current = { ...current, qty: clean(current.qty - closed) };
+      if (record) await setManaged({ ...record, size: clean(Math.min(record.size, left)) });
+      state.pendingClose = { side: current.side, reason, candleTime: candle.closeTime };
+      results.push(failure(action, 'close_rejected', { qty: closed, price, remaining: left }));
+      return false;
+    }
+    const side = current.side;
+    const isWhole = ownSize == null;
+    current = null;
+    state.protection = null;
+    state.pendingClose = null;
+    await setManaged(null);
+    // Solo con la posición entera cerrada deja de hacer falta su SL/TP pendiente.
+    if (isWhole) await hooks.setProtectionMarker?.(null);
+    results.push({
+      index: action.intentIndex, kind: action.type, status: 'done', side, qty: closed, price, reason, cloid: sent.cloid, repeated: sent.repeated === true,
+    });
+    return true;
+  }
+
+  /** SL, TP y salida parcial de una posición recién abierta. Devuelve los que faltan. */
+  async function protectEntry(action, entryPrice) {
+    const levels = {
+      stop: resolveLevel('stop', action.stop, current.side, entryPrice),
+      takeProfit: resolveLevel('takeProfit', action.takeProfit, current.side, entryPrice),
+    };
+    state.protection = { side: current.side, entryPrice, ...levels, partial: null };
+    const crossed = findCrossedLevel(levels, current.side, entryPrice);
+    if (crossed) {
+      // Ya alcanzado al ejecutarse: cuenta como tocado y se cierra en el momento.
+      await closeAll(action, crossed === 'stop' ? 'stop_loss' : 'take_profit', 'crossed');
+      return [];
+    }
+    const missing = [];
+    // El stop primero: es lo que limita la pérdida.
+    for (const kind of KINDS) {
+      const price = levels[LEVEL_OF[kind]];
+      if (price == null) continue;
+      if (!(await placeLevel(action, kind, price, current.qty))) missing.push(kind);
+    }
+    if (action.partial) {
+      const { price, percent, breakEven } = action.partial;
+      const plan = planReduction(current.qty, percent / 100, { ...market, price });
+      if (plan.type === 'skip') {
+        results.push({ index: action.intentIndex, kind: 'partial', status: 'failed', code: plan.code, message: MESSAGES[plan.code] });
+      } else {
+        state.protection.partial = { price, qty: plan.qty, remaining: plan.remaining, breakEven: breakEven === true, filled: false };
+        if (!(await placeLevel(action, 'tp', price, plan.qty, 'partial'))) missing.push('partial');
+      }
+    }
+    return missing;
+  }
+
+  async function open(action) {
+    const price = await priceNow();
+    const { qty, code } = resolveOpenSize(action.size, { ...market, price, equity });
+    if (code) return results.push(failure(action, code));
+    if (hooks.isHalted?.()) return results.push(failure(action, 'bot_halted'));
+    const previous = record?.pending ? record.previous : record;
+    const pending = {
+      side: action.side,
+      size: qty,
+      openedAt: Date.now(),
+      pending: true,
+      requestedSize: qty,
+      referencePrice: price,
+      midPrice: price,
+      entryId: orderCloid(bot.id, candle.closeTime, action.intentIndex, action.type, 'order'),
+      previous: previous || null,
+    };
+    const levelSpec = { ...(action.stop && { stop: action.stop }), ...(action.takeProfit && { takeProfit: action.takeProfit }) };
+    let begun;
+    try {
+      begun = await (hooks.beginEntry ? hooks.beginEntry({ record: pending, levelSpec, candleTime: candle.closeTime }) : true);
+    } catch (error) {
+      return results.push(failure(action, 'order_unsaved', { error: error.message }));
+    }
+    if (!begun) return results.push(failure(action, 'bot_halted'));
+    record = pending;
+
+    const sent = await order(action, 'order', (cloid) => trading.openPosition({
+      accountId: bot.accountId, asset, side: action.side, size: qty, leverage: bot.leverage, marginMode: bot.marginMode, cloid,
+    }));
+    if (sent.outcome === 'unsaved' || sent.outcome === 'rejected') {
+      // Seguro que no entró: vuelve el registro de antes (null tras cerrar al invertir).
+      await setManaged(pending.previous);
+      await hooks.endEntry?.({ outcome: 'rejected', previous: pending.previous });
+      const codeOf = sent.outcome === 'unsaved' ? 'order_unsaved' : 'open_rejected';
+      return results.push(failure(action, codeOf, { error: sent.error?.message }));
+    }
+    if (sent.outcome === 'unconfirmed') {
+      // El registro sigue en duda: bot-managed-position decide de quién es lo que aparezca.
+      unconfirmed = true;
+      await hooks.endEntry?.({ outcome: 'unconfirmed' });
+      return results.push(failure(action, 'order_unconfirmed'));
+    }
+
+    const filled = clean(filledOf(sent) ?? qty);
+    let entryPrice = Number(sent.response?.result?.avgPx) || sent.price || null;
+    if (!entryPrice) entryPrice = Number((await hooks.readPosition?.().catch(() => null))?.entryPrice) || price;
+    current = { side: action.side, qty: filled, entryPrice };
+    const opened = {
+      side: action.side, size: filled, openedAt: Date.now(), entryPrice, entryId: pending.entryId, openedSize: filled,
+    };
+    await setManaged(opened);
+    results.push({
+      index: action.intentIndex, kind: 'open', status: 'done', side: action.side, qty: filled, requestedQty: qty, price: entryPrice, cloid: sent.cloid, repeated: sent.repeated === true,
+    });
+    const missing = await protectEntry(action, entryPrice);
+    missing.forEach((kind) => missingProtection.add(kind));
+    await hooks.endEntry?.({
+      outcome: 'filled', record: current ? opened : null, protection: state.protection, missing, qty: filled, entryPrice,
+    });
+  }
+
+  async function reduce(action) {
+    const price = await priceNow();
+    const held = heldQty();
+    const plan = planReduction(held, action.fraction, { ...market, price });
+    if (plan.type === 'skip') return results.push(failure(action, plan.code));
+    if (plan.type === 'close') return closeAll(action, action.reason);
+    const sent = await order(action, 'order', (cloid) => trading.closePosition({
+      accountId: bot.accountId, asset, side: current.side, size: plan.qty, cloid,
+    }), { isClose: true, role: 'exit' });
+    if (sent.outcome === 'unsaved') return results.push(failure(action, 'order_unsaved', { error: sent.error.message }));
+    if (sent.outcome === 'unconfirmed') {
+      unconfirmed = true;
+      return results.push(failure(action, 'order_unconfirmed'));
+    }
+    if (sent.outcome === 'rejected') {
+      return results.push(failure(action, 'close_rejected', { error: sent.error?.message }));
+    }
+    const closed = clean(filledOf(sent) ?? plan.qty);
+    current = { ...current, qty: clean(current.qty - closed) };
+    if (record) await setManaged({ ...record, size: clean(Math.max(0, record.size - closed)) });
+    results.push({
+      index: action.intentIndex, kind: 'reduce', status: 'done', side: current.side, qty: closed, requestedQty: plan.qty, remaining: current.qty, price: Number(sent.response?.closePrice) || null, cloid: sent.cloid, repeated: sent.repeated === true,
+    });
+    // SL/TP al nuevo tamaño: primero el nuevo, después se quita el anterior.
+    const protection = state.protection;
+    if (!protection || current.qty <= DUST) return null;
+    for (const kind of KINDS) {
+      const level = protection[LEVEL_OF[kind]];
+      if (level == null) continue;
+      const oid = await placeLevel(action, kind, level, current.qty);
+      if (oid) await cancelLevel(kind, level, oid);
+      else missingProtection.add(kind);
+    }
+    return null;
+  }
+
+  async function protect(action) {
+    let mark;
+    try {
+      mark = await trading.getMarkPrice({ asset });
+    } catch {
+      mark = Number(candle.close);
+    }
+    const levels = { stop: action.stop?.price ?? null, takeProfit: action.takeProfit?.price ?? null };
+    const crossed = findCrossedLevel(levels, current.side, mark);
+    if (crossed) {
+      await closeAll(action, crossed === 'stop' ? 'stop_loss' : 'take_profit', 'crossed');
+      return;
+    }
+    const protection = state.protection ?? { side: current.side, entryPrice: current.entryPrice ?? null, stop: null, takeProfit: null, partial: null };
+    const done = [];
+    for (const kind of KINDS) {
+      const level = levels[LEVEL_OF[kind]];
+      if (level == null) continue;
+      const oid = await placeLevel(action, kind, level, heldQty());
+      if (!oid) {
+        missingProtection.add(kind);
+        results.push(failure(action, 'protection_failed', { level: kind }));
+        continue;
+      }
+      // El anterior se quita solo con el nuevo ya puesto.
+      if (protection[LEVEL_OF[kind]] !== level) await cancelLevel(kind, protection[LEVEL_OF[kind]], oid);
+      protection[LEVEL_OF[kind]] = level;
+      done.push(kind);
+    }
+    state.protection = protection;
+    if (done.length) results.push({ index: action.intentIndex, kind: 'set_protection', status: 'done', side: current.side, levels: done });
+  }
+
+  // Salida parcial ejecutada desde la última vela: si se pidió, el stop pasa a la entrada.
+  const partial = state.protection?.partial;
+  if (state.protection && current?.side !== state.protection.side) state.protection = null;
+  const breakEven = [];
+  if (partial && !partial.filled && current && current.qty <= partial.remaining * (1 + 1e-6)) {
+    partial.filled = true;
+    const { entryPrice, stop } = state.protection;
+    if (partial.breakEven && entryPrice != null && stop !== entryPrice) {
+      breakEven.push({ type: 'set_protection', side: current.side, stop: { price: entryPrice }, reason: 'break_even', intentIndex: 'break_even' });
+    }
+  }
+
+  // Un cierre fallido se reintenta en la vela siguiente, no al repetir la misma.
+  const retry = state.pendingClose && current?.side === state.pendingClose.side && state.pendingClose.candleTime < candle.closeTime
+    ? [{ type: 'close', side: current.side, reason: state.pendingClose.reason, intentIndex: 'retry' }]
+    : [];
+  if (state.pendingClose && !current) state.pendingClose = null;
+
+  for (const action of [...breakEven, ...retry, ...state.actions]) {
+    // Ya enviada en esta vela, antes de un reinicio: la posición leída ya la refleja.
+    const prior = state.orders[orderKey(action, 'order')];
+    if (prior && prior.status !== 'sent') {
+      results.push({
+        index: action.intentIndex, kind: action.type, status: prior.status, repeated: true, cloid: prior.cloid,
+        ...(prior.status === 'failed' && failedCode(action, prior)),
+      });
+      continue;
+    }
+    const code = checkAction(action, { position: current, isConfirmed: !unconfirmed });
+    if (code) {
+      results.push(failure(action, code));
+      continue;
+    }
+    if (action.type === 'open') await open(action);
+    else if (action.type === 'reduce') await reduce(action);
+    else if (action.type === 'set_protection') await protect(action);
+    else await closeAll(action, action.reason);
+  }
+  await save().catch(() => {});
+
+  const failed = results
+    .filter((item) => item.status === 'failed' && item.index !== 'retry')
+    .map(({ index, kind, code, message }) => ({ index, kind, code, message }));
+  return {
+    results,
+    failed,
+    managedPosition: record,
+    position: current,
+    state,
+    unconfirmed,
+    missingProtection: [...missingProtection],
+  };
+}
+
+module.exports = {
+  STATE_VERSION,
+  executeActions,
+  orderCloid,
+  readState,
+  settleOrders,
+};

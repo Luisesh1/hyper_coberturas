@@ -11,6 +11,7 @@ const config = require('../config');
 const logger = require('./logger.service');
 const { AppError, NotFoundError, ValidationError } = require('../errors/app-error');
 const { protectionMethods } = require('./bot-protection.mixin');
+const { UNCONFIRMED_NOTICE, parityMethods } = require('./bot-parity.mixin');
 const {
   assertOwnPosition, findPosition, managedPositionMethods, readPosition, unclosedSize,
 } = require('./bot-managed-position');
@@ -82,6 +83,11 @@ function mapBotRow(row) {
     sizeUsd,
     stopLossPct: row.stop_loss_pct != null ? Number(row.stop_loss_pct) : null,
     takeProfitPct: row.take_profit_pct != null ? Number(row.take_profit_pct) : null,
+    // 'legacy': applySignal, como siempre. 'parity': las acciones de la estrategia (bot-parity.mixin.js).
+    executionProfile: row.execution_profile === 'parity' ? 'parity' : 'legacy',
+    sizingMode: row.sizing_mode === 'pct_equity' ? 'pct_equity' : 'usd',
+    pctEquity: row.pct_equity != null ? Number(row.pct_equity) : null,
+    strategyState: parseJson(row.strategy_state_json, null),
     status: row.status,
     lastCandleAt: row.last_candle_at ? Number(row.last_candle_at) : null,
     lastSignalHash: row.last_signal_hash || null,
@@ -635,10 +641,10 @@ class BotRuntime extends EventEmitter {
     });
   }
 
-  async _getCandles(force) {
+  async _getCandles(force, limit = 300) {
     try {
       return await this._withInlineRetries('market_data', () => marketDataService.getCandles(this.bot.asset, this.bot.timeframe, {
-        limit: 300,
+        limit,
         force,
       }));
     } catch (error) {
@@ -720,19 +726,21 @@ class BotRuntime extends EventEmitter {
     this._emitRuntimeEvent('runtime_paused', { stage: 'version', message, actionTaken });
   }
 
-  async _evaluateStrategy(version, closedCandles, position) {
+  /** `v2`: { contract: 'v2', context } de una estrategia v2 (bot-parity.mixin.js). */
+  async _evaluateStrategy(version, closedCandles, position, v2 = null) {
     let lastError = null;
     for (let attempt = 0; attempt <= STRATEGY_RETRIES; attempt += 1) {
       try {
         return await strategyEngine.validateStrategy({
           lane: 'live',
           source: version.scriptSource,
-          context: {
+          context: v2?.context ?? {
             market: { candles: closedCandles },
             account: { position },
             params: version.params, // ya incluyen los ajustes del bot
           },
           customIndicators: version.indicators,
+          ...(v2 && { contract: 'v2' }),
         });
       } catch (error) {
         lastError = error;
@@ -824,7 +832,8 @@ class BotRuntime extends EventEmitter {
   async _announceNotice(notice, { signal, candle }) {
     if (!notice || this.bot.status !== 'active') return;
     const details = { stage: 'position', message: notice.message, actionTaken: 'Revisa esa posición en Hyperliquid' };
-    await this.appendRun('warning', 'position_not_owned', signal, candle, { ...details, side: notice.side, kind: notice.kind })
+    const action = notice.kind === UNCONFIRMED_NOTICE ? UNCONFIRMED_NOTICE : 'position_not_owned';
+    await this.appendRun('warning', action, signal, candle, { ...details, side: notice.side, kind: notice.kind })
       .catch((err) => logger.warn('bot appendRun failed', { botId: this.bot?.id, error: err.message }));
     this._emitRuntimeEvent('runtime_warning', details);
   }
@@ -1126,7 +1135,8 @@ class BotRuntime extends EventEmitter {
       runtime: notice ? {
         ...this._cleanRuntime('position_not_owned'),
         state: 'degraded',
-        nextRetryAt: notice.kind === 'unconfirmed' ? Date.now() + UNCONFIRMED_CLOSE_RETRY_MS : null,
+        nextRetryAt: notice.kind === 'unconfirmed' ? Date.now() + UNCONFIRMED_CLOSE_RETRY_MS
+          : notice.kind === UNCONFIRMED_NOTICE ? Date.now() + UNCONFIRMED_RETRY_MAX_MS : null,
         context: { unownedPosition: notice, stage: 'position', message: notice.message },
       } : {
         ...defaultRuntime(),
@@ -1201,7 +1211,8 @@ class BotRuntime extends EventEmitter {
         return null;
       }
 
-      const candles = await this._getCandles(force);
+      const isParity = this._isParity();
+      const candles = await this._getCandles(force, isParity ? await this._parityCandleLimit(version) : 300);
       const closedCandles = candles.filter((item) => item.closeTime < Date.now());
       latestCandle = closedCandles[closedCandles.length - 1];
       if (!latestCandle) {
@@ -1209,7 +1220,14 @@ class BotRuntime extends EventEmitter {
           action: 'market_data_failed',
         });
       }
-      if (!force && this.bot.lastCandleAt && latestCandle.closeTime <= this.bot.lastCandleAt) {
+      // Antes de leer la cuenta: qué fue de las órdenes de las que no se supo nada.
+      const unresolvedOrders = isParity ? await this._settleParityOrders(latestCandle) : 0;
+      const isOldCandle = !force && this.bot.lastCandleAt && latestCandle.closeTime <= this.bot.lastCandleAt;
+      if (isOldCandle && !unresolvedOrders && this._runtime().context.unownedPosition?.kind === UNCONFIRMED_NOTICE) {
+        await this._markHealthy({ latestCandle: null, notice: null });
+        return null;
+      }
+      if (isOldCandle) {
         // Vela ya evaluada: solo queda cerrar el reintento de la protección.
         if (hadPendingProtection) await this._markHealthy({ latestCandle });
         return null;
@@ -1227,7 +1245,9 @@ class BotRuntime extends EventEmitter {
         if (this._pendingProtection()) await this._markUnprotected({});
         return null;
       }
-      const signalResult = await this._evaluateStrategy(version, closedCandles, position);
+      const signalResult = isParity
+        ? await this._evaluateIntents(version, closedCandles, position, snapshot)
+        : await this._evaluateStrategy(version, closedCandles, position);
       await this._endRunnerOutage();
       // El usuario pudo pausar o parar el bot mientras corría el script.
       const current = await botsRepository.getById(this.userId, this.bot.id);
@@ -1235,13 +1255,17 @@ class BotRuntime extends EventEmitter {
         if (current) this._loadRow(current);
         return null;
       }
-      signal = this._withDeferredClose(normalizeSignal(signalResult.signal));
+      signal = isParity
+        ? { type: 'intents', contract: signalResult.contract, intents: signalResult.intents }
+        : this._withDeferredClose(normalizeSignal(signalResult.signal));
       signalHash = createHash('sha1')
         .update(JSON.stringify({ signal, candle: latestCandle.closeTime }))
         .digest('hex');
 
-      const execution = await this.applySignal(signal, latestCandle, position, ownership, snapshot);
-      const notice = this._noticeAfter(execution, { ownership, position, isFallback: snapshot.isFallback });
+      const execution = isParity
+        ? await this._applyIntents(signalResult, latestCandle, position, ownership, snapshot)
+        : await this.applySignal(signal, latestCandle, position, ownership, snapshot);
+      const notice = execution.notice ?? this._noticeAfter(execution, { ownership, position, isFallback: snapshot.isFallback });
       await this._markHealthy({
         signal,
         signalHash,
@@ -1542,7 +1566,7 @@ class BotRuntime extends EventEmitter {
   }
 }
 
-Object.assign(BotRuntime.prototype, protectionMethods, managedPositionMethods);
+Object.assign(BotRuntime.prototype, protectionMethods, managedPositionMethods, parityMethods);
 
 module.exports = {
   BotRuntime,

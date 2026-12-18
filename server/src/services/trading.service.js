@@ -15,7 +15,8 @@ const { formatPrice, formatSize } = require('../utils/format');
 const { computeExtractableSlotSurplusUsd } = require('../utils/isolated-margin');
 const logger = require('./logger.service');
 const leverageMutex = require('./leverage.mutex');
-const crypto = require('node:crypto');
+const { deriveCloid } = require('../utils/cloid');
+const { HYPERLIQUID_MIN_ORDER_USD } = require('../utils/hyperliquid-limits');
 
 // Slippage para ordenes de mercado: margen minimo para garantizar ejecucion inmediata
 const MARKET_ORDER_SLIPPAGE = config.trading.marketOrderSlippage;
@@ -27,10 +28,6 @@ function resolveOrderSlippage(maxSlippageBps) {
     : MARKET_ORDER_SLIPPAGE;
 }
 
-function deriveCloid(seed, suffix = '') {
-  if (!seed) return null;
-  return `0x${crypto.createHash('sha256').update(`${seed}:${suffix}`).digest('hex').slice(0, 32)}`;
-}
 
 /** 'sl' o 'tp' según el `orderType` de frontendOpenOrders ("Stop Market", "Take Profit Limit"...). */
 function triggerKind(orderType) {
@@ -421,6 +418,38 @@ class TradingService {
       account: this.account,
       result,
     };
+  }
+
+  /** Límites de las órdenes del activo: { szDecimals, minOrderUsd }. */
+  async getMarketLimits({ asset }) {
+    const { szDecimals } = await this.hl.getAssetMeta(asset.toUpperCase());
+    return { szDecimals, minOrderUsd: HYPERLIQUID_MIN_ORDER_USD };
+  }
+
+  /**
+   * Qué fue de una orden, por el `cloid` que se le puso:
+   *   { status: 'unknown' }  Hyperliquid no la conoce: no llegó
+   *   { status: 'open' | 'filled' | 'triggered' | 'canceled' | 'rejected', oid, filledQty, remaining }
+   * Lanza si no puede leerlo o no entiende la respuesta: sin certeza no se reintenta.
+   * SIN VERIFICAR en testnet: que `sz` sea lo que quedó sin ejecutar y `origSz` lo pedido.
+   */
+  async getOrderStatus({ cloid }) {
+    const response = await this.hl.getOrderStatus(cloid);
+    if (response?.status === 'unknownOid') return { status: 'unknown' };
+    const entry = response?.status === 'order' ? response.order : null;
+    const order = entry?.order;
+    const requested = strictNumber(order?.origSz);
+    const remaining = strictNumber(order?.sz);
+    if (typeof entry?.status !== 'string' || requested == null || remaining == null) {
+      throw new Error('Respuesta inválida al consultar la orden');
+    }
+    let status = null;
+    if (['open', 'filled', 'triggered'].includes(entry.status)) status = entry.status;
+    else if (/rejected$/i.test(entry.status)) status = 'rejected';
+    else if (/canceled$/i.test(entry.status)) status = 'canceled';
+    if (!status) throw new Error(`Estado de orden no reconocido: ${entry.status}`);
+    const filledQty = status === 'filled' ? requested : Math.max(0, requested - remaining);
+    return { status, oid: Number(order.oid) || null, filledQty, remaining: status === 'filled' ? 0 : remaining };
   }
 
   async cancelOrder(asset, orderId) {

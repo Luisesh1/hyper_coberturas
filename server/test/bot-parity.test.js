@@ -1,0 +1,142 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+
+const { createFakeExchange } = require('./helpers/fake-exchange');
+const { createBotHarness } = require('./helpers/bot-runtime-harness');
+
+require('./helpers/free-wallets').useFreeWallets();
+
+const PARITY = { execution_profile: 'parity' };
+const parse = (value) => (typeof value === 'string' ? JSON.parse(value) : value);
+const runsOf = (harness) => harness.runs.map((row) => ({ ...row, details: parse(row.details_json) }));
+
+test('parity con una estrategia legacy: abre al paso del activo y pone el SL desde el precio medio', async (t) => {
+  const exchange = createFakeExchange({ mid: 2000, impact: 0.001 });
+  const harness = createBotHarness(t, {
+    exchange, row: { ...PARITY, stop_loss_pct: 2 }, decide: () => ({ signal: { type: 'long' } }),
+  });
+  await harness.next();
+  const [open, sl] = exchange.sent();
+  assert.equal(open.size, '0.5000');
+  assert.equal(sl.method, 'placeSL');
+  assert.equal(sl.triggerPx, '1962.0');
+  const [run] = runsOf(harness);
+  assert.equal(run.action, 'open_long');
+  assert.equal(run.details.executionProfile, 'parity');
+  assert.equal(harness.runtime.managed.entryPrice, 2002);
+  assert.equal(harness.runtime.bot.runtime.context.pendingProtection, undefined);
+});
+
+test('parity: invertir con la apertura rechazada deja el bot plano y lo registra', async (t) => {
+  const exchange = createFakeExchange({ mid: 2000 });
+  const signals = ['long', 'short'];
+  const harness = createBotHarness(t, {
+    exchange, row: { ...PARITY, stop_loss_pct: 2 }, decide: (step) => ({ signal: { type: signals[step - 1] } }),
+  });
+  await harness.next();
+  const original = exchange.hl.placeOrder;
+  exchange.hl.placeOrder = async (params) => {
+    if (!params.reduceOnly) throw Object.assign(new Error('Orden rechazada: Insufficient margin'), { exchangeRejected: true });
+    return original(params);
+  };
+  await harness.next();
+  assert.equal(exchange.position(), null);
+  assert.equal(harness.runtime.managed, null);
+  assert.equal(harness.row.managed_position_json, null);
+  const last = runsOf(harness).at(-1);
+  assert.equal(last.action, 'close');
+  assert.deepEqual(last.details.failed.map(({ kind, code }) => [kind, code]), [['open', 'open_rejected']]);
+  assert.equal(harness.runtime.bot.runtime.context.pendingProtection, undefined, 'sin marca de SL/TP de una posición que no existe');
+});
+
+test('parity: reiniciar el servidor en la misma vela no repite la orden', async (t) => {
+  const exchange = createFakeExchange({ mid: 2000 });
+  const harness = createBotHarness(t, {
+    exchange, row: { ...PARITY, stop_loss_pct: 2 }, decide: () => ({ signal: { type: 'long' } }),
+  });
+  await harness.next();
+  const sent = exchange.sent().length;
+  // Se cae antes de dar la vela por evaluada.
+  harness.row = { ...harness.row, last_candle_at: null };
+  const restarted = harness.restart();
+  await harness.again(restarted);
+  assert.equal(exchange.sent().length, sent);
+  assert.equal(exchange.position().qty, 0.5);
+});
+
+test('parity: sin poder confirmar una orden avisa, no abre y sí cierra; al saberlo vuelve a healthy', async (t) => {
+  const exchange = createFakeExchange({ mid: 2000 });
+  const signals = ['long', 'close', 'long'];
+  const harness = createBotHarness(t, {
+    exchange, row: PARITY, decide: (step) => ({ signal: { type: signals[step - 1] ?? 'hold' } }),
+  });
+  exchange.failNext('placeOrder', 'timeout-applied');
+  exchange.state.statusDown = true;
+  await harness.next();
+  assert.equal(exchange.position().qty, 0.5, 'la orden entró, aunque no se sepa');
+  const { runtime } = harness.runtime.bot;
+  assert.equal(runtime.state, 'degraded');
+  assert.equal(runtime.context.unownedPosition.kind, 'orders_unconfirmed');
+  assert.ok(runtime.nextRetryAt > Date.now());
+  assert.ok(runsOf(harness).some((row) => row.action === 'orders_unconfirmed'));
+
+  // Vela siguiente, aún sin respuesta: la estrategia pide cerrar y se cierra.
+  await harness.next();
+  assert.equal(exchange.position(), null);
+  // Y abrir no: la primera orden sigue sin confirmarse.
+  await harness.next();
+  assert.equal(exchange.position(), null);
+  assert.equal(exchange.orders().filter((call) => !call.reduceOnly).length, 1);
+  assert.deepEqual(runsOf(harness).at(-1).details.failed.map(({ code }) => code), ['position_unconfirmed']);
+
+  exchange.state.statusDown = false;
+  harness.runtime.bot.runtime.nextRetryAt = Date.now() - 1; // llega la hora del reintento
+  await harness.again();
+  assert.equal(harness.runtime.bot.runtime.state, 'healthy');
+});
+
+test('parity: un SL que no se pudo poner queda marcado y se reintenta con su precio', async (t) => {
+  const exchange = createFakeExchange({ mid: 2000 });
+  const harness = createBotHarness(t, {
+    exchange, row: { ...PARITY, stop_loss_pct: 2 }, decide: () => ({ signal: { type: 'long' } }),
+  });
+  exchange.failNext('placeSL', 'reject');
+  await harness.next();
+  const marker = harness.runtime.bot.runtime.context.pendingProtection;
+  assert.deepEqual(marker.levels, { sl: 1960, tp: null });
+  assert.equal(harness.runtime.bot.runtime.state, 'degraded');
+  harness.runtime.bot.runtime.nextRetryAt = Date.now() - 1; // llega la hora del reintento
+  await harness.again();
+  assert.deepEqual(exchange.triggers(), [{ kind: 'sl', size: 0.5, triggerPx: 1960 }]);
+  assert.equal(harness.runtime.bot.runtime.context.pendingProtection, undefined);
+});
+
+test('parity con una estrategia v2: recibe su state de la vela anterior y lo guarda al terminar', async (t) => {
+  const exchange = createFakeExchange({ mid: 2000 });
+  const requests = [];
+  const harness = createBotHarness(t, {
+    exchange,
+    row: PARITY,
+    version: { contract: 'v2' },
+    decide: (step, request) => {
+      requests.push(request);
+      const intents = step === 1 ? [{ kind: 'open', side: 'short', stop: 2100, reason: 'a' }] : [{ kind: 'close', fraction: 0.5, reason: 'b' }];
+      return { contract: 'v2', intents, state: { count: (request.context.state.count ?? 0) + 1 }, plots: {} };
+    },
+  });
+  await harness.next();
+  await harness.next();
+  assert.equal(requests[0].contract, 'v2');
+  assert.deepEqual(requests.map((request) => request.context.state), [{}, { count: 1 }]);
+  assert.deepEqual(requests[1].context.position && requests[1].context.position.side, 'short');
+  assert.equal(requests[1].context.equity, 10_000);
+  assert.deepEqual(parse(harness.row.strategy_state_json).strategy, { count: 2 });
+  assert.equal(exchange.position().qty, 0.25);
+  assert.deepEqual(exchange.triggers(), [{ kind: 'sl', size: 0.25, triggerPx: 2100 }]);
+});
+
+test('la pantalla enseña los mismos cambios que pide aceptar el servidor', () => {
+  const { PARITY_CHANGES } = require('../src/services/bots.service');
+  const screen = require('node:fs').readFileSync(require('node:path').join(__dirname, '../../client/src/pages/Bots/botView.js'), 'utf8');
+  for (const change of PARITY_CHANGES) assert.ok(screen.includes(change), change);
+});

@@ -244,6 +244,7 @@ const SIGNERS = {
   'services/bot.service.js': 'bot',
   'services/bot-protection.mixin.js': 'bot',
   'services/bot-managed-position.js': 'bot, de bot.service',
+  'services/lab/live-operator.js': 'bot, recibe el trading del bot (bot-parity.mixin)',
   'scripts/ops/margin-topup.js': 'hedge',
   'scripts/debug-delta-neutral-position-gap.js': 'simulado; para leer, hedge',
   // Binance o simulaciones: el método se llama igual, no es Hyperliquid.
@@ -282,6 +283,7 @@ const ORIGINS = {
   'services/protected-pool-delta-neutral.service.js': ['hedge', 4],
   'services/protected-pool-delta-neutral/evaluate.js': ['hedge', 2],
   'services/bot.service.js': ['bot', 1],
+  'services/bot-parity.mixin.js': ['bot', 1],
   'services/bot-protection.mixin.js': ['bot', 1],
   'scripts/verify-hedge-fix-live.js': ['hedge', 1],
   'scripts/debug-delta-neutral-position-gap.js': ['hedge', 1],

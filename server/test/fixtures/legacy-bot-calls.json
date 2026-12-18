@@ -1,0 +1,6751 @@
+[
+ {
+  "config": {
+   "stop_loss_pct": 3.5,
+   "take_profit_pct": 4,
+   "size": 2469,
+   "leverage": 5
+  },
+  "calls": [
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "1.3662",
+    "price": "1803.5",
+    "reduceOnly": false,
+    "tif": "Ioc",
+    "cloid": "c1"
+   },
+   {
+    "method": "placeSL",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "1.3662",
+    "triggerPx": "1870.3",
+    "isMarket": true,
+    "cloid": "c2"
+   },
+   {
+    "method": "placeTP",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "1.3662",
+    "triggerPx": "1734.8",
+    "cloid": "c3"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "1.3662",
+    "price": "2031.3",
+    "reduceOnly": true,
+    "tif": "Ioc",
+    "cloid": "c4"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "1.3272",
+    "price": "1856.6",
+    "reduceOnly": false,
+    "tif": "Ioc",
+    "cloid": "c5"
+   },
+   {
+    "method": "placeSL",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "1.3272",
+    "triggerPx": "1925.4",
+    "isMarket": true,
+    "cloid": "c6"
+   },
+   {
+    "method": "placeTP",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "1.3272",
+    "triggerPx": "1785.9",
+    "cloid": "c7"
+   }
+  ]
+ },
+ {
+  "config": {
+   "stop_loss_pct": null,
+   "take_profit_pct": null,
+   "size": 100,
+   "leverage": 1
+  },
+  "calls": [
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.0484",
+    "price": "2058.7",
+    "reduceOnly": false,
+    "tif": "Ioc",
+    "cloid": "c1"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.0484",
+    "price": "1830.3",
+    "reduceOnly": true,
+    "tif": "Ioc",
+    "cloid": "c2"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.0547",
+    "price": "1830.3",
+    "reduceOnly": false,
+    "tif": "Ioc",
+    "cloid": "c3"
+   }
+  ]
+ },
+ {
+  "config": {
+   "stop_loss_pct": 2,
+   "take_profit_pct": 4,
+   "size": 1000,
+   "leverage": 1
+  },
+  "calls": [
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.5149",
+    "price": "1945.7",
+    "reduceOnly": false,
+    "tif": "Ioc",
+    "cloid": "c1"
+   },
+   {
+    "method": "placeSL",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.5149",
+    "triggerPx": "1903.0",
+    "isMarket": true,
+    "cloid": "c2"
+   },
+   {
+    "method": "placeTP",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.5149",
+    "triggerPx": "2019.5",
+    "cloid": "c3"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.5149",
+    "price": "1977.3",
+    "reduceOnly": true,
+    "tif": "Ioc",
+    "cloid": "c4"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.5047",
+    "price": "1977.3",
+    "reduceOnly": false,
+    "tif": "Ioc",
+    "cloid": "c5"
+   },
+   {
+    "method": "placeSL",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.5047",
+    "triggerPx": "2020.9",
+    "isMarket": true,
+    "cloid": "c6"
+   },
+   {
+    "method": "placeTP",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.5047",
+    "triggerPx": "1902.0",
+    "cloid": "c7"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.5047",
+    "price": "2019.7",
+    "reduceOnly": true,
+    "tif": "Ioc",
+    "cloid": "c8"
+   }
+  ]
+ },
+ {
+  "config": {
+   "stop_loss_pct": 2,
+   "take_profit_pct": null,
+   "size": 15,
+   "leverage": 5
+  },
+  "calls": [
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.0077",
+    "price": "1933.9",
+    "reduceOnly": false,
+    "tif": "Ioc",
+    "cloid": "c1"
+   },
+   {
+    "method": "placeSL",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.0077",
+    "triggerPx": "1976.6",
+    "isMarket": true,
+    "cloid": "c2"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.0077",
+    "price": "2179.0",
+    "reduceOnly": true,
+    "tif": "Ioc",
+    "cloid": "c3"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.0078",
+    "price": "1909.5",
+    "reduceOnly": false,
+    "tif": "Ioc",
+    "cloid": "c4"
+   },
+   {
+    "method": "placeSL",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.0078",
+    "triggerPx": "1867.6",
+    "isMarket": true,
+    "cloid": "c5"
+   }
+  ]
+ },
+ {
+  "config": {
+   "stop_loss_pct": null,
+   "take_profit_pct": null,
+   "size": 1000,
+   "leverage": 5
+  },
+  "calls": [
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.4580",
+    "price": "2187.8",
+    "reduceOnly": false,
+    "tif": "Ioc",
+    "cloid": "c1"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.4580",
+    "price": "2077.5",
+    "reduceOnly": true,
+    "tif": "Ioc",
+    "cloid": "c2"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.4803",
+    "price": "2077.5",
+    "reduceOnly": false,
+    "tif": "Ioc",
+    "cloid": "c3"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.4803",
+    "price": "1957.4",
+    "reduceOnly": true,
+    "tif": "Ioc",
+    "cloid": "c4"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.2559",
+    "price": "1957.4",
+    "reduceOnly": false,
+    "tif": "Ioc",
+    "cloid": "c5"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.1121",
+    "price": "1894.9",
+    "reduceOnly": true,
+    "tif": "Ioc",
+    "cloid": "c6"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.5553",
+    "price": "1804.3",
+    "reduceOnly": false,
+    "tif": "Ioc",
+    "cloid": "c7"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.5517",
+    "price": "1816.0",
+    "reduceOnly": false,
+    "tif": "Ioc",
+    "cloid": "c8"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.5517",
+    "price": "1951.7",
+    "reduceOnly": true,
+    "tif": "Ioc",
+    "cloid": "c9"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.5113",
+    "price": "1951.7",
+    "reduceOnly": false,
+    "tif": "Ioc",
+    "cloid": "c10"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.5113",
+    "price": "1834.4",
+    "reduceOnly": true,
+    "tif": "Ioc",
+    "cloid": "c11"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.5113",
+    "price": "2174.3",
+    "reduceOnly": true,
+    "tif": "Ioc",
+    "cloid": "c12"
+   }
+  ]
+ },
+ {
+  "config": {
+   "stop_loss_pct": 2,
+   "take_profit_pct": 4,
+   "size": 2469,
+   "leverage": 5
+  },
+  "calls": [
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "1.2745",
+    "price": "1941.1",
+    "reduceOnly": false,
+    "tif": "Ioc",
+    "cloid": "c1"
+   },
+   {
+    "method": "placeSL",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "1.2745",
+    "triggerPx": "1898.5",
+    "isMarket": true,
+    "cloid": "c2"
+   },
+   {
+    "method": "placeTP",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "1.2745",
+    "triggerPx": "2014.7",
+    "cloid": "c3"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "1.2745",
+    "price": "2081.1",
+    "reduceOnly": true,
+    "tif": "Ioc",
+    "cloid": "c4"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "1.1840",
+    "price": "2081.1",
+    "reduceOnly": false,
+    "tif": "Ioc",
+    "cloid": "c5"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.0453",
+    "price": "2057.6",
+    "reduceOnly": true,
+    "tif": "Ioc",
+    "cloid": "c6"
+   }
+  ]
+ },
+ {
+  "config": {
+   "stop_loss_pct": 2,
+   "take_profit_pct": null,
+   "size": 15,
+   "leverage": 5
+  },
+  "calls": [
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.0069",
+    "price": "2157.0",
+    "reduceOnly": false,
+    "tif": "Ioc",
+    "cloid": "c1"
+   },
+   {
+    "method": "placeSL",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.0069",
+    "triggerPx": "2109.6",
+    "isMarket": true,
+    "cloid": "c2"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.0069",
+    "price": "2140.3",
+    "reduceOnly": true,
+    "tif": "Ioc",
+    "cloid": "c3"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.0139",
+    "price": "2140.3",
+    "reduceOnly": false,
+    "tif": "Ioc",
+    "cloid": "c4"
+   },
+   {
+    "method": "placeSL",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.0139",
+    "triggerPx": "2187.5",
+    "isMarket": true,
+    "cloid": "c5"
+   }
+  ]
+ },
+ {
+  "config": {
+   "stop_loss_pct": 3.5,
+   "take_profit_pct": null,
+   "size": 100,
+   "leverage": 1
+  },
+  "calls": [
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.0550",
+    "price": "1814.4",
+    "reduceOnly": false,
+    "tif": "Ioc",
+    "cloid": "c1"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.0541",
+    "price": "1850.1",
+    "reduceOnly": false,
+    "tif": "Ioc",
+    "cloid": "c2"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.0508",
+    "price": "1960.9",
+    "reduceOnly": false,
+    "tif": "Ioc",
+    "cloid": "c3"
+   },
+   {
+    "method": "placeSL",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.0508",
+    "triggerPx": "2033.6",
+    "isMarket": true,
+    "cloid": "c4"
+   }
+  ]
+ },
+ {
+  "config": {
+   "stop_loss_pct": 3.5,
+   "take_profit_pct": 4,
+   "size": 2469,
+   "leverage": 5
+  },
+  "calls": [
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "1.2340",
+    "price": "1996.8",
+    "reduceOnly": false,
+    "tif": "Ioc",
+    "cloid": "c1"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "1.2199",
+    "price": "2027.9",
+    "reduceOnly": false,
+    "tif": "Ioc",
+    "cloid": "c2"
+   },
+   {
+    "method": "placeSL",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "1.2199",
+    "triggerPx": "1953.1",
+    "isMarket": true,
+    "cloid": "c3"
+   },
+   {
+    "method": "placeTP",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "1.2199",
+    "triggerPx": "2104.9",
+    "cloid": "c4"
+   },
+   {
+    "method": "placeSL",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "1.2199",
+    "triggerPx": "1953.1",
+    "isMarket": true,
+    "cloid": "c5"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "1.2199",
+    "price": "1804.6",
+    "reduceOnly": true,
+    "tif": "Ioc",
+    "cloid": "c6"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "1.3654",
+    "price": "1804.6",
+    "reduceOnly": false,
+    "tif": "Ioc",
+    "cloid": "c7"
+   },
+   {
+    "method": "placeSL",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "1.3654",
+    "triggerPx": "1871.5",
+    "isMarket": true,
+    "cloid": "c8"
+   },
+   {
+    "method": "placeTP",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "1.3654",
+    "triggerPx": "1735.9",
+    "cloid": "c9"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "1.3654",
+    "price": "1862.9",
+    "reduceOnly": true,
+    "tif": "Ioc",
+    "cloid": "c10"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.6315",
+    "price": "1958.5",
+    "reduceOnly": false,
+    "tif": "Ioc",
+    "cloid": "c11"
+   },
+   {
+    "method": "placeSL",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.6315",
+    "triggerPx": "1886.2",
+    "isMarket": true,
+    "cloid": "c12"
+   },
+   {
+    "method": "placeTP",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.6315",
+    "triggerPx": "2032.8",
+    "cloid": "c13"
+   }
+  ]
+ },
+ {
+  "config": {
+   "stop_loss_pct": 3.5,
+   "take_profit_pct": 4,
+   "size": 1000,
+   "leverage": 1
+  },
+  "calls": [
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.5294",
+    "price": "1884.8",
+    "reduceOnly": false,
+    "tif": "Ioc",
+    "cloid": "c1"
+   },
+   {
+    "method": "placeSL",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.5294",
+    "triggerPx": "1954.7",
+    "isMarket": true,
+    "cloid": "c2"
+   },
+   {
+    "method": "placeTP",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.5294",
+    "triggerPx": "1813.1",
+    "cloid": "c3"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.5294",
+    "price": "2141.2",
+    "reduceOnly": true,
+    "tif": "Ioc",
+    "cloid": "c4"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.4679",
+    "price": "2141.2",
+    "reduceOnly": false,
+    "tif": "Ioc",
+    "cloid": "c5"
+   },
+   {
+    "method": "placeSL",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.4679",
+    "triggerPx": "2062.1",
+    "isMarket": true,
+    "cloid": "c6"
+   },
+   {
+    "method": "placeTP",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.4679",
+    "triggerPx": "2222.4",
+    "cloid": "c7"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.4679",
+    "price": "2154.1",
+    "reduceOnly": true,
+    "tif": "Ioc",
+    "cloid": "c8"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.4633",
+    "price": "2154.1",
+    "reduceOnly": false,
+    "tif": "Ioc",
+    "cloid": "c9"
+   },
+   {
+    "method": "placeSL",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.4633",
+    "triggerPx": "2233.9",
+    "isMarket": true,
+    "cloid": "c10"
+   },
+   {
+    "method": "placeTP",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.4633",
+    "triggerPx": "2072.1",
+    "cloid": "c11"
+   }
+  ]
+ },
+ {
+  "config": {
+   "stop_loss_pct": 2,
+   "take_profit_pct": 4,
+   "size": 15,
+   "leverage": 1
+  },
+  "calls": [
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.0079",
+    "price": "1890.1",
+    "reduceOnly": false,
+    "tif": "Ioc",
+    "cloid": "c1"
+   },
+   {
+    "method": "placeSL",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.0079",
+    "triggerPx": "1848.6",
+    "isMarket": true,
+    "cloid": "c2"
+   },
+   {
+    "method": "placeTP",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.0079",
+    "triggerPx": "1961.8",
+    "cloid": "c3"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.0079",
+    "price": "1983.1",
+    "reduceOnly": true,
+    "tif": "Ioc",
+    "cloid": "c4"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.0039",
+    "price": "1883.4",
+    "reduceOnly": true,
+    "tif": "Ioc",
+    "cloid": "c5"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.0039",
+    "price": "2181.1",
+    "reduceOnly": true,
+    "tif": "Ioc",
+    "cloid": "c6"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.0039",
+    "price": "1823.7",
+    "reduceOnly": true,
+    "tif": "Ioc",
+    "cloid": "c7"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.0039",
+    "price": "1910.1",
+    "reduceOnly": true,
+    "tif": "Ioc",
+    "cloid": "c8"
+   }
+  ]
+ },
+ {
+  "config": {
+   "stop_loss_pct": 3.5,
+   "take_profit_pct": 4,
+   "size": 15,
+   "leverage": 5
+  },
+  "calls": [
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.0036",
+    "price": "2035.3",
+    "reduceOnly": false,
+    "tif": "Ioc",
+    "cloid": "c1"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.0078",
+    "price": "1904.5",
+    "reduceOnly": false,
+    "tif": "Ioc",
+    "cloid": "c2"
+   },
+   {
+    "method": "placeSL",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.0078",
+    "triggerPx": "1975.1",
+    "isMarket": true,
+    "cloid": "c3"
+   },
+   {
+    "method": "placeTP",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.0078",
+    "triggerPx": "1832.0",
+    "cloid": "c4"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.0078",
+    "price": "1858.3",
+    "reduceOnly": true,
+    "tif": "Ioc",
+    "cloid": "c5"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.0070",
+    "price": "2138.5",
+    "reduceOnly": false,
+    "tif": "Ioc",
+    "cloid": "c6"
+   },
+   {
+    "method": "placeSL",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.0070",
+    "triggerPx": "2217.8",
+    "isMarket": true,
+    "cloid": "c7"
+   },
+   {
+    "method": "placeTP",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.0070",
+    "triggerPx": "2057.1",
+    "cloid": "c8"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.0070",
+    "price": "1862.9",
+    "reduceOnly": true,
+    "tif": "Ioc",
+    "cloid": "c9"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.0074",
+    "price": "2009.2",
+    "reduceOnly": false,
+    "tif": "Ioc",
+    "cloid": "c10"
+   },
+   {
+    "method": "placeSL",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.0037",
+    "triggerPx": "1935.0",
+    "isMarket": true,
+    "cloid": "c11"
+   },
+   {
+    "method": "placeTP",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.0037",
+    "triggerPx": "2085.4",
+    "cloid": "c12"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.0037",
+    "price": "2049.8",
+    "reduceOnly": true,
+    "tif": "Ioc",
+    "cloid": "c13"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.0037",
+    "price": "1993.1",
+    "reduceOnly": true,
+    "tif": "Ioc",
+    "cloid": "c14"
+   }
+  ]
+ },
+ {
+  "config": {
+   "stop_loss_pct": null,
+   "take_profit_pct": 4,
+   "size": 1000,
+   "leverage": 5
+  },
+  "calls": [
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.5249",
+    "price": "1901.2",
+    "reduceOnly": false,
+    "tif": "Ioc",
+    "cloid": "c1"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.4942",
+    "price": "2027.4",
+    "reduceOnly": false,
+    "tif": "Ioc",
+    "cloid": "c2"
+   },
+   {
+    "method": "placeTP",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.4942",
+    "triggerPx": "2104.3",
+    "cloid": "c3"
+   }
+  ]
+ },
+ {
+  "config": {
+   "stop_loss_pct": null,
+   "take_profit_pct": null,
+   "size": 2469,
+   "leverage": 5
+  },
+  "calls": [
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "1.3316",
+    "price": "1850.4",
+    "reduceOnly": false,
+    "tif": "Ioc",
+    "cloid": "c1"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "1.3316",
+    "price": "1931.6",
+    "reduceOnly": true,
+    "tif": "Ioc",
+    "cloid": "c2"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "1.2254",
+    "price": "2010.8",
+    "reduceOnly": false,
+    "tif": "Ioc",
+    "cloid": "c3"
+   }
+  ]
+ },
+ {
+  "config": {
+   "stop_loss_pct": null,
+   "take_profit_pct": 4,
+   "size": 15,
+   "leverage": 5
+  },
+  "calls": [
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.0073",
+    "price": "2043.8",
+    "reduceOnly": false,
+    "tif": "Ioc",
+    "cloid": "c1"
+   },
+   {
+    "method": "placeTP",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.0073",
+    "triggerPx": "1966.0",
+    "cloid": "c2"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.0073",
+    "price": "1941.7",
+    "reduceOnly": true,
+    "tif": "Ioc",
+    "cloid": "c3"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.0077",
+    "price": "1941.7",
+    "reduceOnly": false,
+    "tif": "Ioc",
+    "cloid": "c4"
+   },
+   {
+    "method": "placeTP",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.0077",
+    "triggerPx": "2015.3",
+    "cloid": "c5"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.0077",
+    "price": "1963.1",
+    "reduceOnly": true,
+    "tif": "Ioc",
+    "cloid": "c6"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.0077",
+    "price": "1934.4",
+    "reduceOnly": false,
+    "tif": "Ioc",
+    "cloid": "c7"
+   },
+   {
+    "method": "placeTP",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.0077",
+    "triggerPx": "1860.8",
+    "cloid": "c8"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.0077",
+    "price": "2083.4",
+    "reduceOnly": true,
+    "tif": "Ioc",
+    "cloid": "c9"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.0076",
+    "price": "1967.9",
+    "reduceOnly": false,
+    "tif": "Ioc",
+    "cloid": "c10"
+   },
+   {
+    "method": "placeTP",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.0076",
+    "triggerPx": "2042.6",
+    "cloid": "c11"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.0076",
+    "price": "2031.2",
+    "reduceOnly": true,
+    "tif": "Ioc",
+    "cloid": "c12"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.0073",
+    "price": "2031.2",
+    "reduceOnly": false,
+    "tif": "Ioc",
+    "cloid": "c13"
+   },
+   {
+    "method": "placeTP",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.0073",
+    "triggerPx": "1953.9",
+    "cloid": "c14"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.0073",
+    "price": "2117.9",
+    "reduceOnly": true,
+    "tif": "Ioc",
+    "cloid": "c15"
+   }
+  ]
+ },
+ {
+  "config": {
+   "stop_loss_pct": null,
+   "take_profit_pct": 4,
+   "size": 1000,
+   "leverage": 5
+  },
+  "calls": [
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.2623",
+    "price": "1902.4",
+    "reduceOnly": false,
+    "tif": "Ioc",
+    "cloid": "c1"
+   },
+   {
+    "method": "placeTP",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.2623",
+    "triggerPx": "1830.0",
+    "cloid": "c2"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.2623",
+    "price": "1869.5",
+    "reduceOnly": true,
+    "tif": "Ioc",
+    "cloid": "c3"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "1.0719",
+    "price": "1869.5",
+    "reduceOnly": false,
+    "tif": "Ioc",
+    "cloid": "c4"
+   },
+   {
+    "method": "placeTP",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "1.0719",
+    "triggerPx": "1940.4",
+    "cloid": "c5"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "1.0719",
+    "price": "1908.1",
+    "reduceOnly": true,
+    "tif": "Ioc",
+    "cloid": "c6"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.5385",
+    "price": "1853.0",
+    "reduceOnly": false,
+    "tif": "Ioc",
+    "cloid": "c7"
+   },
+   {
+    "method": "placeTP",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.5385",
+    "triggerPx": "1782.4",
+    "cloid": "c8"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.5385",
+    "price": "2069.4",
+    "reduceOnly": true,
+    "tif": "Ioc",
+    "cloid": "c9"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.9683",
+    "price": "2069.4",
+    "reduceOnly": false,
+    "tif": "Ioc",
+    "cloid": "c10"
+   },
+   {
+    "method": "placeTP",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.2149",
+    "triggerPx": "2147.9",
+    "cloid": "c11"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.2149",
+    "price": "1905.3",
+    "reduceOnly": true,
+    "tif": "Ioc",
+    "cloid": "c12"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.5238",
+    "price": "1905.3",
+    "reduceOnly": false,
+    "tif": "Ioc",
+    "cloid": "c13"
+   },
+   {
+    "method": "placeTP",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.5238",
+    "triggerPx": "1832.7",
+    "cloid": "c14"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.5238",
+    "price": "1926.4",
+    "reduceOnly": true,
+    "tif": "Ioc",
+    "cloid": "c15"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.5235",
+    "price": "1913.8",
+    "reduceOnly": false,
+    "tif": "Ioc",
+    "cloid": "c16"
+   },
+   {
+    "method": "placeTP",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.5235",
+    "triggerPx": "1986.4",
+    "cloid": "c17"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.5235",
+    "price": "1832.0",
+    "reduceOnly": true,
+    "tif": "Ioc",
+    "cloid": "c18"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.5371",
+    "price": "1865.3",
+    "reduceOnly": false,
+    "tif": "Ioc",
+    "cloid": "c19"
+   },
+   {
+    "method": "placeTP",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.5371",
+    "triggerPx": "1936.1",
+    "cloid": "c20"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.5371",
+    "price": "1808.1",
+    "reduceOnly": true,
+    "tif": "Ioc",
+    "cloid": "c21"
+   }
+  ]
+ },
+ {
+  "config": {
+   "stop_loss_pct": 3.5,
+   "take_profit_pct": 4,
+   "size": 1000,
+   "leverage": 1
+  },
+  "calls": [
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "1.0437",
+    "price": "1912.4",
+    "reduceOnly": false,
+    "tif": "Ioc",
+    "cloid": "c1"
+   },
+   {
+    "method": "placeSL",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "1.0437",
+    "triggerPx": "1983.3",
+    "isMarket": true,
+    "cloid": "c2"
+   },
+   {
+    "method": "placeTP",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "1.0437",
+    "triggerPx": "1839.6",
+    "cloid": "c3"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "1.0437",
+    "price": "1964.1",
+    "reduceOnly": true,
+    "tif": "Ioc",
+    "cloid": "c4"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "1.0203",
+    "price": "1964.1",
+    "reduceOnly": false,
+    "tif": "Ioc",
+    "cloid": "c5"
+   },
+   {
+    "method": "placeSL",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "1.0203",
+    "triggerPx": "1891.6",
+    "isMarket": true,
+    "cloid": "c6"
+   },
+   {
+    "method": "placeTP",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "1.0203",
+    "triggerPx": "2038.6",
+    "cloid": "c7"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "1.0203",
+    "price": "2162.1",
+    "reduceOnly": true,
+    "tif": "Ioc",
+    "cloid": "c8"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.4740",
+    "price": "2105.1",
+    "reduceOnly": false,
+    "tif": "Ioc",
+    "cloid": "c9"
+   },
+   {
+    "method": "placeSL",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.4740",
+    "triggerPx": "2183.1",
+    "isMarket": true,
+    "cloid": "c10"
+   },
+   {
+    "method": "placeTP",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.4740",
+    "triggerPx": "2024.9",
+    "cloid": "c11"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.4740",
+    "price": "2143.8",
+    "reduceOnly": true,
+    "tif": "Ioc",
+    "cloid": "c12"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.4918",
+    "price": "2037.1",
+    "reduceOnly": false,
+    "tif": "Ioc",
+    "cloid": "c13"
+   },
+   {
+    "method": "placeSL",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.4918",
+    "triggerPx": "1961.8",
+    "isMarket": true,
+    "cloid": "c14"
+   },
+   {
+    "method": "placeTP",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.4918",
+    "triggerPx": "2114.3",
+    "cloid": "c15"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.4918",
+    "price": "1909.1",
+    "reduceOnly": true,
+    "tif": "Ioc",
+    "cloid": "c16"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.5227",
+    "price": "1909.1",
+    "reduceOnly": false,
+    "tif": "Ioc",
+    "cloid": "c17"
+   },
+   {
+    "method": "placeSL",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.0155",
+    "triggerPx": "1979.9",
+    "isMarket": true,
+    "cloid": "c18"
+   },
+   {
+    "method": "placeTP",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.0155",
+    "triggerPx": "1836.4",
+    "cloid": "c19"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.0155",
+    "price": "1901.0",
+    "reduceOnly": true,
+    "tif": "Ioc",
+    "cloid": "c20"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "1.0541",
+    "price": "1901.0",
+    "reduceOnly": false,
+    "tif": "Ioc",
+    "cloid": "c21"
+   },
+   {
+    "method": "placeSL",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "1.0541",
+    "triggerPx": "1830.8",
+    "isMarket": true,
+    "cloid": "c22"
+   },
+   {
+    "method": "placeTP",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "1.0541",
+    "triggerPx": "1973.1",
+    "cloid": "c23"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "1.0541",
+    "price": "1812.4",
+    "reduceOnly": true,
+    "tif": "Ioc",
+    "cloid": "c24"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.5130",
+    "price": "1945.1",
+    "reduceOnly": false,
+    "tif": "Ioc",
+    "cloid": "c25"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.5230",
+    "price": "1915.5",
+    "reduceOnly": false,
+    "tif": "Ioc",
+    "cloid": "c26"
+   },
+   {
+    "method": "placeSL",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.5230",
+    "triggerPx": "1844.8",
+    "isMarket": true,
+    "cloid": "c27"
+   },
+   {
+    "method": "placeTP",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.5230",
+    "triggerPx": "1988.2",
+    "cloid": "c28"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.5230",
+    "price": "1870.2",
+    "reduceOnly": true,
+    "tif": "Ioc",
+    "cloid": "c29"
+   }
+  ]
+ },
+ {
+  "config": {
+   "stop_loss_pct": null,
+   "take_profit_pct": null,
+   "size": 100,
+   "leverage": 5
+  },
+  "calls": [
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.0494",
+    "price": "2027.8",
+    "reduceOnly": false,
+    "tif": "Ioc",
+    "cloid": "c1"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.0247",
+    "price": "1802.6",
+    "reduceOnly": true,
+    "tif": "Ioc",
+    "cloid": "c2"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.0276",
+    "price": "1802.6",
+    "reduceOnly": false,
+    "tif": "Ioc",
+    "cloid": "c3"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.0276",
+    "price": "1841.4",
+    "reduceOnly": true,
+    "tif": "Ioc",
+    "cloid": "c4"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.0263",
+    "price": "1893.1",
+    "reduceOnly": false,
+    "tif": "Ioc",
+    "cloid": "c5"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.0263",
+    "price": "2087.2",
+    "reduceOnly": true,
+    "tif": "Ioc",
+    "cloid": "c6"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.0509",
+    "price": "1967.6",
+    "reduceOnly": false,
+    "tif": "Ioc",
+    "cloid": "c7"
+   }
+  ]
+ },
+ {
+  "config": {
+   "stop_loss_pct": 3.5,
+   "take_profit_pct": 4,
+   "size": 1000,
+   "leverage": 5
+  },
+  "calls": [
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.4976",
+    "price": "2005.4",
+    "reduceOnly": false,
+    "tif": "Ioc",
+    "cloid": "c1"
+   },
+   {
+    "method": "placeSL",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.4976",
+    "triggerPx": "2079.7",
+    "isMarket": true,
+    "cloid": "c2"
+   },
+   {
+    "method": "placeTP",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.4976",
+    "triggerPx": "1929.0",
+    "cloid": "c3"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.4976",
+    "price": "2127.5",
+    "reduceOnly": true,
+    "tif": "Ioc",
+    "cloid": "c4"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.4709",
+    "price": "2127.5",
+    "reduceOnly": false,
+    "tif": "Ioc",
+    "cloid": "c5"
+   },
+   {
+    "method": "placeSL",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.4709",
+    "triggerPx": "2049.0",
+    "isMarket": true,
+    "cloid": "c6"
+   },
+   {
+    "method": "placeTP",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.4709",
+    "triggerPx": "2208.2",
+    "cloid": "c7"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.4709",
+    "price": "1946.8",
+    "reduceOnly": true,
+    "tif": "Ioc",
+    "cloid": "c8"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.4736",
+    "price": "2107.1",
+    "reduceOnly": false,
+    "tif": "Ioc",
+    "cloid": "c9"
+   },
+   {
+    "method": "placeSL",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.4736",
+    "triggerPx": "2185.2",
+    "isMarket": true,
+    "cloid": "c10"
+   },
+   {
+    "method": "placeTP",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.4736",
+    "triggerPx": "2026.8",
+    "cloid": "c11"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.4736",
+    "price": "1990.8",
+    "reduceOnly": true,
+    "tif": "Ioc",
+    "cloid": "c12"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.4736",
+    "price": "1887.7",
+    "reduceOnly": true,
+    "tif": "Ioc",
+    "cloid": "c13"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.4574",
+    "price": "2181.5",
+    "reduceOnly": false,
+    "tif": "Ioc",
+    "cloid": "c14"
+   },
+   {
+    "method": "placeSL",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.4574",
+    "triggerPx": "2262.4",
+    "isMarket": true,
+    "cloid": "c15"
+   },
+   {
+    "method": "placeTP",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.4574",
+    "triggerPx": "2098.5",
+    "cloid": "c16"
+   }
+  ]
+ },
+ {
+  "config": {
+   "stop_loss_pct": null,
+   "take_profit_pct": 4,
+   "size": 15,
+   "leverage": 1
+  },
+  "calls": [
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.0081",
+    "price": "1844.7",
+    "reduceOnly": false,
+    "tif": "Ioc",
+    "cloid": "c1"
+   },
+   {
+    "method": "placeTP",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.0081",
+    "triggerPx": "1914.6",
+    "cloid": "c2"
+   }
+  ]
+ },
+ {
+  "config": {
+   "stop_loss_pct": null,
+   "take_profit_pct": 4,
+   "size": 2469,
+   "leverage": 1
+  },
+  "calls": [
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "1.3354",
+    "price": "1845.1",
+    "reduceOnly": false,
+    "tif": "Ioc",
+    "cloid": "c1"
+   },
+   {
+    "method": "placeTP",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "1.3354",
+    "triggerPx": "1774.8",
+    "cloid": "c2"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "1.3354",
+    "price": "2133.0",
+    "reduceOnly": true,
+    "tif": "Ioc",
+    "cloid": "c3"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "1.3354",
+    "price": "1833.3",
+    "reduceOnly": true,
+    "tif": "Ioc",
+    "cloid": "c4"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "1.2145",
+    "price": "2028.7",
+    "reduceOnly": false,
+    "tif": "Ioc",
+    "cloid": "c5"
+   },
+   {
+    "method": "placeTP",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "1.2145",
+    "triggerPx": "1951.5",
+    "cloid": "c6"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "1.2145",
+    "price": "2031.7",
+    "reduceOnly": true,
+    "tif": "Ioc",
+    "cloid": "c7"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "1.2176",
+    "price": "2031.7",
+    "reduceOnly": false,
+    "tif": "Ioc",
+    "cloid": "c8"
+   },
+   {
+    "method": "placeTP",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "1.2176",
+    "triggerPx": "2108.7",
+    "cloid": "c9"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "1.2176",
+    "price": "2021.6",
+    "reduceOnly": true,
+    "tif": "Ioc",
+    "cloid": "c10"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "1.2188",
+    "price": "2021.6",
+    "reduceOnly": false,
+    "tif": "Ioc",
+    "cloid": "c11"
+   },
+   {
+    "method": "placeTP",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "1.2188",
+    "triggerPx": "1944.7",
+    "cloid": "c12"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "1.2188",
+    "price": "1955.8",
+    "reduceOnly": true,
+    "tif": "Ioc",
+    "cloid": "c13"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "2.2539",
+    "price": "2186.4",
+    "reduceOnly": false,
+    "tif": "Ioc",
+    "cloid": "c14"
+   },
+   {
+    "method": "placeTP",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "2.2539",
+    "triggerPx": "2103.2",
+    "cloid": "c15"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "2.2539",
+    "price": "1818.1",
+    "reduceOnly": true,
+    "tif": "Ioc",
+    "cloid": "c16"
+   }
+  ]
+ },
+ {
+  "config": {
+   "stop_loss_pct": 3.5,
+   "take_profit_pct": 4,
+   "size": 1000,
+   "leverage": 5
+  },
+  "calls": [
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.5431",
+    "price": "1844.9",
+    "reduceOnly": false,
+    "tif": "Ioc",
+    "cloid": "c1"
+   },
+   {
+    "method": "placeSL",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.5431",
+    "triggerPx": "1776.8",
+    "isMarket": true,
+    "cloid": "c2"
+   },
+   {
+    "method": "placeTP",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.5431",
+    "triggerPx": "1914.8",
+    "cloid": "c3"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.5431",
+    "price": "1956.6",
+    "reduceOnly": true,
+    "tif": "Ioc",
+    "cloid": "c4"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.2696",
+    "price": "1857.8",
+    "reduceOnly": false,
+    "tif": "Ioc",
+    "cloid": "c5"
+   },
+   {
+    "method": "placeSL",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.2696",
+    "triggerPx": "1789.2",
+    "isMarket": true,
+    "cloid": "c6"
+   },
+   {
+    "method": "placeTP",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.2696",
+    "triggerPx": "1928.3",
+    "cloid": "c7"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.2696",
+    "price": "1979.5",
+    "reduceOnly": true,
+    "tif": "Ioc",
+    "cloid": "c8"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.4608",
+    "price": "2174.1",
+    "reduceOnly": false,
+    "tif": "Ioc",
+    "cloid": "c9"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.5091",
+    "price": "1968.1",
+    "reduceOnly": false,
+    "tif": "Ioc",
+    "cloid": "c10"
+   },
+   {
+    "method": "placeSL",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.5091",
+    "triggerPx": "1895.5",
+    "isMarket": true,
+    "cloid": "c11"
+   },
+   {
+    "method": "placeTP",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.5091",
+    "triggerPx": "2042.8",
+    "cloid": "c12"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.5091",
+    "price": "2012.4",
+    "reduceOnly": true,
+    "tif": "Ioc",
+    "cloid": "c13"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.5235",
+    "price": "1914.0",
+    "reduceOnly": false,
+    "tif": "Ioc",
+    "cloid": "c14"
+   },
+   {
+    "method": "placeSL",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.5235",
+    "triggerPx": "1843.3",
+    "isMarket": true,
+    "cloid": "c15"
+   },
+   {
+    "method": "placeTP",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.5235",
+    "triggerPx": "1986.6",
+    "cloid": "c16"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.5235",
+    "price": "2041.6",
+    "reduceOnly": true,
+    "tif": "Ioc",
+    "cloid": "c17"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.5211",
+    "price": "1922.8",
+    "reduceOnly": false,
+    "tif": "Ioc",
+    "cloid": "c18"
+   },
+   {
+    "method": "placeSL",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.5211",
+    "triggerPx": "1851.8",
+    "isMarket": true,
+    "cloid": "c19"
+   },
+   {
+    "method": "placeTP",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.5211",
+    "triggerPx": "1995.8",
+    "cloid": "c20"
+   },
+   {
+    "method": "placeSL",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.5211",
+    "triggerPx": "1851.8",
+    "isMarket": true,
+    "cloid": "c21"
+   }
+  ]
+ },
+ {
+  "config": {
+   "stop_loss_pct": 3.5,
+   "take_profit_pct": null,
+   "size": 2469,
+   "leverage": 5
+  },
+  "calls": [
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "1.1437",
+    "price": "2163.0",
+    "reduceOnly": false,
+    "tif": "Ioc",
+    "cloid": "c1"
+   },
+   {
+    "method": "placeSL",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "1.1437",
+    "triggerPx": "2083.1",
+    "isMarket": true,
+    "cloid": "c2"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "1.1437",
+    "price": "1867.2",
+    "reduceOnly": true,
+    "tif": "Ioc",
+    "cloid": "c3"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "1.1313",
+    "price": "2186.7",
+    "reduceOnly": false,
+    "tif": "Ioc",
+    "cloid": "c4"
+   },
+   {
+    "method": "placeSL",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "1.1313",
+    "triggerPx": "2105.9",
+    "isMarket": true,
+    "cloid": "c5"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "1.1313",
+    "price": "2064.5",
+    "reduceOnly": true,
+    "tif": "Ioc",
+    "cloid": "c6"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "2.3871",
+    "price": "2064.5",
+    "reduceOnly": false,
+    "tif": "Ioc",
+    "cloid": "c7"
+   },
+   {
+    "method": "placeSL",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "2.3871",
+    "triggerPx": "2141.0",
+    "isMarket": true,
+    "cloid": "c8"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "2.3871",
+    "price": "1944.8",
+    "reduceOnly": true,
+    "tif": "Ioc",
+    "cloid": "c9"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.6356",
+    "price": "1945.9",
+    "reduceOnly": false,
+    "tif": "Ioc",
+    "cloid": "c10"
+   },
+   {
+    "method": "placeSL",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.6356",
+    "triggerPx": "1874.0",
+    "isMarket": true,
+    "cloid": "c11"
+   }
+  ]
+ },
+ {
+  "config": {
+   "stop_loss_pct": 2,
+   "take_profit_pct": 4,
+   "size": 100,
+   "leverage": 1
+  },
+  "calls": [
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.0483",
+    "price": "2062.7",
+    "reduceOnly": false,
+    "tif": "Ioc",
+    "cloid": "c1"
+   },
+   {
+    "method": "placeSL",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.0483",
+    "triggerPx": "2108.1",
+    "isMarket": true,
+    "cloid": "c2"
+   },
+   {
+    "method": "placeTP",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.0483",
+    "triggerPx": "1984.1",
+    "cloid": "c3"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.0483",
+    "price": "2137.3",
+    "reduceOnly": true,
+    "tif": "Ioc",
+    "cloid": "c4"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.0937",
+    "price": "2137.3",
+    "reduceOnly": false,
+    "tif": "Ioc",
+    "cloid": "c5"
+   },
+   {
+    "method": "placeSL",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.0937",
+    "triggerPx": "2090.3",
+    "isMarket": true,
+    "cloid": "c6"
+   },
+   {
+    "method": "placeTP",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.0937",
+    "triggerPx": "2218.3",
+    "cloid": "c7"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.0937",
+    "price": "1905.4",
+    "reduceOnly": true,
+    "tif": "Ioc",
+    "cloid": "c8"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.0477",
+    "price": "2099.0",
+    "reduceOnly": false,
+    "tif": "Ioc",
+    "cloid": "c9"
+   },
+   {
+    "method": "placeSL",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.0238",
+    "triggerPx": "2052.9",
+    "isMarket": true,
+    "cloid": "c10"
+   },
+   {
+    "method": "placeTP",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.0238",
+    "triggerPx": "2178.6",
+    "cloid": "c11"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.0238",
+    "price": "2005.5",
+    "reduceOnly": true,
+    "tif": "Ioc",
+    "cloid": "c12"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.0236",
+    "price": "2113.2",
+    "reduceOnly": false,
+    "tif": "Ioc",
+    "cloid": "c13"
+   },
+   {
+    "method": "placeSL",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.0236",
+    "triggerPx": "2159.7",
+    "isMarket": true,
+    "cloid": "c14"
+   },
+   {
+    "method": "placeTP",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.0236",
+    "triggerPx": "2032.7",
+    "cloid": "c15"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.0236",
+    "price": "2142.0",
+    "reduceOnly": true,
+    "tif": "Ioc",
+    "cloid": "c16"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.0467",
+    "price": "2142.0",
+    "reduceOnly": false,
+    "tif": "Ioc",
+    "cloid": "c17"
+   },
+   {
+    "method": "placeSL",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.0115",
+    "triggerPx": "2094.9",
+    "isMarket": true,
+    "cloid": "c18"
+   },
+   {
+    "method": "placeTP",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.0115",
+    "triggerPx": "2223.2",
+    "cloid": "c19"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.0115",
+    "price": "1920.3",
+    "reduceOnly": true,
+    "tif": "Ioc",
+    "cloid": "c20"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.0519",
+    "price": "1920.3",
+    "reduceOnly": false,
+    "tif": "Ioc",
+    "cloid": "c21"
+   },
+   {
+    "method": "placeSL",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.0519",
+    "triggerPx": "1962.6",
+    "isMarket": true,
+    "cloid": "c22"
+   },
+   {
+    "method": "placeTP",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.0519",
+    "triggerPx": "1847.1",
+    "cloid": "c23"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.0519",
+    "price": "2090.9",
+    "reduceOnly": true,
+    "tif": "Ioc",
+    "cloid": "c24"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.0519",
+    "price": "2003.6",
+    "reduceOnly": true,
+    "tif": "Ioc",
+    "cloid": "c25"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.0477",
+    "price": "2099.1",
+    "reduceOnly": false,
+    "tif": "Ioc",
+    "cloid": "c26"
+   },
+   {
+    "method": "placeSL",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.0477",
+    "triggerPx": "2053.0",
+    "isMarket": true,
+    "cloid": "c27"
+   },
+   {
+    "method": "placeTP",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.0477",
+    "triggerPx": "2178.7",
+    "cloid": "c28"
+   },
+   {
+    "method": "placeSL",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.0477",
+    "triggerPx": "2053.0",
+    "isMarket": true,
+    "cloid": "c29"
+   }
+  ]
+ },
+ {
+  "config": {
+   "stop_loss_pct": 2,
+   "take_profit_pct": null,
+   "size": 15,
+   "leverage": 1
+  },
+  "calls": [
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.0142",
+    "price": "2101.3",
+    "reduceOnly": false,
+    "tif": "Ioc",
+    "cloid": "c1"
+   },
+   {
+    "method": "placeSL",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.0142",
+    "triggerPx": "2147.6",
+    "isMarket": true,
+    "cloid": "c2"
+   }
+  ]
+ },
+ {
+  "config": {
+   "stop_loss_pct": 3.5,
+   "take_profit_pct": 4,
+   "size": 1000,
+   "leverage": 5
+  },
+  "calls": [
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.5469",
+    "price": "1832.1",
+    "reduceOnly": false,
+    "tif": "Ioc",
+    "cloid": "c1"
+   },
+   {
+    "method": "placeSL",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.5469",
+    "triggerPx": "1764.4",
+    "isMarket": true,
+    "cloid": "c2"
+   },
+   {
+    "method": "placeTP",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.5469",
+    "triggerPx": "1901.5",
+    "cloid": "c3"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.5469",
+    "price": "1859.4",
+    "reduceOnly": true,
+    "tif": "Ioc",
+    "cloid": "c4"
+   }
+  ]
+ },
+ {
+  "config": {
+   "stop_loss_pct": null,
+   "take_profit_pct": 4,
+   "size": 2469,
+   "leverage": 5
+  },
+  "calls": [
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "1.3212",
+    "price": "1865.0",
+    "reduceOnly": false,
+    "tif": "Ioc",
+    "cloid": "c1"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "1.3378",
+    "price": "1841.8",
+    "reduceOnly": false,
+    "tif": "Ioc",
+    "cloid": "c2"
+   },
+   {
+    "method": "placeTP",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "1.3378",
+    "triggerPx": "1771.7",
+    "cloid": "c3"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "1.3378",
+    "price": "2157.1",
+    "reduceOnly": true,
+    "tif": "Ioc",
+    "cloid": "c4"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "1.2036",
+    "price": "2047.2",
+    "reduceOnly": false,
+    "tif": "Ioc",
+    "cloid": "c5"
+   },
+   {
+    "method": "placeTP",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "1.2036",
+    "triggerPx": "1969.2",
+    "cloid": "c6"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "1.2036",
+    "price": "2068.9",
+    "reduceOnly": true,
+    "tif": "Ioc",
+    "cloid": "c7"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "1.1830",
+    "price": "2082.8",
+    "reduceOnly": false,
+    "tif": "Ioc",
+    "cloid": "c8"
+   },
+   {
+    "method": "placeTP",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "1.1830",
+    "triggerPx": "2003.5",
+    "cloid": "c9"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "1.1830",
+    "price": "1940.2",
+    "reduceOnly": true,
+    "tif": "Ioc",
+    "cloid": "c10"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "1.2751",
+    "price": "1940.2",
+    "reduceOnly": false,
+    "tif": "Ioc",
+    "cloid": "c11"
+   },
+   {
+    "method": "placeTP",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "1.2751",
+    "triggerPx": "2013.8",
+    "cloid": "c12"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "1.2751",
+    "price": "2156.9",
+    "reduceOnly": true,
+    "tif": "Ioc",
+    "cloid": "c13"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "1.1424",
+    "price": "2156.9",
+    "reduceOnly": false,
+    "tif": "Ioc",
+    "cloid": "c14"
+   },
+   {
+    "method": "placeTP",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "1.1424",
+    "triggerPx": "2074.8",
+    "cloid": "c15"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "1.1424",
+    "price": "1897.5",
+    "reduceOnly": true,
+    "tif": "Ioc",
+    "cloid": "c16"
+   }
+  ]
+ },
+ {
+  "config": {
+   "stop_loss_pct": 2,
+   "take_profit_pct": 4,
+   "size": 100,
+   "leverage": 5
+  },
+  "calls": [
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.0476",
+    "price": "2094.4",
+    "reduceOnly": false,
+    "tif": "Ioc",
+    "cloid": "c1"
+   },
+   {
+    "method": "placeSL",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.0476",
+    "triggerPx": "2140.6",
+    "isMarket": true,
+    "cloid": "c2"
+   },
+   {
+    "method": "placeTP",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.0476",
+    "triggerPx": "2014.7",
+    "cloid": "c3"
+   }
+  ]
+ },
+ {
+  "config": {
+   "stop_loss_pct": null,
+   "take_profit_pct": null,
+   "size": 15,
+   "leverage": 1
+  },
+  "calls": [
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.0069",
+    "price": "2149.2",
+    "reduceOnly": false,
+    "tif": "Ioc",
+    "cloid": "c1"
+   }
+  ]
+ },
+ {
+  "config": {
+   "stop_loss_pct": null,
+   "take_profit_pct": null,
+   "size": 15,
+   "leverage": 5
+  },
+  "calls": [
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.0156",
+    "price": "1915.9",
+    "reduceOnly": false,
+    "tif": "Ioc",
+    "cloid": "c1"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.0071",
+    "price": "2105.2",
+    "reduceOnly": false,
+    "tif": "Ioc",
+    "cloid": "c2"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.0073",
+    "price": "2037.8",
+    "reduceOnly": false,
+    "tif": "Ioc",
+    "cloid": "c3"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.0073",
+    "price": "1966.7",
+    "reduceOnly": true,
+    "tif": "Ioc",
+    "cloid": "c4"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.0152",
+    "price": "1966.7",
+    "reduceOnly": false,
+    "tif": "Ioc",
+    "cloid": "c5"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.0152",
+    "price": "1921.2",
+    "reduceOnly": true,
+    "tif": "Ioc",
+    "cloid": "c6"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.0069",
+    "price": "2153.3",
+    "reduceOnly": false,
+    "tif": "Ioc",
+    "cloid": "c7"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.0069",
+    "price": "1956.5",
+    "reduceOnly": true,
+    "tif": "Ioc",
+    "cloid": "c8"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.0076",
+    "price": "1956.5",
+    "reduceOnly": false,
+    "tif": "Ioc",
+    "cloid": "c9"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.0076",
+    "price": "1969.8",
+    "reduceOnly": true,
+    "tif": "Ioc",
+    "cloid": "c10"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.0076",
+    "price": "1969.8",
+    "reduceOnly": false,
+    "tif": "Ioc",
+    "cloid": "c11"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.0071",
+    "price": "2113.9",
+    "reduceOnly": false,
+    "tif": "Ioc",
+    "cloid": "c12"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.0071",
+    "price": "2020.2",
+    "reduceOnly": true,
+    "tif": "Ioc",
+    "cloid": "c13"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.0035",
+    "price": "1821.1",
+    "reduceOnly": true,
+    "tif": "Ioc",
+    "cloid": "c14"
+   }
+  ]
+ },
+ {
+  "config": {
+   "stop_loss_pct": 2,
+   "take_profit_pct": null,
+   "size": 15,
+   "leverage": 1
+  },
+  "calls": [
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.0068",
+    "price": "2185.9",
+    "reduceOnly": false,
+    "tif": "Ioc",
+    "cloid": "c1"
+   },
+   {
+    "method": "placeSL",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.0068",
+    "triggerPx": "2234.1",
+    "isMarket": true,
+    "cloid": "c2"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.0068",
+    "price": "1895.9",
+    "reduceOnly": true,
+    "tif": "Ioc",
+    "cloid": "c3"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.0034",
+    "price": "1936.4",
+    "reduceOnly": true,
+    "tif": "Ioc",
+    "cloid": "c4"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.0034",
+    "price": "2191.4",
+    "reduceOnly": true,
+    "tif": "Ioc",
+    "cloid": "c5"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.0034",
+    "price": "2056.3",
+    "reduceOnly": true,
+    "tif": "Ioc",
+    "cloid": "c6"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.0034",
+    "price": "1920.6",
+    "reduceOnly": true,
+    "tif": "Ioc",
+    "cloid": "c7"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.0034",
+    "price": "2037.6",
+    "reduceOnly": true,
+    "tif": "Ioc",
+    "cloid": "c8"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.0034",
+    "price": "1817.0",
+    "reduceOnly": true,
+    "tif": "Ioc",
+    "cloid": "c9"
+   }
+  ]
+ },
+ {
+  "config": {
+   "stop_loss_pct": 3.5,
+   "take_profit_pct": 4,
+   "size": 2469,
+   "leverage": 5
+  },
+  "calls": [
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.6571",
+    "price": "1874.8",
+    "reduceOnly": false,
+    "tif": "Ioc",
+    "cloid": "c1"
+   },
+   {
+    "method": "placeSL",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.6571",
+    "triggerPx": "1944.4",
+    "isMarket": true,
+    "cloid": "c2"
+   },
+   {
+    "method": "placeTP",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.6571",
+    "triggerPx": "1803.5",
+    "cloid": "c3"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.6571",
+    "price": "1970.4",
+    "reduceOnly": true,
+    "tif": "Ioc",
+    "cloid": "c4"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "1.2555",
+    "price": "1970.4",
+    "reduceOnly": false,
+    "tif": "Ioc",
+    "cloid": "c5"
+   },
+   {
+    "method": "placeSL",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "1.2555",
+    "triggerPx": "1897.7",
+    "isMarket": true,
+    "cloid": "c6"
+   },
+   {
+    "method": "placeTP",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "1.2555",
+    "triggerPx": "2045.2",
+    "cloid": "c7"
+   }
+  ]
+ },
+ {
+  "config": {
+   "stop_loss_pct": 3.5,
+   "take_profit_pct": 4,
+   "size": 1000,
+   "leverage": 5
+  },
+  "calls": [
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.2508",
+    "price": "1989.4",
+    "reduceOnly": false,
+    "tif": "Ioc",
+    "cloid": "c1"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.5003",
+    "price": "2002.6",
+    "reduceOnly": false,
+    "tif": "Ioc",
+    "cloid": "c2"
+   },
+   {
+    "method": "placeSL",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.2501",
+    "triggerPx": "1928.6",
+    "isMarket": true,
+    "cloid": "c3"
+   },
+   {
+    "method": "placeTP",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.2501",
+    "triggerPx": "2078.5",
+    "cloid": "c4"
+   },
+   {
+    "method": "placeSL",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.2501",
+    "triggerPx": "1928.6",
+    "isMarket": true,
+    "cloid": "c5"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.2501",
+    "price": "2146.8",
+    "reduceOnly": true,
+    "tif": "Ioc",
+    "cloid": "c6"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.4619",
+    "price": "2169.0",
+    "reduceOnly": false,
+    "tif": "Ioc",
+    "cloid": "c7"
+   },
+   {
+    "method": "placeSL",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.4619",
+    "triggerPx": "2088.9",
+    "isMarket": true,
+    "cloid": "c8"
+   },
+   {
+    "method": "placeTP",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.4619",
+    "triggerPx": "2251.3",
+    "cloid": "c9"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.4619",
+    "price": "1906.5",
+    "reduceOnly": true,
+    "tif": "Ioc",
+    "cloid": "c10"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.5388",
+    "price": "1859.4",
+    "reduceOnly": false,
+    "tif": "Ioc",
+    "cloid": "c11"
+   },
+   {
+    "method": "placeSL",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.5388",
+    "triggerPx": "1790.8",
+    "isMarket": true,
+    "cloid": "c12"
+   },
+   {
+    "method": "placeTP",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.5388",
+    "triggerPx": "1929.9",
+    "cloid": "c13"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.5388",
+    "price": "1934.3",
+    "reduceOnly": true,
+    "tif": "Ioc",
+    "cloid": "c14"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.4590",
+    "price": "2182.8",
+    "reduceOnly": false,
+    "tif": "Ioc",
+    "cloid": "c15"
+   },
+   {
+    "method": "placeSL",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.4590",
+    "triggerPx": "2102.2",
+    "isMarket": true,
+    "cloid": "c16"
+   },
+   {
+    "method": "placeTP",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.4590",
+    "triggerPx": "2265.5",
+    "cloid": "c17"
+   }
+  ]
+ },
+ {
+  "config": {
+   "stop_loss_pct": 3.5,
+   "take_profit_pct": 4,
+   "size": 15,
+   "leverage": 1
+  },
+  "calls": [
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.0083",
+    "price": "1808.3",
+    "reduceOnly": false,
+    "tif": "Ioc",
+    "cloid": "c1"
+   },
+   {
+    "method": "placeSL",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.0083",
+    "triggerPx": "1741.5",
+    "isMarket": true,
+    "cloid": "c2"
+   },
+   {
+    "method": "placeTP",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.0083",
+    "triggerPx": "1876.9",
+    "cloid": "c3"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.0083",
+    "price": "2126.8",
+    "reduceOnly": true,
+    "tif": "Ioc",
+    "cloid": "c4"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.0080",
+    "price": "1867.0",
+    "reduceOnly": false,
+    "tif": "Ioc",
+    "cloid": "c5"
+   },
+   {
+    "method": "placeSL",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.0080",
+    "triggerPx": "1936.2",
+    "isMarket": true,
+    "cloid": "c6"
+   },
+   {
+    "method": "placeTP",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.0080",
+    "triggerPx": "1795.9",
+    "cloid": "c7"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.0080",
+    "price": "2004.8",
+    "reduceOnly": true,
+    "tif": "Ioc",
+    "cloid": "c8"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.0074",
+    "price": "2004.8",
+    "reduceOnly": false,
+    "tif": "Ioc",
+    "cloid": "c9"
+   },
+   {
+    "method": "placeSL",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.0074",
+    "triggerPx": "1930.8",
+    "isMarket": true,
+    "cloid": "c10"
+   },
+   {
+    "method": "placeTP",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.0074",
+    "triggerPx": "2080.8",
+    "cloid": "c11"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.0074",
+    "price": "2050.7",
+    "reduceOnly": true,
+    "tif": "Ioc",
+    "cloid": "c12"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.0072",
+    "price": "2050.7",
+    "reduceOnly": false,
+    "tif": "Ioc",
+    "cloid": "c13"
+   },
+   {
+    "method": "placeSL",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.0072",
+    "triggerPx": "2126.7",
+    "isMarket": true,
+    "cloid": "c14"
+   },
+   {
+    "method": "placeTP",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.0072",
+    "triggerPx": "1972.6",
+    "cloid": "c15"
+   }
+  ]
+ },
+ {
+  "config": {
+   "stop_loss_pct": 3.5,
+   "take_profit_pct": 4,
+   "size": 15,
+   "leverage": 5
+  },
+  "calls": [
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.0072",
+    "price": "2051.0",
+    "reduceOnly": false,
+    "tif": "Ioc",
+    "cloid": "c1"
+   },
+   {
+    "method": "placeSL",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.0072",
+    "triggerPx": "2127.0",
+    "isMarket": true,
+    "cloid": "c2"
+   },
+   {
+    "method": "placeTP",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.0072",
+    "triggerPx": "1972.9",
+    "cloid": "c3"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.0072",
+    "price": "1949.9",
+    "reduceOnly": true,
+    "tif": "Ioc",
+    "cloid": "c4"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.0077",
+    "price": "1949.9",
+    "reduceOnly": false,
+    "tif": "Ioc",
+    "cloid": "c5"
+   },
+   {
+    "method": "placeSL",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.0077",
+    "triggerPx": "1877.9",
+    "isMarket": true,
+    "cloid": "c6"
+   },
+   {
+    "method": "placeTP",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.0077",
+    "triggerPx": "2023.8",
+    "cloid": "c7"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.0077",
+    "price": "2094.2",
+    "reduceOnly": true,
+    "tif": "Ioc",
+    "cloid": "c8"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.0082",
+    "price": "1816.0",
+    "reduceOnly": false,
+    "tif": "Ioc",
+    "cloid": "c9"
+   },
+   {
+    "method": "placeSL",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.0082",
+    "triggerPx": "1883.3",
+    "isMarket": true,
+    "cloid": "c10"
+   },
+   {
+    "method": "placeTP",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.0082",
+    "triggerPx": "1746.8",
+    "cloid": "c11"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.0082",
+    "price": "2151.1",
+    "reduceOnly": true,
+    "tif": "Ioc",
+    "cloid": "c12"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.0069",
+    "price": "2151.1",
+    "reduceOnly": false,
+    "tif": "Ioc",
+    "cloid": "c13"
+   },
+   {
+    "method": "placeSL",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.0069",
+    "triggerPx": "2071.7",
+    "isMarket": true,
+    "cloid": "c14"
+   },
+   {
+    "method": "placeTP",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.0069",
+    "triggerPx": "2232.7",
+    "cloid": "c15"
+   }
+  ]
+ },
+ {
+  "config": {
+   "stop_loss_pct": 2,
+   "take_profit_pct": 4,
+   "size": 1000,
+   "leverage": 1
+  },
+  "calls": [
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.4939",
+    "price": "2028.6",
+    "reduceOnly": false,
+    "tif": "Ioc",
+    "cloid": "c1"
+   },
+   {
+    "method": "placeSL",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.4939",
+    "triggerPx": "1984.1",
+    "isMarket": true,
+    "cloid": "c2"
+   },
+   {
+    "method": "placeTP",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.4939",
+    "triggerPx": "2105.6",
+    "cloid": "c3"
+   }
+  ]
+ },
+ {
+  "config": {
+   "stop_loss_pct": 3.5,
+   "take_profit_pct": 4,
+   "size": 2469,
+   "leverage": 5
+  },
+  "calls": [
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "1.2747",
+    "price": "1933.0",
+    "reduceOnly": false,
+    "tif": "Ioc",
+    "cloid": "c1"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "1.1385",
+    "price": "2172.8",
+    "reduceOnly": false,
+    "tif": "Ioc",
+    "cloid": "c2"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "2.3464",
+    "price": "2108.7",
+    "reduceOnly": false,
+    "tif": "Ioc",
+    "cloid": "c3"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.6597",
+    "price": "1867.4",
+    "reduceOnly": false,
+    "tif": "Ioc",
+    "cloid": "c4"
+   },
+   {
+    "method": "placeSL",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.6597",
+    "triggerPx": "1936.6",
+    "isMarket": true,
+    "cloid": "c5"
+   },
+   {
+    "method": "placeTP",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.6597",
+    "triggerPx": "1796.3",
+    "cloid": "c6"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.6597",
+    "price": "1991.6",
+    "reduceOnly": true,
+    "tif": "Ioc",
+    "cloid": "c7"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "1.2422",
+    "price": "1991.6",
+    "reduceOnly": false,
+    "tif": "Ioc",
+    "cloid": "c8"
+   },
+   {
+    "method": "placeSL",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "1.2422",
+    "triggerPx": "1918.0",
+    "isMarket": true,
+    "cloid": "c9"
+   },
+   {
+    "method": "placeTP",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "1.2422",
+    "triggerPx": "2067.1",
+    "cloid": "c10"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "1.2422",
+    "price": "1984.0",
+    "reduceOnly": true,
+    "tif": "Ioc",
+    "cloid": "c11"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.6209",
+    "price": "1984.0",
+    "reduceOnly": false,
+    "tif": "Ioc",
+    "cloid": "c12"
+   },
+   {
+    "method": "placeSL",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.6209",
+    "triggerPx": "2057.6",
+    "isMarket": true,
+    "cloid": "c13"
+   },
+   {
+    "method": "placeTP",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.6209",
+    "triggerPx": "1908.5",
+    "cloid": "c14"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.6209",
+    "price": "1815.4",
+    "reduceOnly": true,
+    "tif": "Ioc",
+    "cloid": "c15"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.6209",
+    "price": "1919.8",
+    "reduceOnly": true,
+    "tif": "Ioc",
+    "cloid": "c16"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "1.1455",
+    "price": "2159.6",
+    "reduceOnly": false,
+    "tif": "Ioc",
+    "cloid": "c17"
+   },
+   {
+    "method": "placeSL",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "1.1455",
+    "triggerPx": "2079.9",
+    "isMarket": true,
+    "cloid": "c18"
+   },
+   {
+    "method": "placeTP",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "1.1455",
+    "triggerPx": "2241.5",
+    "cloid": "c19"
+   },
+   {
+    "method": "placeSL",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "1.1455",
+    "triggerPx": "2079.9",
+    "isMarket": true,
+    "cloid": "c20"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "1.1455",
+    "price": "1969.4",
+    "reduceOnly": true,
+    "tif": "Ioc",
+    "cloid": "c21"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "1.1461",
+    "price": "2158.4",
+    "reduceOnly": false,
+    "tif": "Ioc",
+    "cloid": "c22"
+   },
+   {
+    "method": "placeSL",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.5730",
+    "triggerPx": "2078.7",
+    "isMarket": true,
+    "cloid": "c23"
+   },
+   {
+    "method": "placeTP",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.5730",
+    "triggerPx": "2240.3",
+    "cloid": "c24"
+   }
+  ]
+ },
+ {
+  "config": {
+   "stop_loss_pct": 2,
+   "take_profit_pct": null,
+   "size": 1000,
+   "leverage": 5
+  },
+  "calls": [
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.4667",
+    "price": "2146.7",
+    "reduceOnly": false,
+    "tif": "Ioc",
+    "cloid": "c1"
+   },
+   {
+    "method": "placeSL",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.4667",
+    "triggerPx": "2099.6",
+    "isMarket": true,
+    "cloid": "c2"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.4667",
+    "price": "2172.8",
+    "reduceOnly": true,
+    "tif": "Ioc",
+    "cloid": "c3"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.4648",
+    "price": "2155.7",
+    "reduceOnly": false,
+    "tif": "Ioc",
+    "cloid": "c4"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.4637",
+    "price": "2160.5",
+    "reduceOnly": false,
+    "tif": "Ioc",
+    "cloid": "c5"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.9100",
+    "price": "2193.4",
+    "reduceOnly": false,
+    "tif": "Ioc",
+    "cloid": "c6"
+   },
+   {
+    "method": "placeSL",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.4550",
+    "triggerPx": "2241.8",
+    "isMarket": true,
+    "cloid": "c7"
+   },
+   {
+    "method": "placeSL",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.4550",
+    "triggerPx": "2241.8",
+    "isMarket": true,
+    "cloid": "c8"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.4550",
+    "price": "1970.6",
+    "reduceOnly": true,
+    "tif": "Ioc",
+    "cloid": "c9"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.5084",
+    "price": "1970.6",
+    "reduceOnly": false,
+    "tif": "Ioc",
+    "cloid": "c10"
+   },
+   {
+    "method": "placeSL",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.5084",
+    "triggerPx": "1927.4",
+    "isMarket": true,
+    "cloid": "c11"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.5084",
+    "price": "2152.2",
+    "reduceOnly": true,
+    "tif": "Ioc",
+    "cloid": "c12"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.4637",
+    "price": "2152.2",
+    "reduceOnly": false,
+    "tif": "Ioc",
+    "cloid": "c13"
+   },
+   {
+    "method": "placeSL",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.4637",
+    "triggerPx": "2199.6",
+    "isMarket": true,
+    "cloid": "c14"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.4637",
+    "price": "1846.7",
+    "reduceOnly": true,
+    "tif": "Ioc",
+    "cloid": "c15"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.2712",
+    "price": "1846.7",
+    "reduceOnly": false,
+    "tif": "Ioc",
+    "cloid": "c16"
+   },
+   {
+    "method": "placeSL",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.2712",
+    "triggerPx": "1806.1",
+    "isMarket": true,
+    "cloid": "c17"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.2712",
+    "price": "1860.6",
+    "reduceOnly": true,
+    "tif": "Ioc",
+    "cloid": "c18"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "1.0767",
+    "price": "1853.8",
+    "reduceOnly": false,
+    "tif": "Ioc",
+    "cloid": "c19"
+   },
+   {
+    "method": "placeSL",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "1.0767",
+    "triggerPx": "1894.7",
+    "isMarket": true,
+    "cloid": "c20"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "1.0767",
+    "price": "1857.1",
+    "reduceOnly": true,
+    "tif": "Ioc",
+    "cloid": "c21"
+   }
+  ]
+ },
+ {
+  "config": {
+   "stop_loss_pct": null,
+   "take_profit_pct": 4,
+   "size": 15,
+   "leverage": 5
+  },
+  "calls": [
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.0039",
+    "price": "1897.8",
+    "reduceOnly": false,
+    "tif": "Ioc",
+    "cloid": "c1"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.0070",
+    "price": "2130.7",
+    "reduceOnly": false,
+    "tif": "Ioc",
+    "cloid": "c2"
+   },
+   {
+    "method": "placeTP",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.0070",
+    "triggerPx": "2211.5",
+    "cloid": "c3"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.0070",
+    "price": "2098.3",
+    "reduceOnly": true,
+    "tif": "Ioc",
+    "cloid": "c4"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.0142",
+    "price": "2098.3",
+    "reduceOnly": false,
+    "tif": "Ioc",
+    "cloid": "c5"
+   },
+   {
+    "method": "placeTP",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.0142",
+    "triggerPx": "2018.4",
+    "cloid": "c6"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.0142",
+    "price": "2198.6",
+    "reduceOnly": true,
+    "tif": "Ioc",
+    "cloid": "c7"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.0034",
+    "price": "2162.3",
+    "reduceOnly": false,
+    "tif": "Ioc",
+    "cloid": "c8"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.0158",
+    "price": "1898.4",
+    "reduceOnly": false,
+    "tif": "Ioc",
+    "cloid": "c9"
+   },
+   {
+    "method": "placeTP",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.0158",
+    "triggerPx": "1970.4",
+    "cloid": "c10"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.0158",
+    "price": "1842.8",
+    "reduceOnly": true,
+    "tif": "Ioc",
+    "cloid": "c11"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.0158",
+    "price": "1905.0",
+    "reduceOnly": true,
+    "tif": "Ioc",
+    "cloid": "c12"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.0068",
+    "price": "2171.8",
+    "reduceOnly": false,
+    "tif": "Ioc",
+    "cloid": "c13"
+   },
+   {
+    "method": "placeTP",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.0068",
+    "triggerPx": "2089.2",
+    "cloid": "c14"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.0068",
+    "price": "2005.4",
+    "reduceOnly": true,
+    "tif": "Ioc",
+    "cloid": "c15"
+   }
+  ]
+ },
+ {
+  "config": {
+   "stop_loss_pct": 2,
+   "take_profit_pct": null,
+   "size": 2469,
+   "leverage": 5
+  },
+  "calls": [
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "1.1376",
+    "price": "2166.0",
+    "reduceOnly": false,
+    "tif": "Ioc",
+    "cloid": "c1"
+   },
+   {
+    "method": "placeSL",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "1.1376",
+    "triggerPx": "2213.7",
+    "isMarket": true,
+    "cloid": "c2"
+   }
+  ]
+ },
+ {
+  "config": {
+   "stop_loss_pct": null,
+   "take_profit_pct": 4,
+   "size": 1000,
+   "leverage": 1
+  },
+  "calls": [
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.4604",
+    "price": "2176.3",
+    "reduceOnly": false,
+    "tif": "Ioc",
+    "cloid": "c1"
+   },
+   {
+    "method": "placeTP",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.2302",
+    "triggerPx": "2258.9",
+    "cloid": "c2"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.2302",
+    "price": "2106.7",
+    "reduceOnly": true,
+    "tif": "Ioc",
+    "cloid": "c3"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.5137",
+    "price": "1950.2",
+    "reduceOnly": false,
+    "tif": "Ioc",
+    "cloid": "c4"
+   },
+   {
+    "method": "placeTP",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.5137",
+    "triggerPx": "2024.2",
+    "cloid": "c5"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.5137",
+    "price": "2017.5",
+    "reduceOnly": true,
+    "tif": "Ioc",
+    "cloid": "c6"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.4946",
+    "price": "2017.5",
+    "reduceOnly": false,
+    "tif": "Ioc",
+    "cloid": "c7"
+   },
+   {
+    "method": "placeTP",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.4946",
+    "triggerPx": "1940.6",
+    "cloid": "c8"
+   }
+  ]
+ },
+ {
+  "config": {
+   "stop_loss_pct": 2,
+   "take_profit_pct": null,
+   "size": 1000,
+   "leverage": 1
+  },
+  "calls": [
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.4975",
+    "price": "2014.0",
+    "reduceOnly": false,
+    "tif": "Ioc",
+    "cloid": "c1"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "1.0605",
+    "price": "1882.0",
+    "reduceOnly": false,
+    "tif": "Ioc",
+    "cloid": "c2"
+   },
+   {
+    "method": "placeSL",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "1.0605",
+    "triggerPx": "1923.5",
+    "isMarket": true,
+    "cloid": "c3"
+   },
+   {
+    "method": "placeSL",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "1.0605",
+    "triggerPx": "1923.5",
+    "isMarket": true,
+    "cloid": "c4"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "1.0605",
+    "price": "1831.9",
+    "reduceOnly": true,
+    "tif": "Ioc",
+    "cloid": "c5"
+   }
+  ]
+ },
+ {
+  "config": {
+   "stop_loss_pct": null,
+   "take_profit_pct": null,
+   "size": 2469,
+   "leverage": 1
+  },
+  "calls": [
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "1.1780",
+    "price": "2091.6",
+    "reduceOnly": false,
+    "tif": "Ioc",
+    "cloid": "c1"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "1.1780",
+    "price": "1812.9",
+    "reduceOnly": true,
+    "tif": "Ioc",
+    "cloid": "c2"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "1.2384",
+    "price": "1997.7",
+    "reduceOnly": false,
+    "tif": "Ioc",
+    "cloid": "c3"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.6192",
+    "price": "2017.3",
+    "reduceOnly": true,
+    "tif": "Ioc",
+    "cloid": "c4"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "1.1378",
+    "price": "2165.5",
+    "reduceOnly": false,
+    "tif": "Ioc",
+    "cloid": "c5"
+   }
+  ]
+ },
+ {
+  "config": {
+   "stop_loss_pct": 2,
+   "take_profit_pct": 4,
+   "size": 15,
+   "leverage": 1
+  },
+  "calls": [
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.0074",
+    "price": "2025.9",
+    "reduceOnly": false,
+    "tif": "Ioc",
+    "cloid": "c1"
+   },
+   {
+    "method": "placeSL",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.0074",
+    "triggerPx": "1981.5",
+    "isMarket": true,
+    "cloid": "c2"
+   },
+   {
+    "method": "placeTP",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.0074",
+    "triggerPx": "2102.8",
+    "cloid": "c3"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.0074",
+    "price": "1933.4",
+    "reduceOnly": true,
+    "tif": "Ioc",
+    "cloid": "c4"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.0077",
+    "price": "1921.3",
+    "reduceOnly": false,
+    "tif": "Ioc",
+    "cloid": "c5"
+   },
+   {
+    "method": "placeSL",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.0077",
+    "triggerPx": "1963.7",
+    "isMarket": true,
+    "cloid": "c6"
+   },
+   {
+    "method": "placeTP",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.0077",
+    "triggerPx": "1848.2",
+    "cloid": "c7"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.0077",
+    "price": "2015.8",
+    "reduceOnly": true,
+    "tif": "Ioc",
+    "cloid": "c8"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.0074",
+    "price": "2015.8",
+    "reduceOnly": false,
+    "tif": "Ioc",
+    "cloid": "c9"
+   },
+   {
+    "method": "placeSL",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.0074",
+    "triggerPx": "1971.6",
+    "isMarket": true,
+    "cloid": "c10"
+   },
+   {
+    "method": "placeTP",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.0074",
+    "triggerPx": "2092.3",
+    "cloid": "c11"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.0074",
+    "price": "2192.5",
+    "reduceOnly": true,
+    "tif": "Ioc",
+    "cloid": "c12"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.0068",
+    "price": "2192.5",
+    "reduceOnly": false,
+    "tif": "Ioc",
+    "cloid": "c13"
+   },
+   {
+    "method": "placeSL",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.0068",
+    "triggerPx": "2240.8",
+    "isMarket": true,
+    "cloid": "c14"
+   },
+   {
+    "method": "placeTP",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.0068",
+    "triggerPx": "2109.0",
+    "cloid": "c15"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.0068",
+    "price": "2121.0",
+    "reduceOnly": true,
+    "tif": "Ioc",
+    "cloid": "c16"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.0140",
+    "price": "2129.8",
+    "reduceOnly": false,
+    "tif": "Ioc",
+    "cloid": "c17"
+   },
+   {
+    "method": "placeSL",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.0140",
+    "triggerPx": "2176.8",
+    "isMarket": true,
+    "cloid": "c18"
+   },
+   {
+    "method": "placeTP",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.0140",
+    "triggerPx": "2048.7",
+    "cloid": "c19"
+   },
+   {
+    "method": "placeSL",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.0140",
+    "triggerPx": "2176.8",
+    "isMarket": true,
+    "cloid": "c20"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.0140",
+    "price": "2020.0",
+    "reduceOnly": true,
+    "tif": "Ioc",
+    "cloid": "c21"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.0069",
+    "price": "2169.0",
+    "reduceOnly": false,
+    "tif": "Ioc",
+    "cloid": "c22"
+   }
+  ]
+ },
+ {
+  "config": {
+   "stop_loss_pct": null,
+   "take_profit_pct": null,
+   "size": 100,
+   "leverage": 5
+  },
+  "calls": [
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.0238",
+    "price": "2090.0",
+    "reduceOnly": false,
+    "tif": "Ioc",
+    "cloid": "c1"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.0238",
+    "price": "1887.9",
+    "reduceOnly": true,
+    "tif": "Ioc",
+    "cloid": "c2"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.0238",
+    "price": "1856.6",
+    "reduceOnly": true,
+    "tif": "Ioc",
+    "cloid": "c3"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.0119",
+    "price": "2029.3",
+    "reduceOnly": true,
+    "tif": "Ioc",
+    "cloid": "c4"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.0119",
+    "price": "1894.4",
+    "reduceOnly": true,
+    "tif": "Ioc",
+    "cloid": "c5"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.0481",
+    "price": "2073.5",
+    "reduceOnly": false,
+    "tif": "Ioc",
+    "cloid": "c6"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.0506",
+    "price": "1979.7",
+    "reduceOnly": false,
+    "tif": "Ioc",
+    "cloid": "c7"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.0506",
+    "price": "1971.2",
+    "reduceOnly": true,
+    "tif": "Ioc",
+    "cloid": "c8"
+   }
+  ]
+ },
+ {
+  "config": {
+   "stop_loss_pct": 2,
+   "take_profit_pct": null,
+   "size": 100,
+   "leverage": 5
+  },
+  "calls": [
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.0508",
+    "price": "1968.9",
+    "reduceOnly": false,
+    "tif": "Ioc",
+    "cloid": "c1"
+   },
+   {
+    "method": "placeSL",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.0508",
+    "triggerPx": "1925.7",
+    "isMarket": true,
+    "cloid": "c2"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.0508",
+    "price": "2141.7",
+    "reduceOnly": true,
+    "tif": "Ioc",
+    "cloid": "c3"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.0508",
+    "price": "2044.0",
+    "reduceOnly": true,
+    "tif": "Ioc",
+    "cloid": "c4"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.0508",
+    "price": "2164.4",
+    "reduceOnly": true,
+    "tif": "Ioc",
+    "cloid": "c5"
+   }
+  ]
+ },
+ {
+  "config": {
+   "stop_loss_pct": 2,
+   "take_profit_pct": null,
+   "size": 100,
+   "leverage": 1
+  },
+  "calls": [
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.0463",
+    "price": "2153.2",
+    "reduceOnly": false,
+    "tif": "Ioc",
+    "cloid": "c1"
+   },
+   {
+    "method": "placeSL",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.0463",
+    "triggerPx": "2200.7",
+    "isMarket": true,
+    "cloid": "c2"
+   },
+   {
+    "method": "placeSL",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.0463",
+    "triggerPx": "2200.7",
+    "isMarket": true,
+    "cloid": "c3"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.0463",
+    "price": "1880.9",
+    "reduceOnly": true,
+    "tif": "Ioc",
+    "cloid": "c4"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.1065",
+    "price": "1880.9",
+    "reduceOnly": false,
+    "tif": "Ioc",
+    "cloid": "c5"
+   },
+   {
+    "method": "placeSL",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.1065",
+    "triggerPx": "1839.6",
+    "isMarket": true,
+    "cloid": "c6"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.1065",
+    "price": "1871.6",
+    "reduceOnly": true,
+    "tif": "Ioc",
+    "cloid": "c7"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.0533",
+    "price": "1871.6",
+    "reduceOnly": false,
+    "tif": "Ioc",
+    "cloid": "c8"
+   },
+   {
+    "method": "placeSL",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.0533",
+    "triggerPx": "1912.9",
+    "isMarket": true,
+    "cloid": "c9"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.0533",
+    "price": "2067.3",
+    "reduceOnly": true,
+    "tif": "Ioc",
+    "cloid": "c10"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.0484",
+    "price": "2067.3",
+    "reduceOnly": false,
+    "tif": "Ioc",
+    "cloid": "c11"
+   },
+   {
+    "method": "placeSL",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.0484",
+    "triggerPx": "2021.9",
+    "isMarket": true,
+    "cloid": "c12"
+   }
+  ]
+ },
+ {
+  "config": {
+   "stop_loss_pct": 2,
+   "take_profit_pct": 4,
+   "size": 2469,
+   "leverage": 5
+  },
+  "calls": [
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.5938",
+    "price": "2074.5",
+    "reduceOnly": false,
+    "tif": "Ioc",
+    "cloid": "c1"
+   },
+   {
+    "method": "placeSL",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.5938",
+    "triggerPx": "2120.3",
+    "isMarket": true,
+    "cloid": "c2"
+   },
+   {
+    "method": "placeTP",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.5938",
+    "triggerPx": "1995.6",
+    "cloid": "c3"
+   },
+   {
+    "method": "placeSL",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.5938",
+    "triggerPx": "2120.3",
+    "isMarket": true,
+    "cloid": "c4"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.5938",
+    "price": "2177.2",
+    "reduceOnly": true,
+    "tif": "Ioc",
+    "cloid": "c5"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "1.1362",
+    "price": "2177.2",
+    "reduceOnly": false,
+    "tif": "Ioc",
+    "cloid": "c6"
+   },
+   {
+    "method": "placeSL",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "1.1362",
+    "triggerPx": "2129.4",
+    "isMarket": true,
+    "cloid": "c7"
+   },
+   {
+    "method": "placeTP",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "1.1362",
+    "triggerPx": "2259.8",
+    "cloid": "c8"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "1.1362",
+    "price": "2145.1",
+    "reduceOnly": true,
+    "tif": "Ioc",
+    "cloid": "c9"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "1.1486",
+    "price": "2145.1",
+    "reduceOnly": false,
+    "tif": "Ioc",
+    "cloid": "c10"
+   },
+   {
+    "method": "placeSL",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.0062",
+    "triggerPx": "2192.4",
+    "isMarket": true,
+    "cloid": "c11"
+   },
+   {
+    "method": "placeTP",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.0062",
+    "triggerPx": "2063.4",
+    "cloid": "c12"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.0062",
+    "price": "1985.3",
+    "reduceOnly": true,
+    "tif": "Ioc",
+    "cloid": "c13"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.0062",
+    "price": "2146.6",
+    "reduceOnly": true,
+    "tif": "Ioc",
+    "cloid": "c14"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "1.1524",
+    "price": "2146.6",
+    "reduceOnly": false,
+    "tif": "Ioc",
+    "cloid": "c15"
+   },
+   {
+    "method": "placeSL",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "1.1524",
+    "triggerPx": "2099.5",
+    "isMarket": true,
+    "cloid": "c16"
+   },
+   {
+    "method": "placeTP",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "1.1524",
+    "triggerPx": "2228.0",
+    "cloid": "c17"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "1.1524",
+    "price": "2128.4",
+    "reduceOnly": true,
+    "tif": "Ioc",
+    "cloid": "c18"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "1.3665",
+    "price": "1810.3",
+    "reduceOnly": false,
+    "tif": "Ioc",
+    "cloid": "c19"
+   },
+   {
+    "method": "placeSL",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "1.3665",
+    "triggerPx": "1770.6",
+    "isMarket": true,
+    "cloid": "c20"
+   },
+   {
+    "method": "placeTP",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "1.3665",
+    "triggerPx": "1879.0",
+    "cloid": "c21"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "1.3665",
+    "price": "1804.2",
+    "reduceOnly": true,
+    "tif": "Ioc",
+    "cloid": "c22"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "1.3665",
+    "price": "2014.6",
+    "reduceOnly": true,
+    "tif": "Ioc",
+    "cloid": "c23"
+   }
+  ]
+ },
+ {
+  "config": {
+   "stop_loss_pct": null,
+   "take_profit_pct": 4,
+   "size": 2469,
+   "leverage": 1
+  },
+  "calls": [
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "1.3304",
+    "price": "1852.0",
+    "reduceOnly": false,
+    "tif": "Ioc",
+    "cloid": "c1"
+   },
+   {
+    "method": "placeTP",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "1.3304",
+    "triggerPx": "1781.5",
+    "cloid": "c2"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "1.3304",
+    "price": "2122.4",
+    "reduceOnly": true,
+    "tif": "Ioc",
+    "cloid": "c3"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "2.2650",
+    "price": "2175.7",
+    "reduceOnly": false,
+    "tif": "Ioc",
+    "cloid": "c4"
+   },
+   {
+    "method": "placeTP",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "2.2650",
+    "triggerPx": "2092.9",
+    "cloid": "c5"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "2.2650",
+    "price": "1929.2",
+    "reduceOnly": true,
+    "tif": "Ioc",
+    "cloid": "c6"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "2.5647",
+    "price": "1929.2",
+    "reduceOnly": false,
+    "tif": "Ioc",
+    "cloid": "c7"
+   },
+   {
+    "method": "placeTP",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "2.5647",
+    "triggerPx": "2002.3",
+    "cloid": "c8"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "2.5647",
+    "price": "1975.1",
+    "reduceOnly": true,
+    "tif": "Ioc",
+    "cloid": "c9"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.6237",
+    "price": "1975.1",
+    "reduceOnly": false,
+    "tif": "Ioc",
+    "cloid": "c10"
+   },
+   {
+    "method": "placeTP",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.6237",
+    "triggerPx": "1899.9",
+    "cloid": "c11"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.6237",
+    "price": "2141.8",
+    "reduceOnly": true,
+    "tif": "Ioc",
+    "cloid": "c12"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "1.1439",
+    "price": "2162.7",
+    "reduceOnly": false,
+    "tif": "Ioc",
+    "cloid": "c13"
+   },
+   {
+    "method": "placeTP",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "1.1439",
+    "triggerPx": "2244.7",
+    "cloid": "c14"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "1.1439",
+    "price": "2068.0",
+    "reduceOnly": true,
+    "tif": "Ioc",
+    "cloid": "c15"
+   }
+  ]
+ },
+ {
+  "config": {
+   "stop_loss_pct": 3.5,
+   "take_profit_pct": 4,
+   "size": 15,
+   "leverage": 5
+  },
+  "calls": [
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.0163",
+    "price": "1839.7",
+    "reduceOnly": false,
+    "tif": "Ioc",
+    "cloid": "c1"
+   },
+   {
+    "method": "placeSL",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.0163",
+    "triggerPx": "1771.7",
+    "isMarket": true,
+    "cloid": "c2"
+   },
+   {
+    "method": "placeTP",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.0163",
+    "triggerPx": "1909.4",
+    "cloid": "c3"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.0163",
+    "price": "1893.3",
+    "reduceOnly": true,
+    "tif": "Ioc",
+    "cloid": "c4"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.0079",
+    "price": "1893.3",
+    "reduceOnly": false,
+    "tif": "Ioc",
+    "cloid": "c5"
+   },
+   {
+    "method": "placeSL",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.0079",
+    "triggerPx": "1963.5",
+    "isMarket": true,
+    "cloid": "c6"
+   },
+   {
+    "method": "placeTP",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.0079",
+    "triggerPx": "1821.2",
+    "cloid": "c7"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.0079",
+    "price": "2015.4",
+    "reduceOnly": true,
+    "tif": "Ioc",
+    "cloid": "c8"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.0074",
+    "price": "2015.4",
+    "reduceOnly": false,
+    "tif": "Ioc",
+    "cloid": "c9"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.0002",
+    "price": "2129.6",
+    "reduceOnly": true,
+    "tif": "Ioc",
+    "cloid": "c10"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.0002",
+    "price": "1844.8",
+    "reduceOnly": true,
+    "tif": "Ioc",
+    "cloid": "c11"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.0002",
+    "price": "1838.5",
+    "reduceOnly": true,
+    "tif": "Ioc",
+    "cloid": "c12"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.0002",
+    "price": "2004.4",
+    "reduceOnly": true,
+    "tif": "Ioc",
+    "cloid": "c13"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.0002",
+    "price": "2010.4",
+    "reduceOnly": true,
+    "tif": "Ioc",
+    "cloid": "c14"
+   }
+  ]
+ },
+ {
+  "config": {
+   "stop_loss_pct": 3.5,
+   "take_profit_pct": 4,
+   "size": 1000,
+   "leverage": 1
+  },
+  "calls": [
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.4724",
+    "price": "2121.0",
+    "reduceOnly": false,
+    "tif": "Ioc",
+    "cloid": "c1"
+   },
+   {
+    "method": "placeSL",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.4724",
+    "triggerPx": "2042.7",
+    "isMarket": true,
+    "cloid": "c2"
+   },
+   {
+    "method": "placeTP",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.4724",
+    "triggerPx": "2201.5",
+    "cloid": "c3"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.4724",
+    "price": "2028.1",
+    "reduceOnly": true,
+    "tif": "Ioc",
+    "cloid": "c4"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.4920",
+    "price": "2028.1",
+    "reduceOnly": false,
+    "tif": "Ioc",
+    "cloid": "c5"
+   },
+   {
+    "method": "placeSL",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.4920",
+    "triggerPx": "2103.3",
+    "isMarket": true,
+    "cloid": "c6"
+   },
+   {
+    "method": "placeTP",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.4920",
+    "triggerPx": "1950.9",
+    "cloid": "c7"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.4920",
+    "price": "2133.7",
+    "reduceOnly": true,
+    "tif": "Ioc",
+    "cloid": "c8"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.4957",
+    "price": "2021.0",
+    "reduceOnly": false,
+    "tif": "Ioc",
+    "cloid": "c9"
+   },
+   {
+    "method": "placeSL",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.4957",
+    "triggerPx": "1946.4",
+    "isMarket": true,
+    "cloid": "c10"
+   },
+   {
+    "method": "placeTP",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.4957",
+    "triggerPx": "2097.7",
+    "cloid": "c11"
+   }
+  ]
+ },
+ {
+  "config": {
+   "stop_loss_pct": null,
+   "take_profit_pct": 4,
+   "size": 100,
+   "leverage": 5
+  },
+  "calls": [
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.1058",
+    "price": "1892.5",
+    "reduceOnly": false,
+    "tif": "Ioc",
+    "cloid": "c1"
+   },
+   {
+    "method": "placeTP",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.1058",
+    "triggerPx": "1964.2",
+    "cloid": "c2"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.1058",
+    "price": "1880.7",
+    "reduceOnly": true,
+    "tif": "Ioc",
+    "cloid": "c3"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.0474",
+    "price": "2110.2",
+    "reduceOnly": false,
+    "tif": "Ioc",
+    "cloid": "c4"
+   },
+   {
+    "method": "placeTP",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.0474",
+    "triggerPx": "2190.2",
+    "cloid": "c5"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.0474",
+    "price": "1876.1",
+    "reduceOnly": true,
+    "tif": "Ioc",
+    "cloid": "c6"
+   }
+  ]
+ },
+ {
+  "config": {
+   "stop_loss_pct": 3.5,
+   "take_profit_pct": 4,
+   "size": 2469,
+   "leverage": 1
+  },
+  "calls": [
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "1.2932",
+    "price": "1905.4",
+    "reduceOnly": false,
+    "tif": "Ioc",
+    "cloid": "c1"
+   },
+   {
+    "method": "placeSL",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "1.2932",
+    "triggerPx": "1976.0",
+    "isMarket": true,
+    "cloid": "c2"
+   },
+   {
+    "method": "placeTP",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "1.2932",
+    "triggerPx": "1832.8",
+    "cloid": "c3"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "1.2932",
+    "price": "1945.3",
+    "reduceOnly": true,
+    "tif": "Ioc",
+    "cloid": "c4"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "1.2717",
+    "price": "1945.3",
+    "reduceOnly": false,
+    "tif": "Ioc",
+    "cloid": "c5"
+   }
+  ]
+ },
+ {
+  "config": {
+   "stop_loss_pct": null,
+   "take_profit_pct": 4,
+   "size": 2469,
+   "leverage": 1
+  },
+  "calls": [
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "2.5401",
+    "price": "1947.9",
+    "reduceOnly": false,
+    "tif": "Ioc",
+    "cloid": "c1"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "1.1491",
+    "price": "2144.3",
+    "reduceOnly": false,
+    "tif": "Ioc",
+    "cloid": "c2"
+   },
+   {
+    "method": "placeTP",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "1.1491",
+    "triggerPx": "2062.7",
+    "cloid": "c3"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "1.1491",
+    "price": "2152.0",
+    "reduceOnly": true,
+    "tif": "Ioc",
+    "cloid": "c4"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "1.1865",
+    "price": "2085.0",
+    "reduceOnly": false,
+    "tif": "Ioc",
+    "cloid": "c5"
+   },
+   {
+    "method": "placeTP",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "1.1865",
+    "triggerPx": "2164.0",
+    "cloid": "c6"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "1.1865",
+    "price": "1826.2",
+    "reduceOnly": true,
+    "tif": "Ioc",
+    "cloid": "c7"
+   }
+  ]
+ },
+ {
+  "config": {
+   "stop_loss_pct": 3.5,
+   "take_profit_pct": 4,
+   "size": 15,
+   "leverage": 1
+  },
+  "calls": [
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.0075",
+    "price": "1976.7",
+    "reduceOnly": false,
+    "tif": "Ioc",
+    "cloid": "c1"
+   },
+   {
+    "method": "placeSL",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.0075",
+    "triggerPx": "2050.0",
+    "isMarket": true,
+    "cloid": "c2"
+   },
+   {
+    "method": "placeTP",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.0075",
+    "triggerPx": "1901.5",
+    "cloid": "c3"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.0075",
+    "price": "2069.3",
+    "reduceOnly": true,
+    "tif": "Ioc",
+    "cloid": "c4"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.0072",
+    "price": "2069.3",
+    "reduceOnly": false,
+    "tif": "Ioc",
+    "cloid": "c5"
+   },
+   {
+    "method": "placeSL",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.0072",
+    "triggerPx": "1992.9",
+    "isMarket": true,
+    "cloid": "c6"
+   },
+   {
+    "method": "placeTP",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.0072",
+    "triggerPx": "2147.8",
+    "cloid": "c7"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.0072",
+    "price": "1951.9",
+    "reduceOnly": true,
+    "tif": "Ioc",
+    "cloid": "c8"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.0036",
+    "price": "2057.8",
+    "reduceOnly": true,
+    "tif": "Ioc",
+    "cloid": "c9"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.0036",
+    "price": "1851.5",
+    "reduceOnly": true,
+    "tif": "Ioc",
+    "cloid": "c10"
+   }
+  ]
+ },
+ {
+  "config": {
+   "stop_loss_pct": null,
+   "take_profit_pct": null,
+   "size": 1000,
+   "leverage": 1
+  },
+  "calls": [
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.4985",
+    "price": "2001.9",
+    "reduceOnly": false,
+    "tif": "Ioc",
+    "cloid": "c1"
+   }
+  ]
+ },
+ {
+  "config": {
+   "stop_loss_pct": 3.5,
+   "take_profit_pct": null,
+   "size": 2469,
+   "leverage": 5
+  },
+  "calls": [
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "1.1533",
+    "price": "2136.5",
+    "reduceOnly": false,
+    "tif": "Ioc",
+    "cloid": "c1"
+   },
+   {
+    "method": "placeSL",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.5766",
+    "triggerPx": "2215.7",
+    "isMarket": true,
+    "cloid": "c2"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.5766",
+    "price": "2191.0",
+    "reduceOnly": true,
+    "tif": "Ioc",
+    "cloid": "c3"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "1.1432",
+    "price": "2155.4",
+    "reduceOnly": false,
+    "tif": "Ioc",
+    "cloid": "c4"
+   },
+   {
+    "method": "placeSL",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "1.1432",
+    "triggerPx": "2235.3",
+    "isMarket": true,
+    "cloid": "c5"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "1.1432",
+    "price": "1820.4",
+    "reduceOnly": true,
+    "tif": "Ioc",
+    "cloid": "c6"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.5716",
+    "price": "2091.4",
+    "reduceOnly": true,
+    "tif": "Ioc",
+    "cloid": "c7"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "1.1653",
+    "price": "2114.5",
+    "reduceOnly": false,
+    "tif": "Ioc",
+    "cloid": "c8"
+   },
+   {
+    "method": "placeSL",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "1.1653",
+    "triggerPx": "2192.9",
+    "isMarket": true,
+    "cloid": "c9"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "1.1653",
+    "price": "2129.5",
+    "reduceOnly": true,
+    "tif": "Ioc",
+    "cloid": "c10"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "1.1617",
+    "price": "2129.5",
+    "reduceOnly": false,
+    "tif": "Ioc",
+    "cloid": "c11"
+   },
+   {
+    "method": "placeSL",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "1.1617",
+    "triggerPx": "2050.8",
+    "isMarket": true,
+    "cloid": "c12"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "1.1617",
+    "price": "1971.6",
+    "reduceOnly": true,
+    "tif": "Ioc",
+    "cloid": "c13"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "1.1599",
+    "price": "2132.9",
+    "reduceOnly": false,
+    "tif": "Ioc",
+    "cloid": "c14"
+   },
+   {
+    "method": "placeSL",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "1.1599",
+    "triggerPx": "2054.1",
+    "isMarket": true,
+    "cloid": "c15"
+   }
+  ]
+ },
+ {
+  "config": {
+   "stop_loss_pct": 2,
+   "take_profit_pct": 4,
+   "size": 15,
+   "leverage": 1
+  },
+  "calls": [
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.0081",
+    "price": "1848.0",
+    "reduceOnly": false,
+    "tif": "Ioc",
+    "cloid": "c1"
+   },
+   {
+    "method": "placeSL",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.0081",
+    "triggerPx": "1888.7",
+    "isMarket": true,
+    "cloid": "c2"
+   },
+   {
+    "method": "placeTP",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.0081",
+    "triggerPx": "1777.6",
+    "cloid": "c3"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.0081",
+    "price": "1827.4",
+    "reduceOnly": true,
+    "tif": "Ioc",
+    "cloid": "c4"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.0074",
+    "price": "2009.2",
+    "reduceOnly": false,
+    "tif": "Ioc",
+    "cloid": "c5"
+   },
+   {
+    "method": "placeSL",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.0074",
+    "triggerPx": "1965.1",
+    "isMarket": true,
+    "cloid": "c6"
+   },
+   {
+    "method": "placeTP",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.0074",
+    "triggerPx": "2085.4",
+    "cloid": "c7"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.0074",
+    "price": "1950.8",
+    "reduceOnly": true,
+    "tif": "Ioc",
+    "cloid": "c8"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.0037",
+    "price": "2050.6",
+    "reduceOnly": true,
+    "tif": "Ioc",
+    "cloid": "c9"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.0037",
+    "price": "1957.5",
+    "reduceOnly": true,
+    "tif": "Ioc",
+    "cloid": "c10"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.0037",
+    "price": "1945.9",
+    "reduceOnly": true,
+    "tif": "Ioc",
+    "cloid": "c11"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.0037",
+    "price": "2036.5",
+    "reduceOnly": true,
+    "tif": "Ioc",
+    "cloid": "c12"
+   }
+  ]
+ },
+ {
+  "config": {
+   "stop_loss_pct": 2,
+   "take_profit_pct": 4,
+   "size": 100,
+   "leverage": 5
+  },
+  "calls": [
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.0492",
+    "price": "2032.5",
+    "reduceOnly": false,
+    "tif": "Ioc",
+    "cloid": "c1"
+   },
+   {
+    "method": "placeSL",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.0492",
+    "triggerPx": "1987.8",
+    "isMarket": true,
+    "cloid": "c2"
+   },
+   {
+    "method": "placeTP",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.0492",
+    "triggerPx": "2109.5",
+    "cloid": "c3"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.0492",
+    "price": "2120.8",
+    "reduceOnly": true,
+    "tif": "Ioc",
+    "cloid": "c4"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.0492",
+    "price": "2039.6",
+    "reduceOnly": true,
+    "tif": "Ioc",
+    "cloid": "c5"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.0244",
+    "price": "2039.6",
+    "reduceOnly": false,
+    "tif": "Ioc",
+    "cloid": "c6"
+   },
+   {
+    "method": "placeSL",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.0244",
+    "triggerPx": "2084.6",
+    "isMarket": true,
+    "cloid": "c7"
+   },
+   {
+    "method": "placeTP",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.0244",
+    "triggerPx": "1962.0",
+    "cloid": "c8"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.0244",
+    "price": "1828.7",
+    "reduceOnly": true,
+    "tif": "Ioc",
+    "cloid": "c9"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.0547",
+    "price": "1828.7",
+    "reduceOnly": false,
+    "tif": "Ioc",
+    "cloid": "c10"
+   },
+   {
+    "method": "placeSL",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.0547",
+    "triggerPx": "1788.5",
+    "isMarket": true,
+    "cloid": "c11"
+   },
+   {
+    "method": "placeTP",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.0547",
+    "triggerPx": "1898.0",
+    "cloid": "c12"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.0547",
+    "price": "1982.3",
+    "reduceOnly": true,
+    "tif": "Ioc",
+    "cloid": "c13"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.0230",
+    "price": "2164.4",
+    "reduceOnly": false,
+    "tif": "Ioc",
+    "cloid": "c14"
+   },
+   {
+    "method": "placeSL",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.0230",
+    "triggerPx": "2212.1",
+    "isMarket": true,
+    "cloid": "c15"
+   },
+   {
+    "method": "placeTP",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.0230",
+    "triggerPx": "2082.0",
+    "cloid": "c16"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.0230",
+    "price": "2188.0",
+    "reduceOnly": true,
+    "tif": "Ioc",
+    "cloid": "c17"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.0239",
+    "price": "2095.0",
+    "reduceOnly": false,
+    "tif": "Ioc",
+    "cloid": "c18"
+   },
+   {
+    "method": "placeSL",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.0239",
+    "triggerPx": "2049.0",
+    "isMarket": true,
+    "cloid": "c19"
+   },
+   {
+    "method": "placeTP",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.0239",
+    "triggerPx": "2174.4",
+    "cloid": "c20"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.0239",
+    "price": "1942.9",
+    "reduceOnly": true,
+    "tif": "Ioc",
+    "cloid": "c21"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.0458",
+    "price": "2187.6",
+    "reduceOnly": false,
+    "tif": "Ioc",
+    "cloid": "c22"
+   },
+   {
+    "method": "placeSL",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.0458",
+    "triggerPx": "2139.5",
+    "isMarket": true,
+    "cloid": "c23"
+   },
+   {
+    "method": "placeTP",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.0458",
+    "triggerPx": "2270.5",
+    "cloid": "c24"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.0458",
+    "price": "1989.7",
+    "reduceOnly": true,
+    "tif": "Ioc",
+    "cloid": "c25"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.0501",
+    "price": "1989.7",
+    "reduceOnly": false,
+    "tif": "Ioc",
+    "cloid": "c26"
+   },
+   {
+    "method": "placeSL",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.0501",
+    "triggerPx": "2033.6",
+    "isMarket": true,
+    "cloid": "c27"
+   },
+   {
+    "method": "placeTP",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.0501",
+    "triggerPx": "1914.0",
+    "cloid": "c28"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.0501",
+    "price": "2053.2",
+    "reduceOnly": true,
+    "tif": "Ioc",
+    "cloid": "c29"
+   }
+  ]
+ },
+ {
+  "config": {
+   "stop_loss_pct": 2,
+   "take_profit_pct": null,
+   "size": 15,
+   "leverage": 5
+  },
+  "calls": [
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.0166",
+    "price": "1798.1",
+    "reduceOnly": false,
+    "tif": "Ioc",
+    "cloid": "c1"
+   },
+   {
+    "method": "placeOrder",
+    "assetIndex": 1,
+    "isBuy": true,
+    "size": "0.0068",
+    "price": "2181.8",
+    "reduceOnly": false,
+    "tif": "Ioc",
+    "cloid": "c2"
+   },
+   {
+    "method": "placeSL",
+    "assetIndex": 1,
+    "isBuy": false,
+    "size": "0.0068",
+    "triggerPx": "2133.9",
+    "isMarket": true,
+    "cloid": "c3"
+   }
+  ]
+ }
+]
