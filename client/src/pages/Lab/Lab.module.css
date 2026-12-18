@@ -68,6 +68,9 @@ textarea.input { min-height: 84px; resize: vertical; }
 }
 @media (max-width: 360px) {
   .fields { grid-template-columns: minmax(0, 1fr); }
+  /* Sin desplazarse a los lados: las pestañas que no caben bajan a otra fila. */
+  .segment { flex-wrap: wrap; overflow-x: visible; }
+  .segment button, .segment a { flex: 1 1 calc(50% - 2px); }
 }
 @media (prefers-reduced-motion: reduce) {
   .details > summary::before { transition: none; }

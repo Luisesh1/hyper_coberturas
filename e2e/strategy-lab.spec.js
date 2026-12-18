@@ -293,6 +293,30 @@ for (const size of SIZES) {
         expect(await page.evaluate(() => JSON.stringify(localStorage))).not.toContain('zzz-clave');
       });
 
+      test('pestañas y enlaces: caben sin desplazarse a los lados y, en táctil, se pulsan bien', async () => {
+        // Cada grupo de pestañas cabe entero; en táctil, cada una y cada enlace miden 44 px.
+        const reach = async () => {
+          const report = await page.evaluate((touch) => {
+            const tooWide = [...document.querySelectorAll('main nav, main [role="group"]')]
+              .filter((el) => el.scrollWidth > el.clientWidth + 1).map((el) => el.getAttribute('aria-label'));
+            const small = touch ? [...document.querySelectorAll('main nav a, main [role="group"] button, main p > a')]
+              .filter((el) => el.getBoundingClientRect().height > 0 && el.getBoundingClientRect().height < 43.5).map((el) => el.textContent.trim()) : [];
+            return { tooWide, small };
+          }, isPhone);
+          expect(report).toEqual({ tooWide: [], small: [] });
+        };
+        await page.goto('/laboratorio/11/versiones?version=103');
+        await expect(page.getByRole('heading', { name: 'Versión 3' })).toBeVisible();
+        await reach();
+        await page.goto('/laboratorio/11/experimentos?prueba=34');
+        await expect(page.getByText('Ganó', { exact: false }).first()).toBeVisible({ timeout: 10_000 });
+        await reach();
+        await page.goto('/laboratorio/999');
+        await expect(page.getByRole('link', { name: 'Volver a las estrategias' }).last()).toBeVisible();
+        await reach();
+        await shot(page, `alcance-${id}`);
+      });
+
       test('un fallo al cargar no dice que no hay nada', async () => {
         await page.route(/\/api\/strategies$/, (route) => route.fulfill({ status: 503, contentType: 'application/json', body: '{"success":false,"error":"x"}' }));
         await page.goto('/laboratorio');
