@@ -161,3 +161,31 @@ for (const size of SIZES) {
     });
   }
 }
+
+// Pantalla de permiso en el móvil: el aviso contra el phishing siempre a la vista, y los botones caben.
+for (const width of [390, 320]) {
+  test(`pantalla de permiso a ${width} px: avisa y cabe`, async ({ browser }) => {
+    const context = await browser.newContext({ viewport: { width, height: 800 }, hasTouch: true });
+    const page = await context.newPage();
+    page.on('pageerror', (error) => { throw error; });
+    await mockApi(page, createState(), 'dark');
+    await page.route('**/api/agent-access/consent', (route) => route.fulfill({
+      status: 200, contentType: 'application/json',
+      body: JSON.stringify({ success: true, data: {
+        client: { name: 'ChatGPT' }, redirect: { uri: 'https://chatgpt.com/connector_platform_oauth_redirect', host: 'chatgpt.com', isLocal: false },
+        scopes: ['read', 'research'], user: { name: 'Administrador', username: 'admin' }, ticket: 't',
+      } }),
+    }));
+    await page.goto('/autorizar-agente?response_type=code&client_id=hcc_1&scope=read+research');
+    await expect(page.getByText(/Permítelo solo si acabas de iniciar tú esta conexión desde esa aplicación/)).toBeVisible();
+    await expect(page.getByText(/cancelar pruebas, también las tuyas/)).toBeVisible();
+    const report = await page.evaluate(() => {
+      const w = document.documentElement.clientWidth;
+      const small = [...document.querySelectorAll('main button')].filter((b) => b.getBoundingClientRect().height < 43.5).map((b) => b.textContent.trim());
+      return { overflow: document.documentElement.scrollWidth - w, small };
+    });
+    expect(report).toEqual({ overflow: 0, small: [] });
+    await shot(page, `permiso-${width}`);
+    await context.close();
+  });
+}

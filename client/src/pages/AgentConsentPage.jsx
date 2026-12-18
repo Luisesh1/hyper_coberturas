@@ -15,7 +15,7 @@ export const browser = {
 
 const SCOPE_TEXT = {
   read: { title: 'Ver tus estrategias', detail: 'Su código, sus versiones, los resultados de las pruebas y el estado de tus bots.' },
-  research: { title: 'Crear estrategias y versiones, y probarlas', detail: 'También puede anotar decisiones. No cambia tu borrador ni los bots en marcha.' },
+  research: { title: 'Crear estrategias y versiones, y probarlas', detail: 'También puede anotar decisiones y cancelar pruebas, también las tuyas. No cambia tu borrador ni los bots en marcha.' },
 };
 
 /** Permiso a una aplicación externa. La petición viaja en la URL y no se toca. */
@@ -111,11 +111,12 @@ function Consent() {
         </div>
       </dl>
 
-      {redirect.isLocal && (
-        <Notice tone="warn">
-          La respuesta va a un programa de este equipo. Permítelo solo si acabas de iniciar tú la conexión desde él.
-        </Notice>
-      )}
+      {/* Phishing de consentimiento: un conector ajeno con un nombre que se parece. */}
+      <Notice tone="warn">
+        {redirect.isLocal
+          ? 'La respuesta va a un programa de este equipo. Permítelo solo si acabas de iniciar tú esta conexión desde él.'
+          : `La respuesta va a ${redirect.host}. Permítelo solo si acabas de iniciar tú esta conexión desde esa aplicación, no desde un enlace que te ha enviado otra persona.`}
+      </Notice>
 
       <section aria-labelledby="consent-scopes">
         <h2 id="consent-scopes" className={styles.subtitle}>Podrá</h2>

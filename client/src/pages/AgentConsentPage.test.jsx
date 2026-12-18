@@ -66,10 +66,23 @@ describe('AgentConsentPage', () => {
     expect(screen.getByText(/nombre lo ha puesto la propia aplicación/)).toBeTruthy();
   });
 
+  it('avisa siempre de que solo se permita si la conexión la empezó la persona', async () => {
+    open();
+    const warning = await screen.findByText(/Permítelo solo si acabas de iniciar tú esta conexión/);
+    expect(warning.textContent).toMatch(/chatgpt\.com/);
+    expect(warning.textContent).toMatch(/enlace que te ha enviado otra persona/);
+  });
+
   it('avisa si la respuesta va a un programa del equipo', async () => {
     preview.mockResolvedValue({ ...SHOWN, redirect: { uri: 'http://localhost:3118/callback', host: 'localhost:3118', isLocal: true } });
     open();
-    expect(await screen.findByText(/programa de este equipo/)).toBeTruthy();
+    const warning = await screen.findByText(/programa de este equipo/);
+    expect(warning.textContent).toMatch(/Permítelo solo si acabas de iniciar tú esta conexión/);
+  });
+
+  it('dice que investigar incluye cancelar pruebas, también las tuyas', async () => {
+    open();
+    expect(await screen.findByText(/cancelar pruebas, también las tuyas/)).toBeTruthy();
   });
 
   it.each([['Permitir acceso', 'approve'], ['Rechazar', 'deny']])('%s manda la decisión una vez y sale', async (name, decision) => {
