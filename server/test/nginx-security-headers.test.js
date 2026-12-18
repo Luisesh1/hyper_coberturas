@@ -123,3 +123,11 @@ test('connect-src: hosts exactos, y estan todos los RPC del cliente', () => {
   assert.ok(rpc.length >= 10, 'no se leyeron los RPC del cliente');
   assert.deepEqual(rpc.filter((origin) => !allowed.includes(origin)), []);
 });
+
+test('connect-src nombra el WebSocket de produccion: un WebKit antiguo no lo cubre con self', () => {
+  const allowed = csp()['connect-src'];
+  const domain = read('.github/workflows/deploy.yml').match(/PROD_DOMAIN: (\S+)/)[1];
+  assert.ok(allowed.includes(`wss://${domain}`), `falta wss://${domain}`);
+  // La CSP de HTTPS se suma a esta: un connect-src alli dejaria fuera todo lo demas.
+  assert.ok(!headersOf('nginx/security-headers-https.conf').some((h) => /connect-src/.test(h.value)));
+});
