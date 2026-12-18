@@ -245,6 +245,15 @@ async function listRuns(userId, experimentIds) {
   return rows.map(mapRunSummary);
 }
 
+/** Las de un experimento, sin operaciones ni curva, con `client` (dentro de una transacción). */
+async function listRunsOf(client, experimentId) {
+  const { rows } = await client.query(
+    `SELECT ${RUN_COLUMNS} FROM ${RUN_FROM} WHERE r.experiment_id = $1 ORDER BY r.ordinal`,
+    [experimentId]
+  );
+  return rows.map(mapRunSummary);
+}
+
 /** En el orden pedido, con su curva y sin operaciones. Las ajenas o inexistentes faltan. */
 async function getRuns(userId, runIds) {
   const { rows } = await db.query(
@@ -526,6 +535,35 @@ async function cancelExperiment(userId, id, { now = Date.now() } = {}) {
   });
 }
 
+/**
+ * Añade ejecuciones a un experimento que sigue en marcha o acaba de terminar (las
+ * pruebas de un walk-forward, que dependen de su entrenamiento), en la transacción
+ * de `client`. Uno terminado vuelve a 'running'; uno cancelado o fallido no cambia
+ * y devuelve []. Devuelve las ejecuciones creadas.
+ */
+async function addRuns(client, experimentId, runs, { now = Date.now() } = {}) {
+  if (!runs.length) return [];
+  const { rows: [experiment] } = await client.query(
+    'SELECT id, user_id, status FROM experiments WHERE id = $1 FOR NO KEY UPDATE',
+    [experimentId]
+  );
+  if (!experiment || !['pending', 'running', 'completed'].includes(experiment.status)) return [];
+  const { rows } = await client.query(
+    `INSERT INTO experiment_runs (experiment_id, user_id, ordinal, params_json, from_ms, to_ms, created_at)
+     SELECT $1, $2, last.ordinal + item.n::int, item.value -> 'params', (item.value ->> 'from')::bigint, (item.value ->> 'to')::bigint, $4
+       FROM jsonb_array_elements($3::jsonb) WITH ORDINALITY AS item(value, n)
+      CROSS JOIN (SELECT COALESCE(max(ordinal), -1) AS ordinal FROM experiment_runs WHERE experiment_id = $1) last
+      ORDER BY item.n
+     RETURNING id`,
+    [experimentId, experiment.user_id, toCleanJson(runs.map(({ params = {}, from, to }) => ({ params, from, to }))), now]
+  );
+  if (experiment.status === 'completed') {
+    await client.query("UPDATE experiments SET status = 'running', finished_at = NULL WHERE id = $1", [experimentId]);
+  }
+  await client.query('INSERT INTO experiment_queue_turns (user_id) VALUES ($1) ON CONFLICT DO NOTHING', [experiment.user_id]);
+  return rows.map(({ id }) => id);
+}
+
 // ── Poda ─────────────────────────────────────────────────────────────────────
 
 /**
@@ -553,6 +591,7 @@ async function pruneRunDetails({ before, limit }) {
 
 module.exports = {
   SQL,
+  addRuns,
   cancelExperiment,
   claimNextRun,
   countActive,
@@ -566,6 +605,7 @@ module.exports = {
   isEvidence,
   listExperiments,
   listRuns,
+  listRunsOf,
   lockUserQueue,
   pruneRunDetails,
   recoverExpiredRuns,

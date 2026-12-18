@@ -14,9 +14,13 @@ const worker = require('./experiment-worker.service');
 const labEvents = require('./lab-events');
 const { assertListed } = require('./listed-assets');
 const { resolveRunConfig } = require('./run-config');
+const { describeVersion } = require('./strategy-definition');
+const { expandSweep, reservePeriod, sweepSchema } = require('./sweeps');
+const walkForward = require('./walk-forward');
 const { AppError, NotFoundError, ValidationError } = require('../../errors/app-error');
 
 const STATUSES = ['pending', 'running', 'completed', 'failed', 'cancelled'];
+const KINDS = ['single', 'sweep', 'walk_forward'];
 const MAX_HYPOTHESIS = 2_000;
 const MAX_COMPARED = 5;
 
@@ -92,15 +96,61 @@ async function resolveVersion(userId, { versionId, strategyId }) {
 }
 
 /**
+ * Las ejecuciones de un barrido o un walk-forward, y lo que se añade a su
+ * configuración. Todo se comprueba aquí, antes de poner nada en la cola: un
+ * parámetro fuera de rango o demasiadas combinaciones dan 400.
+ *
+ * Cuentan como UN experimento en el cupo de pendientes del usuario (20), con un
+ * máximo de config.lab.maxCombinations ejecuciones de entrenamiento: el cupo
+ * limita cuánto trabajo encola alguien, y el tope, cuánto cabe en uno solo.
+ */
+async function planRuns(kind, { runConfig, version, ownParams, ranges, windows, trainPct }) {
+  if (kind === 'single') {
+    if (ranges != null || windows != null || trainPct != null) throw new ValidationError('ranges, windows y trainPct solo valen en un barrido o un walk-forward');
+    return { runs: [{ params: ownParams, from: runConfig.from, to: runConfig.to }], extra: {} };
+  }
+  const definition = await describeVersion(version);
+  const combinations = expandSweep(sweepSchema(definition, version), ranges);
+  const repeated = Object.keys(ranges).find((name) => Object.hasOwn(ownParams, name));
+  if (repeated) throw new ValidationError(`El parámetro ${repeated} está a la vez en params y en ranges`);
+  const paramSets = combinations.map((combination) => ({ ...ownParams, ...combination }));
+  // Cada combinación pasa los mismos límites que una prueba suelta.
+  for (const params of paramSets) resolveRunConfig(runConfig, version, params);
+
+  const interval = marketData.TIMEFRAME_TO_MS[runConfig.timeframe];
+  const { usable, reserved } = reservePeriod({ from: runConfig.from, to: runConfig.to, interval });
+  if (kind === 'sweep') {
+    if (windows != null || trainPct != null) throw new ValidationError('windows y trainPct solo valen en un walk-forward');
+    return { runs: paramSets.map((params) => ({ params, from: usable.from, to: usable.to })), extra: { ranges, reserved } };
+  }
+  const built = walkForward.buildWindows({ ...usable, trainPct: trainPct ?? 70, windows, interval });
+  const { maxCombinations } = config.lab;
+  if (paramSets.length * built.length > maxCombinations) {
+    throw new ValidationError(
+      `Un walk-forward admite ${maxCombinations} pruebas de entrenamiento como máximo y este tiene ${paramSets.length * built.length}`,
+      { combinations: paramSets.length * built.length, max: maxCombinations },
+    );
+  }
+  const runs = built.flatMap(({ train }) => paramSets.map((params) => ({ params, from: train.from, to: train.to })));
+  return { runs, extra: { ranges, reserved, windows: built, trainPct: trainPct ?? 70 } };
+}
+
+/**
  * Pone una prueba en la cola. `params`: los que cambian respecto a los de la
  * versión. `repeat: true` la calcula aunque haya un resultado idéntico guardado;
  * sin él se reutiliza, y `metrics.reusedFromRunId` lo dice.
  *
+ * `kind`: 'single'; 'sweep', con `ranges` (sweeps.js); o 'walk_forward', con
+ * `ranges`, `windows` y `trainPct` (walk-forward.js). Barridos y walk-forward no
+ * usan el último 30 % del periodo: queda reservado y `config.reserved` lo dice.
+ *
  * Guarda la configuración ya resuelta, con los valores por defecto: lo que se
  * registra es lo que se ejecutó.
  */
-async function createExperiment(userId, { versionId, strategyId, hypothesis, kind = 'single', config: input, params, repeat = false } = {}) {
-  if (kind !== 'single') throw new ValidationError('kind solo admite single por ahora');
+async function createExperiment(userId, {
+  versionId, strategyId, hypothesis, kind = 'single', config: input, params, repeat = false, ranges, windows, trainPct,
+} = {}) {
+  if (!KINDS.includes(kind)) throw new ValidationError(`kind debe ser uno de: ${KINDS.join(', ')}`);
   if (typeof repeat !== 'boolean') throw new ValidationError('repeat debe ser true o false');
   const runConfig = parseConfig(input);
   const note = parseHypothesis(hypothesis);
@@ -111,19 +161,40 @@ async function createExperiment(userId, { versionId, strategyId, hypothesis, kin
   // límite que vale se comprueba después, en la misma transacción que el alta.
   assertRoom(await experimentsRepository.countActive(userId));
   const version = await resolveVersion(userId, { versionId, strategyId });
-  const { from, to } = runConfig;
-  const resolved = { ...resolveRunConfig(runConfig, version, ownParams), ...(repeat && { repeat }) };
+  const { runs, extra } = await planRuns(kind, {
+    runConfig, version, ownParams, ranges, windows, trainPct,
+  });
+  const resolved = { ...resolveRunConfig(runConfig, version, ownParams), ...extra, ...(repeat && { repeat }) };
 
   const experiment = await db.transaction(async (client) => {
     assertRoom(await experimentsRepository.lockUserQueue(client, userId));
     await strategiesRepository.assertUsable(client, userId, version.strategyId);
     return experimentsRepository.createExperiment(client, {
-      userId, versionId: version.id, hypothesis: note, kind, config: resolved, runs: [{ params: ownParams, from, to }],
+      userId, versionId: version.id, hypothesis: note, kind, config: resolved, runs,
     });
   });
   labEvents.publish('created', experiment);
   worker.wake();
   return experiment;
+}
+
+/**
+ * Walk-forward: pone en la cola la prueba de cada ventana cuyo entrenamiento ya
+ * acabó, con la combinación elegida. Lo llama el trabajador al terminar cada
+ * ejecución; repetirlo no añade nada. Devuelve los ids de las ejecuciones creadas.
+ */
+async function advanceWalkForward(experimentId) {
+  const added = await db.transaction(async (client) => {
+    const { rows: [row] } = await client.query(
+      "SELECT kind, config_json, status FROM experiments WHERE id = $1 AND kind = 'walk_forward' FOR NO KEY UPDATE",
+      [experimentId],
+    );
+    if (!row || !['pending', 'running', 'completed'].includes(row.status)) return [];
+    const runs = await experimentsRepository.listRunsOf(client, experimentId);
+    return experimentsRepository.addRuns(client, experimentId, walkForward.plannedTests(row.config_json.windows, runs));
+  });
+  if (added.length) worker.wake();
+  return added;
 }
 
 /** Las métricas sin las curvas de las comparativas, que solo hacen falta al abrir una prueba. */
@@ -136,7 +207,12 @@ function withoutCurves(run) {
 
 async function withRuns(userId, experiments) {
   const runs = (await experimentsRepository.listRuns(userId, experiments.map(({ id }) => id))).map(withoutCurves);
-  return experiments.map((experiment) => ({ ...experiment, runs: runs.filter(({ experimentId }) => experimentId === experiment.id) }));
+  return experiments.map((experiment) => {
+    const own = runs.filter(({ experimentId }) => experimentId === experiment.id);
+    // De un walk-forward solo se informa de las pruebas: el entrenamiento sirve para elegir.
+    const summary = experiment.kind === 'walk_forward' && { walkForward: walkForward.summarize(experiment.config.windows, own) };
+    return { ...experiment, runs: own, ...summary };
+  });
 }
 
 /** Con `runs`: el resumen de sus ejecuciones, sin operaciones ni curvas (getRun). */
@@ -165,6 +241,25 @@ async function listExperiments(userId, { strategyId, status, cursor } = {}) {
 /** Una ejecución con sus operaciones y su curva, que son null si se podaron. */
 async function getRun(userId, runId) {
   const run = await experimentsRepository.getRun(userId, requireId(runId, 'Prueba no encontrada'));
+  if (!run) throw new NotFoundError('Prueba no encontrada');
+  return run;
+}
+
+/**
+ * «Crear versión»: congela como versión nueva la combinación de una ejecución de
+ * barrido o walk-forward ya completada (sus parámetros sobre los de la versión).
+ * Si ya existe una versión igual, devuelve esa.
+ */
+async function createVersionFromRun(userId, runId) {
+  const run = await getRunSummary(userId, runId);
+  if (!['sweep', 'walk_forward'].includes(run.kind)) throw new ValidationError('Solo se crea una versión desde una combinación de un barrido o un walk-forward');
+  if (run.status !== 'completed') throw new ValidationError('La combinación aún no tiene resultado');
+  const version = await versionsService.getVersion(userId, run.versionId);
+  return versionsService.deriveVersion(userId, run.versionId, { ...version.params, ...run.params });
+}
+
+async function getRunSummary(userId, runId) {
+  const [run] = await experimentsRepository.getRuns(userId, [requireId(runId, 'Prueba no encontrada')]);
   if (!run) throw new NotFoundError('Prueba no encontrada');
   return run;
 }
@@ -211,4 +306,6 @@ async function compareRuns(userId, runIds) {
   };
 }
 
-module.exports = { cancelExperiment, compareRuns, createExperiment, getExperiment, getRun, listExperiments };
+module.exports = {
+  advanceWalkForward, cancelExperiment, compareRuns, createExperiment, createVersionFromRun, getExperiment, getRun, listExperiments,
+};

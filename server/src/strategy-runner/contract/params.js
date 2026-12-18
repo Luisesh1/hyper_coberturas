@@ -146,5 +146,5 @@ function resolveParams(definitions, values) {
 }
 
 module.exports = {
-  DEFAULT_WARMUP, LEGACY_DEFINITION, MAX_EXTRA_SERIES, MAX_PLOTS, MAX_WARMUP, TIMEFRAMES, readDefinition, resolveParams,
+  DEFAULT_WARMUP, LEGACY_DEFINITION, MAX_EXTRA_SERIES, MAX_PLOTS, MAX_WARMUP, TIMEFRAMES, checkParam, readDefinition, resolveParams,
 };

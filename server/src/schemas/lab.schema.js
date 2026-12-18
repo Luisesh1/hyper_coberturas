@@ -145,7 +145,11 @@ const createExperimentSchema = z.strictObject({
   versionId: id.nullish(),
   strategyId: id.nullish(),
   hypothesis: text().nullish(),
-  kind: z.literal('single', 'solo admite single por ahora').optional(),
+  kind: z.enum(['single', 'sweep', 'walk_forward'], 'debe ser single, sweep o walk_forward').optional(),
+  // Se comprueban contra los parámetros de la estrategia al crear (sweeps.js).
+  ranges: z.record(z.string().max(40), z.unknown(), 'debe ser un objeto').optional(),
+  windows: z.number().int().min(1).max(12).optional(),
+  trainPct: z.number().int().min(50).max(90).optional(),
   config: runConfig({
     asset: /^[A-Za-z0-9:@_./-]{1,40}$/,
     datasource: z.literal('hyperliquid', 'los experimentos solo usan velas de hyperliquid').optional(),
