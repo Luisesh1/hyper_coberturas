@@ -1,5 +1,6 @@
 const { randomUUID } = require('crypto');
 const db = require('../db');
+const agentActivity = require('./agent-activity.repository');
 const { setImmediate: yieldLoop } = require('node:timers/promises');
 const { NotFoundError, ValidationError } = require('../errors/app-error');
 const { cleanText, toCleanJson } = require('../utils/pg-text');
@@ -29,11 +30,14 @@ const MAX_DETAIL_BYTES = 16 * MB;
 const MAX_METRICS_BYTES = 1 * MB;
 const SLICE_LENGTH = 200;
 
-// created_by_app: la aplicación, si la lanzó un agente. Lo elige ella: texto no fiable.
+// created_by_app / cancelled_by_app: la aplicación, si la lanzó o la canceló un agente.
+// Lo elige ella: texto no fiable.
 const EXPERIMENT_COLUMNS = `e.id, e.user_id, e.strategy_id, e.strategy_version_id, e.hypothesis, e.kind,
   e.config_json, e.status, e.created_at, e.started_at, e.finished_at,
   (SELECT g.client_name FROM agent_experiments a JOIN agent_grants g ON g.id = a.grant_id
-    WHERE a.experiment_id = e.id) AS created_by_app`;
+    WHERE a.experiment_id = e.id) AS created_by_app,
+  (SELECT g.client_name FROM agent_grants g
+    WHERE g.user_id = e.user_id AND g.id = e.cancelled_by_grant_id) AS cancelled_by_app`;
 
 const RUN_COLUMNS = `r.id, r.experiment_id, r.ordinal, r.params_json, r.from_ms, r.to_ms, r.actual_from_ms,
   r.actual_to_ms, r.partial, r.status, r.attempts, r.metrics_json, r.candle_set_id, r.engine_version,
@@ -133,6 +137,7 @@ function mapExperiment(row) {
     startedAt: toMs(row.started_at),
     finishedAt: toMs(row.finished_at),
     createdByApp: row.created_by_app ?? null,
+    cancelledByApp: row.cancelled_by_app ?? null,
   };
 }
 
@@ -520,8 +525,10 @@ async function releaseRun(runId, token, { refund = true, retryAfter = null, now 
  * reserva. Devuelve el experimento como queda: si ya había acabado, no cambia.
  * null si no es del usuario o no existe.
  */
-async function cancelExperiment(userId, id, { now = Date.now() } = {}) {
+/** `grantId`: la cancela un agente. Queda a su nombre; si lo desconectan a la vez, no se cancela. */
+async function cancelExperiment(userId, id, { now = Date.now(), grantId = null } = {}) {
   return db.transaction(async (client) => {
+    if (grantId !== null) await agentActivity.lockLiveGrant(client, grantId);
     await client.query(
       `UPDATE experiment_runs
           SET status = 'cancelled', lease_token = NULL, lease_until = NULL, finished_at = $3
@@ -529,9 +536,9 @@ async function cancelExperiment(userId, id, { now = Date.now() } = {}) {
       [userId, id, now]
     );
     await client.query(
-      `UPDATE experiments SET status = 'cancelled', finished_at = $3
+      `UPDATE experiments SET status = 'cancelled', finished_at = $3, cancelled_by_grant_id = $4
         WHERE user_id = $1 AND id = $2 AND status IN ('pending', 'running')`,
-      [userId, id, now]
+      [userId, id, now, grantId]
     );
     const { rows } = await client.query(`SELECT ${EXPERIMENT_COLUMNS} FROM experiments e WHERE e.user_id = $1 AND e.id = $2`, [userId, id]);
     return mapExperiment(rows[0]);

@@ -197,18 +197,29 @@ async function saveVersion(userId, strategyId, options) {
   const usedIndicators = used === undefined ? await findUsedSlugs(content.scriptSource) : used;
   await assertIndicators(userId, content, usedIndicators);
   await validateContent(userId, strategy, content);
-  return freeze(userId, strategy, { ...content, contentHash, usedIndicators, parentVersionId, changeNote, grantId });
+  const author = input == null ? { draft: true } : {};
+  return freeze(userId, strategy, { ...content, contentHash, usedIndicators, parentVersionId, changeNote, grantId }, author);
 }
 
-function freeze(userId, strategy, version) {
+/**
+ * `version.grantId`: la guarda un agente, que debe seguir conectado. Sin él, el código
+ * lo pudo escribir una aplicación: el borrador de una estrategia que creó (`author.draft`)
+ * o la versión de la que se deriva (`author.versionId`). Entonces la versión es de esa
+ * aplicación, siga o no conectada, para que nadie la lleve a una cuenta como propia.
+ */
+function freeze(userId, strategy, version, author = {}) {
   return db.transaction(async (client) => {
     if (version.grantId) await agentActivity.lockLiveGrant(client, version.grantId);
     // Desde aquí la estrategia está bloqueada: otro guardado o un archivado esperan.
     const number = await versionsRepository.nextNumber(client, strategy.id);
-    await strategiesRepository.assertUsable(client, userId, strategy.id);
+    const usable = await strategiesRepository.assertUsable(client, userId, strategy.id);
     const saved = await versionsRepository.findByHash(client, strategy.id, version.contentHash);
-    return saved || versionsRepository.create(client, {
-      ...version, strategyId: strategy.id, number, createdByUserId: userId,
+    if (saved) return saved;
+    let grantId = version.grantId ?? null;
+    if (!grantId && author.draft) grantId = usable.created_by_grant_id ?? null;
+    if (!grantId && author.versionId) grantId = await versionsRepository.getAuthorGrant(client, strategy.id, author.versionId);
+    return versionsRepository.create(client, {
+      ...version, grantId, strategyId: strategy.id, number, createdByUserId: userId,
     });
   });
 }
@@ -225,7 +236,7 @@ async function deriveVersion(userId, versionId, params) {
   if (existing) return existing;
   await validateContent(userId, strategy, content);
   const usedIndicators = await versionsRepository.getUsedIndicators(base.id);
-  return freeze(userId, strategy, { ...content, contentHash, usedIndicators, parentVersionId: base.id, changeNote: null });
+  return freeze(userId, strategy, { ...content, contentHash, usedIndicators, parentVersionId: base.id, changeNote: null }, { versionId: base.id });
 }
 
 async function getVersion(userId, versionId) {

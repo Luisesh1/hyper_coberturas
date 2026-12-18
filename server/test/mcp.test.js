@@ -490,14 +490,20 @@ test('una escritura que coincide con la revocación de su conexión no se guarda
   const { pool, ana, grant, count } = await start(t);
   const versionsService = require('../src/services/lab/strategy-versions.service');
   const decisionsService = require('../src/services/lab/decisions.service');
+  const tenDays = { ...PERIOD, from: Date.UTC(2025, 0, 1), to: Date.UTC(2025, 0, 10) };
+  const target = await experimentsService.createExperiment(ana, { versionId: 1001, config: tenDays });
+  const cancelled = async () => (await pool.query("SELECT count(*)::int AS n FROM experiments WHERE status = 'cancelled'")).rows[0].n;
   const writes = {
     strategy_versions: (grantId) => versionsService.saveVersion(ana, 1, { changeNote: 'nueva', grantId }),
-    experiments: (grantId) => experimentsService.createExperiment(ana, { versionId: 1001, config: { ...PERIOD, from: Date.UTC(2025, 0, 1), to: Date.UTC(2025, 0, 10) } }, { agent: { grantId, idempotencyKey: 'k' } }),
+    experiments: (grantId) => experimentsService.createExperiment(ana, { versionId: 1001, config: tenDays }, { agent: { grantId, idempotencyKey: 'k' } }),
     strategy_decisions: (grantId) => decisionsService.recordDecision(ana, { versionId: 1001, decision: 'continuar', reason: 'Gana más que la anterior' }, { grantId }),
+    strategies: (grantId) => strategiesService.createStrategy(ana, { name: 'De un agente', scriptSource: HOLD }, { grantId }),
+    cancelled: (grantId) => experimentsService.cancelExperiment(ana, target.id, { grantId }),
   };
   for (const [table, write] of Object.entries(writes)) {
     const { grantId } = await grant(ana, ['read', 'research']);
-    const before = await count(table);
+    const tally = table === 'cancelled' ? cancelled : () => count(table);
+    const before = await tally();
     const blocker = await pool.connect();
     let pending;
     try {
@@ -516,8 +522,32 @@ test('una escritura que coincide con la revocación de su conexión no se guarda
     }
     const error = await pending;
     assert.equal(error?.status, 401, `${table}: ${error?.message}`);
-    assert.equal(await count(table), before, table);
+    assert.equal(await tally(), before, table);
   }
+});
+
+test('lo que crea o cancela un agente lleva su nombre; lo de la persona, no', { skip }, async (t) => {
+  const { ana, connect } = await start(t);
+  const { ok } = await connect(ana, ['read', 'research']);
+  const { strategyId } = await ok('create_strategy', { name: 'De la app', code: HOLD });
+  assert.equal((await strategiesService.getStrategy(ana, strategyId)).createdByApp, 'Agente');
+  const listed = await strategiesService.listStrategies(ana);
+  assert.deepEqual(listed.map(({ id, createdByApp }) => [id, createdByApp]).sort(([a], [b]) => a - b), [[1, null], [strategyId, 'Agente']]);
+  const own = await strategiesService.createStrategy(ana, { name: 'Mía', scriptSource: HOLD });
+  assert.equal(own.createdByApp, null);
+
+  const tenDays = { ...PERIOD, from: Date.UTC(2025, 0, 1), to: Date.UTC(2025, 0, 10) };
+  const byAgent = await experimentsService.createExperiment(ana, { versionId: 1001, config: tenDays });
+  await ok('cancel_experiment', { experimentId: byAgent.id });
+  assert.deepEqual(await experimentsService.getExperiment(ana, byAgent.id).then(({ status, cancelledByApp }) => [status, cancelledByApp]), ['cancelled', 'Agente']);
+  await ok('cancel_experiment', { experimentId: byAgent.id });
+  const byPerson = await experimentsService.createExperiment(ana, { versionId: 1001, config: tenDays });
+  await experimentsService.cancelExperiment(ana, byPerson.id);
+  assert.equal((await experimentsService.getExperiment(ana, byPerson.id)).cancelledByApp, null);
+  // Uno ya terminado no cambia, ni de autor.
+  const { ok: other } = await connect(ana, ['read', 'research']);
+  await other('cancel_experiment', { experimentId: byPerson.id });
+  assert.equal((await experimentsService.getExperiment(ana, byPerson.id)).cancelledByApp, null);
 });
 
 test('argumentos con demasiados niveles: error del campo, no un fallo interno', { skip }, async (t) => {

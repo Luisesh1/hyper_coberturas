@@ -264,8 +264,8 @@ async function getBotStatus({ userId }, { botId, cursor: from }) {
   return pageItems(bots, from, presentBot);
 }
 
-async function createStrategy({ userId }, { code: scriptSource, params, ...input }) {
-  const strategy = await validations.run(userId, () => strategiesService.createStrategy(userId, { ...input, scriptSource, defaultParams: params }));
+async function createStrategy({ userId, grantId }, { code: scriptSource, params, ...input }) {
+  const strategy = await validations.run(userId, () => strategiesService.createStrategy(userId, { ...input, scriptSource, defaultParams: params }, { grantId }));
   return { strategyId: strategy.id, ...presentStrategy(strategy) };
 }
 
@@ -312,8 +312,8 @@ async function runExperiment({ userId, grantId }, { idempotencyKey, config: { fr
   return { experimentId, strategyId: experiment.strategyId, status: experiment.status, ...linksOf(experiment, runs) };
 }
 
-async function cancelExperiment({ userId }, { experimentId }) {
-  const { status } = await experimentsService.cancelExperiment(userId, experimentId);
+async function cancelExperiment({ userId, grantId }, { experimentId }) {
+  const { status } = await experimentsService.cancelExperiment(userId, experimentId, { grantId });
   return { experimentId, status };
 }
 

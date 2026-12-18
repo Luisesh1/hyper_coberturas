@@ -264,6 +264,28 @@ for (const size of SIZES) {
         await check('crear-bot-app');
       });
 
+      test('una estrategia que creó una aplicación lo dice, y crear un bot con su borrador pide que lo confirmes tú', async () => {
+        state.strategies[0].createdByApp = 'ChatGPT';
+        const running = state.experiments.find(({ id: one }) => one === 35);
+        Object.assign(running, { status: 'cancelled', cancelledByApp: 'ChatGPT' });
+        Object.assign(running.runs[0], { status: 'cancelled' });
+        await page.goto('/laboratorio');
+        await expect(page.getByRole('link', { name: /Squeeze con EMA 55/ })).toContainText('Creada por la aplicación «ChatGPT»');
+        await check('estrategia-app');
+        await page.goto('/laboratorio/11/experimentos?prueba=35');
+        await expect(page.getByTestId('strategy-origin')).toHaveText('Creada por la aplicación «ChatGPT». Revisa su código antes de llevarla a una cuenta.');
+        await expect(page.getByRole('region', { name: 'Prueba 35' })).toContainText('Cancelada por la aplicación «ChatGPT» antes de que terminara');
+        await check('cancelada-app');
+
+        await page.goto('/laboratorio/bots?bot=nuevo&estrategia=11');
+        await expect(page.getByText(/Creada por la aplicación «ChatGPT», no por ti/)).toBeVisible();
+        await page.getByRole('button', { name: /Cuenta Hyperliquid/ }).click();
+        await page.getByRole('listbox').getByRole('option').first().click();
+        await page.getByRole('button', { name: 'Crear bot' }).click();
+        await expect(page.getByRole('dialog')).toContainText('la creó la aplicación «ChatGPT», no tú');
+        await check('crear-bot-borrador-app');
+      });
+
       test('indicadores: se edita y se avisa antes de perderlo', async () => {
         await page.goto('/laboratorio/indicadores');
         if (isPhone) await check('indicadores-lista');

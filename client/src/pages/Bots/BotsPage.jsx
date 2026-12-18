@@ -31,6 +31,9 @@ import styles from './BotsPage.module.css';
 
 const NEW_BOT = 'nuevo';
 /** Con `bot` recién leído: lo que va a operar, no lo que hay en pantalla. */
+/** Guardar fijará el borrador de la estrategia, como en el servidor: el bot no tiene versión o cambia de estrategia. */
+const usesDraft = (bot, strategyId) => !bot?.version || !sameId(bot.strategyId, strategyId);
+
 function describeActivation(bot) {
   return {
     title: `${START_LABEL[bot.status] || 'Activar'} bot #${bot.id}`,
@@ -181,6 +184,7 @@ function BotsPage({ selectedAsset }) {
     await botForm.action(act, updatedAt);
   };
 
+  const selectedStrategy = strategies.find((s) => Number(s.id) === Number(botForm.form.strategyId)) || null;
   const save = async (options) => {
     // Un bot nuevo con una versión elegida (desde el Laboratorio o por la dirección): si la
     // respalda una aplicación y no la persona, que lo confirme, como al cargarla en el Laboratorio.
@@ -190,13 +194,19 @@ function BotsPage({ selectedAsset }) {
       if (doubts.length && !(await confirm(doubtsQuestion('¿Crear el bot con esta versión?', doubts)))) return;
       if (doubts.length) markReviewed(versionId);
     }
+    // Sin versión elegida se fija el borrador: si lo escribió una aplicación, igual.
+    const author = selectedStrategy?.createdByApp;
+    const pinsDraft = editing ? usesDraft(selected, strategyId) : !versionId;
+    if (author && pinsDraft && botForm.validate()) {
+      const doubt = `Esta estrategia la creó la aplicación «${author}», no tú, y el bot usará su código.`;
+      if (!(await confirm(doubtsQuestion(editing ? '¿Guardar el bot con esta estrategia?' : '¿Crear el bot con esta estrategia?', [doubt])))) return;
+    }
     const id = await botForm.save(options);
     if (id) guard.allow(() => route.open(id));
   };
 
   const { form, errors, update } = botForm;
   const accountOf = (id) => accounts.find((a) => Number(a.id) === Number(id)) || null;
-  const selectedStrategy = strategies.find((s) => Number(s.id) === Number(form.strategyId)) || null;
   const activeBots = bots.filter((b) => b.status === 'active').length;
   const recoveringBots = bots.filter((b) => b.runtime?.state && b.runtime.state !== 'healthy').length;
   const hiddenAccounts = accounts.length - botAccounts.length;
@@ -279,7 +289,7 @@ function BotsPage({ selectedAsset }) {
                   {strategies.map((s) => <option key={s.id} value={s.id}>{s.name} · {s.timeframe}</option>)}
                 </select>
                 {errors.strategyId && <span className={styles.fieldError}>{errors.strategyId}</span>}
-                {form.strategyId && (!form.id || Number(form.strategyId) !== Number(selected?.strategyId)) && <BotVersionHint key={form.versionId} versionId={form.versionId} />}
+                {form.strategyId && (!form.id || Number(form.strategyId) !== Number(selected?.strategyId)) && <BotVersionHint key={form.versionId} versionId={form.versionId} strategyByApp={selectedStrategy?.createdByApp} />}
                 {selectedStrategy && <LastExperimentHint key={selectedStrategy.id} strategyId={selectedStrategy.id} />}
               </label>
               <label className={styles.field}>

@@ -218,10 +218,13 @@ async function getRun(userId, runId) {
   return run;
 }
 
-/** Lo que estaba en marcha se para en el ejecutor. Uno ya terminado se devuelve tal cual. */
-async function cancelExperiment(userId, experimentId) {
+/**
+ * Lo que estaba en marcha se para en el ejecutor. Uno ya terminado se devuelve tal cual.
+ * `grantId`: la cancela un agente, y queda a su nombre.
+ */
+async function cancelExperiment(userId, experimentId, { grantId = null } = {}) {
   const id = requireId(experimentId, 'Experimento no encontrado');
-  const experiment = await experimentsRepository.cancelExperiment(userId, id);
+  const experiment = await experimentsRepository.cancelExperiment(userId, id, { grantId });
   if (!experiment) throw new NotFoundError('Experimento no encontrado');
   if (experiment.status === 'cancelled') {
     worker.cancel(id);

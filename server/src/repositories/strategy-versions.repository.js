@@ -82,6 +82,15 @@ async function create(client, row) {
   return mapRow(rows[0]);
 }
 
+/** La concesión del agente que guardó esa versión de la estrategia, o null. */
+async function getAuthorGrant(client, strategyId, versionId) {
+  const { rows: [row] } = await client.query(
+    'SELECT created_by_grant_id FROM strategy_versions WHERE strategy_id = $1 AND id = $2',
+    [strategyId, versionId]
+  );
+  return row?.created_by_grant_id ?? null;
+}
+
 async function getById(userId, id) {
   const { rows } = await db.query(
     `${SELECT_VERSION}
@@ -154,4 +163,4 @@ async function nextNumber(client, strategyId) {
   return rows[0].next;
 }
 
-module.exports = { assertAssignable, create, findByHash, getById, getUsedIndicators, listByStrategy, nextNumber };
+module.exports = { assertAssignable, create, findByHash, getAuthorGrant, getById, getUsedIndicators, listByStrategy, nextNumber };

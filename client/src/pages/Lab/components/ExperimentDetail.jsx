@@ -49,7 +49,11 @@ export function ExperimentDetail({ experiment, versionName, versionExists, decis
             </Notice>
           )}
           {status === 'failed' && <Notice tone="error" role="alert"><strong>La prueba falló.</strong> {describeRunError(run?.error)}</Notice>}
-          {status === 'cancelled' && <p className={ui.muted}>La cancelaste antes de que terminara, así que no hay resultado.</p>}
+          {status === 'cancelled' && (
+            <p className={ui.muted}>
+              {experiment.cancelledByApp ? <ByApp verb="Cancelada" name={experiment.cancelledByApp} /> : 'La cancelaste'} antes de que terminara, así que no hay resultado.
+            </p>
+          )}
           {related.map((decision) => (
             <Notice key={decision.id} tone="info"><strong>{decision.decision === 'descartar' ? 'Descartada' : 'Se sigue con ella'}</strong> el {formatMoment(decision.createdAt)}: {decision.reason}{decision.createdByApp && <> (<ByApp verb="anotada" name={decision.createdByApp} />)</>}</Notice>
           ))}

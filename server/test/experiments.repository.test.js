@@ -64,7 +64,7 @@ test('055 se puede repetir, solo añade tablas y no usa CASCADE', { skip }, asyn
   const { rows } = await pool.query(
     `SELECT conrelid::regclass::text AS t, conname, confdeltype AS d FROM pg_constraint
       WHERE contype = 'f' AND conrelid::regclass::text = ANY($1)`, [NEW_TABLES]);
-  assert.equal(rows.length, 8); // siete de 055 y la autoría de 057
+  assert.equal(rows.length, 9); // siete de 055, y de 057 la autoría de una decisión y quién canceló una prueba
   assert.deepEqual(rows.filter((r) => r.d !== 'r'), [], 'todas RESTRICT');
   // La versión anterior no conoce estas tablas: ninguna de las suyas puede depender de ellas.
   const { rows: inbound } = await pool.query(
@@ -110,7 +110,7 @@ test('crear guarda el experimento y una ejecución por combinación', { skip }, 
   const single = await create(1);
   assert.deepEqual(single, {
     id: single.id, userId: 1, strategyId: 1, versionId: 1, hypothesis: 'sube', kind: 'single',
-    config: CONFIG, status: 'pending', createdAt: 10, startedAt: null, finishedAt: null, createdByApp: null,
+    config: CONFIG, status: 'pending', createdAt: 10, startedAt: null, finishedAt: null, createdByApp: null, cancelledByApp: null,
   });
   const run = await onlyRun(1, single.id);
   assert.deepEqual([run.status, run.from, run.to, run.params, run.attempts], ['pending', 1000, 2000, {}, 0]);

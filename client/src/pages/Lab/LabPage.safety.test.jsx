@@ -8,7 +8,7 @@ const api = vi.hoisted(() => {
   return {
     strategiesApi: fns('list', 'getById', 'create', 'update', 'remove', 'validateDraft', 'listVersions', 'saveVersion', 'getVersion', 'diffVersions'),
     indicatorsApi: fns('list', 'create', 'update', 'remove'),
-    botsApi: fns('list', 'getById', 'getRuns', 'create', 'updateVersion'),
+    botsApi: fns('list', 'getById', 'getRuns', 'create', 'update', 'updateVersion'),
     labApi: fns('listExperiments', 'getExperiment', 'createExperiment', 'cancelExperiment', 'getRun', 'compareRuns', 'listDecisions', 'recordDecision'),
     backtestingApi: fns('simulate'),
     marketApi: fns('getCandles'),
@@ -163,6 +163,64 @@ describe('una versión de una aplicación, desde Bots', () => {
     await click('Crear bot');
     await waitFor(() => expect(botsApi.create).toHaveBeenCalledWith(expect.objectContaining({ strategyVersionId: 45 })));
     expect(screen.queryByRole('dialog')).toBeNull();
+  });
+});
+
+describe('el borrador de una estrategia que creó una aplicación, desde Bots', () => {
+  const mine = strategy({ id: 8, name: 'Mía', assetUniverse: ['*'] });
+  const fromApp = strategy({ assetUniverse: ['*'], createdByApp: 'ChatGPT' });
+  const chooseAccount = async () => {
+    await userEvent.click(screen.getByLabelText(/Cuenta Hyperliquid/));
+    await userEvent.click(await screen.findByText('Robots'));
+  };
+
+  it('el editor lo dice y crear el bot pide que lo confirmes; con una tuya, no', async () => {
+    trading.accounts = [account];
+    strategiesApi.list.mockResolvedValue([fromApp, mine]);
+    botsApi.create.mockResolvedValue({ id: 30, strategyId: 7, strategyName: 'Cruce', accountId: 2, account, asset: 'BTC', timeframe: '1h', sizeUsd: 100, leverage: 10, marginMode: 'cross', params: {}, status: 'draft', version: { id: 43, number: 3 } });
+    botsApi.getRuns.mockResolvedValue([]);
+    renderLab('/laboratorio/bots?bot=nuevo&estrategia=7');
+    expect((await screen.findByText(/no por ti\. Revisa su código/)).textContent).toMatch(/Creada por la aplicación «ChatGPT», no por ti/);
+    await chooseAccount();
+    await click('Crear bot');
+    const dialog = await screen.findByRole('dialog');
+    expect(dialog.textContent).toMatch(/la creó la aplicación «ChatGPT», no tú/);
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Cancelar' }));
+    expect(botsApi.create).not.toHaveBeenCalled();
+    await click('Crear bot');
+    await userEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Sí, la he revisado' }));
+    await waitFor(() => expect(botsApi.create).toHaveBeenCalledWith(expect.not.objectContaining({ strategyVersionId: expect.anything() })));
+  });
+
+  it('con una estrategia tuya no pregunta', async () => {
+    trading.accounts = [account];
+    strategiesApi.list.mockResolvedValue([fromApp, mine]);
+    botsApi.create.mockResolvedValue({ id: 31, strategyId: 8, strategyName: 'Mía', accountId: 2, account, asset: 'BTC', timeframe: '1h', sizeUsd: 100, leverage: 10, marginMode: 'cross', params: {}, status: 'draft', version: { id: 50, number: 1 } });
+    botsApi.getRuns.mockResolvedValue([]);
+    renderLab('/laboratorio/bots?bot=nuevo&estrategia=8');
+    await screen.findByText(/Usará el código que tenga guardado/);
+    expect(screen.queryByText(/por la aplicación/)).toBeNull();
+    await chooseAccount();
+    await click('Crear bot');
+    await waitFor(() => expect(botsApi.create).toHaveBeenCalled());
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
+  it('pasar un bot tuyo a esa estrategia también pide que lo confirmes', async () => {
+    trading.accounts = [account];
+    const bot = { id: 12, strategyId: 8, strategyName: 'Mía', status: 'paused', asset: 'BTC', timeframe: '1h', leverage: 1, sizeUsd: 100, marginMode: 'cross', params: {}, account, accountId: 2, version: { id: 50, number: 1 }, updatedAt: 5 };
+    strategiesApi.list.mockResolvedValue([fromApp, mine]);
+    botsApi.list.mockResolvedValue([bot]);
+    botsApi.getById.mockResolvedValue(bot);
+    botsApi.getRuns.mockResolvedValue([]);
+    botsApi.update.mockResolvedValue({ ...bot, strategyId: 7, version: { id: 43, number: 3 } });
+    renderLab('/laboratorio/bots?bot=12');
+    await userEvent.selectOptions(await screen.findByLabelText(/^Estrategia/), '7');
+    await click('Guardar cambios');
+    const dialog = await screen.findByRole('dialog');
+    expect(dialog.textContent).toMatch(/¿Guardar el bot con esta estrategia\?/);
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Sí, la he revisado' }));
+    await waitFor(() => expect(botsApi.update).toHaveBeenCalledWith(12, expect.objectContaining({ strategyId: 7 })));
   });
 });
 

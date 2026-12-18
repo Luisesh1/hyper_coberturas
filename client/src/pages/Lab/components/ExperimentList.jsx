@@ -68,6 +68,7 @@ function ExperimentCard({ experiment, versionName, isSelected, onSelect, pick })
         {experiment.createdByApp && (
           <span className={ui.muted}><ByApp verb="Lanzada" name={experiment.createdByApp} />{status === 'pending' && '. Si tienes pruebas tuyas esperando, van antes.'}</span>
         )}
+        {experiment.cancelledByApp && <span className={ui.muted}><ByApp verb="Cancelada" name={experiment.cancelledByApp} /></span>}
         <span className={ui.muted}>{config?.asset} · {config?.timeframe} · {formatShortDay(createdAt)}{run?.metrics && ` · ${plural(run.metrics.trades, 'operación', 'operaciones')}`}</span>
         {(run?.partial || run?.coverage?.missingCandles > 0 || run?.reusedFromRunId) && (
           <span className={ui.row}>

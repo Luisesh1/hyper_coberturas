@@ -10,6 +10,7 @@
 .tabs a:focus-visible { box-shadow: inset 0 0 0 2px var(--input-focus-border); }
 .tabs [aria-current] { color: var(--text-bright); }
 .tabs [aria-current]::after { content: ''; position: absolute; inset: auto 8px 0; height: 2px; background: var(--uni-cyan); }
+.origin { margin: -4px 0 0; font-size: 0.84rem; }
 .count { margin-left: 6px; color: var(--text-secondary); font-size: 0.74rem; font-weight: 600; }
 @media (max-width: 768px) {
   .header { gap: 2px; }

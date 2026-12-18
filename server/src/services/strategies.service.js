@@ -1,4 +1,6 @@
+const db = require('../db');
 const strategiesRepository = require('../repositories/strategies.repository');
+const agentActivity = require('../repositories/agent-activity.repository');
 const indicatorsRepository = require('../repositories/strategy-indicators.repository');
 const backtestsRepository = require('../repositories/strategy-backtests.repository');
 const strategyEngine = require('./strategy-engine.service');
@@ -99,6 +101,7 @@ function mapStrategy(row) {
     scriptSource: row.script_source,
     defaultParams: parseJson(row.default_params_json, {}),
     isActiveDraft: !!row.is_active_draft,
+    createdByApp: row.created_by_app ?? null,
     createdAt: Number(row.created_at),
     updatedAt: Number(row.updated_at),
     latestBacktest: row.backtest_summary_json
@@ -219,7 +222,8 @@ async function getStrategy(userId, strategyId) {
   return mapStrategy(row);
 }
 
-async function createStrategy(userId, input) {
+/** `grantId`: la crea un agente, que firma la estrategia y su borrador; no se guarda si lo desconectan a la vez. */
+async function createStrategy(userId, input, { grantId = null } = {}) {
   const strategy = normalizeStrategyInput(input);
   const validationContext = await buildValidationContext(userId, strategy, {
     asset: resolveStrategyAsset(strategy.assetUniverse),
@@ -231,12 +235,19 @@ async function createStrategy(userId, input) {
     customIndicators: validationContext.customIndicators,
   });
 
-  const row = await strategiesRepository.create(userId, {
+  const payload = {
     ...strategy,
     assetUniverseJson: JSON.stringify(strategy.assetUniverse),
     defaultParamsJson: JSON.stringify(strategy.defaultParams),
     now: Date.now(),
-  });
+    grantId,
+  };
+  const row = grantId === null
+    ? await strategiesRepository.create(userId, payload)
+    : await db.transaction(async (client) => {
+      await agentActivity.lockLiveGrant(client, grantId);
+      return strategiesRepository.create(userId, payload, client);
+    });
   return getStrategy(userId, row.id);
 }
 

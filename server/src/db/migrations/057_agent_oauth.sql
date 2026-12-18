@@ -1,6 +1,6 @@
 -- OAuth de los agentes (MCP): aplicaciones, códigos, concesiones, tokens y registro.
 --
--- Solo añade tablas vacías y dos columnas que admiten NULL: la versión anterior del
+-- Solo añade tablas vacías y columnas que admiten NULL: la versión anterior del
 -- servidor puede volver a correr sobre este esquema. lock_timeout hace fallar la
 -- migración (y reintentar al reiniciar) en vez de dejar en cola a la aplicación.
 -- Se puede repetir. Sin ON DELETE CASCADE. De códigos y tokens, solo su sha256.
@@ -109,6 +109,10 @@ CREATE TABLE IF NOT EXISTS agent_experiments (
 -- NULL: lo hizo la persona en la web.
 ALTER TABLE strategy_versions  ADD COLUMN IF NOT EXISTS created_by_grant_id INTEGER;
 ALTER TABLE strategy_decisions ADD COLUMN IF NOT EXISTS created_by_grant_id INTEGER;
+-- La estrategia la creó un agente (create_strategy): su borrador es de la aplicación.
+ALTER TABLE strategies         ADD COLUMN IF NOT EXISTS created_by_grant_id INTEGER;
+-- La prueba la canceló un agente (cancel_experiment), aunque la lanzara la persona.
+ALTER TABLE experiments        ADD COLUMN IF NOT EXISTS cancelled_by_grant_id INTEGER;
 
 DO $$
 BEGIN
@@ -124,6 +128,20 @@ BEGIN
       FOREIGN KEY (user_id, created_by_grant_id)
       REFERENCES agent_grants (user_id, id) ON DELETE RESTRICT NOT VALID;
   END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'strategies_grant_owner_fkey'
+                  AND conrelid = 'strategies'::regclass) THEN
+    ALTER TABLE strategies ADD CONSTRAINT strategies_grant_owner_fkey
+      FOREIGN KEY (user_id, created_by_grant_id)
+      REFERENCES agent_grants (user_id, id) ON DELETE RESTRICT NOT VALID;
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'experiments_cancel_grant_owner_fkey'
+                  AND conrelid = 'experiments'::regclass) THEN
+    ALTER TABLE experiments ADD CONSTRAINT experiments_cancel_grant_owner_fkey
+      FOREIGN KEY (user_id, cancelled_by_grant_id)
+      REFERENCES agent_grants (user_id, id) ON DELETE RESTRICT NOT VALID;
+  END IF;
 END $$;
 ALTER TABLE strategy_versions  VALIDATE CONSTRAINT strategy_versions_grant_owner_fkey;
 ALTER TABLE strategy_decisions VALIDATE CONSTRAINT strategy_decisions_grant_owner_fkey;
+ALTER TABLE strategies         VALIDATE CONSTRAINT strategies_grant_owner_fkey;
+ALTER TABLE experiments        VALIDATE CONSTRAINT experiments_cancel_grant_owner_fkey;

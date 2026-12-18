@@ -268,6 +268,35 @@ describe('lo que hizo una aplicación', () => {
   });
 });
 
+describe('lo que creó o canceló una aplicación', () => {
+  it('una estrategia creada por una aplicación lo dice en la lista y en su cabecera; las tuyas no', async () => {
+    strategiesApi.list.mockResolvedValue([strategy({ createdByApp: 'ChatGPT' }), strategy({ id: 8, name: 'Mía' })]);
+    strategiesApi.getById.mockImplementation(async (id) => strategy({ id, createdByApp: id === 7 ? 'ChatGPT' : null }));
+    renderLab('/laboratorio');
+    const [byApp, mine] = await screen.findAllByRole('link', { name: /Cruce de medias|Mía/ });
+    expect(byApp.textContent).toContain('Creada por la aplicación «ChatGPT»');
+    expect(mine.textContent).not.toMatch(/aplicación/);
+    await userEvent.click(byApp);
+    expect((await screen.findByTestId('strategy-origin')).textContent).toBe('Creada por la aplicación «ChatGPT». Revisa su código antes de llevarla a una cuenta.');
+  });
+
+  it('una prueba cancelada por una aplicación lo dice; la que cancelaste tú, no', async () => {
+    labApi.listExperiments.mockResolvedValue(page([
+      experiment(36, { status: 'cancelled', cancelledByApp: 'Claude', runs: [run(336, { status: 'cancelled', metrics: null })] }),
+      experiment(35, { status: 'cancelled', cancelledByApp: null, runs: [run(335, { status: 'cancelled', metrics: null })] }),
+    ]));
+    renderLab('/laboratorio/7/experimentos?prueba=36');
+    const detail = await screen.findByRole('region', { name: 'Prueba 36' });
+    expect(detail.textContent).toContain('Cancelada por la aplicación «Claude» antes de que terminara, así que no hay resultado.');
+    expect(detail.textContent).not.toMatch(/La cancelaste/);
+    const [byApp, mine] = screen.getAllByRole('listitem').filter((item) => /Prueba 3[56]/.test(item.textContent));
+    expect(byApp.textContent).toContain('Cancelada por la aplicación «Claude»');
+    expect(mine.textContent).not.toMatch(/aplicación/);
+    await userEvent.click(within(mine).getByRole('button'));
+    expect((await screen.findByRole('region', { name: 'Prueba 35' })).textContent).toContain('La cancelaste antes de que terminara');
+  });
+});
+
 describe('pruebas', () => {
   it('recargar conserva la vista, la prueba abierta y la cola', async () => {
     labApi.listExperiments.mockResolvedValue(page([
