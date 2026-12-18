@@ -1,0 +1,16 @@
+.notice {
+  display: block;
+  margin-top: 0.75rem;
+}
+
+.item {
+  display: block;
+  margin-top: 0.4rem;
+  padding-left: 1rem;
+  text-indent: -0.75rem;
+  overflow-wrap: anywhere;
+}
+
+.item::before {
+  content: '• ';
+}

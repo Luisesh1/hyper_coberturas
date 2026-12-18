@@ -13,6 +13,7 @@ import { describeLabError } from '../lib/labErrors';
 import { plural, signedUsd } from '../lib/labFormat';
 import ui from '../Lab.module.css';
 import { BotCard } from '../components/BotCard';
+import { PARITY_REQUIRED, changeConsents, consentFields } from '../components/ChangeConsents';
 import { Field } from '../components/Field';
 import { LoadError } from '../components/LoadError';
 import styles from './DeployView.module.css';
@@ -32,18 +33,34 @@ export function DeployView({ strategy, versions, bots, allBots, experiments, dec
 
   // El bot se crea o cambia con esta versión: el borrador ni se lee ni se toca.
   const load = () => navigate(botPath('nuevo', { estrategia: String(strategy.id), version: String(version.id) }));
-  const change = async (bot) => {
+  // Lo que haya que aceptar (la ejecución nueva, si el bot usa la anterior) se
+  // enseña en el mismo diálogo y solo se envía si la persona confirma.
+  const ask = (bot, consents) => {
     const hasOwnParams = Object.keys(bot.params || {}).length > 0;
-    const ok = await confirm({
+    const base = `Pasará ${bot.version ? `de la v${bot.version.number} ` : ''}a la v${version.number}, con la misma cuenta y el mismo tamaño. No se activará solo.${hasOwnParams ? ' Conserva sus parámetros propios: si cambian algo, se guardará una versión con ellos y el mismo código.' : ''}`;
+    const toParity = consents.some(({ id }) => id === 'parity');
+    return confirm({
       title: `Cambiar el bot #${bot.id}`,
-      message: `Pasará ${bot.version ? `de la v${bot.version.number} ` : ''}a la v${version.number}, con la misma cuenta y el mismo tamaño. No se activará solo.${hasOwnParams ? ' Conserva sus parámetros propios: si cambian algo, se guardará una versión con ellos y el mismo código.' : ''}`,
-      confirmLabel: 'Cambiar', variant: 'info',
+      message: consents.length ? <>{base}{consents.map(({ notice }) => notice)}</> : base,
+      confirmLabel: toParity ? 'Cambiar y pasar a la nueva' : 'Cambiar', variant: 'info',
     });
-    if (!ok) return;
+  };
+  const change = async (bot) => {
+    let consents = changeConsents(bot);
+    if (!(await ask(bot, consents))) return;
     setChangingId(bot.id);
     setFailure(null);
     try {
-      const saved = await botsApi.updateVersion(bot.id, { strategyVersionId: version.id });
+      let saved;
+      try {
+        saved = await botsApi.updateVersion(bot.id, { strategyVersionId: version.id, ...consentFields(consents) });
+      } catch (error) {
+        // El bot cambió de ejecución desde que se cargó: se pregunta con la lista del servidor.
+        if (error?.code !== PARITY_REQUIRED || consents.some(({ id }) => id === 'parity')) throw error;
+        consents = changeConsents(bot, { parityChanges: error.details?.changes });
+        if (!(await ask(bot, consents))) return;
+        saved = await botsApi.updateVersion(bot.id, { strategyVersionId: version.id, ...consentFields(consents) });
+      }
       addNotification('success', `Bot #${bot.id} actualizado a la v${saved.version?.number}`);
       allBots.retry();
       if (saved.version?.id !== version.id) versions.retry();
