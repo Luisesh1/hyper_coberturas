@@ -192,7 +192,8 @@ services:
     # Si falta CPU en la maquina, ceden primero los backtests.
     cpu_shares: 256
     # Nada donde un script pueda dejar algo a otro: /tmp es de root, sin /dev/shm y
-    # sin poder crear colas en /dev/mqueue.
+    # sin poder crear colas en /dev/mqueue. El loopback, que comparten, lo niega el
+    # filtro seccomp de la imagen (strategy-runner/seccomp-filter.js).
     tmpfs:
       - /tmp:mode=0700
     ipc: none

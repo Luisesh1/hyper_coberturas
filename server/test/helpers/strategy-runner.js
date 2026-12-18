@@ -5,6 +5,7 @@ const path = require('node:path');
 const { spawn } = require('node:child_process');
 const { once } = require('node:events');
 const { createRunnerClient } = require('../../src/strategy-runner/client');
+const { buildFilter } = require('../../src/strategy-runner/seccomp-filter');
 
 const SERVER_DIR = path.join(__dirname, '../..');
 const RUNNER_ENTRY = path.join(SERVER_DIR, 'src/strategy-runner/server.js');
@@ -84,11 +85,21 @@ function tempDir(t) {
   return dir;
 }
 
+/** El filtro seccomp de la imagen, en un fichero temporal. Solo hace falta con usuarios propios (root). */
+function writeFilter(t) {
+  const file = path.join(tempDir(t), 'strategy.seccomp');
+  fs.writeFileSync(file, buildFilter(), { mode: 0o444 });
+  fs.chmodSync(path.dirname(file), 0o755);
+  return file;
+}
+
+/** Sin usuarios propios, sin filtro: fuera del contenedor, con el interruptor de pruebas. */
 async function startRunnerProcess(t, { dir = tempDir(t), lanes = 'live,interactive,batch', env = {}, execPath } = {}) {
+  const isolation = env.STRATEGY_RUNNER_CHILD_UID || env.STRATEGY_RUNNER_FILTER ? {} : { STRATEGY_RUNNER_WITHOUT_FILTER: 'solo-pruebas-locales' };
   const socketPath = path.join(dir, 'runner.sock');
   const preload = execPath ? ['--import', `data:text/javascript,process.execPath=${JSON.stringify(execPath)}`] : [];
   const child = spawn(process.execPath, ['--disable-sigusr1', ...preload, RUNNER_ENTRY], {
-    env: { STRATEGY_RUNNER_SOCKET: socketPath, STRATEGY_RUNNER_LANES: lanes, MARCA_SECRETA: 'no-debe-verse', ...env },
+    env: { STRATEGY_RUNNER_SOCKET: socketPath, STRATEGY_RUNNER_LANES: lanes, MARCA_SECRETA: 'no-debe-verse', ...isolation, ...env },
     stdio: ['ignore', 'pipe', 'inherit'],
   });
   t.after(async () => {
@@ -114,5 +125,5 @@ function request(socketPath, options, body = '') {
 }
 
 module.exports = {
-  HOLD, PROCESS, RUNNER_ENTRY, SERVER_DIR, backtestJob, embeddedWith, evaluate, fakeEngine, forge, forgedJob, job, jobProcesses, processOf, request, startRunnerProcess, tempDir,
+  HOLD, PROCESS, RUNNER_ENTRY, SERVER_DIR, backtestJob, embeddedWith, evaluate, fakeEngine, forge, forgedJob, job, jobProcesses, processOf, request, startRunnerProcess, tempDir, writeFilter,
 };

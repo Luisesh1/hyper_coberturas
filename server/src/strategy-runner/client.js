@@ -135,7 +135,8 @@ async function readResult(line, type, { lease, signal }) {
  * el trabajo falla: nunca pasa al otro.
  */
 function createRunnerClient({ mode, socketPath, liveSocketPath, batchSlots }) {
-  const local = mode === 'embedded' ? createRunner({ lanes: lanesWithBatchSlots(batchSlots) }) : null;
+  // Sin filtro seccomp: `embedded` es solo para desarrollo, y config lo rechaza en producción.
+  const local = mode === 'embedded' ? createRunner({ lanes: lanesWithBatchSlots(batchSlots), withoutFilter: true }) : null;
   const execute = (request) => (local
     ? local.run({ ...request, bytes: request.body.length, readBody: async () => request.body })
     : runOverSocket(request.lane === 'live' ? liveSocketPath : socketPath, request));

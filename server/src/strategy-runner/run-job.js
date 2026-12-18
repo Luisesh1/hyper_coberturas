@@ -2,7 +2,8 @@
  * Lanza cada trabajo en dos procesos hijos nuevos, con carriles independientes:
  * el motor (child.js), que tiene los datos y da el resultado, y la estrategia
  * (strategy-child.js), el único que corre código de usuario y solo habla con el
- * motor. Los dos llevan el mismo aislamiento y los mismos límites.
+ * motor. Los dos llevan los mismos límites; la estrategia, además, un filtro
+ * seccomp que le niega los sockets y las señales (seccomp-filter.js).
  * Lo usan los contenedores del ejecutor (server.js) y el modo `embedded`
  * (client.js). Sin dependencias de npm: el contenedor solo lleva acorn, que usan
  * los hijos `analyze`.
@@ -41,6 +42,10 @@ function lanesWithBatchSlots(value) {
 
 const ENGINE_PATH = path.join(__dirname, 'child.js');
 const STRATEGY_PATH = path.join(__dirname, 'strategy-child.js');
+const PROBE_PATH = path.join(__dirname, 'strategy-probe.js');
+// El de util-linux: el de BusyBox no tiene --seccomp-filter. Si no puede instalar el
+// filtro, sale con error sin lanzar nada.
+const SETPRIV_PATH = '/bin/setpriv';
 // Dentro del contenedor, usuario del motor = el de su estrategia + este número: un
 // script no puede alcanzar al proceso que da su resultado.
 const ENGINE_UID_OFFSET = 1_000;
@@ -64,7 +69,6 @@ const COMMON_ARGV = [
   // Menos hilos por hijo: pids_limit del contenedor los cuenta todos.
   '--v8-pool-size=1',
 ];
-const STRATEGY_ARGV = [...COMMON_ARGV, STRATEGY_PATH];
 const ENGINE_ARGV = [
   ...COMMON_ARGV,
   `--allow-fs-read=${require.resolve('../services/strategy-engine.core')}`,
@@ -73,6 +77,14 @@ const ENGINE_ARGV = [
   `--allow-fs-read=${path.dirname(require.resolve('acorn/package.json'))}`,
   ENGINE_PATH,
 ];
+
+/** Orden que lanza `script` con el aislamiento de la estrategia. */
+const strategyCommand = (execPath, filterPath, script) => [
+  ...(filterPath ? [SETPRIV_PATH, '--no-new-privs', '--seccomp-filter', filterPath] : []),
+  execPath, ...COMMON_ARGV, script,
+];
+/** Usuario propio del hijo. Al cambiar de usuario, Node vacía también los grupos suplementarios. */
+const asUser = (uid) => (uid === undefined ? {} : { uid, gid: uid });
 
 const UNSUPPORTED_TYPE = 'Tipo de trabajo no soportado';
 
@@ -123,6 +135,24 @@ function track(child) {
   });
 }
 
+/**
+ * Resuelve con lo que falla del aislamiento de la estrategia, o null si está completo.
+ * Se prueba con un proceso de verdad: que exista el filtro no dice que funcione.
+ */
+function probeIsolation({ execPath, filterPath, uid }) {
+  return new Promise((resolve) => {
+    let output = '';
+    const child = spawn('/bin/sh', [...launcher(0, false, BOOT_TIMEOUT_MS), ...strategyCommand(execPath, filterPath, PROBE_PATH)], {
+      cwd: '/', env: {}, stdio: ['ignore', 'pipe', 'pipe'], timeout: BOOT_TIMEOUT_MS, killSignal: 'SIGKILL', ...asUser(uid),
+    });
+    child.on('error', ({ code }) => resolve(`no se pudo lanzar la comprobación (${code})`));
+    if (child.pid === undefined) return;
+    track(child);
+    for (const stream of [child.stdout, child.stderr]) stream.on('data', (chunk) => { output = `${output}${chunk}`.slice(0, 300); });
+    child.on('close', (code, killedBy) => resolve(code === 0 ? null : output.trim() || `la comprobación acabó con ${killedBy ?? code}`));
+  });
+}
+
 // Cuánto se espera a que acabe una estrategia que cerró su canal, para saber por qué.
 const STRATEGY_EXIT_GRACE_MS = 1_000;
 
@@ -132,7 +162,7 @@ const STRATEGY_EXIT_GRACE_MS = 1_000;
  * `fork`: Node acumula los mensajes IPC sin límite antes de entregarlos.
  * `analyze` solo lee código: no lleva proceso de estrategia.
  */
-function runProcesses({ execPath, type, body, timeoutMs, nice, killFirst, uid, signal }) {
+function runProcesses({ execPath, filterPath, type, body, timeoutMs, nice, killFirst, uid, signal }) {
   return new Promise((resolve, reject) => {
     const alive = new Set();
     let outcome = null;
@@ -175,8 +205,10 @@ function runProcesses({ execPath, type, body, timeoutMs, nice, killFirst, uid, s
       alive.delete(child);
       if (!outcome) {
         if (!started) settle({ error: notStarted('arranque') });
-        // Esa señal no es nuestra: la manda el kernel al faltar memoria.
-        else if (killedBy === 'SIGKILL') settle({ error: notStarted('SIGKILL') });
+        // Esa señal no es nuestra: la manda el kernel al faltar memoria. Sin filtro, la
+        // estrategia también puede mandársela a sí misma: entonces cuenta como suya, o
+        // un script que se mata se repetiría como si fallara el ejecutor.
+        else if (killedBy === 'SIGKILL' && (child === engine || filterPath)) settle({ error: notStarted('SIGKILL') });
         else if (!alive.size) settle({ error: scriptDied() });
         // El motor se va sin resultado cuando pierde a la estrategia. Se espera a
         // que acabe, por si la mató el kernel. Al revés, el motor decide.
@@ -188,11 +220,10 @@ function runProcesses({ execPath, type, body, timeoutMs, nice, killFirst, uid, s
       finish();
     };
 
-    const launch = (argv, stdio, childUid) => {
-      const child = spawn('/bin/sh', [...launcher(nice, killFirst, timeoutMs), execPath, ...argv], {
-        cwd: '/', env: {}, stdio,
-        // Al cambiar de usuario, Node vacía también los grupos suplementarios.
-        ...(childUid === undefined ? {} : { uid: childUid, gid: childUid }),
+    const launch = (command, stdio, childUid) => {
+      const child = spawn('/bin/sh', [...launcher(nice, killFirst, timeoutMs), ...command], {
+        // `detached`: grupo propio. Sin filtro, una señal al suyo alcanzaría a este proceso.
+        cwd: '/', env: {}, stdio, detached: true, ...asUser(childUid),
       });
       // Sin proceso no habrá `close` (p. ej. EMFILE, que tampoco crea tuberías).
       child.on('error', (error) => {
@@ -209,7 +240,7 @@ function runProcesses({ execPath, type, body, timeoutMs, nice, killFirst, uid, s
     const hasStrategy = type !== 'analyze';
     let engine = null;
     try {
-      engine = launch([...ENGINE_ARGV, type, String(timeoutMs)], ['pipe', 'pipe', 'ignore', hasStrategy ? 'pipe' : 'ignore'], uid === undefined ? undefined : uid + ENGINE_UID_OFFSET);
+      engine = launch([execPath, ...ENGINE_ARGV, type, String(timeoutMs)], ['pipe', 'pipe', 'ignore', hasStrategy ? 'pipe' : 'ignore'], uid === undefined ? undefined : uid + ENGINE_UID_OFFSET);
       if (!engine) return;
       if (hasStrategy) {
         // El otro extremo del canal pasa a la estrategia y aquí se suelta: si uno
@@ -217,7 +248,7 @@ function runProcesses({ execPath, type, body, timeoutMs, nice, killFirst, uid, s
         const channel = engine.stdio[3];
         channel.on('error', () => {});
         try {
-          launch(STRATEGY_ARGV, [channel, 'ignore', 'ignore'], uid);
+          launch(strategyCommand(execPath, filterPath, STRATEGY_PATH), [channel, 'ignore', 'ignore'], uid);
         } finally {
           channel.destroy();
         }
@@ -267,14 +298,32 @@ function runProcesses({ execPath, type, body, timeoutMs, nice, killFirst, uid, s
  * (childUid, childUid + 1…), que no alcanza a este proceso ni a los de otros
  * huecos. Exige ser root. Sin él (modo `embedded`), los hijos comparten usuario
  * con este proceso y solo los contiene --permission.
+ * `filterPath`: filtro seccomp de la estrategia. Con él, ningún trabajo corre hasta
+ * comprobar que aísla. `withoutFilter: true` lo omite, solo para desarrollo y pruebas:
+ * un trabajo puede entonces hablar con otro. Sin uno de los dos, o con usuarios
+ * propios (el contenedor) y sin filtro, lanza.
  */
-function createRunner({ lanes = LANES, execPath = process.execPath, childUid } = {}) {
+function createRunner({ lanes = LANES, execPath = process.execPath, childUid, filterPath, withoutFilter = false } = {}) {
+  if (withoutFilter ? filterPath || childUid !== undefined : !filterPath) {
+    throw new Error('La estrategia debe correr con su filtro seccomp; sin él, solo fuera del contenedor y pidiéndolo');
+  }
   let slotCount = 0;
   const states = new Map(Object.entries(lanes).map(([name, { slots }]) => {
     const freeSlots = Array.from({ length: slots }, () => slotCount++);
     return [name, { freeSlots, queue: [], pendingBytes: 0 }];
   }));
   let pendingBytes = 0;
+  let probing = null;
+  /** Por qué no está aislada la estrategia, o null. Lo bueno se recuerda; un fallo se vuelve a comprobar. */
+  function findIsolationFault() {
+    if (withoutFilter) return Promise.resolve(null);
+    probing ??= probeIsolation({ execPath, filterPath, uid: childUid }).then((fault) => {
+      if (fault) probing = null;
+      return fault;
+    });
+    return probing;
+  }
+
   const busy = () => new RunnerUnavailableError('El ejecutor de estrategias está ocupado');
 
   function next(lane) {
@@ -332,9 +381,11 @@ function createRunner({ lanes = LANES, execPath = process.execPath, childUid } =
       const body = await readBody();
       const slot = await acquire(lane, type, signal);
       try {
+        const fault = await findIsolationFault();
+        if (fault) throw new RunnerUnavailableError(`El ejecutor no puede aislar los scripts: ${fault}`);
         const uid = childUid === undefined ? undefined : childUid + slot;
         const { nice, killFirst } = lanes[lane];
-        const line = await runProcesses({ execPath, type, body, timeoutMs, nice, killFirst, uid, signal });
+        const line = await runProcesses({ execPath, filterPath, type, body, timeoutMs, nice, killFirst, uid, signal });
         await assertSafeResult(line, type, { signal });
         await deliver?.(line);
         return line;
@@ -348,7 +399,7 @@ function createRunner({ lanes = LANES, execPath = process.execPath, childUid } =
     }
   }
 
-  return { run };
+  return { findIsolationFault, run };
 }
 
 module.exports = {

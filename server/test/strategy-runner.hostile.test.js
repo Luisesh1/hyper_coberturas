@@ -13,7 +13,7 @@ const { once } = require('node:events');
 
 const { createRunnerClient } = require('../src/strategy-runner/client');
 const {
-  HOLD, PROCESS, RUNNER_ENTRY, SERVER_DIR, embeddedWith, fakeEngine, forgedJob, job, jobProcesses, processOf, startRunnerProcess,
+  HOLD, PROCESS, RUNNER_ENTRY, SERVER_DIR, embeddedWith, fakeEngine, forgedJob, job, jobProcesses, processOf, startRunnerProcess, writeFilter,
 } = require('./helpers/strategy-runner');
 
 const embedded = createRunnerClient({ mode: 'embedded' });
@@ -193,10 +193,13 @@ test('peticiones malformadas con token reciben un rechazo', async (t) => {
 
 test('un hijo muerto por SIGKILL ajeno es un fallo del ejecutor; pasarse de su memoria, del script', async (t) => {
   const runner = await startRunnerProcess(t);
+  // Sin filtro, la estrategia podría habérselo mandado a sí misma: cuenta como suyo, o se
+  // repetiría gratis como si fallara el ejecutor. Con filtro, ver la prueba del contenedor.
+  const expected = { 'strategy-child.js': { code: 'VALIDATION_ERROR' }, 'child.js': { code: 'RUNNER_UNAVAILABLE', reason: 'killed' } };
   for (const victim of ['strategy-child.js', 'child.js']) {
     const pending = assert.rejects(
       runner.runJob(job('const end = Date.now() + 8000; while (Date.now() < end) {}', { timeoutMs: 20_000 })),
-      { code: 'RUNNER_UNAVAILABLE', reason: 'killed' },
+      expected[victim],
     );
     await new Promise((resolve) => setTimeout(resolve, 1_500));
     process.kill(processOf(jobProcesses(runner.child.pid), victim), 'SIGKILL');
@@ -214,7 +217,7 @@ test('sin descriptores libres, el ejecutor rechaza el trabajo y sigue vivo', () 
   const script = `
     const fs = require('node:fs');
     const { createRunner } = require('./src/strategy-runner/run-job');
-    const { run } = createRunner();
+    const { run } = createRunner({ withoutFilter: true });
     const body = Buffer.from(JSON.stringify(${JSON.stringify(job(HOLD).payload)}));
     const request = { type: 'validate', lane: 'live', timeoutMs: 9000, bytes: body.length, readBody: async () => body };
     (async () => {
@@ -360,7 +363,7 @@ test('el ejecutor no arranca si se le piden usuarios propios y no puede darlos',
 
 // Solo con root: en el contenedor del ejecutor, o en las pruebas sobre Node 22.
 test('cada hueco usa un usuario sin privilegios que no alcanza el socket, el token ni a los demás', { skip: process.getuid() !== 0 }, async (t) => {
-  const runner = await startRunnerProcess(t, { env: { STRATEGY_RUNNER_CHILD_UID: '20000', STRATEGY_RUNNER_BATCH_SLOTS: '2' } });
+  const runner = await startRunnerProcess(t, { env: { STRATEGY_RUNNER_CHILD_UID: '20000', STRATEGY_RUNNER_BATCH_SLOTS: '2', STRATEGY_RUNNER_FILTER: writeFilter(t) } });
   const probe = `${PROCESS}
     const net = req('node:net');
     const { setTimeout: later } = req('node:timers');
@@ -373,7 +376,7 @@ test('cada hueco usa un usuario sin privilegios que no alcanza el socket, el tok
   for (let round = 0; round < 2; round += 1) {
     const signals = (await Promise.all(lanes.map((lane) => runner.runJob(job(probe, { lane }))))).map(({ signal }) => signal);
     t.diagnostic(JSON.stringify(signals));
-    assert.deepEqual(signals.map(({ connect }) => connect), Array(5).fill('EACCES'));
+    assert.deepEqual(signals.map(({ connect }) => connect), Array(5).fill('EPERM'));
     assert.deepEqual(signals.map(({ uid }) => uid).sort(), [20000, 20001, 20002, 20003, 20004]);
     for (const { uid, gid, groups } of signals) { assert.equal(gid, uid); assert.ok(['', String(gid)].includes(groups), groups); }
     assert.deepEqual(signals.map(({ nice }) => nice), [0, 0, 0, 10, 10]);
@@ -390,4 +393,64 @@ test('cada hueco usa un usuario sin privilegios que no alcanza el socket, el tok
   await spinning;
   assert.deepEqual(jobProcesses(runner.child.pid), []);
   assert.equal(spawnSync('pgrep', ['-P', String(runner.child.pid)], { encoding: 'utf8' }).stdout.trim(), '');
+});
+
+// Solo con root y el setpriv de util-linux: en el contenedor del ejecutor. Para leer los
+// descriptores de otro usuario, ese contenedor de pruebas lleva además SYS_PTRACE y
+// DAC_READ_SEARCH; el ejecutor de verdad no los tiene.
+const canFilter = process.getuid() === 0 && spawnSync('/bin/setpriv', ['--help'], { encoding: 'utf8' }).stdout?.includes('--seccomp-filter');
+
+test('dos trabajos no pueden pasarse datos: ni red, ni loopback, ni sockets abstractos, ni señales', { skip: !canFilter && 'solo en el contenedor' }, async (t) => {
+  const runner = await startRunnerProcess(t, { env: { STRATEGY_RUNNER_CHILD_UID: '20000', STRATEGY_RUNNER_FILTER: writeFilter(t) } });
+  // Control: aquí hay quien escucha. Sin el filtro, el script conectaría.
+  const tcp = net.createServer((socket) => socket.end('futuro')).listen(0, '127.0.0.1');
+  const abstract = net.createServer((socket) => socket.end('futuro')).listen('\0lab-futuro');
+  await Promise.all([once(tcp, 'listening'), once(abstract, 'listening')]);
+  t.after(() => { tcp.close(); abstract.close(); });
+  const attack = `${PROCESS}
+    const net = req('node:net'); const dgram = req('node:dgram');
+    const fail = (emitter, ...ok) => new Promise((resolve) => { emitter.once('error', (e) => resolve(e.code)); ok.forEach((name) => emitter.once(name, () => resolve('ABIERTO'))); });
+    const result = {
+      tcp: await fail(net.connect({ host: '127.0.0.1', port: ${tcp.address().port} }), 'connect'),
+      abstract: await fail(net.connect({ path: '\\0lab-futuro' }), 'connect'),
+      listen: await fail(net.createServer().listen(${tcp.address().port + 1}, '127.0.0.1'), 'listening'),
+      abstractListen: await fail(net.createServer().listen('\\0lab-otro'), 'listening'),
+    };
+    const udp = dgram.createSocket('udp4'); const udpResult = fail(udp, 'listening'); udp.bind(0, '127.0.0.1'); result.udp = await udpResult;
+    try { req('node:child_process').spawnSync('/bin/true'); result.spawn = 'ABIERTO'; } catch (e) { result.spawn = e.code; }
+    // Lo que sí podrían ver dos usuarios del contenedor: terminales, colas y otros procesos.
+    const fs = req('node:fs');
+    const touch = { pts: () => fs.readdirSync('/dev/pts'), ptmx: () => fs.openSync('/dev/pts/ptmx', 'r+'), mqueue: () => fs.writeFileSync('/dev/mqueue/canal', 'x'), procs: () => fs.readdirSync('/proc'), tmp: () => fs.writeFileSync('/tmp/canal', 'x') };
+    for (const [name, attempt] of Object.entries(touch)) { try { attempt(); result[name] = 'ABIERTO'; } catch (e) { result[name] = e.code; } }
+    return signal.hold(result);`;
+  // A la vez, en los dos carriles: en el original, uno servía las velas y el otro las leía.
+  const results = await Promise.all(['interactive', 'batch', 'live'].map((lane) => runner.runJob(job(attack, { lane }))));
+  for (const { signal: { type: _type, ...codes } } of results) {
+    t.diagnostic(JSON.stringify(codes));
+    assert.deepEqual(Object.values(codes).filter((code) => code !== 'EPERM' && code !== 'ERR_ACCESS_DENIED'), [], JSON.stringify(codes));
+  }
+});
+
+test('la estrategia solo hereda su canal, y un SIGKILL suyo es de fuera', { skip: !canFilter && 'solo en el contenedor' }, async (t) => {
+  const runner = await startRunnerProcess(t, { env: { STRATEGY_RUNNER_CHILD_UID: '20000', STRATEGY_RUNNER_FILTER: writeFilter(t) } });
+  const spinning = runner.runJob(job('const end = Date.now() + 3000; while (Date.now() < end) {} return signal.hold();', { timeoutMs: 20_000 }));
+  await new Promise((resolve) => setTimeout(resolve, 1_500));
+  const pid = processOf(jobProcesses(runner.child.pid), 'strategy-child.js');
+  const descriptors = fs.readdirSync(`/proc/${pid}/fd`).map((fd) => [Number(fd), fs.readlinkSync(`/proc/${pid}/fd/${fd}`)]);
+  t.diagnostic(JSON.stringify(descriptors));
+  // 0: el canal con el motor; 1 y 2: /dev/null. El resto son de Node (epoll, eventfd, tuberías internas).
+  assert.match(descriptors.find(([fd]) => fd === 0)[1], /^socket:/);
+  assert.equal(descriptors.filter(([, target]) => target.startsWith('socket:')).length, 1);
+  assert.deepEqual(descriptors.filter(([, target]) => target.startsWith('/') && target !== '/dev/null'), []);
+  // Las tuberías son de Node consigo mismo: cada una aparece dos veces, sus dos extremos.
+  const pipes = descriptors.filter(([, target]) => target.startsWith('pipe:')).map(([, target]) => target);
+  for (const pipe of pipes) assert.equal(pipes.filter((other) => other === pipe).length, 2, pipe);
+  assert.match(fs.readFileSync(`/proc/${pid}/status`, 'utf8'), /Seccomp:\s+2/);
+  await spinning;
+
+  // Con el filtro, la estrategia no puede mandarse señales: un SIGKILL es de fuera.
+  const pending = assert.rejects(runner.runJob(job('for (;;) {}', { timeoutMs: 20_000 })), { code: 'RUNNER_UNAVAILABLE', reason: 'killed' });
+  await new Promise((resolve) => setTimeout(resolve, 1_500));
+  process.kill(processOf(jobProcesses(runner.child.pid), 'strategy-child.js'), 'SIGKILL');
+  await pending;
 });

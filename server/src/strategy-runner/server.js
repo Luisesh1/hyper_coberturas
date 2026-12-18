@@ -6,6 +6,8 @@
  * si esa falta (fuera de Docker no existe): --disable-sigusr1, sin el que un
  * script podría abrir el depurador de este proceso y alcanzarlo por loopback;
  * los límites de conexiones, y que nada anterior al token lance excepciones.
+ * La estrategia lleva además un filtro seccomp (STRATEGY_RUNNER_FILTER). Si no se
+ * puede instalar, no corre ningún trabajo y /health responde 503 con el motivo.
  */
 const fs = require('node:fs');
 const http = require('node:http');
@@ -57,7 +59,11 @@ function isAuthorized(req, token) {
 
 async function handle(req, res, { token, runner }) {
   const [pathname, query] = req.url.split('?', 2);
-  if (req.method === 'GET' && pathname === '/health') return reply(res, 200, { ok: true, engineVersion: ENGINE_VERSION });
+  if (req.method === 'GET' && pathname === '/health') {
+    const fault = await runner.findIsolationFault();
+    if (fault) return reply(res, 503, { ok: false, engineVersion: ENGINE_VERSION, error: `No puede aislar los scripts: ${fault}` });
+    return reply(res, 200, { ok: true, engineVersion: ENGINE_VERSION });
+  }
   if (req.method !== 'POST' || pathname !== '/jobs') return reject(res, 404, 'No encontrado');
   if (!isAuthorized(req, token)) return reject(res, 401, 'No autorizado');
 
@@ -117,11 +123,25 @@ function parseChildUid(value) {
   return uid;
 }
 
-async function startServer({ socketPath, lanes, childUid }) {
+/**
+ * STRATEGY_RUNNER_WITHOUT_FILTER=solo-pruebas-locales corre sin filtro. La imagen fija
+ * STRATEGY_RUNNER_CHILD_UID, y con él no se admite: en producción no se puede usar.
+ */
+function parseFilter({ STRATEGY_RUNNER_FILTER: filterPath, STRATEGY_RUNNER_WITHOUT_FILTER: without, STRATEGY_RUNNER_CHILD_UID: childUid }) {
+  if (!without) {
+    if (!filterPath) throw new Error('Falta STRATEGY_RUNNER_FILTER, el filtro seccomp de los scripts');
+    return { filterPath };
+  }
+  if (without !== 'solo-pruebas-locales' || childUid) throw new Error('STRATEGY_RUNNER_WITHOUT_FILTER solo vale fuera del contenedor y con el valor solo-pruebas-locales');
+  console.warn('[strategy-runner] SIN FILTRO: un script puede hablar con otro. Solo para pruebas locales.');
+  return { withoutFilter: true };
+}
+
+async function startServer({ socketPath, lanes, childUid, filter }) {
   const dir = path.dirname(socketPath);
   const tokenPath = path.join(dir, 'token');
   const token = randomBytes(32).toString('hex');
-  const runner = createRunner({ lanes, childUid });
+  const runner = createRunner({ lanes, childUid, ...filter });
 
   // Un solo ejecutor por volumen: lo que haya aquí es de un arranque anterior.
   // El grupo (node en el contenedor) es el del servidor principal; los scripts
@@ -155,6 +175,10 @@ async function startServer({ socketPath, lanes, childUid }) {
   // Node no limita los sockets con --permission: sin escritura en el
   // directorio, un hijo no puede dejar los suyos en el volumen compartido.
   fs.chmodSync(dir, 0o550);
+  // Sin esperar: mientras dura, los trabajos aguardan. Si falla, lo dice también /health.
+  runner.findIsolationFault().then((fault) => {
+    if (fault) console.error(`[strategy-runner] no puede aislar los scripts y no correrá ninguno: ${fault}`);
+  });
 }
 
 async function main() {
@@ -162,7 +186,8 @@ async function main() {
   const lanes = parseLanes(process.env.STRATEGY_RUNNER_LANES, process.env.STRATEGY_RUNNER_BATCH_SLOTS);
   assertContainerLimits(process.env);
   const childUid = parseChildUid(process.env.STRATEGY_RUNNER_CHILD_UID);
-  await startServer({ socketPath: process.env.STRATEGY_RUNNER_SOCKET || '/run/strategy/runner.sock', lanes, childUid });
+  const filter = parseFilter(process.env);
+  await startServer({ socketPath: process.env.STRATEGY_RUNNER_SOCKET || '/run/strategy/runner.sock', lanes, childUid, filter });
   console.log(`[strategy-runner] escuchando: ${Object.keys(lanes).join(', ')}`);
 }
 
