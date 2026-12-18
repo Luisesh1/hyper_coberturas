@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { buildBot } from './test/fixtures';
-import { MIXED_ACCOUNT_TEXT, activateBlock, archiveBlock, describeMixedAccount, updateBlock } from './botView';
+import {
+  MIXED_ACCOUNT_TEXT, activateBlock, archiveBlock, describeMixedAccount, executionLabel, updateBlock,
+} from './botView';
 
 const managedPosition = { side: 'long', size: 1, openedAt: 1 };
 const mixed = (overrides = {}) => buildBot({ status: 'paused', runtime: { systemPauseReason: 'mixed_account' }, ...overrides });
@@ -61,5 +63,13 @@ describe('describeMixedAccount', () => {
     const active = describeMixedAccount(buildBot({ status: 'active' }), { purpose: 'hedge' });
     expect(active).toMatch(/se rechazan/);
     expect(active).not.toMatch(/Nadie gestiona/);
+  });
+});
+
+describe('executionLabel', () => {
+  it('nombra la anterior y la nueva, y una que no conoce como desconocida', () => {
+    expect(executionLabel({ executionProfile: 'legacy' })).toBe('Ejecución anterior');
+    expect(executionLabel({ executionProfile: 'parity' })).toBe('Ejecución nueva');
+    expect(executionLabel({ executionProfile: 'parity-v9' })).toBe('Ejecución desconocida');
   });
 });
