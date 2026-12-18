@@ -9,6 +9,15 @@ describe('errores del laboratorio', () => {
   it('elige el texto por código y, si no lo conoce, usa el del servidor', () => {
     expect(describeLabError(failure('EXPERIMENT_LIMIT'))).toMatch(/20 pruebas/);
     expect(describeLabError(failure('OTRO'))).toBe('texto del servidor');
+  });
+  it('un script muerto por memoria o parado por la máquina no es «el servicio no responde»', () => {
+    const killed = describeLabError(failure('RUNNER_KILLED', 503));
+    const busy = describeLabError(failure('RUNNER_BUSY', 503));
+    const requeued = describeLabError(failure('RUNNER_REQUEUE', 503));
+    expect(killed).toMatch(/memoria/);
+    expect(busy).toMatch(/muy ocupada/);
+    expect(requeued).toMatch(/memoria/);
+    for (const text of [killed, busy, requeued]) expect(text).not.toMatch(/no responde/);
     expect(describeLabError(Object.assign(new Error('Sesión expirada'), { status: 401 }))).toMatch(/sesión/i);
   });
   it('separa los errores por campo', () => {
