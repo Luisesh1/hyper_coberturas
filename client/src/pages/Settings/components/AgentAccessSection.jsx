@@ -4,7 +4,7 @@ import { useConfirmAction } from '../../../hooks/useConfirmAction';
 import { ConfirmDialog } from '../../../components/shared/ConfirmDialog';
 import { Notice } from '../../../components/shared/Notice';
 import { Spinner } from '../../../components/shared/Spinner';
-import { formatAbsolute, formatRelative } from '../../../utils/formatters';
+import { formatAbsolute, formatDate, formatRelative } from '../../../utils/formatters';
 import { formatApiError } from '../../../utils/errorFormatter';
 import styles from './AgentAccessSection.module.css';
 
@@ -87,7 +87,7 @@ function Connection({ grant, name, shared, onRevoke }) {
           {grant.scopes.map((scope) => <span key={scope} className={styles.tag}>{SCOPE_LABELS[scope] ?? scope}</span>)}
         </div>
         <span className={styles.small}>
-          Responde a {grant.redirectHost} · conectada el {formatAbsolute(grant.createdAt)}
+          Desde {grant.redirectHost} · conectada el {formatDate(grant.createdAt)}
         </span>
         <span className={styles.small} title={grant.lastUsedAt ? formatAbsolute(grant.lastUsedAt) : undefined}>{used}</span>
       </div>
@@ -95,7 +95,7 @@ function Connection({ grant, name, shared, onRevoke }) {
         type="button"
         className={`btn btn-secondary ${styles.button} ${styles.danger}`}
         onClick={() => onRevoke(grant, name)}
-        aria-label={shared ? `Desconectar ${name}, conectada el ${formatAbsolute(grant.createdAt)}` : `Desconectar ${name}`}
+        aria-label={shared ? `Desconectar ${name}, conectada el ${formatDate(grant.createdAt)}` : `Desconectar ${name}`}
       >
         Desconectar
       </button>
