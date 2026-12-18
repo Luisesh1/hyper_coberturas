@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 /**
  * Ensayo de los ejecutores con la máquina ocupada: ¿retrasan los backtests a los
- * bots?, ¿acaban?, ¿muere alguien por memoria?
+ * bots?, ¿acaban?, ¿muere alguien por memoria? Dos agentes validan sin parar en su
+ * carril (`agent`), como por MCP, salvo en `sin-regulador`.
  *
  *   node scripts/rehearse-backtest-load.cjs <carpeta de salida> [escenario...]
  *
@@ -111,7 +112,9 @@ function health(dir) {
 
 /** Evalúa como un bot cada segundo mientras pasan `jobs` backtests; apunta todo. */
 async function load(name, optionsText) {
-  const { jobs, atOnce, candles, timeoutMs, freezeFor = 0, freezeEvery = 120, seconds = 0, maxSeconds = Infinity, validations = false } = JSON.parse(optionsText);
+  const {
+    jobs, atOnce, candles, timeoutMs, freezeFor = 0, freezeEvery = 120, seconds = 0, maxSeconds = Infinity, validations = false, agents = 0,
+  } = JSON.parse(optionsText);
   const { source, params, series } = JSON.parse(read('/out/payload.json'));
   const context = (count) => ({ market: { candles: series.slice(-count) }, account: { position: null }, params });
   const live = Buffer.from(JSON.stringify({ source, context: context(500), customIndicators: [] }));
@@ -149,6 +152,18 @@ async function load(name, optionsText) {
     note({ kind: 'editor', ms: Math.round(ms), status, error: status === 200 ? undefined : String(data).slice(0, 200) });
   }, 20_000);
 
+  // Agentes validando sin parar en su carril, como por MCP.
+  let stopAgents = false;
+  const agentCalls = [];
+  const agent = async () => {
+    while (!stopAgents) {
+      const { ms, status } = await post(BATCH, { type: 'validate', lane: 'agent', timeoutMs: 1_500 }, live);
+      agentCalls.push(note({ kind: 'agent', ms: Math.round(ms), status }));
+      if (status !== 200) await sleep(1_000);
+    }
+  };
+  const agentLoops = Array.from({ length: agents }, agent);
+
   let next = 0;
   const work = async () => {
     while (next < jobs && now() < maxSeconds) {
@@ -176,6 +191,8 @@ async function load(name, optionsText) {
   while (now() < seconds) await sleep(1_000);
   clearInterval(evaluate);
   clearInterval(editor);
+  stopAgents = true;
+  await Promise.all(agentLoops);
   await sleep(4_000);
   clearInterval(observe);
   fs.rmSync('/out/force', { force: true });
@@ -186,8 +203,15 @@ async function load(name, optionsText) {
     const at = (p) => list[Math.min(list.length - 1, Math.floor(list.length * p))];
     return [key, { n: list.length, p50: at(0.5), p95: at(0.95), max: list.at(-1) }];
   }));
+  const agentOk = agentCalls.filter(({ status }) => status === 200).map(({ ms }) => ms).sort((a, b) => a - b);
+  const agentSummary = agents ? {
+    n: agentCalls.length,
+    statuses: agentCalls.reduce((all, { status }) => ({ ...all, [status]: (all[status] || 0) + 1 }), {}),
+    p50: agentOk[Math.floor(agentOk.length * 0.5)] ?? null,
+    p95: agentOk[Math.min(agentOk.length - 1, Math.floor(agentOk.length * 0.95))] ?? null,
+  } : undefined;
   console.log(JSON.stringify({
-    name, seconds: Math.round(now()), live: live95, liveFailures: evaluations.filter(({ status }) => status !== 200).length, modes, minFreeMb: minFree, backtests: finished,
+    name, seconds: Math.round(now()), live: live95, agents: agentSummary, liveFailures: evaluations.filter(({ status }) => status !== 200).length, modes, minFreeMb: minFree, backtests: finished,
   }));
 }
 
@@ -222,7 +246,7 @@ async function competing(out, { name, cpus, machineMb, restMb, slots, batchMemor
   const machine = ['-v', `/sys/fs/cgroup/${SLICE}:/machine:ro`, ...env({ MACHINE_MB: machineMb - restMb })];
   docker('run', '-d', '--name', `${PREFIX}-batch`, ...HARDENED, ...pinned, ...memory(batchMemory), '--cpus', batchCpus, '--cpu-shares', '64',
     ...machine, '-v', `${__filename}:/rehearse.cjs:ro`, '-v', `${out}:/out:ro`, ...env({
-      STRATEGY_RUNNER_LANES: 'interactive,batch', STRATEGY_RUNNER_BATCH_SLOTS: slots, STRATEGY_RUNNER_GOVERNOR: governor,
+      STRATEGY_RUNNER_LANES: 'interactive,batch,agent', STRATEGY_RUNNER_BATCH_SLOTS: slots, STRATEGY_RUNNER_GOVERNOR: governor,
       NODE_OPTIONS: '--require /rehearse.cjs', REHEARSE_ROLE: 'preload',
     }), '-v', `${PREFIX}-batch:/run/strategy`, IMAGE);
   // Uno por núcleo, con el peso normal de cualquier otro contenedor.
@@ -248,7 +272,7 @@ async function shortage(out, { name, plan, options }) {
     '--tmpfs', '/run/strategy', '--tmpfs', '/run/live', '-v', `${__filename}:/rehearse.cjs:ro`, '-v', `${out}:/out`, IMAGE, 'sleep', 'infinity');
   const start = (values) => docker('exec', '-d', ...env({ STRATEGY_RUNNER_CHILD_UID: 20_000, ...values }), box, 'node', '--disable-sigusr1', 'src/strategy-runner/server.js');
   start({ STRATEGY_RUNNER_LANES: 'live', STRATEGY_RUNNER_SOCKET: '/run/live/runner.sock', STRATEGY_RUNNER_CHILD_UID: 21_000 });
-  start({ STRATEGY_RUNNER_LANES: 'interactive,batch', MACHINE_MB: machineMb, MACHINE_DIR: '/sys/fs/cgroup', NODE_OPTIONS: '--require /rehearse.cjs', REHEARSE_ROLE: 'preload' });
+  start({ STRATEGY_RUNNER_LANES: 'interactive,batch,agent', MACHINE_MB: machineMb, MACHINE_DIR: '/sys/fs/cgroup', NODE_OPTIONS: '--require /rehearse.cjs', REHEARSE_ROLE: 'preload' });
   await sleep(3_000);
   docker('exec', '-d', '--user', '1000:1000', box, 'node', '--expose-gc', '/rehearse.cjs', 'hog', JSON.stringify(plan));
   const summary = await dockerWait('exec', '--user', '1000:1000', ...env({ MACHINE_MB: machineMb, MACHINE_DIR: '/sys/fs/cgroup', LIVE_DIR: '/run/live', BATCH_DIR: '/run/strategy' }), box, 'node', '/rehearse.cjs', 'load', name, JSON.stringify(options));
@@ -261,23 +285,23 @@ const ALTERNATE = { freezeFor: 30, freezeEvery: 180, maxSeconds: 2_700 };
 const SCENARIOS = {
   // Los rivales ocupan el 40 % de cada núcleo: más que lo habitual en producción.
   cpu1: (out) => competing(out, {
-    name: 'cpu1', cpus: '7', machineMb: 2_048, restMb: 500, slots: 1, batchMemory: '768m', batchCpus: '1', duty: 40, options: { ...FULL, ...ALTERNATE, jobs: 10, atOnce: 1 },
+    name: 'cpu1', cpus: '7', machineMb: 2_048, restMb: 500, slots: 1, batchMemory: '768m', batchCpus: '1', duty: 40, options: { ...FULL, ...ALTERNATE, jobs: 10, atOnce: 1, agents: 2 },
   }),
   cpu4: (out) => competing(out, {
-    name: 'cpu4', cpus: '4,5,6,7', machineMb: 4_096, restMb: 1_000, slots: 2, batchMemory: '1g', batchCpus: '2', duty: 40, options: { ...FULL, ...ALTERNATE, jobs: 10, atOnce: 2 },
+    name: 'cpu4', cpus: '4,5,6,7', machineMb: 4_096, restMb: 1_000, slots: 2, batchMemory: '1g', batchCpus: '2', duty: 40, options: { ...FULL, ...ALTERNATE, jobs: 10, atOnce: 2, agents: 2 },
   }),
   // Un núcleo lleno todo el tiempo: el plazo y los turnos.
   'sin-regulador': (out) => competing(out, {
     name: 'sin-regulador', cpus: '7', machineMb: 2_048, restMb: 500, slots: 1, batchMemory: '768m', batchCpus: '1', duty: 100, governor: 'off', options: { ...FULL, candles: 10_000, jobs: 1, atOnce: 1, validations: true },
   }),
   saturado: (out) => competing(out, {
-    name: 'saturado', cpus: '7', machineMb: 2_048, restMb: 500, slots: 1, batchMemory: '768m', batchCpus: '1', duty: 100, options: { candles: 2_000, timeoutMs: 20_000, jobs: 1, atOnce: 1, validations: true },
+    name: 'saturado', cpus: '7', machineMb: 2_048, restMb: 500, slots: 1, batchMemory: '768m', batchCpus: '1', duty: 100, options: { candles: 2_000, timeoutMs: 20_000, jobs: 1, atOnce: 1, validations: true, agents: 2 },
   }),
   // MB libres: poco a poco por debajo de la reserva, un pico hasta casi nada y otra vez normal.
   memoria: (out) => shortage(out, {
     name: 'memoria',
     plan: [[0, null], [30, null], [31, 450], [60, 450], [130, 250], [180, 250], [181, null], [260, null], [261, 90], [300, 90], [301, null], [100_000, null]],
-    options: { ...FULL, jobs: 2, atOnce: 1, seconds: 330 },
+    options: { ...FULL, jobs: 2, atOnce: 1, seconds: 330, agents: 2 },
   }),
 };
 
