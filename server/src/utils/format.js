@@ -15,25 +15,7 @@ function formatPrice(price) {
 }
 
 /**
- * El número en decimal sin exponente, con las cifras de su forma más corta: la
- * que escribió quien lo calculó (73.167318, no 73.16731799999999).
- */
-function toPlainDecimal(value) {
-  const text = String(value);
-  if (!/e/i.test(text)) return text;
-  const [mantissa, exponent] = text.split(/e/i);
-  const [integerPart, fractionalPart = ''] = mantissa.split('.');
-  const digits = integerPart + fractionalPart;
-  const point = integerPart.length + Number(exponent);
-  if (point <= 0) return `0.${'0'.repeat(-point)}${digits}`;
-  if (point >= digits.length) return digits + '0'.repeat(point - digits.length);
-  return `${digits.slice(0, point)}.${digits.slice(point)}`;
-}
-
-/**
  * Formats a size to the asset's decimal precision, truncating (not rounding).
- * Trunca la forma decimal más corta, no el valor binario: con 8 cifras o más,
- * este queda justo por debajo de una cantidad exacta y se perdía un paso.
  */
 function formatSize(size, szDecimals) {
   const numericSize = parseFloat(size);
@@ -41,7 +23,9 @@ function formatSize(size, szDecimals) {
     return (0).toFixed(szDecimals);
   }
 
-  const [integerPart, fractionalPart = ''] = toPlainDecimal(numericSize).split('.');
+  const [integerPart, fractionalPart = ''] = numericSize
+    .toFixed(szDecimals + 8)
+    .split('.');
 
   // Sin decimales no hay parte fraccionaria: "12." no es un numero canonico.
   if (szDecimals <= 0) return integerPart;
