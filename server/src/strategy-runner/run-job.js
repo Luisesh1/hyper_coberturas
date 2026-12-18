@@ -600,6 +600,9 @@ function createRunner({
         const line = await (isGoverned(lane) ? runGoverned : runChild)({
           execPath, type, body, timeoutMs, wallMs: maxWallMs(lanes[lane], timeoutMs), busyError: () => starvedError(lane), readUsage,
           nice, killFirst, uid, signal, onState, onEnd: onJobEnd && ((info) => onJobEnd({ lane, type, ...info })),
+        }).catch((error) => {
+          // Solo la cola vuelve a lanzar lo soltado; a quien espera la respuesta (un agente) se le dice.
+          throw error instanceof RunnerRequeueError && lane !== 'batch' ? starvedError(lane) : error;
         });
         await assertSafeResult(line, type, { signal });
         await deliver?.(line);

@@ -473,6 +473,23 @@ test('soltar un batch: muere el más reciente con un código propio y libera el 
   governor.shed(); // sin nadie en marcha no hace nada
 });
 
+test('las validaciones de los agentes también se regulan; si se sueltan, «máquina ocupada»', async () => {
+  const governor = manualGovernor(1);
+  const runner = createRunner({ governor });
+  const first = runner.run(batch(spin(1_500)));
+  await running(runner);
+  // Con un solo hueco, la del agente arranca congelada detrás del backtest.
+  const agent = assert.rejects(runner.run(raw(job(spin(300), { lane: 'agent' }))), { code: 'RUNNER_UNAVAILABLE', reason: 'busy', message: /ocupada/ });
+  const [, newest] = await frozen(runner, 1).then(() => running(runner, 2));
+  await waitFor(() => processState(newest) === 'T', 'la del agente congelada');
+  // La de la persona no espera a nada de eso.
+  assert.match(String(await runner.run(raw(job(HOLD, { lane: 'interactive' })))), /hold/);
+  governor.shed();
+  await agent;
+  assert.equal(processState(newest), 'muerto');
+  assert.match(String(await first), /hold/);
+});
+
 test('si el cliente aborta con el hijo congelado, muere y libera el hueco', async () => {
   const governor = manualGovernor(1);
   const runner = createRunner({ governor });
