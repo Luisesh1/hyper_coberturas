@@ -242,6 +242,28 @@ for (const size of SIZES) {
         await check('bot-desde-version');
       });
 
+      test('una versión guardada por una aplicación: cambiar un bot o crear uno pide que lo confirmes tú', async () => {
+        state.versions.find(({ id }) => id === 103).createdByApp = 'Claude';
+        await page.goto('/laboratorio/11/despliegue?version=103');
+        await expect(page.getByText('Guardada por la aplicación «Claude»')).toBeVisible();
+        await page.getByRole('button', { name: 'Cambiar el bot #12 a la v3' }).click();
+        const dialog = page.getByRole('dialog');
+        await expect(dialog).toContainText('la guardó la aplicación «Claude», no tú');
+        await expect(dialog).toContainText('de la v2 a la v3');
+        await check('cambiar-bot-app');
+        await dialog.getByRole('button', { name: 'Cancelar' }).click();
+        await expect(dialog).toBeHidden();
+
+        await page.goto('/laboratorio/bots?bot=nuevo&estrategia=11&version=103');
+        await expect(page.getByText(/Guardada por la aplicación «Claude», no por ti/)).toBeVisible();
+        await check('bot-version-app');
+        await page.getByRole('button', { name: /Cuenta Hyperliquid/ }).click();
+        await page.getByRole('listbox').getByRole('option').first().click();
+        await page.getByRole('button', { name: 'Crear bot' }).click();
+        await expect(page.getByRole('dialog')).toContainText('la guardó la aplicación «Claude», no tú');
+        await check('crear-bot-app');
+      });
+
       test('indicadores: se edita y se avisa antes de perderlo', async () => {
         await page.goto('/laboratorio/indicadores');
         if (isPhone) await check('indicadores-lista');

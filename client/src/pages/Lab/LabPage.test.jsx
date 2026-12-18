@@ -8,7 +8,7 @@ const api = vi.hoisted(() => {
   return {
     strategiesApi: fns('list', 'getById', 'create', 'update', 'remove', 'validateDraft', 'listVersions', 'saveVersion', 'getVersion', 'diffVersions'),
     indicatorsApi: fns('list', 'create', 'update', 'remove'),
-    botsApi: fns('list', 'getById', 'getRuns'),
+    botsApi: fns('list', 'getById', 'getRuns', 'updateVersion'),
     labApi: fns('listExperiments', 'getExperiment', 'createExperiment', 'cancelExperiment', 'getRun', 'compareRuns', 'listDecisions', 'recordDecision'),
     backtestingApi: fns('simulate'),
     marketApi: fns('getCandles'),
@@ -462,6 +462,41 @@ describe('despliegue', () => {
     await click('Cargar la v2 en una cuenta');
     expect(screen.queryByRole('dialog')).toBeNull();
     await waitFor(() => expect(url(router)).toBe('/laboratorio/bots?bot=nuevo&estrategia=7&version=42'));
+  });
+
+  it('si sus decisiones pueden estar en páginas sin leer, también pregunta', async () => {
+    labApi.listDecisions.mockResolvedValue(page([{ ...decision(9), versionId: 41 }], { nextCursor: 'mas' }));
+    renderLab('/laboratorio/7/despliegue?version=42');
+    await screen.findByText('Ninguna entre las más recientes.');
+    await click('Cargar la v2 en una cuenta');
+    expect(screen.getByRole('dialog').textContent).toMatch(/las anteriores no se han comprobado/);
+  });
+
+  it('cambiar un bot pausado a una versión de una aplicación también lo confirmas tú', async () => {
+    strategiesApi.listVersions.mockResolvedValue([version(2, 1, { createdByApp: 'Claude' }), version(1, null)]);
+    labApi.listDecisions.mockResolvedValue(page([decision(1)]));
+    botsApi.list.mockResolvedValue([{ id: 12, strategyId: 7, status: 'paused', version: { id: 41, number: 1 }, account: { alias: 'Bots' }, asset: 'BTC', timeframe: '1h', leverage: 3, sizeUsd: 10 }]);
+    botsApi.updateVersion.mockResolvedValue({ id: 12, version: { id: 42, number: 2 } });
+    renderLab('/laboratorio/7/despliegue?version=42');
+    await click('Cambiar el bot #12 a la v2');
+    const dialog = screen.getByRole('dialog');
+    expect(dialog.textContent).toMatch(/la guardó la aplicación «Claude», no tú/);
+    expect(dialog.textContent).toMatch(/Pasará de la v1 a la v2/);
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Cancelar' }));
+    expect(botsApi.updateVersion).not.toHaveBeenCalled();
+    await click('Cambiar el bot #12 a la v2');
+    await userEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Sí, la he revisado' }));
+    await waitFor(() => expect(botsApi.updateVersion).toHaveBeenCalledWith(12, 42));
+  });
+
+  it('cambiar un bot a una versión tuya y que decidiste seguir: el diálogo de siempre', async () => {
+    botsApi.list.mockResolvedValue([{ id: 12, strategyId: 7, status: 'paused', version: { id: 42, number: 2 }, account: { alias: 'Bots' }, asset: 'BTC', timeframe: '1h', leverage: 3, sizeUsd: 10 }]);
+    labApi.listDecisions.mockResolvedValue(page([{ ...decision(3), versionId: 41 }]));
+    renderLab('/laboratorio/7/despliegue?version=41');
+    await click('Cambiar el bot #12 a la v1');
+    const dialog = screen.getByRole('dialog');
+    expect(dialog.textContent).not.toMatch(/aplicación/);
+    expect(within(dialog).getByRole('button', { name: 'Cambiar' })).toBeTruthy();
   });
 
   it('con un bot activo no se puede archivar y dice cuál es', async () => {

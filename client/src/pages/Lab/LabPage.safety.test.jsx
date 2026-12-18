@@ -95,6 +95,77 @@ describe('cargar una versión en una cuenta', () => {
   });
 });
 
+describe('una versión de una aplicación, desde Bots', () => {
+  const created = { id: 30, strategyId: 7, strategyName: 'Cruce', accountId: 2, account, asset: 'BTC', timeframe: '1h', sizeUsd: 100, leverage: 10, marginMode: 'cross', params: {}, status: 'draft', version: { id: 43, number: 3 } };
+  const byApp = (id) => ({ id, number: id - 40, scriptSource: strategy().scriptSource, params: {}, indicators: [], createdByApp: 'Claude' });
+  const chooseAccount = async () => {
+    await userEvent.click(screen.getByLabelText(/Cuenta Hyperliquid/));
+    await userEvent.click(await screen.findByText('Robots'));
+  };
+
+  it('abierta por la dirección: el editor dice quién la guardó y crear el bot pide que lo confirmes', async () => {
+    trading.accounts = [account];
+    strategiesApi.list.mockResolvedValue([strategy({ assetUniverse: ['*'] })]);
+    strategiesApi.getVersion.mockImplementation(async (id) => byApp(id));
+    botsApi.create.mockResolvedValue(created);
+    botsApi.getRuns.mockResolvedValue([]);
+    renderLab('/laboratorio/bots?bot=nuevo&estrategia=7&version=43');
+    await screen.findByText(/Usará la v3/);
+    expect(screen.getByText(/no por ti\. Revisa su código/).textContent).toMatch(/Guardada por la aplicación «Claude», no por ti/);
+    await chooseAccount();
+    await click('Crear bot');
+    const dialog = await screen.findByRole('dialog');
+    expect(dialog.textContent).toMatch(/la guardó la aplicación «Claude», no tú/);
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Cancelar' }));
+    expect(botsApi.create).not.toHaveBeenCalled();
+    await click('Crear bot');
+    await userEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Sí, la he revisado' }));
+    await waitFor(() => expect(botsApi.create).toHaveBeenCalledWith(expect.objectContaining({ strategyId: 7, strategyVersionId: 43 })));
+  });
+
+  it('con el formulario incompleto no pregunta: primero dice qué falta', async () => {
+    strategiesApi.list.mockResolvedValue([strategy({ assetUniverse: ['*'] })]);
+    strategiesApi.getVersion.mockImplementation(async (id) => byApp(id));
+    botsApi.getRuns.mockResolvedValue([]);
+    renderLab('/laboratorio/bots?bot=nuevo&estrategia=7&version=46');
+    await screen.findByText(/Usará la v6/);
+    await click('Crear bot');
+    await waitFor(() => expect(screen.getAllByText('Selecciona una cuenta').some(({ className }) => /fieldError/.test(className))).toBe(true));
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(botsApi.create).not.toHaveBeenCalled();
+  });
+
+  it('si no se pueden leer las decisiones, también pregunta', async () => {
+    trading.accounts = [account];
+    strategiesApi.list.mockResolvedValue([strategy({ assetUniverse: ['*'] })]);
+    labApi.listDecisions.mockRejectedValue(failure('sin red'));
+    botsApi.getRuns.mockResolvedValue([]);
+    renderLab('/laboratorio/bots?bot=nuevo&estrategia=7&version=44');
+    await screen.findByText(/Usará la v4/);
+    await chooseAccount();
+    await click('Crear bot');
+    expect((await screen.findByRole('dialog')).textContent).toMatch(/No se han podido comprobar las decisiones/);
+  });
+
+  it('ya confirmada al cargarla en el Laboratorio, no se pregunta otra vez', async () => {
+    trading.accounts = [account];
+    strategiesApi.list.mockResolvedValue([strategy({ assetUniverse: ['*'] })]);
+    strategiesApi.listVersions.mockResolvedValue([version(5, 4, { createdByApp: 'Claude' }), version(1, null)]);
+    strategiesApi.getVersion.mockImplementation(async (id) => byApp(id));
+    botsApi.create.mockResolvedValue({ ...created, version: { id: 45, number: 5 } });
+    botsApi.getRuns.mockResolvedValue([]);
+    const router = renderLab('/laboratorio/7/despliegue?version=45');
+    await click('Cargar la v5 en una cuenta');
+    await userEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Sí, la he revisado' }));
+    await waitFor(() => expect(url(router)).toBe('/laboratorio/bots?bot=nuevo&estrategia=7&version=45'));
+    await screen.findByText(/Usará la v5/);
+    await chooseAccount();
+    await click('Crear bot');
+    await waitFor(() => expect(botsApi.create).toHaveBeenCalledWith(expect.objectContaining({ strategyVersionId: 45 })));
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
+});
+
 describe('lo que no se ha guardado', () => {
   it('si la pantalla desaparece de golpe se ofrece al volver, y recuperarlo lo pone en el editor', async () => {
     signIn();

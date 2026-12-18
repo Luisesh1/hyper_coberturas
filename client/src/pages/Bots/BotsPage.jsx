@@ -16,6 +16,7 @@ import { SaveConflict } from '../../components/shared/SaveConflict';
 import { UnsavedOffer } from '../../components/shared/UnsavedOffer';
 import { LabHome } from '../Lab/components/LabHome';
 import { LAB_BOTS } from '../Lab/labRoutes';
+import { doubtsQuestion, loadAppDoubts, markReviewed, wasReviewed } from '../Lab/lib/appDoubts';
 import { useBotForm } from './hooks/useBotForm';
 import { LastExperimentHint } from './components/LastExperimentHint';
 import { BotSidebar } from './components/BotSidebar';
@@ -181,6 +182,14 @@ function BotsPage({ selectedAsset }) {
   };
 
   const save = async (options) => {
+    // Un bot nuevo con una versión elegida (desde el Laboratorio o por la dirección): si la
+    // respalda una aplicación y no la persona, que lo confirme, como al cargarla en el Laboratorio.
+    const { id: editing, strategyId, versionId } = botForm.form;
+    if (!editing && versionId && !wasReviewed(versionId) && botForm.validate()) {
+      const doubts = await loadAppDoubts(strategyId, versionId);
+      if (doubts.length && !(await confirm(doubtsQuestion('¿Crear el bot con esta versión?', doubts)))) return;
+      if (doubts.length) markReviewed(versionId);
+    }
     const id = await botForm.save(options);
     if (id) guard.allow(() => route.open(id));
   };

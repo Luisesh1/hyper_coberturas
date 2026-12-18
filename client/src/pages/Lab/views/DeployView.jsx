@@ -9,6 +9,7 @@ import { botsApi } from '../../../services/api';
 import { isUsableByBots } from '../../../utils/accountPurpose';
 import { updateBlock } from '../../Bots/botView';
 import { botPath, strategyPath } from '../labRoutes';
+import { appDoubts, doubtsQuestion, markReviewed } from '../lib/appDoubts';
 import { describeLabError } from '../lib/labErrors';
 import { plural, signedUsd } from '../lib/labFormat';
 import ui from '../Lab.module.css';
@@ -37,22 +38,21 @@ export function DeployView({ strategy, versions, bots, allBots, experiments, dec
   const load = async () => {
     const doubts = appDoubts(version, decisions);
     if (doubts.length) {
-      const ok = await confirm({
-        title: `¿Cargar la v${version.number}?`,
-        message: `${doubts.join(' ')} Revisa el código y las pruebas antes. El bot no operará hasta que lo actives y confirmes.`,
-        confirmLabel: 'Sí, la he revisado', variant: 'info',
-      });
-      if (!ok) return;
+      if (!await confirm(doubtsQuestion(`¿Cargar la v${version.number}?`, doubts))) return;
+      markReviewed(version.id);
     }
     navigate(botPath('nuevo', { estrategia: String(strategy.id), version: String(version.id) }));
   };
   const change = async (bot) => {
     const hasOwnParams = Object.keys(bot.params || {}).length > 0;
-    const ok = await confirm({
-      title: `Cambiar el bot #${bot.id}`,
-      message: `Pasará ${bot.version ? `de la v${bot.version.number} ` : ''}a la v${version.number}, con la misma cuenta y el mismo tamaño. No se activará solo.${hasOwnParams ? ' Conserva sus parámetros propios: si cambian algo, se guardará una versión con ellos y el mismo código.' : ''}`,
-      confirmLabel: 'Cambiar', variant: 'info',
-    });
+    const title = `Cambiar el bot #${bot.id}`;
+    const move = `Pasará ${bot.version ? `de la v${bot.version.number} ` : ''}a la v${version.number}, con la misma cuenta y el mismo tamaño.`;
+    const own = hasOwnParams ? ' Conserva sus parámetros propios: si cambian algo, se guardará una versión con ellos y el mismo código.' : '';
+    // Este bot ya tiene cuenta: al reactivarlo ejecutaría lo que puso la aplicación.
+    const doubts = appDoubts(version, decisions);
+    const ok = await confirm(doubts.length
+      ? doubtsQuestion(title, doubts, ` ${move}${own}`)
+      : { title, message: `${move} No se activará solo.${own}`, confirmLabel: 'Cambiar', variant: 'info' });
     if (!ok) return;
     setChangingId(bot.id);
     setFailure(null);
@@ -156,19 +156,6 @@ function DecisionFact({ strategyId, version, decisions }) {
     );
   }
   return <Fact isOk={goOn} title={goOn ? 'Decidiste seguir con ella' : 'La descartaste'}>{last.reason}</Fact>;
-}
-
-/** Por qué pedir confirmación antes de cargar la versión: lo que puso una aplicación y no tú. */
-function appDoubts(version, decisions) {
-  const own = decisions.items.filter(({ versionId }) => versionId === version.id);
-  const appGoOn = own.find(({ decision, createdByApp }) => decision === 'continuar' && createdByApp);
-  const personGoOn = own.some(({ decision, createdByApp }) => decision === 'continuar' && !createdByApp);
-  return [
-    ...(version.createdByApp ? [`Esta versión la guardó la aplicación «${version.createdByApp}», no tú.`] : []),
-    ...(appGoOn && !personGoOn ? [`Solo la aplicación «${appGoOn.createdByApp}» decidió seguir con ella.`] : []),
-    // Sin las decisiones a la vista no se puede saber quién decidió: mejor preguntar.
-    ...(!decisions.isLoaded || decisions.error ? ['No se han podido comprobar las decisiones sobre esta versión.'] : []),
-  ];
 }
 
 function AccountFact({ accounts, error, isLoading }) {
