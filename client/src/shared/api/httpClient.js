@@ -63,7 +63,9 @@ export function createHttpClient({
       }
 
       if (response.status === 401) {
-        onUnauthorized?.();
+        // Solo si sigue siendo la sesión con la que salió: una respuesta tardía a una
+        // sesión ya sustituida (p. ej., tras cambiar la contraseña) no cierra la nueva.
+        if ((getToken?.() ?? null) === (token ?? null)) onUnauthorized?.();
         const error = new Error('Sesión expirada');
         error.code = payload?.errorInfo?.code || payload?.code || 'AUTH_ERROR';
         error.status = 401;
