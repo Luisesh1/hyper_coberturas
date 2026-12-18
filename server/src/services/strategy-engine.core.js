@@ -436,8 +436,11 @@ async function checkLiveWindow(ask, payload, candles, samples) {
         candles: candles.slice(index + 1 - LIVE_LEGACY_WINDOW, index + 1), account: { position }, now: candle.closeTime,
       });
       if (JSON.stringify(readSignal(reply.signal)) !== signal) differing += 1;
-    } catch {
-      // Con menos velas falla: en vivo tampoco decidiría lo mismo.
+    } catch (error) {
+      // Solo un fallo del script (un Error tal cual, el de la estrategia) cuenta: con menos
+      // velas falla, y en vivo tampoco decidiría lo mismo. Un trabajo parado, una
+      // estrategia que ya no está o un límite superado no son una diferencia.
+      if (error?.constructor !== Error) throw error;
       differing += 1;
     }
   }

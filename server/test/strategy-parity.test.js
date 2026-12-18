@@ -42,6 +42,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 
 const core = require('../src/services/strategy-engine.core');
+const { JobAbortedError, ValidationError } = require('../src/errors/app-error');
 const TradingService = require('../src/services/trading.service');
 const balanceCacheService = require('../src/services/balance-cache.service');
 const { executeActions } = require('../src/services/lab/live-operator');
@@ -745,9 +746,41 @@ test('el histórico avisa si la estrategia decidiría otra cosa con las velas qu
   assert.equal(plain.warnings, undefined);
   assert.deepEqual(result.trades, plain.trades);
 
+
   // Las que solo miran las últimas velas no avisan.
   for (const name of ['custom_indicator']) {
     const quiet = await core.runBacktest({ ...payloadOf(CASES[name], candles), liveWindowCheck: true }, createAsk());
     assert.equal(quiet.warnings, undefined, name);
   }
+});
+
+test('la comprobación de la ventana no convierte un trabajo parado en un aviso', async () => {
+  const counted = { ...CASES.partial_target_sl_tp, warmup: 100 };
+  class Gone extends Error {}
+  for (const failure of [() => new JobAbortedError(), () => new Gone('sin estrategia'), () => new ValidationError('El resultado del script supera el máximo')]) {
+    let loads = 0;
+    let asked = 0;
+    const real = createAsk();
+    // La primera carga es la del histórico; desde la segunda, la comprobación.
+    const ask = async (op, ...rest) => {
+      if (op === 'load') loads += 1;
+      if (loads > 1) {
+        asked += 1;
+        throw failure();
+      }
+      return real(op, ...rest);
+    };
+    await assert.rejects(core.runBacktest({ ...payloadOf(counted, candles), liveWindowCheck: true }, ask), failure().constructor);
+    assert.equal(asked, 1, 'se para en la primera, sin repetir las 20');
+  }
+  // Un fallo del propio script sí cuenta como «decide otra cosa».
+  let loads = 0;
+  const real = createAsk();
+  const failing = async (op, ...rest) => {
+    if (op === 'load') loads += 1;
+    if (loads > 1 && op === 'evaluate') throw new Error('TypeError: no hay tantas velas');
+    return real(op, ...rest);
+  };
+  const result = await core.runBacktest({ ...payloadOf(counted, candles), liveWindowCheck: true }, failing);
+  assert.equal(result.warnings[0].differing, result.warnings[0].checked);
 });
