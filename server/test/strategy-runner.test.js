@@ -8,6 +8,7 @@ const { spawn, spawnSync } = require('node:child_process');
 const { once } = require('node:events');
 
 const { createRunnerClient, RunnerUnavailableError } = require('../src/strategy-runner/client');
+const { ENGINE_VERSION } = require('../src/strategy-runner/engine-version');
 const { ValidationError } = require('../src/errors/app-error');
 const { createRunner, assertSafeResult } = require('../src/strategy-runner/run-job');
 const strategyEngine = require('../src/services/strategy-engine.service');
@@ -60,6 +61,21 @@ test('el ejecutor ignora SIGUSR1, que abriría un depurador alcanzable por loopb
   assert.equal((caught >> 9n) & 1n, 0n);
 });
 
+test('el ejecutor dice su versión del motor sin ejecutar nada', async (t) => {
+  const runner = await startRunnerProcess(t);
+  assert.equal(await runner.getEngineVersion(), ENGINE_VERSION);
+  assert.equal(await embedded.getEngineVersion(), ENGINE_VERSION);
+  // Uno anterior no la dice: null. Si no hay ninguno, lo mismo que al pedirle un trabajo.
+  const socketPath = path.join(tempDir(t), 'runner.sock');
+  const client = createRunnerClient({ mode: 'socket', socketPath });
+  await assert.rejects(client.getEngineVersion(), RunnerUnavailableError);
+  fs.writeFileSync(path.join(path.dirname(socketPath), 'token'), 'x');
+  const old = http.createServer((_req, res) => res.end('{"ok":true}')).listen(socketPath);
+  t.after(() => old.close());
+  await once(old, 'listening');
+  assert.equal(await client.getEngineVersion(), null);
+});
+
 test('un trabajo no ve lo que dejó otro', async () => {
   const GLOBAL = "const G = signal.hold.constructor('return globalThis')();";
   await embedded.runJob(job(`${GLOBAL} G.fuga = 'secreto'; ${HOLD}`));
@@ -102,16 +118,54 @@ test('un resultado escrito byte a byte llega entero', async () => {
   assert.equal(result.signal.text.length, 20_000);
 });
 
-test('assertSafeResult no cuenta la puntuación que va dentro de las cadenas', () => {
+test('assertSafeResult no cuenta la puntuación que va dentro de las cadenas', async () => {
   const check = (value) => assertSafeResult(Buffer.from(JSON.stringify(value)), 'backtest');
   const text = '[{,'.repeat(2_000_000);
-  assert.ok(check({ text, quote: 'a"\\', control: '\u0001\n', suelto: '\ud800', list: [1, 2] }) < text.length + 5_000);
+  assert.ok(await check({ text, quote: 'a"\\', control: '\u0001\n', suelto: '\ud800', list: [1, 2] }) < text.length + 5_000);
 });
 
-test('assertSafeResult solo admite JSON compacto y canónico', () => {
+test('assertSafeResult solo admite JSON compacto y canónico', async () => {
   for (const raw of ['{"\\u0039":0}', '{"\\u0061":0}', '{"a\\/b":0}', '{"a" :0}', '{ "a":0}', '[1,\n2]', '["\\u00e9"]', ']', '{"a":0,"a":0}', `[${'9'.repeat(40)}]`, '{"\\x":0}']) {
-    assert.throws(() => assertSafeResult(Buffer.from(raw), 'backtest'), { code: 'VALIDATION_ERROR' }, raw);
+    await assert.rejects(async () => assertSafeResult(Buffer.from(raw), 'backtest'), { code: 'VALIDATION_ERROR' }, raw);
   }
+});
+
+test('assertSafeResult cede el turno cada 256 KB, también dentro de un texto, y para al abortar', async () => {
+  const size = 4 * 1024 * 1024;
+  for (const value of [Array.from({ length: 30_000 }, () => 'x'.repeat(size / 30_000)), ['x'.repeat(size)]]) {
+    const buffer = Buffer.from(JSON.stringify(value));
+    let turns = 0;
+    let ticking;
+    const count = () => { turns += 1; ticking = setImmediate(count); };
+    count();
+    try {
+      turns = 0;
+      const memory = await assertSafeResult(buffer, 'backtest');
+      assert.ok(turns >= 15, `solo cedió ${turns} veces`);
+      assert.ok(memory > size);
+
+      const controller = new AbortController();
+      const checking = assertSafeResult(buffer, 'backtest', { signal: controller.signal });
+      turns = 0;
+      controller.abort();
+      await assert.rejects(checking, { code: 'JOB_ABORTED' });
+      assert.ok(turns <= 2, `siguió ${turns} turnos tras abortar`);
+    } finally {
+      clearImmediate(ticking);
+    }
+  }
+});
+
+test('un resultado que no pasa la revisión no se entrega, aunque falle al final', async () => {
+  const runner = createRunner();
+  const body = Buffer.from(JSON.stringify(job(`${PROCESS}
+    const bytes = req('node:buffer').Buffer.from('{"ok":true,"result":["' + 'x'.repeat(600_000) + '", 1]}\\n');
+    for (let sent = 0; sent < bytes.length;) { try { sent += req('node:fs').writeSync(1, bytes, sent); } catch (error) { if (error.code !== 'EAGAIN') throw error; } }
+  `).payload));
+  let delivered = 0;
+  const request = { type: 'validate', lane: 'interactive', timeoutMs: 5_000, bytes: body.length, readBody: async () => body };
+  await assert.rejects(runner.run({ ...request, deliver: () => { delivered += 1; } }), /no se puede leer/);
+  assert.equal(delivered, 0);
 });
 
 test('una señal desconocida se reduce a hold, sin sus datos y sin saltarse los límites', async () => {
@@ -433,6 +487,14 @@ test('la imagen del ejecutor lleva todo lo que sus hijos pueden leer', () => {
   const local = [...runJobSource.matchAll(/allow-fs-read=\$\{require\.resolve\('\.\.\/([^']+)'\)/g)].map(([, file]) => `src/${file}.js`);
   assert.ok(local.includes('src/services/lab/indicator-usage.js'));
   for (const file of local) assert.ok(stage.includes(file), file);
+  // Lo que cargan el motor y el ejecutor: sin ello, la imagen no arranca.
+  for (const file of ['src/services/strategy-engine.core.js', 'src/strategy-runner/run-job.js', 'src/strategy-runner/child.js']) {
+    const code = fs.readFileSync(path.join(SERVER_DIR, file), 'utf8');
+    for (const [, target] of code.matchAll(/require\('(\.[^']+)'\)/g)) {
+      const needed = `${path.join(path.dirname(file), target)}.js`;
+      assert.ok(stage.includes(needed), `${file} necesita ${needed}`);
+    }
+  }
   assert.match(stage, /node_modules\/acorn node_modules\/acorn/);
 });
 

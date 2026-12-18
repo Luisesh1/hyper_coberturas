@@ -55,13 +55,34 @@ class BacktestBusyError extends AppError {
 /**
  * El ejecutor de scripts no ha podido hacer el trabajo. `reason`:
  * 'unreachable' (no hay ejecutor, está ocupado o reiniciándose: no es culpa del
- * script) o 'killed' (algo ajeno, p. ej. el OOM killer, mató al hijo: se
+ * script), 'busy' (la máquina no le ha dado CPU para acabar; tampoco) o 'killed' (algo ajeno, p. ej. el OOM killer, mató al hijo: se
  * achaca al script).
  */
 class RunnerUnavailableError extends AppError {
   constructor(message = 'El ejecutor de estrategias no está disponible', details = null, reason = 'unreachable') {
     super(message, { status: 503, code: 'RUNNER_UNAVAILABLE', details });
-    this.reason = reason === 'killed' ? 'killed' : 'unreachable';
+    this.reason = ['killed', 'busy'].includes(reason) ? reason : 'unreachable';
+  }
+}
+
+/**
+ * El ejecutor ha soltado un trabajo de la cola porque a la máquina le falta
+ * memoria o CPU. No es culpa del script ni cuenta como intento: vuelve a la cola.
+ */
+class RunnerRequeueError extends AppError {
+  constructor(message = 'El backtest se detuvo porque a la máquina le falta memoria. Vuelve a lanzarlo en unos minutos.') {
+    super(message, { status: 503, code: 'RUNNER_REQUEUE' });
+    this.reason = 'requeue';
+  }
+}
+
+/**
+ * Quien pidió el trabajo lo ha abortado. No es un fallo del script ni del ejecutor:
+ * no hay que reintentarlo.
+ */
+class JobAbortedError extends AppError {
+  constructor(message = 'El trabajo se ha cancelado') {
+    super(message, { status: 409, code: 'JOB_ABORTED' });
   }
 }
 
@@ -74,5 +95,7 @@ module.exports = {
   ExternalServiceError,
   ConfigError,
   RunnerUnavailableError,
+  RunnerRequeueError,
   BacktestBusyError,
+  JobAbortedError,
 };

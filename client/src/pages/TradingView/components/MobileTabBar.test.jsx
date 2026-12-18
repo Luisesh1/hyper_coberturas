@@ -4,18 +4,18 @@ import MobileTabBar from './MobileTabBar';
 
 function renderBar(props = {}) {
   const handlers = {
-    onIndicators: vi.fn(), onDraw: vi.fn(), onOverlays: vi.fn(), onAlerts: vi.fn(), onReplay: vi.fn(), onSettings: vi.fn(),
+    onIndicators: vi.fn(), onDraw: vi.fn(), onOverlays: vi.fn(), onAlerts: vi.fn(), onStrategies: vi.fn(), onReplay: vi.fn(), onSettings: vi.fn(),
   };
   render(<MobileTabBar indicatorsCount={0} overlaysCount={0} {...handlers} {...props} />);
   return handlers;
 }
 
 describe('MobileTabBar', () => {
-  it('seis pestañas: "Alertas" va entre Superponer y Replay', () => {
+  it('siete pestañas: "Estrategias" va entre Alertas y Replay', () => {
     renderBar();
     const nav = screen.getByRole('navigation', { name: 'Herramientas del gráfico' });
     const labels = within(nav).getAllByRole('button').map((b) => b.textContent.replace(/\d+$/, '').trim());
-    expect(labels).toEqual(['Indicadores', 'Dibujar', 'Superponer', 'Alertas', 'Replay', 'Ajustes']);
+    expect(labels).toEqual(['Indicadores', 'Dibujar', 'Superponer', 'Alertas', 'Estrategias', 'Replay', 'Ajustes']);
   });
 
   it('la pestaña "Superponer" muestra la insignia con el número y abre el selector', () => {
@@ -43,5 +43,11 @@ describe('MobileTabBar', () => {
   it('sin alertas elegidas no hay contador', () => {
     renderBar({ alertsCount: 0 });
     expect(screen.getByRole('button', { name: 'Alertas' }).textContent.trim()).toBe('Alertas');
+  });
+
+  it('la pestaña "Estrategias" muestra cuántas hay y abre el selector', () => {
+    const h = renderBar({ strategiesCount: 2 });
+    fireEvent.click(screen.getByRole('button', { name: 'Estrategias, 2 en la gráfica' }));
+    expect(h.onStrategies).toHaveBeenCalled();
   });
 });

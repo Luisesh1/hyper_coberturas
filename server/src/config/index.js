@@ -101,6 +101,12 @@ const PUBLIC_RPC_DEFAULTS = {
   robinhood: 'https://rpc.mainnet.chain.robinhood.com',
 };
 
+/** Entero del entorno entre `min` y `max`. Ausente, no numérico o fuera de rango: el valor por defecto. */
+function intFromEnv(name, fallback, min, max) {
+  const value = Number(process.env[name] || fallback);
+  return Number.isInteger(value) && value >= min && value <= max ? value : fallback;
+}
+
 const config = {
   server: {
     port: parseInt(process.env.PORT, 10) || 3001,
@@ -193,6 +199,18 @@ const config = {
     liveSocketPath: process.env.STRATEGY_RUNNER_LIVE_SOCKET || '/run/strategy-live/runner.sock',
     // Solo `embedded`. Con `socket` manda el entorno del contenedor.
     batchSlots: process.env.STRATEGY_RUNNER_BATCH_SLOTS,
+  },
+  // Cola y registro de experimentos (services/lab).
+  lab: {
+    maxPendingPerUser: intFromEnv('LAB_MAX_PENDING_PER_USER', 20, 1, 1_000),
+    maxCombinations: intFromEnv('LAB_MAX_COMBINATIONS', 200, 1, 10_000),
+    maxCandles: intFromEnv('LAB_MAX_CANDLES', 20_000, 1, 20_000),
+    // Más que los huecos `batch` del ejecutor no acelera nada y retiene memoria. Uno por
+    // defecto: dos a la vez no están probados en el servidor.
+    concurrency: intFromEnv('LAB_CONCURRENCY', 1, 1, 2),
+    leaseMs: intFromEnv('LAB_LEASE_MS', 60_000, 15_000, 3_600_000),
+    maxAttempts: intFromEnv('LAB_MAX_ATTEMPTS', 3, 1, 10),
+    retentionDays: intFromEnv('LAB_RETENTION_DAYS', 180, 1, 36_500),
   },
   intervals: {
     hedgeMonitorMs: parseInt(process.env.HEDGE_MONITOR_INTERVAL_MS, 10) || 10_000,

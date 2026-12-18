@@ -15,7 +15,8 @@ const walletMetricsService = require('../services/wallet-metrics.service');
 const uniswapOperationService = require('../services/uniswap-operation.service');
 const telegramCommandService = require('../services/telegram-command.service');
 const etherscanQueueService = require('../services/etherscan-queue.service');
-const backtestQueueService = require('../services/backtest-queue.service');
+const experimentWorker = require('../services/lab/experiment-worker.service');
+const labRetentionService = require('../services/lab/lab-retention.service');
 const alertsSchedulerService = require('../services/alerts/alerts-scheduler.service');
 const hedgeRegistry = require('../services/hedge.registry');
 const botRegistry = require('../services/bot.registry');
@@ -87,7 +88,6 @@ async function bootstrapInfra(httpServer) {
   uniswapOperationService.start();
   telegramCommandService.start();
   walletPurposeNotices.sendPendingNotices(); // sin esperar: no lanza
-  backtestQueueService.start();
   alertsSchedulerService.start().catch((err) =>
     logger.warn('alerts_scheduler_start_failed', { error: err.message })
   );
@@ -101,12 +101,31 @@ async function bootstrapInfra(httpServer) {
   optionsBacktestService.start().catch((err) =>
     logger.warn('options_backtests_start_failed', { error: err.message })
   );
+  // Lo último, y con su propia espera: las coberturas ya están en marcha.
+  try {
+    experimentWorker.start();
+    labRetentionService.start();
+  } catch (err) {
+    logger.error('lab_worker_start_failed', { error: err.message });
+  }
+
+  let experimentsReturned = null;
+  /** Para el trabajador y devuelve sus pruebas a la cola. Acotado (experiment-worker) y no lanza. */
+  const returnExperiments = () => {
+    experimentsReturned ??= experimentWorker.stop().catch((err) =>
+      logger.warn('lab_worker_stop_failed', { error: err.message })
+    );
+    return experimentsReturned;
+  };
 
   return {
     wss,
+    /** Al empezar el apagado: da tiempo a devolver las pruebas mientras acaban las peticiones. */
+    beforeDrain() { returnExperiments(); },
     async shutdown() {
       // Acotado y a la vez que el resto: una pausa sin guardar dejaría el bot activo al volver.
       const stopsSaved = botRegistry.flushPendingStops();
+      returnExperiments();
       protectedPoolRefreshService.stop();
       protectedPoolDynamicService.stop();
       deltaNeutralIntegrityService.stop();
@@ -119,7 +138,7 @@ async function bootstrapInfra(httpServer) {
       uniswapOperationService.stop();
       telegramCommandService.stop();
       etherscanQueueService.shutdown();
-      backtestQueueService.stop();
+      labRetentionService.stop();
       alertsSchedulerService.stop();
       optionsStrategyRunner.stop();
       optionsIvRecorder.stop();
@@ -133,6 +152,7 @@ async function bootstrapInfra(httpServer) {
       await botRegistry.destroyAll().catch((err) =>
         logger.warn('bot_registry_shutdown_error', { error: err.message })
       );
+      await returnExperiments();
     },
   };
 }

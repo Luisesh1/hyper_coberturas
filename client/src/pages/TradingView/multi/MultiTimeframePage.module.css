@@ -200,6 +200,7 @@
 }
 
 .grid {
+  position: relative;
   flex: 1 1 auto;
   min-height: 0;
   display: grid;
@@ -373,6 +374,8 @@
   background: rgba(120, 130, 145, 0.25);
 }
 .mStack .panel { flex: 1 1 0; }
+/* La hoja de la operación tapa la mitad inferior: su gráfico pasa arriba. */
+.mStack .panel[data-trade-open] { order: -1; }
 
 .mBar {
   flex-shrink: 0;

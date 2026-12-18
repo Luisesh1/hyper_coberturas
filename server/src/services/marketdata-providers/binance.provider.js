@@ -1,4 +1,5 @@
 const httpClient = require('../../shared/platform/http/http-client');
+const { collectCandles } = require('./candle-history');
 
 // Binance klines soporta muchos intervalos; mapeamos nuestros valores estándar
 // al formato de su API.
@@ -72,8 +73,21 @@ async function fetchCandles({ symbol, timeframe, startTime, endTime }) {
   }));
 }
 
+/** Periodos de más de MAX_PAGINATED_CANDLES velas, el tope de fetchCandles. */
+function fetchCandleHistory({ symbol, timeframe, timeframeMs, startTime, endTime }) {
+  return collectCandles({
+    startTime,
+    endTime,
+    timeframeMs,
+    pageCandles: MAX_PAGINATED_CANDLES,
+    fetchPage: (page) => fetchCandles({ symbol, timeframe, ...page }),
+  });
+}
+
 module.exports = {
   name: 'binance',
+  maxCandles: MAX_PAGINATED_CANDLES,
   supportedIntervals: Object.keys(INTERVAL_MAP),
   fetchCandles,
+  fetchCandleHistory,
 };

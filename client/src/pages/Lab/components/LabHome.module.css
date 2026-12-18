@@ -1,0 +1,15 @@
+.hero { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; padding: 16px 22px; background: var(--bg-surface); border: 1px solid var(--teal-border); border-radius: var(--radius-xl); }
+.hero h1 { font-size: 1.3rem; line-height: 1.25; }
+.stats { display: flex; gap: 10px; }
+.stats > div { display: flex; flex-direction: column; align-items: center; min-width: 72px; padding: 8px 14px; background: var(--overlay-soft); border: 1px solid var(--border); border-radius: var(--radius-md); }
+.stats dd { font-size: 1.1rem; font-weight: 700; }
+.stats dt { color: var(--text-secondary); font-size: 0.76rem; text-align: center; }
+@media (max-width: 768px) {
+  .hero { padding: 14px 16px; }
+  .hero h1 { font-size: 1.12rem; }
+  .stats { width: 100%; }
+  .stats > div { flex: 1; min-width: 0; padding: 6px; }
+}
+@media (max-width: 1100px) {
+  .detail > .hero, .detail > .sections { display: none; }
+}

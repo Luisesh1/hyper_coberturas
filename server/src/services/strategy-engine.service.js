@@ -1,6 +1,6 @@
 const { runJob } = require('../strategy-runner/client');
 const { withBacktestBudget } = require('./backtest-budget');
-const { ValidationError } = require('../errors/app-error');
+const { AppError, JobAbortedError, ValidationError } = require('../errors/app-error');
 
 const DEFAULT_TIMEOUT_MS = 1_500;
 
@@ -11,7 +11,7 @@ const DEFAULT_TIMEOUT_MS = 1_500;
  */
 function runBacktestJob(job, lease) {
   if (lease) return runJob({ ...job, type: 'backtest', lease });
-  return withBacktestBudget(job.payload.baseContext?.market?.candles, {}, (own) => runBacktestJob(job, own));
+  return withBacktestBudget(job.payload.baseContext?.market?.candles, { warmupBars: job.payload.warmupBars, signal: job.signal }, (own) => runBacktestJob(job, own));
 }
 
 async function validateStrategy({ source, context, customIndicators = [], lane = 'interactive' }) {
@@ -31,6 +31,22 @@ async function backtestStrategy({ source, baseContext, customIndicators = [], tr
   }, lease);
 }
 
+/**
+ * El ejecutor se despliega aparte. Uno que no dice su versión es anterior al
+ * calentamiento: lo evaluaría también. Antes que dar ese resultado por bueno, se
+ * reintenta. Con código propio: un script que altere los arrays del motor acaba
+ * pareciendo lo mismo, y eso no es un fallo del ejecutor.
+ */
+function assertWarmupApplied(result, candleCount, warmupBars) {
+  if (!result.engineVersion || result.candles.length !== candleCount - warmupBars) {
+    throw new AppError(
+      'El ejecutor está desactualizado, o el script modifica objetos básicos de JavaScript.',
+      { status: 503, code: 'RUNNER_OUTDATED' },
+    );
+  }
+}
+
+/** `warmupBars` y `deterministic`: ver runBacktest en strategy-engine.core.js. `signal` y `onState`: ver runJob. */
 async function simulateBacktest({
   source,
   baseContext,
@@ -46,13 +62,19 @@ async function simulateBacktest({
   feeBps,
   slippageBps,
   overlayRequests = [],
+  warmupBars = 0,
+  deterministic = false,
   timeoutMs = 8_000,
   lane = 'batch',
   lease,
+  signal,
+  onState,
 }) {
-  return runBacktestJob({
+  const result = await runBacktestJob({
     lane,
     timeoutMs,
+    signal,
+    ...(onState && { onState }),
     payload: {
       source,
       baseContext,
@@ -68,8 +90,12 @@ async function simulateBacktest({
       feeBps,
       slippageBps,
       overlayRequests,
+      ...(warmupBars ? { warmupBars } : {}),
+      ...(deterministic ? { deterministic } : {}),
     },
   }, lease);
+  if (deterministic) assertWarmupApplied(result, baseContext.market.candles.length, warmupBars);
+  return result;
 }
 
 async function validateIndicator({ slug, source, input, params, lane = 'interactive' }) {
@@ -87,21 +113,34 @@ async function validateIndicator({ slug, source, input, params, lane = 'interact
  * los bots. Si no se puede analizar, lanza: devolver null haría que el mismo
  * código diera un resultado u otro según la carga.
  */
-async function analyzeIndicatorUsage(source, { timeoutMs = DEFAULT_TIMEOUT_MS } = {}) {
+async function analyzeIndicatorUsage(source, { timeoutMs = DEFAULT_TIMEOUT_MS, signal } = {}) {
   try {
     const { slugs } = await runJob({
-      type: 'analyze', lane: 'interactive', timeoutMs, payload: { source },
+      type: 'analyze', lane: 'interactive', timeoutMs, payload: { source }, ...(signal && { signal }),
     });
     return slugs;
   } catch (error) {
+    if (error instanceof JobAbortedError) throw error;
     if (error.code === 'RUNNER_UNAVAILABLE' && error.reason !== 'killed') throw error;
     throw new ValidationError('No se pudo analizar el código de la estrategia. Vuelve a intentarlo o simplifícalo.', { cause: error.message });
   }
 }
 
+/** Si el ejecutor atiende trabajos: le pide uno mínimo. No lanza; si se aborta `signal` antes de que conteste, false. */
+async function isRunnerUp({ signal } = {}) {
+  try {
+    await analyzeIndicatorUsage('', { signal });
+    return true;
+  } catch (error) {
+    return !['RUNNER_UNAVAILABLE', 'JOB_ABORTED'].includes(error.code);
+  }
+}
+
 module.exports = {
   analyzeIndicatorUsage,
+  assertWarmupApplied,
   backtestStrategy,
+  isRunnerUp,
   simulateBacktest,
   validateIndicator,
   validateStrategy,

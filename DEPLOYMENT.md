@@ -218,7 +218,7 @@ La migración `030_cross_chain_funding.sql` crea `cross_chain_plans`, `cross_cha
 - No encenderlo hasta cerrar lo pendiente antes del primer bot real: que se note si desaparece un
   SL ya puesto, que se quiten los SL/TP del bot al cerrar su parte, un tope de bots activos, que dos
   usuarios no puedan operar la misma wallet y las comprobaciones en testnet.
-- Para aplicarlo: `docker compose -f docker-compose.prod.yml up -d --wait server`. Reinicia el
+- Para aplicarlo: `docker compose -f docker-compose.prod.yml up -d --timeout 60 --wait server`. Reinicia el
   servidor: las coberturas se paran unos segundos. Despues recargar nginx (seccion 6.2, paso 7).
 
 **Consumo de los backtests** (opcional, solo en el `.env` de la **raiz**):
@@ -231,6 +231,10 @@ validaciones del editor. El de los bots en real (`strategy-runner-live`) no camb
 | `STRATEGY_RUNNER_BATCH_SLOTS` | `1` | Backtests de la cola a la vez: `1` o `2`. Los demas esperan su turno. |
 | `STRATEGY_RUNNER_MEMORY` | `768m` | Memoria maxima: entero con `m` o `g`, desde `512m`. |
 | `STRATEGY_RUNNER_CPUS` | `1` | Nucleos maximos, p. ej. `0.5`. Sin pasar de los que tiene la maquina. |
+| `STRATEGY_RUNNER_GOVERNOR` | `on` | `off` deja de adaptar los backtests a la maquina. |
+| `STRATEGY_RUNNER_RESERVE` | `512m` | Memoria que se deja libre para el resto de la maquina. Entero con `m` o `g`. |
+| `STRATEGY_RUNNER_CPU_SAVE` | `40` | Presion de CPU (%) desde la que solo corre un backtest. Menor que la siguiente. |
+| `STRATEGY_RUNNER_CPU_WAIT` | `70` | Presion de CPU (%) desde la que los backtests de la cola se paran. |
 
 - Compose las lee del `.env` de la raiz. **En `server/.env` no tienen efecto**, salvo
   `STRATEGY_RUNNER_BATCH_SLOTS` en desarrollo sin Docker (modo `embedded`), donde no
@@ -243,6 +247,83 @@ validaciones del editor. El de los bots en real (`strategy-runner-live`) no camb
   lo explica en `docker compose -f docker-compose.prod.yml logs strategy-runner`. Si el
   texto no es un numero o un tamano, es `docker compose` quien falla, y en todas sus
   ordenes, hasta corregir el `.env`.
+
+**Los backtests de la cola se adaptan a la maquina.** El ejecutor mira cada 2 s la
+memoria disponible y la presion de **toda** la maquina, no solo la suya:
+
+| Modo | Cuando | Que hace |
+|---|---|---|
+| `normal` | Caben dos backtests (320 MB cada uno) sobre la reserva y la CPU esta por debajo de `CPU_SAVE` | Los de `STRATEGY_RUNNER_BATCH_SLOTS` |
+| `ahorro` | Solo cabe uno, o la CPU llega a `CPU_SAVE`, o no se puede leer el estado | Uno |
+| `espera` | No cabe ninguno, o la CPU llega a `CPU_WAIT` | No empieza ninguno y congela los que corren |
+
+- Frenar es inmediato. Para acelerar hacen falta 15 s seguidos de margen, y sube de un
+  modo en uno.
+- Si la CPU esta llena, el contenedor de los backtests recibe la ultima parte (`cpu_shares: 64`
+  frente a 1024). Incluye los del editor, que entonces tambien tardan mas.
+- El plazo de un backtest no cuenta el tiempo que espera un nucleo libre (lo dice el kernel en
+  `/proc/<pid>/task/<pid>/schedstat`): con la maquina ocupada tarda mas, pero no falla por eso.
+  Dormir o despertar a ratos si cuenta. El tope de reloj es 10 veces el plazo, sin contar lo
+  congelado (3 veces en el editor, y 10 s como poco). Si llega a el y mas de la mitad fue espera de
+  nucleo, vuelve a la cola con `RUNNER_REQUEUE` («maquina muy ocupada»; en el editor se avisa de
+  que la maquina esta ocupada); si no, es un fallo de plazo del script.
+- Con un solo backtest a la vez (por defecto), `ahorro` no cambia nada: solo avisa.
+- Los experimentos del Laboratorio solo se mandan al ejecutor si tiene un hueco libre y no
+  esta en `espera`. Mientras, esperan en la cola y la pantalla dice por que (el motivo del
+  ejecutor). Un backtest congelado deja su memoria del servidor a quien espera un backtest en
+  pantalla, y la recupera, antes que nadie, al seguir y antes de leer su resultado.
+- Un experimento devuelto a la cola por la maquina (`RUNNER_REQUEUE`) no gasta intento. Tras
+  20 devoluciones acaba fallido con un mensaje de falta de recursos, no de error del script.
+- Los bots en real no se regulan nunca. El backtest y las validaciones del editor tampoco:
+  hay una persona esperando.
+- **Si la CPU la ocupan otros durante horas**, tras 5 min parado un backtest avanza 1 min de
+  cada 6, con la prioridad mas baja. Ese minuto tambien es compartido: con todos los nucleos
+  llenos recibe en torno a una decima parte, y uno de 1 min de calculo puede tardar una hora.
+- **Si falta memoria** no hay turnos, porque un proceso congelado la sigue ocupando. Si sigue
+  faltando y bajando durante 30 s seguidos, o tras 10 min parado con falta de memoria en algun
+  momento, se detiene el mas reciente con el codigo `RUNNER_REQUEUE`: no es un fallo del script ni cuenta como intento.
+- La presion es `some avg10` de `/proc/pressure/cpu`: el porcentaje del tiempo en que algo
+  espera turno. Este servidor ronda el 20 % sin problemas; por eso los umbrales estan en 40 y
+  70. Si lo habitual sube, subirlos: `cat /proc/pressure/cpu`. Con `100`, la CPU casi nunca los para.
+  Si el kernel no da ese dato, se usa la carga por nucleo: 1 por nucleo equivale a 50.
+
+Para ver el modo y el motivo:
+
+```bash
+docker compose -f docker-compose.prod.yml exec strategy-runner node -e \
+  "require('http').get({socketPath:'/run/strategy/runner.sock',path:'/health'},r=>r.pipe(process.stdout))"
+```
+
+**Comprobaciones tras desplegar.** Con `STRATEGY_RUNNER_BATCH_SLOTS=1` hasta tenerlas; dos a
+la vez no estan probados. Cada trabajo de la cola y del editor deja una linea
+`[strategy-runner] trabajo {...}` en `docker compose -f docker-compose.prod.yml logs strategy-runner`,
+con `activeMs` (tiempo activo, sin lo congelado), `queuedMs` (esperando nucleo) y `outcome`.
+
+- Latencia p95 de los bots en real, alternando ratos con y sin backtests.
+- 24 h de presion de CPU y de memoria libre (`/proc/pressure/cpu`, `MemAvailable`).
+- Contadores `oom_kill` de `memory.events` de cada contenedor.
+- Tiempo en cada modo y numero de backtests devueltos a la cola (`RUNNER_REQUEUE`).
+- Cuantos se devuelven por «maquina muy ocupada»: lineas con `"outcome":"starved"` (las
+  devueltas por falta de memoria dicen `"requeue"`).
+- Por trabajo, `queuedMs` frente a `activeMs`: cuanto espera nucleo un backtest normal.
+
+**Experimentos del Laboratorio.** Tambien van en el `.env` de la raiz, pero los lee el
+servidor: para aplicarlos hay que recrear el contenedor `server`. Un valor fuera de rango se
+ignora y queda el valor por defecto.
+
+| Variable | Por defecto | Valores |
+|---|---|---|
+| `LAB_CONCURRENCY` | `STRATEGY_RUNNER_BATCH_SLOTS` (`1` sin Docker) | Experimentos a la vez: `1` o `2`. Mas que los huecos del ejecutor no acelera nada y ocupa memoria del servidor. Dos a la vez no estan probados en el servidor. |
+| `LAB_MAX_PENDING_PER_USER` | `20` | Experimentos en cola por usuario. |
+| `LAB_MAX_COMBINATIONS` | `200` | Combinaciones por barrido (aun sin uso). |
+| `LAB_MAX_CANDLES` | `20000` | Velas por prueba, hasta `20000`. |
+| `LAB_LEASE_MS` | `60000` | Tras una caida, lo que tarda en recuperarse una prueba. Desde `15000`. |
+| `LAB_MAX_ATTEMPTS` | `3` | Intentos antes de darla por fallida, hasta `10`. |
+| `LAB_RETENTION_DAYS` | `180` | Dias que se guardan velas y operaciones. Metricas y decisiones, siempre. |
+
+Si falla algo ajeno a la prueba (ejecutor, memoria, Hyperliquid), se reintenta hasta 20 veces sin gastar intento, esperando de 5 s a 5 min: algo mas de una hora. Despues queda fallida y lo explica. Mientras el ejecutor no responde a nadie, la cola espera y no gasta reintentos.
+
+Al parar, el servidor tiene 60 s (`stop_grace_period`) antes de que Docker lo mate. Es solo un maximo: termina en cuanto acaba, asi que una parada normal tarda lo mismo que antes. Cubre el peor caso, unos 51 s: hasta 15 para las peticiones HTTP, 30 para las evaluaciones de coberturas, 3 para guardar las paradas de los bots y 3 para cerrar la base. Al sustituir un contenedor Docker usa el limite guardado en el antiguo (10 s si no lo tenia): por eso el despliegue pasa `--timeout 60`. Las pruebas en marcha vuelven a la cola en los 5 primeros.
 
 En una maquina mas pequena, bajar primero la CPU (`STRATEGY_RUNNER_CPUS=0.5`) y
 despues la memoria (`STRATEGY_RUNNER_MEMORY=512m`), siempre con un solo backtest a la
@@ -627,7 +708,8 @@ docker compose -f docker-compose.prod.yml exec -T server node - < server/src/scr
 # 5. Arrancar solo los ejecutores de estrategias y esperar a que esten sanos
 docker compose -f docker-compose.prod.yml up -d --wait --wait-timeout 150 strategy-runner strategy-runner-live
 
-# 6. Arrancar el resto y esperar al servidor
+# 6. Cambiar el servidor, con 60 s para parar el anterior; arrancar el resto y esperarlo
+docker compose -f docker-compose.prod.yml up -d --timeout 60 server
 docker compose -f docker-compose.prod.yml up -d
 docker compose -f docker-compose.prod.yml up -d --wait --wait-timeout 180 server
 
@@ -678,9 +760,30 @@ tambien estaba parado, arrancarlo con `up -d server` y comprobar `curl http://lo
 # Reiniciar solo el backend (sin reconstruir)
 docker compose -f docker-compose.prod.yml restart server
 
-# Reiniciar nginx (ej: despues de cambiar config)
-docker compose -f docker-compose.prod.yml restart nginx
+# Aplicar un cambio de nginx/ (la configuracion va dentro de la imagen, no montada:
+# `restart` o `nginx -s reload` seguirian usando la anterior)
+docker compose -f docker-compose.prod.yml build nginx
+docker compose -f docker-compose.prod.yml up -d --no-deps nginx
 ```
+
+El despliegue automatico ya lo hace: reconstruye la imagen y el `up -d` recrea nginx.
+
+#### Cabeceras de seguridad y CSP
+
+Estan en `nginx/security-headers.conf` (y `security-headers-https.conf` para el bloque TLS).
+Toda `location` con un `add_header` propio tiene que incluir ese archivo, o pierde todas las
+demas. `connect-src` lleva hosts exactos: al cambiar un RPC del cliente, o al definir un
+`VITE_UNI_RPC_*`, hay que anadir su host ahi o el navegador lo bloquea.
+
+Comprobar despues de desplegar, desde fuera (el proxy de delante puede quitar o anadir cabeceras):
+
+```bash
+curl -sI https://<dominio>/ | grep -iE 'content-security|x-frame|x-content|referrer|permissions'
+```
+
+Un navegador con la PWA instalada sirve `index.html` desde su cache **con las cabeceras de
+cuando lo guardo**: no aplica una CSP nueva hasta que acepta una version nueva del cliente. Un
+despliegue que solo cambia nginx no le llega; para forzarlo, borrar los datos del sitio.
 
 ### 6.4 Acceder a la base de datos
 
@@ -792,6 +895,7 @@ alguno nuevo.
 git fetch origin main
 git checkout <sha-anterior>
 docker compose -f docker-compose.prod.yml build
+docker compose -f docker-compose.prod.yml up -d --timeout 60 server
 docker compose -f docker-compose.prod.yml up -d
 docker compose -f docker-compose.prod.yml up -d --wait --wait-timeout 180 server
 docker compose -f docker-compose.prod.yml exec -T nginx nginx -t

@@ -3,30 +3,41 @@ const http = require('node:http');
 const path = require('node:path');
 const { setImmediate: yieldLoop, setTimeout: sleep } = require('node:timers/promises');
 const config = require('../config');
-const { ValidationError, RunnerUnavailableError } = require('../errors/app-error');
 const {
-  LANES, MAX_REQUEST_BYTES, RESULT_LIMITS, UNSUPPORTED_TYPE, assertJob, assertSafeResult, createRunner, lanesWithBatchSlots, parseResult,
+  JobAbortedError, RunnerRequeueError, RunnerUnavailableError, ValidationError,
+} = require('../errors/app-error');
+const {
+  LANES, MAX_REQUEST_BYTES, RESULT_LIMITS, UNSUPPORTED_TYPE, assertJob, assertSafeResult, createRunner, lanesWithBatchSlots, maxWallMs, parseResult,
 } = require('./run-job');
+const { ENGINE_VERSION } = require('./engine-version');
 const { resultSchemas } = require('./schemas');
 
 // Margen sobre cola + plazo antes de dar por colgado al ejecutor.
 const RESPONSE_GRACE_MS = 30_000;
 const MAX_BATCH_WAIT_MS = 60 * 60_000;
+// Con la máquina ocupada por otros, un trabajo de la cola avanza 1 minuto de cada 6
+// (governor.js).
+const FROZEN_FACTOR = 6;
+const STATUS_TIMEOUT_MS = 5_000;
 const MAX_ERROR_LENGTH = 500;
 // Cuánto insistir si falla la conexión, antes de haber enviado nada. EAGAIN: el
 // ejecutor vive, con la cola de conexiones llena. ECONNREFUSED: nadie escucha;
 // puede estar reiniciándose.
 const CONNECT_RETRY_MS = { EAGAIN: 30_000, ECONNREFUSED: 2_000 };
 
-function post(socketPath, requestPath, { token, body, signal, maxBytes }) {
+/** Sin `body`, un GET. */
+function send(socketPath, requestPath, { token, body, signal, maxBytes, onState }) {
   return new Promise((resolve, reject) => {
     const req = http.request({
       socketPath,
       path: requestPath,
-      method: 'POST',
+      method: body ? 'POST' : 'GET',
       agent: false,
       signal,
-      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json', 'Content-Length': body.length },
+      headers: {
+        Authorization: `Bearer ${token}`,
+        ...(body && { 'Content-Type': 'application/json', 'Content-Length': body.length }),
+      },
     }, (res) => {
       const chunks = [];
       let size = 0;
@@ -42,18 +53,23 @@ function post(socketPath, requestPath, { token, body, signal, maxBytes }) {
       res.on('error', reject);
       res.on('end', () => resolve({ status: res.statusCode, data: Buffer.concat(chunks, size) }));
     });
+    req.on('information', ({ headers }) => {
+      if (headers['x-job-state']) onState?.(headers['x-job-state']);
+    });
     req.on('error', reject);
     req.end(body);
   });
 }
 
-async function postJob(socketPath, requestPath, options) {
+async function sendWithRetry(socketPath, requestPath, options) {
   const started = Date.now();
   for (let delay = 20; ; delay = Math.min(delay * 2, 500)) {
     try {
       // Se lee en cada intento: el ejecutor genera otro al reiniciarse.
-      const token = await fs.readFile(path.join(path.dirname(socketPath), 'token'), 'utf8');
-      return await post(socketPath, requestPath, { ...options, token });
+      // /health no pide token: un ejecutor anterior o a medio arrancar puede no tenerlo aún.
+      const token = await fs.readFile(path.join(path.dirname(socketPath), 'token'), 'utf8')
+        .catch((error) => { if (options.body) throw error; return ''; });
+      return await send(socketPath, requestPath, { ...options, token });
     } catch (error) {
       const retryMs = error.syscall === 'connect' ? CONNECT_RETRY_MS[error.code] : undefined;
       if (retryMs === undefined || Date.now() - started + delay > retryMs) throw error;
@@ -62,40 +78,54 @@ async function postJob(socketPath, requestPath, options) {
   }
 }
 
-async function runOverSocket(socketPath, { type, lane, timeoutMs, body }) {
-  const query = new URLSearchParams({ type, lane, timeoutMs });
-  const waitMs = (LANES[lane].queueWaitMs ?? MAX_BATCH_WAIT_MS) + timeoutMs + RESPONSE_GRACE_MS;
+async function runOverSocket(socketPath, { type, lane, timeoutMs, body, signal, onState }) {
+  const query = new URLSearchParams({ type, lane, timeoutMs, ...(onState && { states: 1 }) });
+  const activeMs = maxWallMs(LANES[lane], timeoutMs) * (LANES[lane].governed ? FROZEN_FACTOR : 1);
+  const waitMs = (LANES[lane].queueWaitMs ?? MAX_BATCH_WAIT_MS) + activeMs + RESPONSE_GRACE_MS;
+  const deadline = AbortSignal.timeout(waitMs);
   let response;
   try {
-    response = await postJob(socketPath, `/jobs?${query}`, {
-      body, signal: AbortSignal.timeout(waitMs), maxBytes: RESULT_LIMITS[type].bytes,
+    response = await sendWithRetry(socketPath, `/jobs?${query}`, {
+      body, onState, signal: signal ? AbortSignal.any([signal, deadline]) : deadline, maxBytes: RESULT_LIMITS[type].bytes,
     });
   } catch (error) {
     if (error instanceof ValidationError) throw error;
     throw new RunnerUnavailableError(undefined, { cause: error.code || error.name });
   }
   if (![200, 413, 422].includes(response.status)) {
-    let reason;
-    try { reason = JSON.parse(response.data.toString('utf8'))?.error?.reason; } catch { /* sin cuerpo legible */ }
-    throw new RunnerUnavailableError(undefined, { status: response.status }, reason);
+    let failure;
+    try { failure = JSON.parse(response.data.toString('utf8'))?.error; } catch { /* sin cuerpo legible */ }
+    if (failure?.reason === 'requeue') throw new RunnerRequeueError(failure.message);
+    throw new RunnerUnavailableError(failure?.reason === 'busy' ? failure.message : undefined, { status: response.status }, failure?.reason);
   }
   if (response.status === 200) return response.data;
-  assertSafeResult(response.data, 'validate');
+  await assertSafeResult(response.data, 'validate', { signal });
   const message = String(parseResult(response.data)?.error?.message || 'Error al ejecutar script');
   // runJob ya comprobó el tipo: el ejecutor es de una versión anterior (a medio desplegar).
   if (message.startsWith(UNSUPPORTED_TYPE)) throw new RunnerUnavailableError(undefined, { cause: 'versión anterior' });
   throw new ValidationError(message);
 }
 
+/** GET /health del ejecutor. */
+async function healthOverSocket(socketPath) {
+  try {
+    const { data } = await sendWithRetry(socketPath, '/health', { signal: AbortSignal.timeout(STATUS_TIMEOUT_MS), maxBytes: 4_096 });
+    return JSON.parse(data.toString('utf8'));
+  } catch (error) {
+    throw new RunnerUnavailableError(undefined, { cause: error.code || error.name });
+  }
+}
+
 /**
  * Lo que el hijo dice de sí mismo: `{ ok, result }` o `{ ok, error }`. Con un
  * resultado máximo, cada paso tarda cientos de ms: entre uno y otro se cede el
- * turno a las coberturas, que corren en este mismo proceso.
+ * turno a las coberturas, que corren en este mismo proceso, y se mira si se ha abortado.
  */
-async function readResult(line, type, lease) {
-  const memory = assertSafeResult(line, type, lease?.remaining);
+async function readResult(line, type, { lease, signal }) {
+  const memory = await assertSafeResult(line, type, { maxMemory: lease?.remaining, signal });
   lease?.spend(memory);
   await yieldLoop();
+  signal?.throwIfAborted();
   const message = parseResult(line);
   if (message?.ok === false && typeof message.error?.message === 'string') {
     throw new ValidationError(message.error.message.slice(0, MAX_ERROR_LENGTH) || 'Error al ejecutar script');
@@ -104,6 +134,7 @@ async function readResult(line, type, lease) {
     throw new ValidationError('El script devolvió un resultado que no se puede leer');
   }
   await yieldLoop();
+  signal?.throwIfAborted();
   const parsed = resultSchemas[type].safeParse(message.result);
   if (!parsed.success) {
     const [issue] = parsed.error.issues;
@@ -126,18 +157,60 @@ function createRunnerClient({ mode, socketPath, liveSocketPath, batchSlots }) {
    * Ejecuta un script de usuario fuera de este proceso. Rechaza con
    * ValidationError si falla el script y con RunnerUnavailableError si no hay
    * ejecutor que lo atienda. `lease` es la reserva de memoria del resultado
-   * (ver backtest-budget.js).
+   * (ver backtest-budget.js). Al abortar `signal`, el ejecutor mata al hijo y aquí
+   * se rechaza con JobAbortedError. `onState(state)` avisa de cuándo el trabajo deja
+   * la cola ('started'), se congela ('frozen') y sigue ('resumed').
    */
-  async function runJob({ type, payload, lane, timeoutMs, lease }) {
+  async function runJob({ type, payload, lane, timeoutMs, lease, signal, onState }) {
     assertJob({ type, lane, timeoutMs });
+    if (signal?.aborted) throw new JobAbortedError();
     const body = Buffer.from(JSON.stringify(payload));
     if (body.length > MAX_REQUEST_BYTES) {
       throw new ValidationError('Los datos del script superan el máximo de 32 MB');
     }
-    return readResult(await execute({ type, lane, timeoutMs, body }), type, lease);
+    // Que falle quien escucha no puede tumbar este proceso, que lleva las coberturas.
+    const notify = onState && ((state) => {
+      try { onState(state); } catch { /* es cosa suya */ }
+    });
+    // De la cola: congelado, su memoria queda para quien espera en pantalla. La recupera
+    // al seguir, y siempre antes de leer el resultado. Esperando turno en el ejecutor la
+    // conserva: si no, todos los de la cola reservarían a la vez y sus resultados
+    // llegarían sin memoria reservada. Congelados solo puede haber tantos como huecos.
+    const isHeld = Boolean(lease?.suspend && LANES[lane].governed);
+    const follow = !isHeld ? notify : (state) => {
+      if (state === 'frozen') lease.suspend();
+      else if (state === 'resumed') lease.restore({ signal }).catch(() => {});
+      notify?.(state);
+    };
+    try {
+      const line = await execute({ type, lane, timeoutMs, body, signal, onState: follow });
+      if (isHeld) await lease.restore({ signal });
+      return await readResult(line, type, { lease, signal });
+    } catch (error) {
+      throw signal?.aborted ? new JobAbortedError() : error;
+    }
   }
 
-  return { runJob };
+  /**
+   * Cómo van los backtests de la cola: `mode` es normal, ahorro o espera, y
+   * `reason` lo explica en español; `slots`, cuántos deja correr ahora, y `freeSlots`,
+   * cuántos de esos no ocupa nadie. Todos null si no se regulan (embedded, apagado o
+   * un ejecutor anterior). Rechaza con RunnerUnavailableError.
+   */
+  async function getRunnerStatus() {
+    const {
+      mode: current = null, reason = null, slots = null, freeSlots = null,
+    } = local ? {} : await healthOverSocket(socketPath);
+    return { mode: current, reason, slots, freeSlots };
+  }
+
+  /**
+   * El motor que usa ahora el ejecutor de simulaciones, que se despliega aparte y
+   * puede no ser el de este proceso. null si es anterior a decirlo.
+   */
+  const getEngineVersion = async () => (local ? ENGINE_VERSION : (await healthOverSocket(socketPath)).engineVersion ?? null);
+
+  return { getEngineVersion, getRunnerStatus, runJob };
 }
 
 module.exports = {

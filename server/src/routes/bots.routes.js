@@ -56,7 +56,7 @@ router.post('/:id/duplicate', asyncHandler(async (req, res) => {
 }));
 
 router.post('/:id/update-version', botLifecycleLimiter, asyncHandler(async (req, res) => {
-  const data = await botsService.updateBotVersion(req.user.userId, req.params.id);
+  const data = await botsService.updateBotVersion(req.user.userId, req.params.id, { strategyVersionId: req.body?.strategyVersionId });
   res.json({ success: true, data });
 }));
 

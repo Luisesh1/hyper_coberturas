@@ -336,7 +336,9 @@ class HyperliquidService {
 
         // Otros errores HTTP: devolver mensaje enriquecido del servidor.
         const message = err.response?.data?.error || err.response?.data || err.message;
-        throw new Error(`[HL API] ${message}`);
+        throw Object.assign(new Error(`[HL API] ${message}`), {
+          hlStatus: httpStatus, hlRetryAfter: err.response?.headers?.['retry-after'],
+        });
       }
     }
 
@@ -451,8 +453,8 @@ class HyperliquidService {
     return this._post(INFO_URL, { type: 'metaAndAssetCtxs' }, { endpoint: 'metaAndAssetCtxs' });
   }
 
-  /** Obtiene velas OHLCV de Hyperliquid */
-  async getCandleSnapshot({ asset, interval, startTime, endTime }) {
+  /** Obtiene velas OHLCV de Hyperliquid. `maxRetries`: los de _post si no se indica. */
+  async getCandleSnapshot({ asset, interval, startTime, endTime, maxRetries }) {
     return this._post(INFO_URL, {
       type: 'candleSnapshot',
       req: {
@@ -461,7 +463,7 @@ class HyperliquidService {
         startTime,
         endTime,
       },
-    }, { endpoint: 'candleSnapshot' });
+    }, { endpoint: 'candleSnapshot', maxRetries });
   }
 
   /** Historial de trades de un usuario */

@@ -2,7 +2,7 @@ require('dotenv').config();
 const http = require('http');
 const app  = require('./src/app');
 const { bootstrapConfig } = require('./src/bootstrap/config');
-const { startHttpServer } = require('./src/bootstrap/server');
+const { closePool, startHttpServer } = require('./src/bootstrap/server');
 const { bootstrapInfra } = require('./src/bootstrap/infra');
 const config = require('./src/config');
 const db   = require('./src/db');
@@ -17,15 +17,14 @@ async function start() {
   await startHttpServer({
     server,
     port: config.server.port,
+    beforeDrain: () => infra.beforeDrain(),
     async onShutdown() {
       logger.info('server_shutdown_started');
       hlWsClient.disconnect();
       await infra?.shutdown?.().catch((err) => {
         logger.warn('infra_shutdown_failed', { error: err.message });
       });
-      await db.pool.end().catch((err) => {
-        logger.warn('db_pool_end_failed', { error: err.message });
-      });
+      await closePool(db.pool);
     },
   });
 
