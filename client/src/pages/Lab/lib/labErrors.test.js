@@ -21,6 +21,11 @@ describe('errores del laboratorio', () => {
     expect(describeWaiting({ code: 'RUNNER_REQUEUE' })).toMatch(/vuelto a la cola/);
     expect(describeWaiting({ code: 'NUEVO' })).toMatch(/en pausa/);
   });
+  it('con la máquina ocupada da el motivo del servidor, y sin él, un texto propio', () => {
+    expect(describeWaiting({ code: 'MACHINE_BUSY', reason: 'CPU ocupada: presión del 80 %', until: null }))
+      .toBe('El servidor está muy cargado y las pruebas esperan (CPU ocupada: presión del 80 %). Seguirán solas.');
+    expect(describeWaiting({ code: 'MACHINE_BUSY', until: null })).toBe('El servidor está muy cargado y las pruebas esperan. Seguirán solas.');
+  });
   it('sin cupo en Hyperliquid lo dice y no insiste: el servidor ya ha esperado, y cada intento retiene su memoria', async () => {
     const error = failure('BACKTEST_BUSY', 429, 'El cupo de consultas a Hyperliquid está ocupado. Vuelve a intentarlo en unos minutos.');
     expect(describeLabError(error)).toMatch(/Hyperliquid no admite más consultas.*en unos minutos/);

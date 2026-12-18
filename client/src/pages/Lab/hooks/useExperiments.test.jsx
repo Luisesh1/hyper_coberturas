@@ -50,6 +50,16 @@ describe('useExperiments', () => {
     expect(labApi.listExperiments).toHaveBeenCalledOnce();
   });
 
+  it('una prueba congelada dice por qué espera, y al seguir deja de decirlo', async () => {
+    labApi.listExperiments.mockResolvedValue(page([experiment(1, { status: 'running', runs: [{ id: 10, status: 'running' }] })]));
+    const hook = await start();
+    const reason = 'CPU ocupada: presión del 80 %';
+    await send({ experiment: { id: 1, strategyId: 7, status: 'running' }, run: { id: 10, status: 'running', waiting: 'MACHINE_BUSY', reason } });
+    expect(hook.result.current.waiting).toEqual({ code: 'MACHINE_BUSY', reason, until: null });
+    await send({ experiment: { id: 1, strategyId: 7, status: 'running' }, run: { id: 10, status: 'running', waiting: null, reason: null } });
+    expect(hook.result.current.waiting).toBeNull();
+  });
+
   it('ignora los avisos de otra estrategia', async () => {
     labApi.listExperiments.mockResolvedValue(page([experiment(1)]));
     const hook = await start();

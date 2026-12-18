@@ -5,9 +5,10 @@
  *
  * { type: 'lab_event', event: 'created' | 'updated',
  *   experiment: { id, strategyId, versionId, kind, status, createdAt, startedAt, finishedAt },
- *   run?: { id, status, errorCode, waiting } }
+ *   run?: { id, status, errorCode, waiting, reason } }
  *
- * `waiting`: por qué vuelve a la cola una ejecución ('RUNNER_UNAVAILABLE'…), o null.
+ * `waiting`: por qué vuelve a la cola una ejecución ('RUNNER_UNAVAILABLE'…), o null. En
+ * marcha, 'MACHINE_BUSY' si el ejecutor la ha congelado; `reason` lo explica en español.
  */
 const { EventEmitter } = require('node:events');
 const logger = require('../logger.service');
@@ -28,7 +29,11 @@ function publish(event, experiment, run = null) {
       type: 'lab_event',
       event,
       experiment: { id, strategyId, versionId, kind, status, createdAt, startedAt, finishedAt },
-      ...(run && { run: { id: run.id, status: run.status, errorCode: run.errorCode ?? null, waiting: run.waiting ?? null } }),
+      ...(run && {
+        run: {
+          id: run.id, status: run.status, errorCode: run.errorCode ?? null, waiting: run.waiting ?? null, reason: run.reason ?? null,
+        },
+      }),
     });
   } catch (err) {
     logger.warn('lab_event_failed', { experimentId: id, error: err.message });

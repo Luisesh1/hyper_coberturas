@@ -37,9 +37,15 @@ const WAITING = {
   RUNNER_REQUEUE: 'La prueba ha vuelto a la cola y empezará sola.',
   BACKTEST_BUSY: 'El servidor está ocupado. Tus pruebas empezarán cuando haya sitio.',
 };
-/** Por qué la cola no avanza, o null. Los códigos que no se conocen tienen un texto general. */
+/**
+ * Por qué la cola no avanza, o null. Los códigos que no se conocen tienen un texto general.
+ * MACHINE_BUSY lleva el motivo del servidor, ya en español.
+ */
 export function describeWaiting(waiting) {
   if (!waiting) return null;
+  if (waiting.code === 'MACHINE_BUSY') {
+    return `El servidor está muy cargado y las pruebas esperan${waiting.reason ? ` (${waiting.reason})` : ''}. Seguirán solas.`;
+  }
   return WAITING[waiting.code] || 'La cola está en pausa. Tus pruebas empezarán solas en un momento.';
 }
 

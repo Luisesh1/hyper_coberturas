@@ -116,6 +116,7 @@ function createExperimentWorker({
   // Por qué el ejecutor no acepta más, o null: { code: 'MACHINE_BUSY', reason } si es la
   // máquina, { code: 'BACKTEST_BUSY' } si otros backtests llenan sus huecos.
   let runnerBusy = null;
+  let frozenReason = 'La máquina está ocupada'; // motivo de la última congelación propia
   let loading = Promise.resolve();
 
   const sleep = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });
@@ -160,7 +161,7 @@ function createExperimentWorker({
    * simulate() va también con las métricas. El motor es el que
    * declara el ejecutor: solo se reutiliza un resultado hecho con el que tiene ahora.
    */
-  async function execute(run, signal) {
+  async function execute(run, signal, onState) {
     const version = await versions.getVersion(run.userId, run.versionId);
     const { asset, timeframe, datasource } = run.config;
     const candleSet = await untilAborted(loadInTurn({
@@ -183,7 +184,7 @@ function createExperimentWorker({
     const {
       metrics, operations, equitySeries, benchmarks, overlays: _overlays, actualFrom: _from, actualTo: _to, engineVersion: usedEngine, ...extra
     } = await untilAborted(simulation.simulate({
-      version: { ...version, params: { ...version.params, ...run.params } }, config: run.config, candleSet, lane: 'batch', signal,
+      version: { ...version, params: { ...version.params, ...run.params } }, config: run.config, candleSet, lane: 'batch', signal, onState,
     }), signal);
     return {
       ...data,
@@ -265,7 +266,13 @@ function createExperimentWorker({
     try {
       await publish(run, { status: 'running' });
       try {
-        const result = await execute(run, controller.signal);
+        let result;
+        try {
+          result = await execute(run, controller.signal, (state) => followRun(job, state));
+        } finally {
+          job.isFrozen = false;
+          await job.notices; // sus avisos, antes que el final
+        }
         const isSaved = await save(() => repository.finishRun(run.id, run.leaseToken, { status: 'completed', ...result }));
         pauses = 0;
         if (isSaved) await publish(run, { status: 'completed' });
@@ -335,6 +342,28 @@ function createExperimentWorker({
       return false;
     }
     return true;
+  }
+
+  /**
+   * Avisos del ejecutor sobre una prueba propia. Congelada, la cola dice por qué (y se
+   * avisa a su dueño); al seguir, deja de decirlo.
+   */
+  function followRun(job, state) {
+    if (state !== 'frozen' && state !== 'resumed') return;
+    const isFrozen = state === 'frozen';
+    job.isFrozen = isFrozen;
+    // En orden: un aviso de congelada que tarda no puede llegar después del de seguir.
+    job.notices = (job.notices ?? Promise.resolve()).then(async () => {
+      if (!isFrozen) {
+        await publish(job.run, { status: 'running' });
+        return;
+      }
+      try {
+        const { reason } = await getRunnerStatus();
+        if (reason) frozenReason = reason;
+      } catch { /* el último que se supo */ }
+      if (job.isFrozen) await publish(job.run, { status: 'running', waiting: 'MACHINE_BUSY', reason: frozenReason });
+    });
   }
 
   /** Reclama hasta llenar los huecos. */
@@ -432,13 +461,16 @@ function createExperimentWorker({
 
   /**
    * `waiting`: por qué no se reclama nada ahora mismo y hasta cuándo, o null. Con la
-   * máquina ocupada, `{ code: 'MACHINE_BUSY', reason, until: null }`: `reason`, en
-   * español, es el del ejecutor. Con los huecos de la cola llenos de otros backtests,
-   * `{ code: 'BACKTEST_BUSY', until: null }`.
+   * máquina ocupada (o una prueba propia congelada), `{ code: 'MACHINE_BUSY', reason,
+   * until: null }`: `reason`, en español, es el del ejecutor. Con los huecos de la cola
+   * llenos de otros backtests, `{ code: 'BACKTEST_BUSY', until: null }`.
    */
   function status() {
     const isWaiting = pauseCode !== null && Date.now() < pausedUntil;
     if (isWaiting) return { running: jobs.size, waiting: { code: pauseCode, until: pausedUntil } };
+    if ([...jobs.values()].some(({ isFrozen }) => isFrozen)) {
+      return { running: jobs.size, waiting: { code: 'MACHINE_BUSY', reason: frozenReason, until: null } };
+    }
     return { running: jobs.size, waiting: runnerBusy && { ...runnerBusy, until: null } };
   }
 

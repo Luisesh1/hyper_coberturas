@@ -653,6 +653,32 @@ test('si otros backtests llenan los huecos de la cola, lo dice sin culpar a la m
   assert.equal(worker.status().waiting, null);
 });
 
+test('mientras su propio trabajo está congelado dice por qué, y lo avisa', { skip }, async (t) => {
+  await setup(t, DATABASE_URL);
+  const { worker, sim } = fakeWorker(t);
+  sim.runner = { mode: 'normal', reason: 'La máquina tiene margen', slots: 1, freeSlots: 1 };
+  let go;
+  sim.run = async ({ onState }) => {
+    onState('started');
+    sim.runner = { mode: 'espera', reason: 'CPU ocupada: presión del 80 %', slots: 0, freeSlots: 0 };
+    onState('frozen');
+    await new Promise((resolve) => { go = resolve; });
+    sim.runner = { mode: 'normal', reason: 'La máquina tiene margen', slots: 1, freeSlots: 1 };
+    onState('resumed');
+    return RESULT;
+  };
+  const { id } = await enqueue(1);
+  worker.start();
+  const busy = { code: 'MACHINE_BUSY', reason: 'CPU ocupada: presión del 80 %', until: null };
+  await until(() => go && JSON.stringify(worker.status().waiting) === JSON.stringify(busy));
+  await until(() => sim.events.some(({ run }) => run?.waiting === 'MACHINE_BUSY' && run.reason === busy.reason && run.status === 'running'));
+  go();
+  await untilStatus(1, id, 'completed');
+  assert.equal(worker.status().waiting, null);
+  const last = sim.events.filter(({ run }) => run?.status === 'running').at(-1);
+  assert.deepEqual([last.run.waiting, last.run.reason ?? null], [undefined, null]);
+});
+
 test('no manda más trabajos que huecos libres tiene el ejecutor', { skip }, async (t) => {
   await setup(t, DATABASE_URL);
   const { worker, sim } = fakeWorker(t, { config: { concurrency: 2 } });

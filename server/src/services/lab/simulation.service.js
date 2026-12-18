@@ -102,6 +102,7 @@ async function runBenchmarks(run, { version, params, actualFrom, signal }) {
  *
  * `signal`: al abortarlo, el ejecutor mata la ejecución en marcha (JobAbortedError).
  * `onLease`: recibe la reserva de memoria al acabar bien (ver withBacktestBudget).
+ * `onState`: avisos del ejecutor de cada ejecución ('started', 'frozen', 'resumed'; ver runJob).
  *
  * `operations` tiene la forma común (ver operations.js).
  *
@@ -110,7 +111,7 @@ async function runBenchmarks(run, { version, params, actualFrom, signal }) {
  * estrategia o de los datos.
  */
 async function simulate({
-  version, config, candleSet, lane, overlayRequests = [], withBenchmarks = true, timeoutMs, signal, onLease,
+  version, config, candleSet, lane, overlayRequests = [], withBenchmarks = true, timeoutMs, signal, onLease, onState,
 }) {
   if (!Object.hasOwn(LANES, lane)) throw new ValidationError('Una simulación usa el carril interactive o batch');
   const { onScreen, waitMs, timeoutMs: laneTimeoutMs } = LANES[lane];
@@ -137,6 +138,7 @@ async function simulate({
       lane,
       lease,
       signal,
+      onState,
     });
     const result = await run({
       source: version.scriptSource, params, overlayRequests: normalizeOverlayRequests(overlayRequests),
