@@ -162,6 +162,9 @@ const resultSchemas = {
     engineVersion: text.min(1).optional(),
     contract: z.literal('v2').optional(),
     plots: list(strict({ name: text, pane: text, color: text.optional(), points }), MAX_PLOTS).optional(),
+    warnings: list(strict({
+      code: text, message: text, checked: number, differing: number, window: number,
+    }), 5).optional(),
   }),
 };
 

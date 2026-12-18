@@ -53,7 +53,7 @@ function assertWarmupApplied(result, candleCount, warmupBars) {
   }
 }
 
-/** `warmupBars`, `deterministic`, `contract`, `extraSeries`, `market` y `funding`: ver runBacktest en strategy-engine.core.js. `signal`: ver runJob. */
+/** `warmupBars`, `deterministic`, `liveWindowCheck`, `contract`, `extraSeries`, `market` y `funding`: ver runBacktest en strategy-engine.core.js. `signal`: ver runJob. */
 async function simulateBacktest({
   source,
   baseContext,
@@ -71,6 +71,7 @@ async function simulateBacktest({
   overlayRequests = [],
   warmupBars = 0,
   deterministic = false,
+  liveWindowCheck = false,
   contract,
   extraSeries,
   market,
@@ -101,6 +102,7 @@ async function simulateBacktest({
       overlayRequests,
       ...(warmupBars ? { warmupBars } : {}),
       ...(deterministic ? { deterministic } : {}),
+      ...(liveWindowCheck ? { liveWindowCheck } : {}),
       contract,
       extraSeries,
       market,

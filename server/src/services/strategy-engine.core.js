@@ -7,7 +7,7 @@ const { ENGINE_VERSION } = require('../strategy-runner/engine-version');
 const { BUILTIN_INDICATORS } = require('./indicator-library');
 const { RESULT_LIMITS, tooLarge } = require('../strategy-runner/safe-json');
 const { legacyToIntents } = require('../strategy-runner/contract/legacy-adapter');
-const { readDefinition, resolveParams } = require('../strategy-runner/contract/params');
+const { DEFAULT_WARMUP, readDefinition, resolveParams } = require('../strategy-runner/contract/params');
 const { normalizeSizing } = require('../strategy-runner/contract/reducer');
 const { MAX_STATE_BYTES } = require('../strategy-runner/contract/runtime-v2');
 const { readAnswerIntents } = require('../strategy-runner/contract/answer-limits');
@@ -391,6 +391,61 @@ function describeLegacyAction(actions, rejected) {
  * el resultado dice que no está completo.
  * Cómo se ejecuta cada acción: ver simulator.js.
  */
+// Velas que recibe una estrategia legacy en un bot (bot.service.js): las 300 últimas.
+const LIVE_LEGACY_WINDOW = DEFAULT_WARMUP;
+const WINDOW_SAMPLES = 20;
+// De ellas, como mucho, las de justo después de una entrada o una salida parcial.
+const WINDOW_SAMPLES_AFTER_CHANGE = 8;
+const LIVE_WINDOW_WARNING = 'Esta estrategia usa más historial del que tendrá en vivo; en vivo puede abrir en otras velas.';
+
+/**
+ * El histórico da a una estrategia legacy todas las velas desde el principio; un bot,
+ * solo las LIVE_LEGACY_WINDOW últimas. Guarda unas pocas velas (WINDOW_SAMPLES, fijas:
+ * repartidas por el periodo y las de justo después de un cambio de posición) con lo
+ * que decidió la estrategia, para repetirlas al final con la ventana del bot.
+ */
+function createWindowCheck(candles, from) {
+  const start = Math.max(from, LIVE_LEGACY_WINDOW);
+  const spread = WINDOW_SAMPLES - WINDOW_SAMPLES_AFTER_CHANGE;
+  const span = candles.length - start;
+  const spaced = new Set(span > 0 ? Array.from({ length: Math.min(spread, span) }, (_, k) => start + Math.floor((k * span) / spread)) : []);
+  const samples = [];
+  let afterChange = 0;
+  return {
+    note(index, position, signal, isAfterChange) {
+      if (index < start) return;
+      const isSpaced = spaced.has(index);
+      if (!isSpaced && !(isAfterChange && afterChange < WINDOW_SAMPLES_AFTER_CHANGE)) return;
+      if (!isSpaced) afterChange += 1;
+      samples.push({ index, position: clone(position), signal: JSON.stringify(signal) });
+    },
+    samples,
+  };
+}
+
+/** Repite las velas guardadas con la ventana del bot. Devuelve el aviso, o null si deciden igual. */
+async function checkLiveWindow(ask, payload, candles, samples) {
+  let differing = 0;
+  for (const { index, position, signal } of samples) {
+    const candle = candles[index];
+    try {
+      await loadStrategy(ask, payload, {
+        now: candle.closeTime, context: { ...restContext(payload.baseContext), params: payload.baseContext?.params || {} },
+      });
+      const reply = await ask('evaluate', {
+        candles: candles.slice(index + 1 - LIVE_LEGACY_WINDOW, index + 1), account: { position }, now: candle.closeTime,
+      });
+      if (JSON.stringify(readSignal(reply.signal)) !== signal) differing += 1;
+    } catch {
+      // Con menos velas falla: en vivo tampoco decidiría lo mismo.
+      differing += 1;
+    }
+  }
+  return differing ? {
+    code: 'LIVE_WINDOW_HISTORY', message: LIVE_WINDOW_WARNING, checked: samples.length, differing, window: LIVE_LEGACY_WINDOW,
+  } : null;
+}
+
 async function runBacktest(payload, ask) {
   const candles = Array.isArray(payload.baseContext?.market?.candles)
     ? payload.baseContext.market.candles
@@ -406,6 +461,9 @@ async function runBacktest(payload, ask) {
   // En v2 los parámetros son solo de la estrategia: uno llamado `size` no es el tamaño.
   const { sizeUsd: paramSizeUsd, size: paramSize } = isV2 ? {} : params;
   const onBar = isV2 && createBarSession(ask, { definition, params, extraSeries: payload.extraSeries });
+  // Solo si se pide (los laboratorios): en v2 la ventana ya es la misma en vivo.
+  const windowCheck = !isV2 && payload.liveWindowCheck === true ? createWindowCheck(candles, warmupBars) : null;
+  let partialSeen = false;
   const sizingMode = ['usd', 'qty', 'pct_equity'].includes(payload.sizingMode) ? payload.sizingMode : 'usd';
   const leverage = Math.max(1, normalizeNumber(payload.leverage, 1));
   const marginMode = payload.marginMode === 'isolated' ? 'isolated' : 'cross';
@@ -468,6 +526,12 @@ async function runBacktest(payload, ask) {
       },
     });
     const currentSignal = readSignal(reply.signal);
+    if (windowCheck) {
+      const partialNow = Boolean(position?.partialPlan?.filled);
+      const isAfterChange = Boolean(position) && (index - position.entryIndex === 1 || (partialNow && !partialSeen));
+      partialSeen = partialNow;
+      windowCheck.note(index, positionForCtx, currentSignal, isAfterChange);
+    }
     const { actions, rejected } = simulator.reduce(legacyToIntents(currentSignal, position), candle);
     const meta = { ...currentSignal, candleIndex: index };
     const { failed, trades: closed } = simulator.apply(actions, candle, meta);
@@ -532,6 +596,8 @@ async function runBacktest(payload, ask) {
   }
 
   const overlays = await buildOverlayResults(candles, payload.overlayRequests, { ask, indicators: payload.customIndicators }, warmupBars);
+  // Al final: vuelve a cargar la estrategia, y lo de arriba ya no la necesita.
+  const windowWarning = windowCheck?.samples.length ? await checkLiveWindow(ask, payload, candles, windowCheck.samples) : null;
 
   return {
     metrics: buildBacktestMetrics(trades, equitySeries, drawdownSeries, candles.length - warmupBars),
@@ -555,6 +621,7 @@ async function runBacktest(payload, ask) {
       complete: payload.funding?.complete === true,
     },
     ...(payload.deterministic && { engineVersion: ENGINE_VERSION }),
+    ...(windowWarning && { warnings: [windowWarning] }),
     ...(isV2 && {
       contract: 'v2',
       plots: Object.entries(definition.plots).map(([name, { pane, color }]) => ({

@@ -180,7 +180,8 @@ async function simulate({
       lease,
       signal,
     });
-    const result = await run({ ...strategy, overlayRequests: normalizeOverlayRequests(overlayRequests) });
+    // Solo la estrategia, no las comparativas: avisa si en vivo, con menos velas, decidiría otra cosa.
+    const result = await run({ ...strategy, overlayRequests: normalizeOverlayRequests(overlayRequests), liveWindowCheck: true });
     return {
       metrics: describeMetrics(result.metrics),
       operations: operationsFromBacktest(result),
@@ -188,6 +189,7 @@ async function simulate({
       overlays: result.overlays,
       funding: result.funding ?? { total: 0, complete: false }, // un ejecutor anterior no lo da
       ...(result.plots && { plots: result.plots }),
+      ...(result.warnings && { warnings: result.warnings }),
       inputs,
       engineVersion: result.engineVersion,
       actualFrom,
