@@ -92,9 +92,14 @@ async function start(t) {
     assert.equal(`${url.origin}${url.pathname}${url.hash}`, `${origin}/autorizar-agente`);
     return Object.fromEntries(url.searchParams);
   };
-  ctx.preview = (request, userId = 1) => call('/api/agent-access/consent', { method: 'POST', json: { request }, token: sessionOf(userId) });
-  ctx.decide = (request, ticket, decision = 'approve', userId = 1) => call('/api/agent-access/consent/decision', {
-    method: 'POST', json: { request, ticket, decision }, token: sessionOf(userId),
+  /** Sesión como la de un inicio de sesión ahora: con la versión vigente, que sube al cambiar la contraseña. */
+  ctx.session = async (userId) => {
+    const { rows: [{ tv }] } = await pool.query('SELECT token_version AS tv FROM users WHERE id = $1', [userId]);
+    return jwt.sign({ userId, username: `u${userId}`, role: 'user', tv }, config.jwt.secret, { expiresIn: '5m' });
+  };
+  ctx.preview = async (request, userId = 1) => call('/api/agent-access/consent', { method: 'POST', json: { request }, token: await ctx.session(userId) });
+  ctx.decide = async (request, ticket, decision = 'approve', userId = 1) => call('/api/agent-access/consent/decision', {
+    method: 'POST', json: { request, ticket, decision }, token: await ctx.session(userId),
   });
   /** Código recién aprobado por `userId`, con lo necesario para canjearlo. */
   ctx.approved = async ({ userId = 1, scope = 'read research', clientName } = {}) => {
