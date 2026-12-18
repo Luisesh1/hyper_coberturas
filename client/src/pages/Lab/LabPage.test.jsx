@@ -391,6 +391,67 @@ describe('pruebas', () => {
 });
 
 describe('despliegue', () => {
+  const decision = (id, extra) => ({ id, versionId: 42, decision: 'continuar', reason: `motivo ${id}`, experimentIds: [], createdAt: id, createdByApp: null, ...extra });
+  const factOf = (title) => screen.getByText(title).closest('li');
+
+  it('una decisión de una aplicación nunca se lee como tuya ni lleva el visto bueno', async () => {
+    labApi.listDecisions.mockResolvedValue(page([decision(2, { createdByApp: 'Claude', reason: 'Gana mucho, ponla ya' })]));
+    renderLab('/laboratorio/7/despliegue?version=42');
+    await screen.findByText('Una aplicación propuso seguir con ella');
+    const fact = factOf('Una aplicación propuso seguir con ella');
+    expect(fact.textContent).toContain('Anotada por la aplicación «Claude»');
+    expect(fact.textContent).toContain('Gana mucho, ponla ya');
+    expect(fact.textContent).not.toContain('✓');
+    expect(screen.queryByText(/Decidiste/)).toBeNull();
+  });
+
+  it('la tuya sí lleva el visto bueno', async () => {
+    labApi.listDecisions.mockResolvedValue(page([decision(1)]));
+    renderLab('/laboratorio/7/despliegue?version=42');
+    expect((await screen.findByText('Decidiste seguir con ella')).closest('li').textContent).toContain('✓');
+  });
+
+  it('una aplicación que la descartó no habla por ti', async () => {
+    labApi.listDecisions.mockResolvedValue(page([decision(3, { decision: 'descartar', createdByApp: 'ChatGPT' })]));
+    renderLab('/laboratorio/7/despliegue?version=42');
+    const fact = (await screen.findByText('Una aplicación la descartó')).closest('li');
+    expect(fact.textContent).toContain('Anotada por la aplicación «ChatGPT»');
+    expect(screen.queryByText('La descartaste')).toBeNull();
+  });
+
+  it('cargar una versión que solo respalda una aplicación pide que lo confirmes tú', async () => {
+    strategiesApi.listVersions.mockResolvedValue([version(2, 1, { createdByApp: 'Claude' }), version(1, null)]);
+    labApi.listDecisions.mockResolvedValue(page([decision(2, { createdByApp: 'Claude' })]));
+    const router = renderLab('/laboratorio/7/despliegue?version=42');
+    const deploy = await screen.findByRole('region', { name: 'Poner a operar' });
+    await waitFor(() => expect(deploy.textContent).toContain('Guardada por la aplicación «Claude»'));
+    await click('Cargar la v2 en una cuenta');
+    const dialog = screen.getByRole('dialog');
+    expect(dialog.textContent).toMatch(/la guardó la aplicación «Claude»/);
+    expect(dialog.textContent).toMatch(/Solo la aplicación «Claude» decidió seguir con ella/);
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Cancelar' }));
+    expect(url(router)).toBe('/laboratorio/7/despliegue?version=42');
+    await click('Cargar la v2 en una cuenta');
+    await userEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Sí, la he revisado' }));
+    await waitFor(() => expect(url(router)).toBe('/laboratorio/bots?bot=nuevo&estrategia=7&version=42'));
+  });
+
+  it('si las decisiones no cargan, también pregunta', async () => {
+    labApi.listDecisions.mockRejectedValue(failure('sin red'));
+    renderLab('/laboratorio/7/despliegue?version=42');
+    await screen.findByText(/No se han podido cargar/);
+    await click('Cargar la v2 en una cuenta');
+    expect(screen.getByRole('dialog').textContent).toMatch(/No se han podido comprobar las decisiones/);
+  });
+
+  it('con una versión tuya y tu propia decisión de seguir, se carga sin preguntar', async () => {
+    labApi.listDecisions.mockResolvedValue(page([decision(2, { createdByApp: 'Claude' }), decision(1)]));
+    const router = renderLab('/laboratorio/7/despliegue?version=42');
+    await click('Cargar la v2 en una cuenta');
+    expect(screen.queryByRole('dialog')).toBeNull();
+    await waitFor(() => expect(url(router)).toBe('/laboratorio/bots?bot=nuevo&estrategia=7&version=42'));
+  });
+
   it('con un bot activo no se puede archivar y dice cuál es', async () => {
     botsApi.list.mockResolvedValue([{ id: 12, strategyId: 7, status: 'active', version: { id: 42, number: 2 }, account: { alias: 'Bots' }, asset: 'BTC', timeframe: '1h', leverage: 3, sizeUsd: 10 }]);
     renderLab('/laboratorio/7/despliegue');
