@@ -138,9 +138,11 @@ function createLease(bytes, userId) {
      * con `restore`.
      */
     suspend() {
-      if (released || suspended) return;
-      suspended = true;
+      if (released) return;
+      // Congelado otra vez antes de recuperarla: deja de pedirla.
       dropRestore(new JobAbortedError());
+      if (suspended) return;
+      suspended = true;
       count(-lease.bytes, userId);
       admit();
     },

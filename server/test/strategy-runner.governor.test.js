@@ -767,6 +767,24 @@ test('esperando turno en el ejecutor conserva su memoria: si no, llegarían resu
   assert.equal((await queued).signal.type, 'hold');
 });
 
+test('congelado otra vez mientras espera recuperar su memoria, deja de pedirla', async () => {
+  await withBacktestBudget(BIG, { waitMs: 1_000 }, async (lease) => {
+    lease.suspend();
+    let restored = false;
+    await onScreen(async () => {
+      const pending = lease.restore();
+      pending.then(() => { restored = true; }, () => {});
+      lease.suspend(); // se vuelve a congelar antes de tenerla
+      await assert.rejects(pending, { code: 'JOB_ABORTED' });
+    });
+    // Libre lo de pantalla, el congelado no la ha cogido: cabe otro al momento.
+    await onScreen(async () => {}, 0);
+    assert.equal(restored, false);
+    await lease.restore(); // y al seguir de verdad, la recupera
+  });
+  await onScreen(async () => {}, 0);
+});
+
 test('si se aborta mientras espera recuperar su memoria, la deja libre', async (t) => {
   const runner = await governedRunner(t, 'interactive,batch', {});
   const controller = new AbortController();
