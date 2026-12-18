@@ -122,17 +122,26 @@ wifi):
         - **Si no puede ser** (el proxy llega por otra dirección), cierra los puertos que
           publica nginx en la cadena **`DOCKER-USER`** de iptables, para IPv4 y para IPv6.
           ufw y las reglas de `INPUT` **no** filtran los puertos que publica Docker: una
-          regla ahí parece correcta y deja el puerto abierto. Por ejemplo, para cada
-          puerto que publica nginx (`<puerto>`) y la interfaz pública (`<interfaz>`):
+          regla ahí parece correcta y deja el puerto abierto.
+          - Antes, `ip6tables -S DOCKER-USER`. **Si falla**, Docker no gestiona IPv6
+            (`"ip6tables": false`, lo normal antes de Docker 27) y esta cadena no ve ese
+            tráfico: **usa `NGINX_BIND`**, no el cortafuegos.
+          - Para cada puerto que publica nginx (`<puerto>`) y la interfaz pública
+            (`<interfaz>`), primero el `DROP` y **después** el `RETURN` del proxy de delante
+            (`-I` pone cada regla la primera, así que el `RETURN` queda encima; sin él, el
+            `DROP` corta también al proxy y la web se cae):
 
-          ```sh
-          iptables  -I DOCKER-USER -i <interfaz> -p tcp -m conntrack --ctorigdstport <puerto> -j DROP
-          ip6tables -I DOCKER-USER -i <interfaz> -p tcp -m conntrack --ctorigdstport <puerto> -j DROP
-          ```
+            ```sh
+            iptables  -I DOCKER-USER -i <interfaz> -p tcp -m conntrack --ctorigdstport <puerto> -j DROP
+            iptables  -I DOCKER-USER -i <interfaz> -s <IPv4 del proxy> -p tcp -m conntrack --ctorigdstport <puerto> -j RETURN
+            ip6tables -I DOCKER-USER -i <interfaz> -p tcp -m conntrack --ctorigdstport <puerto> -j DROP
+            # Solo si el proxy llega por IPv6:
+            ip6tables -I DOCKER-USER -i <interfaz> -s <IPv6 del proxy> -p tcp -m conntrack --ctorigdstport <puerto> -j RETURN
+            ```
 
-          (`--ctorigdstport`: Docker ya ha cambiado el puerto de destino cuando la
-          petición pasa por esa cadena.) Estas reglas no sobreviven a un reinicio:
-          guárdalas como guardes las demás.
+            (`--ctorigdstport`: Docker ya ha cambiado el puerto de destino cuando la
+            petición pasa por esa cadena.) Estas reglas no sobreviven a un reinicio:
+            guárdalas como guardes las demás.
      4. Despliega nginx (`docker compose -f docker-compose.prod.yml up -d --build nginx`)
         y repite los pasos 1 y 2 hasta que salga tu IP pública.
 4. Comprueba que no se puede falsear ni saltar.
@@ -146,30 +155,48 @@ wifi):
       En el registro (paso 2, con `grep comprobar-ip-falsa`), el **primer campo** tiene
       que ser **tu IP**, no `203.0.113.9` (al final de la línea sale la cabecera tal cual
       llegó, con la dirección falsa dentro: eso es normal).
-   2. **Saltar el proxy** (solo si hay proxy delante). En el servidor, mira qué publica
-      nginx de verdad y las direcciones públicas de la máquina:
+   2. **Saltar el proxy** (solo si hay proxy delante). **Lo que decide es lo que se ve en
+      el servidor:**
 
       ```sh
-      docker port testbot-nginx-prod          # por ejemplo 80/tcp -> 0.0.0.0:8080 y [::]:8080
-      ip -4 addr show scope global; ip -6 addr show scope global
+      docker port testbot-nginx-prod
       ```
 
-      Desde fuera, prueba **cada puerto publicado** (los de `docker port`; por defecto
-      `NGINX_PORT`=80 y `NGINX_TLS_PORT`=443, o los que tenga el `.env` de la raíz) en la
-      IPv4 pública y, si la máquina tiene, en la IPv6:
+      - Con `NGINX_BIND`: pasa solo si **todas** las líneas son `127.0.0.1:…` o `[::1]:…`.
+        Una con `0.0.0.0`, `[::]` o una dirección pública no pasa.
+      - Con el cortafuegos: pasa solo si `iptables -S DOCKER-USER` **y**
+        `ip6tables -S DOCKER-USER` listan, para **cada** puerto que muestra `docker port`,
+        el `RETURN` del proxy encima del `DROP`. Si `ip6tables -S DOCKER-USER` falla, no
+        pasa: usa `NGINX_BIND` (paso 3.3).
+
+      **Confirmación desde fuera** (no basta por sí sola: `000` solo dice «no pude
+      conectar», y puede ser culpa de la red desde la que pruebas). Mira las direcciones
+      públicas de la máquina (`ip -4 addr show scope global; ip -6 addr show scope global`)
+      y, desde fuera, **cada `000` va precedido de un control en esa misma red que tiene
+      que responder** (cualquier cosa menos `000`):
 
       ```sh
-      curl -s -m 5 -o /dev/null -w '%{http_code}\n' http://<IPv4>:<puerto>/
-      curl -sk -m 5 -o /dev/null -w '%{http_code}\n' https://<IPv4>:<puerto TLS>/
-      curl -s -m 5 -o /dev/null -w '%{http_code}\n' 'http://[<IPv6>]:<puerto>/'
-      curl -sk -m 5 -o /dev/null -w '%{http_code}\n' 'https://[<IPv6>]:<puerto TLS>/'
+      # IPv4. Control: un puerto que sabes abierto en la misma IPv4 (el 443 del proxy).
+      curl -sk -m 5 -o /dev/null -w '%{http_code}\n' https://<IPv4>/
+      # Luego cada puerto que muestra docker port: tiene que dar 000.
+      curl -s  -m 5 -o /dev/null -w '%{http_code}\n' http://<IPv4>:<puerto>/
+
+      # IPv6 (si la máquina tiene). Control: un sitio que responde por IPv6.
+      curl -6 -s -m 5 -o /dev/null -w '%{http_code}\n' https://ipv6.google.com/
+      # Luego cada puerto publicado: tiene que dar 000.
+      curl -s  -m 5 -o /dev/null -w '%{http_code}\n' 'http://[<IPv6>]:<puerto>/'
       ```
 
-      **Todas** tienen que dar `000` (sin conexión). No pruebes el 80 o el 443 de la
-      máquina si los tiene el proxy de delante y no nginx: ahí contesta el proxy, y eso
-      no dice nada de nginx. Si `docker port` solo muestra `127.0.0.1:…`, ya está.
-      Si alguna responde, la aplicación está abierta sin pasar por el proxy: vuelve al
-      paso 3.3.
+      - **Si un control da `000`, esa prueba no cuenta:** tu red no llega por IPv6, o no
+        deja salir ese tipo de puerto. Repítela desde otra red.
+      - El puerto de TLS del contenedor hoy no sirve nada (su bloque HTTPS está
+        comentado): da `000` aunque esté publicado, y por ahí no se expone nada. Para él
+        cuenta `docker port`. Si algún día se activa ese bloque, pruébalo con
+        `curl -sk https://<IPv4>:<puerto TLS>/`, con su control.
+      - No pruebes el 80 o el 443 de la máquina si los tiene el proxy y no nginx: ahí
+        contesta el proxy.
+      - Si alguna responde, la aplicación está abierta sin pasar por el proxy, diga lo que
+        diga el servidor: vuelve al paso 3.3.
 
 Hasta que los cuatro pasos salgan así, `MCP_PUBLIC_URL` se queda sin definir.
 
