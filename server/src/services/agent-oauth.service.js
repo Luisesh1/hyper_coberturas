@@ -217,6 +217,8 @@ async function validateAuthorization(params) {
 async function startAuthorization(params) {
   try {
     const { client, redirectUri, state, scopes, codeChallenge } = await validateAuthorization(params);
+    // Mientras la persona decide, la aplicación no cuenta como abandonada.
+    await repository.touchClient(client.id, Date.now());
     const request = new URLSearchParams({
       response_type: 'code', client_id: client.id, redirect_uri: redirectUri, scope: scopes.join(' '),
       code_challenge: codeChallenge, code_challenge_method: 'S256', resource: oauth().resource,

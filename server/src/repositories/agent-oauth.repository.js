@@ -17,8 +17,16 @@ async function countUnusedClients() {
   return (await db.query(`SELECT count(*)::int AS n FROM oauth_clients c WHERE ${UNUSED}`)).rows[0].n;
 }
 
+/** Las registradas antes de `before` sin usar, salvo si alguien empezó a conectarlas después. */
 async function deleteUnusedClients(before) {
-  await db.query(`DELETE FROM oauth_clients c WHERE created_at < $1 AND ${UNUSED}`, [before]);
+  await db.query(
+    `DELETE FROM oauth_clients c WHERE created_at < $1 AND (last_authorize_at IS NULL OR last_authorize_at < $1) AND ${UNUSED}`,
+    [before]
+  );
+}
+
+async function touchClient(id, now) {
+  await db.query('UPDATE oauth_clients SET last_authorize_at = $2 WHERE id = $1', [id, now]);
 }
 
 async function getClient(id) {
@@ -188,5 +196,5 @@ async function purge({ expiredBefore, unusedBefore }) {
 
 module.exports = {
   countRefreshes, countUnusedClients, createGrantFromCode, deleteUnusedClients, getClient, getToken, insertClient, insertCode, insertToken,
-  listGrants, listLiveGrants, lockCode, lockToken, markTokenUsed, purge, revokeGrant, revokeOwnGrant, revokeUserGrants, touchGrant,
+  listGrants, listLiveGrants, lockCode, lockToken, markTokenUsed, purge, revokeGrant, revokeOwnGrant, revokeUserGrants, touchClient, touchGrant,
 };

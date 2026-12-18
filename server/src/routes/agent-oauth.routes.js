@@ -39,6 +39,8 @@ const oauthLimiter = rateLimit({
 const registerLimiter = rateLimit({
   windowMs: 60 * 60_000,
   max: 20,
+  // Una sola conexión IPv6 suele tener un /48 entero: por /56 bastaría con 50 para llenar el máximo.
+  ipv6Subnet: 48,
   standardHeaders: true,
   legacyHeaders: false,
   message: tooMany,

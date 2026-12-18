@@ -13,7 +13,9 @@ CREATE TABLE IF NOT EXISTS oauth_clients (
   -- Lo elige la aplicación: texto no fiable.
   name          TEXT NOT NULL,
   redirect_uris TEXT[] NOT NULL CHECK (cardinality(redirect_uris) > 0),
-  created_at    BIGINT NOT NULL
+  created_at    BIGINT NOT NULL,
+  -- La última vez que alguien empezó a conectarla: mientras decide, no se borra.
+  last_authorize_at BIGINT
 );
 
 -- Permiso de una persona a una aplicación. No se borra: versiones y decisiones lo citan.

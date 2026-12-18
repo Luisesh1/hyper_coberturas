@@ -294,7 +294,7 @@ test('registro: el nombre se limpia y se recorta', { skip }, async (t) => {
 });
 
 test('registro: hay un máximo de aplicaciones sin usar y de longitud de las direcciones', { skip }, async (t) => {
-  const { pool, register, connect } = await start(t);
+  const { pool, register, connect, authorize, request } = await start(t);
   const { clientId } = await connect();
   const long = (length) => REDIRECT.padEnd(length, 'a');
   assert.equal((await register({ redirect_uris: [long(512)] })).status, 201);
@@ -306,9 +306,13 @@ test('registro: hay un máximo de aplicaciones sin usar y de longitud de las dir
   assert.deepEqual([full.status, full.body.error], [429, 'temporarily_unavailable']);
   // Las de hace más de una hora ceden el sitio: llenarlo no deja fuera a nadie mucho tiempo.
   await pool.query("UPDATE oauth_clients SET created_at = $1 WHERE id LIKE 'lleno-%' OR id = $2", [Date.now() - (61 * 60_000), clientId]);
+  // Una que se registró hace rato y cuya persona está ahora decidiendo no se borra.
+  await pool.query("UPDATE oauth_clients SET created_at = $1 WHERE id = 'lleno-7'", [Date.now() - (61 * 60_000)]);
+  await pool.query("UPDATE oauth_clients SET redirect_uris = $1 WHERE id = 'lleno-7'", [[REDIRECT]]);
+  assert.equal((await authorize(request('lleno-7', pkce().challenge))).status, 302);
   assert.equal((await register()).status, 201);
   const { rows } = await pool.query("SELECT count(*) FILTER (WHERE id LIKE 'lleno-%')::int AS old, count(*) FILTER (WHERE id = $1)::int AS used FROM oauth_clients", [clientId]);
-  assert.deepEqual(rows, [{ old: 0, used: 1 }]);
+  assert.deepEqual(rows, [{ old: 1, used: 1 }]);
 });
 
 test('registro: cupo por IP, y las aplicaciones sin usar caducan', { skip }, async (t) => {
@@ -326,6 +330,10 @@ test('registro: cupo por IP, y las aplicaciones sin usar caducan', { skip }, asy
   for (let i = 0; i < 21; i += 1) statuses.push((await register({}, '198.51.100.7')).status);
   assert.deepEqual([new Set(statuses.slice(0, 20)), statuses[20]], [new Set([201]), 429]);
   assert.equal((await register({}, '198.51.100.8')).status, 201);
+  // En IPv6, una sola conexión suele tener un /48 entero: el cupo es de todo el /48.
+  for (let i = 0; i < 20; i += 1) assert.equal((await register({}, `2001:db8:1:${(i * 256).toString(16)}::1`)).status, 201);
+  assert.equal((await register({}, '2001:db8:1:ff00::9')).status, 429);
+  assert.equal((await register({}, '2001:db8:2::1')).status, 201);
 });
 
 // ── Autorización ────────────────────────────────────────────────────────────
