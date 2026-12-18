@@ -12,23 +12,39 @@ function buildChallenge({ scopes = ['read'], error, description } = {}) {
   return `Bearer ${parts.join(', ')}`;
 }
 
-/** Exige un token de agente en la cabecera y deja `req.agent`. Una sesión web no vale. */
-async function requireAgent(req, res, next) {
+/** El agente del token de la cabecera, o null. Una sesión web no vale. */
+async function findAgent(req) {
   const [, raw] = /^Bearer +(\S+)$/i.exec(req.headers.authorization || '') || [];
-  try {
-    const agent = raw ? await service.verifyAccessToken(raw) : null;
-    if (agent) {
-      req.agent = agent;
-      return next();
-    }
-  } catch (error) {
-    return next(error); // un fallo nuestro no es un token malo
-  }
+  return raw ? service.verifyAccessToken(raw) : null;
+}
+
+/** 401 con lo que necesita el cliente para pedir acceso. */
+function sendUnauthorized(req, res) {
   const problem = req.headers.authorization && { error: 'invalid_token', description: 'The access token is not valid or has expired' };
   res.set('WWW-Authenticate', buildChallenge(problem || {}));
   return res.status(401).json(problem
     ? { error: problem.error, error_description: problem.description }
     : { error: 'unauthorized', error_description: 'Authentication is required' });
+}
+
+/**
+ * Exige un token de agente en la cabecera y deja `req.agent`. `onRejected(req, res)`
+ * puede responder a un rechazo en lugar del 401; si devuelve false, sigue el 401.
+ */
+function requireAgent({ onRejected = () => false } = {}) {
+  return async (req, res, next) => {
+    let agent;
+    try {
+      agent = await findAgent(req);
+    } catch (error) {
+      return next(error); // un fallo nuestro no es un token malo
+    }
+    if (agent) {
+      req.agent = agent;
+      return next();
+    }
+    return (await onRejected(req, res)) || sendUnauthorized(req, res);
+  };
 }
 
 module.exports = { buildChallenge, requireAgent };

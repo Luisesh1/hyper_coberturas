@@ -4,7 +4,7 @@
  * (los agentes de muchas personas salen de las mismas): aquí cuenta la concesión.
  */
 const express = require('express');
-const { rateLimit, ipKeyGenerator } = require('express-rate-limit');
+const { MemoryStore, rateLimit, ipKeyGenerator } = require('express-rate-limit');
 const { Server } = require('@modelcontextprotocol/sdk/server/index.js');
 const { StreamableHTTPServerTransport } = require('@modelcontextprotocol/sdk/server/streamableHttp.js');
 const { CallToolRequestSchema, ErrorCode, ListToolsRequestSchema, McpError } = require('@modelcontextprotocol/sdk/types.js');
@@ -36,17 +36,24 @@ function checkOrigin(req, res, next) {
 
 const tooMany = (_req, res) => sendError(res, 429, ErrorCode.InvalidRequest, 'Too many requests, retry later');
 
-/** Solo cuentan los 401: probar tokens cuesta una consulta cada uno. */
-const limitRejected = rateLimit({
-  windowMs: 60_000,
-  max: 60,
-  standardHeaders: true,
-  legacyHeaders: false,
-  keyGenerator: (req) => ipKeyGenerator(req.ip),
-  skipSuccessfulRequests: true,
-  requestWasSuccessful: (_req, res) => res.statusCode !== 401,
-  handler: tooMany,
-});
+/**
+ * Tokens rechazados por IP: probar tokens cuesta una consulta cada uno. Solo cuentan
+ * los rechazos y solo ellos reciben 429: un token válido entra siempre, aunque
+ * comparta IP con quien prueba tokens (detrás de un proxy, todos la comparten). Por
+ * eso un intento frenado también se busca (una consulta por el hash, indexada); lo
+ * acotan además el límite de nginx para /mcp y el de cada concesión.
+ */
+const REJECTED = { max: 60, windowMs: 60_000 };
+const rejections = new MemoryStore();
+rejections.init({ windowMs: REJECTED.windowMs });
+
+async function limitRejected(req, res) {
+  const hits = await rejections.increment(ipKeyGenerator(req.ip));
+  if (hits.totalHits <= REJECTED.max) return false;
+  res.set('Retry-After', String(Math.max(1, Math.ceil((hits.resetTime - Date.now()) / 1000))));
+  tooMany(req, res);
+  return true;
+}
 
 const limitGrant = rateLimit({
   windowMs: 60_000,
@@ -117,7 +124,7 @@ function onError(error, _req, res, next) {
 
 const router = express.Router();
 router.use(requestContext, requestLogger, checkOrigin);
-router.post('/', limitRejected, requireAgent, limitGrant, express.json({ limit: '1mb' }), checkMessage, asyncHandler(handle));
+router.post('/', requireAgent({ onRejected: limitRejected }), limitGrant, express.json({ limit: '1mb' }), checkMessage, asyncHandler(handle));
 // Sin estado no hay avisos que escuchar ni sesión que cerrar.
 router.all('/', (_req, res) => { res.set('Allow', 'POST'); sendError(res, 405, ErrorCode.InvalidRequest, 'Method not allowed'); });
 router.use(onError);

@@ -42,7 +42,7 @@ async function start(t) {
     VALUES (1,'ana','x','Ana','user',true,1,1),(2,'beto','x','Beto','superuser',true,1,1)`);
 
   const root = express();
-  root.post('/mcp', requireAgent, (req, res) => res.json(req.agent));
+  root.post('/mcp', requireAgent(), (req, res) => res.json(req.agent));
   root.use(app);
   root.use(errorHandler);
   // Como en producción, la IP llega de Nginx: cada petición usa una, para no gastar el cupo.

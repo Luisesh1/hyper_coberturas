@@ -125,6 +125,32 @@ test('un Origin ajeno recibe 403, también con token; el de la web y sin cabecer
   assert.equal((await raw(list, { token })).status, 200);
 });
 
+test('los tokens rechazados se frenan por IP, pero un token válido de esa IP pasa siempre', { skip }, async (t) => {
+  const { ana, grant, raw } = await start(t);
+  // Como detrás del proxy: todo llega desde la misma IP. Una propia, para no frenar al resto del fichero.
+  const app = require('../src/app');
+  const trust = app.get('trust proxy');
+  app.set('trust proxy', 1);
+  t.after(() => { app.set('trust proxy', trust); });
+  const from = { 'x-forwarded-for': '203.0.113.77' };
+  const list = { jsonrpc: '2.0', id: 1, method: 'tools/list' };
+  const { token } = await grant(ana, ['read']);
+  const junk = 'hca_no-vale';
+
+  assert.equal((await raw(list, { token, headers: from })).status, 200);
+  for (let i = 0; i < 60; i += 1) assert.equal((await raw(list, { token: junk, headers: from })).status, 401);
+  const blocked = await raw(list, { token: junk, headers: from });
+  assert.equal(blocked.status, 429);
+  assert.ok(Number(blocked.headers.get('retry-after')) > 0);
+  assert.equal((await raw(list, { headers: from })).status, 429, 'sin token también es un rechazo');
+
+  // A la vez que más intentos malos desde la misma IP.
+  const mixed = await Promise.all(Array.from({ length: 30 }, (_, i) => raw(list, { token: i % 3 ? junk : token, headers: from })));
+  assert.deepEqual(mixed.map(({ status }, i) => [i % 3 ? 'malo' : 'válido', status]), Array.from({ length: 30 }, (_, i) => (i % 3 ? ['malo', 429] : ['válido', 200])), 'el token válido sigue entrando');
+  assert.equal((await raw(list, { token: junk, headers: from })).status, 429, 'y los válidos no limpian la cuenta');
+  assert.equal((await raw(list, { token: junk, headers: { 'x-forwarded-for': '203.0.113.78' } })).status, 401, 'otra IP tiene su cuenta');
+});
+
 test('60 peticiones por minuto por concesión, sin contar las de otra ni las de la IP', { skip }, async (t) => {
   const { ana, grant, raw } = await start(t);
   const [one, two] = [await grant(ana, ['read']), await grant(ana, ['read'])];
