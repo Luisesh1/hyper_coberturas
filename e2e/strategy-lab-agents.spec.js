@@ -117,12 +117,12 @@ test('lo que hace una aplicación se ve en el Laboratorio, y sus pruebas esperan
       await page.goto(`/laboratorio/${strategy.id}/experimentos?prueba=${theirs.experimentId}`);
       const detail = page.getByRole('region', { name: `Prueba ${theirs.experimentId}` });
       await expect(detail).toContainText(`Lanzada por la aplicación «${APP}»`);
-      await expect(detail).toContainText('Las pruebas que piden las aplicaciones empiezan después de las tuyas.');
+      await expect(detail).toContainText('Si tienes pruebas tuyas esperando, van antes, durante 30 minutos como mucho.');
       await expectFits(page, size);
       await shot(page, `lab-agente-${size.name}-detalle-en-cola`);
       if (size.touch) await page.getByRole('button', { name: '‹ Todas las pruebas' }).click();
       const queue = page.getByRole('region', { name: 'Cola' });
-      await expect(queue.getByRole('listitem').filter({ hasText: `Prueba ${theirs.experimentId}` })).toContainText(`Lanzada por la aplicación «${APP}». Empieza después de las tuyas.`);
+      await expect(queue.getByRole('listitem').filter({ hasText: `Prueba ${theirs.experimentId}` })).toContainText(`Lanzada por la aplicación «${APP}». Si tienes pruebas tuyas esperando, van antes.`);
       await expect(queue.getByRole('listitem').filter({ hasText: `Prueba ${mine.id}` })).not.toContainText('aplicación');
       await expectFits(page, size);
       await shot(page, `lab-agente-${size.name}-cola`);
@@ -157,7 +157,7 @@ test('lo que hace una aplicación se ve en el Laboratorio, y sus pruebas esperan
     await version.getByRole('link', { name: `la prueba ${theirs.experimentId}` }).click();
     const detail = page.getByRole('region', { name: `Prueba ${theirs.experimentId}` });
     await expect(detail).toContainText(`Lanzada por la aplicación «${APP}»`);
-    await expect(detail).not.toContainText('empiezan después');
+    await expect(detail).not.toContainText('van antes');
     await expect(detail).toContainText(`(anotada por la aplicación «${APP}»)`);
     await expectFits(page, size);
     await shot(page, `lab-agente-${size.name}-resultado`);

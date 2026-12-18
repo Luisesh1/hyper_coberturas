@@ -66,7 +66,7 @@ function ExperimentCard({ experiment, versionName, isSelected, onSelect, pick })
         </span>
         {hypothesis && <span className={styles.hypothesis}>{hypothesis}</span>}
         {experiment.createdByApp && (
-          <span className={ui.muted}><ByApp verb="Lanzada" name={experiment.createdByApp} />{status === 'pending' && '. Empieza después de las tuyas.'}</span>
+          <span className={ui.muted}><ByApp verb="Lanzada" name={experiment.createdByApp} />{status === 'pending' && '. Si tienes pruebas tuyas esperando, van antes.'}</span>
         )}
         <span className={ui.muted}>{config?.asset} · {config?.timeframe} · {formatShortDay(createdAt)}{run?.metrics && ` · ${plural(run.metrics.trades, 'operación', 'operaciones')}`}</span>
         {(run?.partial || run?.coverage?.missingCandles > 0 || run?.reusedFromRunId) && (

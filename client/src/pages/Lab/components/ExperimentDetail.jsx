@@ -45,7 +45,7 @@ export function ExperimentDetail({ experiment, versionName, versionExists, decis
           {isActive(experiment) && (
             <Notice tone="info" actions={<button type="button" className="btn btn-secondary" disabled={isSending} onClick={() => act(() => onCancel(experiment))}>{isSending ? 'Cancelando…' : 'Cancelar la prueba'}</button>}>
               <span role="status">{status === 'running' ? 'Se está calculando.' : 'Está en la cola y empezará sola.'}</span>
-              {status === 'pending' && experiment.createdByApp && ' Las pruebas que piden las aplicaciones empiezan después de las tuyas.'} Puedes salir de aquí: sigue en el servidor y avisará al terminar.
+              {status === 'pending' && experiment.createdByApp && ' Si tienes pruebas tuyas esperando, van antes, durante 30 minutos como mucho.'} Puedes salir de aquí: sigue en el servidor y avisará al terminar.
             </Notice>
           )}
           {status === 'failed' && <Notice tone="error" role="alert"><strong>La prueba falló.</strong> {describeRunError(run?.error)}</Notice>}

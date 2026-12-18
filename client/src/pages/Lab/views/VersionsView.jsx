@@ -44,7 +44,7 @@ export function VersionsView({ strategy, versions, bots, experiments, decisions,
     const last = decisions.items.find(({ versionId }) => versionId === version.id); // vienen de la más reciente
     return [
       ...(using ? [{ tone: 'real', text: 'Real' }] : []),
-      ...(last?.decision === 'descartar' ? [{ tone: 'bad', text: 'Descartada' }] : []),
+      ...(last?.decision === 'descartar' ? [last.createdByApp ? { tone: 'warn', text: 'Descartada por una aplicación' } : { tone: 'bad', text: 'Descartada' }] : []),
       ...(version.createdByApp ? [{ tone: 'info', text: 'Aplicación' }] : []),
     ];
   };

@@ -186,6 +186,18 @@ describe('versiones', () => {
     expect(screen.getByRole('link', { name: 'Ver en gráfica' }).getAttribute('href')).toBe('/trading-view?layer=simulation%3A45&symbol=BTC&datasource=hyperliquid&tf=1h');
   });
 
+  it('si la descartó una aplicación, la etiqueta lo dice', async () => {
+    labApi.listDecisions.mockResolvedValue(page([
+      { id: 2, versionId: 41, decision: 'descartar', reason: 'mala', experimentIds: [], createdAt: 2, createdByApp: 'Claude' },
+      { id: 1, versionId: 42, decision: 'descartar', reason: 'peor', experimentIds: [], createdAt: 1, createdByApp: null },
+    ]));
+    renderLab('/laboratorio/7/versiones');
+    const tree = await screen.findByTestId('version-tree');
+    await waitFor(() => expect(within(tree).getByRole('button', { name: /^v1/ }).textContent).toMatch(/Descartada por una aplicación/));
+    expect(within(tree).getByRole('button', { name: /^v2/ }).textContent).toMatch(/Descartada/);
+    expect(within(tree).getByRole('button', { name: /^v2/ }).textContent).not.toMatch(/aplicación/);
+  });
+
   it('señala la que opera con dinero real y las descartadas', async () => {
     botsApi.list.mockResolvedValue([{ id: 12, strategyId: 7, status: 'active', version: { id: 42, number: 2 }, account: {} }]);
     labApi.listDecisions.mockResolvedValue(page([{ id: 1, versionId: 41, decision: 'descartar', reason: 'mala', experimentIds: [], createdAt: 1 }]));
@@ -233,7 +245,7 @@ describe('lo que hizo una aplicación', () => {
     expect(mine.textContent).not.toMatch(/aplicación/);
   });
 
-  it('una prueba de una aplicación lo dice y avisa de que empieza después de las tuyas', async () => {
+  it('una prueba de una aplicación lo dice y avisa de que las tuyas van antes', async () => {
     labApi.listExperiments.mockResolvedValue(page([
       experiment(34, { status: 'pending', createdByApp: 'Claude', runs: [run(334, { status: 'pending', metrics: null })] }),
       experiment(33, { status: 'pending', createdByApp: null, runs: [run(333, { status: 'pending', metrics: null })] }),
@@ -243,16 +255,16 @@ describe('lo que hizo una aplicación', () => {
     const queue = within(await screen.findByRole('region', { name: 'Cola' }));
     const [mine, agent] = queue.getAllByRole('listitem');
     expect(mine.textContent).toContain('Prueba 33');
-    expect(mine.textContent).not.toMatch(/aplicación|después/);
+    expect(mine.textContent).not.toMatch(/aplicación|van antes/);
     expect(agent.textContent).toContain('Prueba 34');
     expect(agent.textContent).toContain('Lanzada por la aplicación «Claude»');
-    expect(agent.textContent).toMatch(/Empieza después de las tuyas/);
+    expect(agent.textContent).toContain('Lanzada por la aplicación «Claude». Si tienes pruebas tuyas esperando, van antes.');
     const detail = screen.getByRole('region', { name: 'Prueba 34' });
     expect(detail.textContent).toContain('Lanzada por la aplicación «Claude»');
-    expect(detail.textContent).toMatch(/Las pruebas que piden las aplicaciones empiezan después de las tuyas/);
+    expect(detail.textContent).toContain('Si tienes pruebas tuyas esperando, van antes, durante 30 minutos como mucho.');
     const done = within(screen.getByRole('region', { name: 'Resultados' })).getByRole('listitem');
     expect(done.textContent).toContain('Lanzada por la aplicación «Claude»');
-    expect(done.textContent).not.toMatch(/después/);
+    expect(done.textContent).not.toMatch(/van antes/);
   });
 });
 
