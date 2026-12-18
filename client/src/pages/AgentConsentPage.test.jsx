@@ -44,6 +44,7 @@ describe('AgentConsentPage', () => {
     expect(screen.getByText(/Ver tus estrategias/)).toBeTruthy();
     expect(screen.getByText(/Crear estrategias y versiones/)).toBeTruthy();
     expect(screen.getByText(/No puede mover dinero/)).toBeTruthy();
+    expect(screen.getByText(/Seguirá conectada hasta que la desconectes en Ajustes › Acceso de agentes/)).toBeTruthy();
     expect(preview.mock.calls[0][0]).toEqual(REQUEST);
     expect(decide).not.toHaveBeenCalled();
     expect(leave).not.toHaveBeenCalled();

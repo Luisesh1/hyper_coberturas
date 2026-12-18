@@ -131,6 +131,7 @@ function Consent() {
           ))}
         </ul>
         <p className={styles.limits}>No puede mover dinero, activar bots ni ver tus claves.</p>
+        <p className={styles.limits}>Seguirá conectada hasta que la desconectes en Ajustes › Acceso de agentes. También se desconecta si cambias la contraseña o si pasa 30 días sin usarse.</p>
       </section>
 
       <div className={styles.actions}>
