@@ -274,6 +274,19 @@ test('lo de un agente espera a lo de la persona, aunque llegara antes', { skip }
   assert.equal(await claim(101), null);
 });
 
+test('lo de un agente que lleva más de 30 minutos esperando compite por orden de llegada', { skip }, async (t) => {
+  const pool = await setup(t);
+  const MIN = 60_000;
+  const agent = await byAgent(pool, 1, await create(1, { now: 0 }));
+  const own = await create(1, { now: 5 * MIN });
+  assert.equal(experiments.AGENT_PATIENCE_MS, 30 * MIN);
+  // A los 30 minutos justos todavía espera; pasados, va por orden de llegada, y llegó antes.
+  const { rows: [{ id: first }] } = await pool.query(experiments.SQL.nextRun, [1, 30 * MIN]);
+  assert.equal((await pool.query('SELECT experiment_id FROM experiment_runs WHERE id = $1', [first])).rows[0].experiment_id, own.id);
+  assert.equal((await claim(30 * MIN + 1)).experimentId, agent.id);
+  assert.equal((await claim(30 * MIN + 2)).experimentId, own.id);
+});
+
 test('dos trabajadores a la vez: lo de la persona sale antes que lo del agente', { skip }, async (t) => {
   const pool = await setup(t);
   const agent = await byAgent(pool, 1, await sweep(1, 3));

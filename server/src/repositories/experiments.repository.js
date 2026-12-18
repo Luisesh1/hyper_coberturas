@@ -47,6 +47,9 @@ const RUN_FROM = `experiment_runs r
   JOIN experiments e ON e.id = r.experiment_id
   LEFT JOIN candle_sets c ON c.id = r.candle_set_id`;
 
+/** Lo que espera como mucho una prueba de un agente detrás de las de su persona. */
+const AGENT_PATIENCE_MS = 30 * 60_000;
+
 const SQL = {
   // Candados consultivos. Primer número: 760218 es de opciones; 760219, la cola
   // entera; 760220, las altas de un usuario. La cola no toma el de las altas.
@@ -68,11 +71,16 @@ const SQL = {
       ) next
      ORDER BY t.last_turn, next.id`,
 
-  /** Lo de la persona antes que lo de sus agentes, aunque estos lo pidieran antes. */
+  /**
+   * Lo de la persona antes que lo de sus agentes, aunque estos lo pidieran antes. Lo de
+   * un agente que ya lleva más de AGENT_PATIENCE_MS esperando compite por orden de
+   * llegada: así su espera tiene un tope aunque la persona no deje de lanzar pruebas.
+   */
   nextRun: `
     SELECT r.id, r.experiment_id FROM experiment_runs r
      WHERE r.user_id = $1 AND r.status = 'pending' AND r.retry_after <= $2
-     ORDER BY EXISTS (SELECT 1 FROM agent_experiments a WHERE a.experiment_id = r.experiment_id), r.id
+     ORDER BY (r.created_at >= $2::bigint - ${AGENT_PATIENCE_MS}
+               AND EXISTS (SELECT 1 FROM agent_experiments a WHERE a.experiment_id = r.experiment_id)), r.id
      LIMIT 1
      FOR UPDATE OF r SKIP LOCKED`,
 
@@ -558,6 +566,7 @@ async function pruneRunDetails({ before, limit }) {
 module.exports = {
   SQL,
   cancelExperiment,
+  AGENT_PATIENCE_MS,
   claimNextRun,
   countActive,
   createExperiment,
