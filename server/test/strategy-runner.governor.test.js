@@ -8,7 +8,7 @@ const { once } = require('node:events');
 const { setTimeout: sleep } = require('node:timers/promises');
 
 const { createGovernor, parseGovernorConfig, parseAvailableMemory, parsePressure, readMachinePressure } = require('../src/strategy-runner/governor');
-const { createRunner, readProcessUsage } = require('../src/strategy-runner/run-job');
+const { createRunner, isProcessStopped, readProcessUsage } = require('../src/strategy-runner/run-job');
 const { createRunnerClient } = require('../src/strategy-runner/client');
 const { withBacktestBudget } = require('../src/services/backtest-budget');
 const { HOLD, PROCESS, RUNNER_ENTRY, SERVER_DIR, evaluate, job, startRunnerProcess, tempDir } = require('./helpers/strategy-runner');
@@ -622,6 +622,40 @@ test('un script que se cae solo no se confunde con uno que mató el kernel conge
   for (const end = Date.now() + 10_000; Date.now() < end && !['Z', 'muerto'].includes(processState(pid)););
   governor.set(0);
   await pending;
+});
+
+test('sabe si un proceso está parado de verdad: ni en marcha, ni terminado, ni inexistente', async (t) => {
+  const child = spawn('sleep', ['30'], { stdio: 'ignore' });
+  t.after(() => child.kill('SIGKILL'));
+  await waitFor(() => processState(child.pid) === 'S', 'en marcha');
+  assert.equal(isProcessStopped(child.pid), false);
+  child.kill('SIGSTOP');
+  await waitFor(() => isProcessStopped(child.pid), 'parado');
+  child.kill('SIGCONT');
+  await waitFor(() => !isProcessStopped(child.pid), 'sigue');
+  child.kill('SIGKILL');
+  await once(child, 'exit');
+  assert.equal(isProcessStopped(child.pid), false);
+  assert.equal(isProcessStopped(2 ** 30), false);
+});
+
+test('congelado, si el motor no está parado de verdad, decide el motor y no la regla', async () => {
+  const governor = manualGovernor(1);
+  // Como si el motor ya hubiera salido con su resultado aún sin leer: la regla no lo juzga.
+  const runner = createRunner({ withoutFilter: true, governor, isStopped: () => false });
+  let settled = false;
+  const pending = assert.rejects(runner.run(batch(spin(1_500, `${PROCESS} P.exit(3);`))), { code: 'VALIDATION_ERROR' })
+    .finally(() => { settled = true; });
+  await running(runner);
+  const [pid] = runner.batchPids().filter((each) => fs.readFileSync(`/proc/${each}/cmdline`, 'utf8').includes('strategy-child.js'));
+  const cpuTicks = () => { try { return Number(fs.readFileSync(`/proc/${pid}/stat`, 'utf8').split(') ')[1].split(' ')[11]); } catch { return Infinity; } };
+  await waitFor(() => cpuTicks() >= 20, 'el script en marcha', 30_000);
+  for (const end = Date.now() + 10_000; Date.now() < end && !['Z', 'muerto'].includes(processState(pid)););
+  governor.set(0);
+  await sleep(500);
+  assert.equal(settled, false); // la regla no se aplicó: el motor sigue congelado
+  governor.set(1);
+  await pending; // al seguir, el motor ve que la estrategia se fue
 });
 
 // ── Avisos de cada trabajo ────────────────────────────────────────────

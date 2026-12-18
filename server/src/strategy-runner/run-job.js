@@ -194,6 +194,18 @@ function readProcessUsage(pid) {
 }
 
 /**
+ * Si el proceso está parado de verdad (SIGSTOP, estado T en /proc). Uno que ya
+ * terminó (zombi) o que no se puede leer no lo está.
+ */
+function isProcessStopped(pid) {
+  try {
+    return /^[Tt]$/.test(fs.readFileSync(`/proc/${pid}/stat`, 'latin1').match(/\) (\S)/)[1]);
+  } catch {
+    return false;
+  }
+}
+
+/**
  * La de los procesos de un trabajo, sumada: el motor y la estrategia se turnan, así
  * que la espera de cualquiera de los dos retrasa al trabajo. Null si falta alguno.
  */
@@ -254,7 +266,7 @@ const STRATEGY_EXIT_GRACE_MS = 1_000;
  */
 function runProcesses({
   execPath, filterPath, type, body, timeoutMs, wallMs = timeoutMs, busyError, readUsage = readJobUsage,
-  nice, killFirst, uid, signal, onSpawn, onState, onEnd,
+  isStopped = isProcessStopped, nice, killFirst, uid, signal, onSpawn, onState, onEnd,
 }) {
   return new Promise((resolve, reject) => {
     const alive = new Set();
@@ -317,9 +329,12 @@ function runProcesses({
         // El motor se va sin resultado cuando pierde a la estrategia. Se espera a
         // que acabe, por si la mató el kernel. Al revés, el motor decide.
         else if (child === engine) deadline.set(() => settle({ error: scriptDied() }), STRATEGY_EXIT_GRACE_MS);
-        // Congelado, el motor no puede decidir. Sigue vivo, así que no ha terminado: la
-        // estrategia se fue sola antes de que la parasen.
-        else if (frozen) settle({ error: scriptDied() });
+        // Congelado, el motor no puede decidir. Si está parado de verdad no ha
+        // terminado: la estrategia se fue sola antes de que la parasen. Si no lo está,
+        // ya salió y quizá con su resultado sin leer: lo decide él, como siempre.
+        else if (frozen && engine.exitCode === null && engine.signalCode === null && isStopped(engine.pid)) {
+          settle({ error: scriptDied() });
+        }
       }
       finish();
     };
@@ -469,12 +484,13 @@ function runProcesses({
  * `governor`: cuántos trabajos de los carriles `governed` pueden avanzar a la vez
  * (governor.js). Los que sobran se congelan, empezando por el más reciente.
  * `readUsage`: de dónde sale el tiempo en cola de cada trabajo (readJobUsage).
+ * `isStopped(pid)`: si un proceso está parado de verdad (isProcessStopped).
  * `onJobEnd({ lane, type, outcome, activeMs, queuedMs })`: al acabar cada trabajo con
  * plazo sin reloj; `outcome` es 'ok', el código o el motivo del error.
  */
 function createRunner({
   lanes = LANES, execPath = process.execPath, childUid, filterPath, withoutFilter = false,
-  governor, readUsage = readJobUsage, onJobEnd,
+  governor, readUsage = readJobUsage, isStopped = isProcessStopped, onJobEnd,
 } = {}) {
   if (withoutFilter ? filterPath || childUid !== undefined : !filterPath) {
     throw new Error('La estrategia debe correr con su filtro seccomp; sin él, solo fuera del contenedor y pidiéndolo');
@@ -592,7 +608,7 @@ function createRunner({
         const uid = childUid === undefined ? undefined : childUid + slot;
         const { nice, killFirst } = lanes[lane];
         const line = await (isGoverned(lane) ? runGoverned : runProcesses)({
-          execPath, filterPath, type, body, timeoutMs, wallMs: maxWallMs(lanes[lane], timeoutMs), busyError: () => starvedError(lane), readUsage,
+          execPath, filterPath, type, body, timeoutMs, wallMs: maxWallMs(lanes[lane], timeoutMs), busyError: () => starvedError(lane), readUsage, isStopped,
           nice, killFirst, uid, signal, onState, onEnd: onJobEnd && ((info) => onJobEnd({ lane, type, ...info })),
         });
         await assertSafeResult(line, type, { signal });
@@ -626,5 +642,5 @@ function createRunner({
 
 module.exports = {
   LANES, MAX_CANDLES, MAX_LIST_LENGTH, MAX_REQUEST_BYTES, RESULT_LIMITS, UNSUPPORTED_TYPE,
-  assertJob, assertSafeResult, createRunner, lanesWithBatchSlots, maxWallMs, parseResult, readProcessUsage,
+  assertJob, assertSafeResult, createRunner, isProcessStopped, lanesWithBatchSlots, maxWallMs, parseResult, readProcessUsage,
 };
