@@ -580,17 +580,25 @@ test('dos agentes validando sin parar no retrasan la validación que la persona 
   const { ana, beto, connect } = await start(t, { realEngine: true });
   // Cada una agota el plazo del ejecutor (1,5 s): con un solo hueco, la persona esperaría eso o más.
   const SPIN = 'module.exports.evaluate = async () => { for (;;) {} };';
+  const timed = async () => {
+    const started = Date.now();
+    const { signal } = await strategiesService.validateStrategy(ana, 1, { asset: 'BTC', timeframe: '1h' });
+    assert.equal(signal.type, 'hold');
+    return Date.now() - started;
+  };
+  // Lo que tarda en esta máquina y ahora, sin agentes: la primera solo calienta.
+  await timed();
+  const baseline = Math.max(await timed(), await timed(), await timed());
+  // Esperar a un agente sería su plazo entero (1,5 s) más la propia validación.
+  const limit = 2.5 * baseline + 300;
   let running = true;
   const loop = async ({ call }) => { while (running) await call('validate_strategy', { code: SPIN }); };
   const agents = [loop(await connect(ana, ['read', 'research'])), loop(await connect(beto, ['read', 'research']))];
   try {
     await new Promise((resolve) => { setTimeout(resolve, 500); });
     for (let i = 0; i < 3; i += 1) {
-      const started = Date.now();
-      const { signal } = await strategiesService.validateStrategy(ana, 1, { asset: 'BTC', timeframe: '1h' });
-      const elapsed = Date.now() - started;
-      assert.equal(signal.type, 'hold');
-      assert.ok(elapsed < 1_200, `la persona esperó ${elapsed} ms`);
+      const elapsed = await timed();
+      assert.ok(elapsed <= limit, `la persona esperó ${elapsed} ms; sin agentes, ${baseline} ms`);
     }
   } finally {
     running = false;
