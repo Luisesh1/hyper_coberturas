@@ -765,6 +765,33 @@ test('una prueba idéntica reutiliza el resultado y lo dice; con repeat se repit
   }
 });
 
+test('una legacy sin comprobar la ventana en vivo no se reutiliza; comprobada, sí', { skip }, async (t) => {
+  await setup(t, DATABASE_URL);
+  const { worker, sim } = fakeWorker(t);
+  sim.needsWindowCheck = true;
+  const run = async () => {
+    const { id } = await enqueue(1);
+    worker.wake();
+    await untilStatus(1, id, 'completed');
+    return onlyRun(1, id);
+  };
+  worker.start();
+  const old = await run(); // de antes de la marca
+  assert.equal((await run()).metrics.reusedFromRunId, undefined);
+  assert.equal(sim.calls.length, 2);
+  // La cola pide siempre la comprobación.
+  assert.ok(sim.calls.every(({ liveWindowCheck }) => liveWindowCheck === true));
+  sim.run = async () => ({ ...RESULT, liveWindowChecked: true });
+  const checked = await run();
+  assert.equal(checked.metrics.liveWindowChecked, true);
+  const reused = await run();
+  assert.deepEqual([sim.calls.length, reused.metrics.reusedFromRunId], [3, checked.id]);
+  assert.notEqual(reused.metrics.reusedFromRunId, old.id);
+  // Una v2 no la necesita: vale la última, con marca o sin ella.
+  sim.needsWindowCheck = false;
+  assert.equal((await run()).metrics.reusedFromRunId, checked.id);
+});
+
 test('solo reutiliza lo hecho con el motor que tiene ahora el ejecutor', { skip }, async (t) => {
   await setup(t, DATABASE_URL);
   const { worker, sim } = fakeWorker(t);

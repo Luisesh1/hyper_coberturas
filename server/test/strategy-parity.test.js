@@ -746,11 +746,15 @@ test('el histórico avisa si la estrategia decidiría otra cosa con las velas qu
   assert.equal(plain.warnings, undefined);
   assert.deepEqual(result.trades, plain.trades);
 
+  // Lo marca: sin aviso no es lo mismo que sin comprobar.
+  assert.equal(result.liveWindowChecked, true);
+  assert.equal(plain.liveWindowChecked, undefined);
 
-  // Las que solo miran las últimas velas no avisan.
+  // Las que solo miran las últimas velas no avisan, pero quedan comprobadas.
   for (const name of ['custom_indicator']) {
     const quiet = await core.runBacktest({ ...payloadOf(CASES[name], candles), liveWindowCheck: true }, createAsk());
     assert.equal(quiet.warnings, undefined, name);
+    assert.equal(quiet.liveWindowChecked, true, name);
   }
 });
 

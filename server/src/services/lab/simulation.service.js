@@ -116,8 +116,11 @@ async function getWarmupBars(version) {
  * `onState`: avisos del ejecutor de cada ejecución ('started', 'frozen', 'resumed'; ver runJob).
  *
  * `userId`: en pantalla, para repartir el cupo de Hyperliquid entre usuarios.
- * `findPrevious(huella)`: si devuelve algo, no se ejecuta nada y el resultado es
- * { previous }. La huella es la de los datos que no están en `candleSet`.
+ * `findPrevious(huella, { needsWindowCheck })`: si devuelve algo, no se ejecuta nada y
+ * el resultado es { previous }. La huella es la de los datos que no están en `candleSet`.
+ * `liveWindowCheck`: en legacy, repite unas velas con la ventana que tendrá un bot y
+ * avisa en `warnings` si decide otra cosa; `liveWindowChecked` dice que se hizo. Solo la
+ * cola lo pide: lo guarda. `needsWindowCheck`: entonces solo vale un resultado comprobado.
  *
  * `operations` tiene la forma común (ver operations.js). `funding`: { total, complete },
  * con `complete` false si falta alguna hora: entonces la prueba no vale como evidencia
@@ -129,6 +132,7 @@ async function getWarmupBars(version) {
  */
 async function simulate({
   version, config, candleSet, lane, overlayRequests = [], withBenchmarks = true, timeoutMs, signal, onLease, onState, userId, findPrevious,
+  liveWindowCheck = false,
 }) {
   if (!Object.hasOwn(LANES, lane)) throw new ValidationError('Una simulación usa el carril interactive o batch');
   const { onScreen, waitMs, timeoutMs: laneTimeoutMs } = LANES[lane];
@@ -160,7 +164,7 @@ async function simulate({
       ...(market && { market }),
       ...(extraSets.length && { extra: extraSets.map(({ candles: _candles, ...set }) => set) }),
     };
-    const previous = await findPrevious?.(inputs.fingerprint);
+    const previous = await findPrevious?.(inputs.fingerprint, { needsWindowCheck: !isV2 && liveWindowCheck });
     if (previous) return { previous };
 
     const strategy = {
@@ -183,7 +187,7 @@ async function simulate({
       onState,
     });
     // Solo la estrategia, no las comparativas: avisa si en vivo, con menos velas, decidiría otra cosa.
-    const result = await run({ ...strategy, overlayRequests: normalizeOverlayRequests(overlayRequests), liveWindowCheck: true });
+    const result = await run({ ...strategy, overlayRequests: normalizeOverlayRequests(overlayRequests), liveWindowCheck });
     return {
       metrics: describeMetrics(result.metrics),
       operations: operationsFromBacktest(result),
@@ -192,6 +196,7 @@ async function simulate({
       funding: result.funding ?? { total: 0, complete: false }, // un ejecutor anterior no lo da
       ...(result.plots && { plots: result.plots }),
       ...(result.warnings && { warnings: result.warnings }),
+      ...(result.liveWindowChecked && { liveWindowChecked: true }),
       inputs,
       engineVersion: result.engineVersion,
       actualFrom,

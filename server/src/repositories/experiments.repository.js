@@ -403,9 +403,12 @@ async function hasExpiredRuns({ now = Date.now() } = {}) {
  * (`inputsFingerprint`: funding, límites y otras series). El periodo pedido
  * no se mira: con las mismas velas se evalúa lo mismo. No valen las podadas ni las
  * que se quedaron sin alguna comparativa. null si no hay. Solo el resumen: el detalle
- * se copia con `copyDetailFrom` de finishRun.
+ * se copia con `copyDetailFrom` de finishRun. `needsWindowCheck` (legacy): solo las que
+ * comprobaron la ventana en vivo; sin aviso, una anterior no diría si lo necesitaba.
  */
-async function findReusableRun(run, { candleSetId, engineVersion, inputsFingerprint }) {
+async function findReusableRun(run, {
+  candleSetId, engineVersion, inputsFingerprint, needsWindowCheck = false,
+}) {
   const { rows } = await db.query(
     `SELECT ${RUN_COLUMNS} FROM ${RUN_FROM}
       WHERE e.user_id = $1 AND e.strategy_id = $2 AND e.strategy_version_id = $3
@@ -415,8 +418,9 @@ async function findReusableRun(run, { candleSetId, engineVersion, inputsFingerpr
         AND r.operations_json IS NOT NULL AND r.equity_json IS NOT NULL
         AND r.metrics_json #> '{benchmarks,error}' IS NULL
         AND r.metrics_json #>> '{inputs,fingerprint}' = $9
+        AND (NOT $10::boolean OR r.metrics_json @> '{"liveWindowChecked":true}'::jsonb)
       ORDER BY r.id DESC LIMIT 1`,
-    [run.userId, run.strategyId, run.versionId, candleSetId, engineVersion, run.id, toCleanJson(run.params), toCleanJson(run.config), inputsFingerprint]
+    [run.userId, run.strategyId, run.versionId, candleSetId, engineVersion, run.id, toCleanJson(run.params), toCleanJson(run.config), inputsFingerprint, needsWindowCheck]
   );
   return rows[0] ? mapRunSummary(rows[0]) : null;
 }

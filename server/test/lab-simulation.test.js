@@ -1176,6 +1176,23 @@ test('usa el código, los parámetros e indicadores de la versión, y las reglas
   assert.deepEqual([sent.sizingMode, sent.pctEquity, sent.sizeUsd, sent.feeBps, sent.slippageBps], ['pct_equity', 100, 250, 9, 2]);
 });
 
+test('la ventana en vivo solo se comprueba si se pide (la cola), y lo devuelve marcado', async (t) => {
+  const sent = [];
+  t.mock.method(strategyEngine, 'simulateBacktest', async (input) => {
+    sent.push(input.liveWindowCheck);
+    return { metrics: {}, trades: [], equitySeries: [], overlays: [], ...(input.liveWindowCheck && { liveWindowChecked: true }) };
+  });
+  const reuse = [];
+  const findPrevious = async (_fingerprint, options) => { reuse.push(options); return null; };
+  // La gráfica (pantalla) no lo pide: no gasta el único hueco en algo que no enseña.
+  const chart = await sim(HOLD, { lane: 'interactive' });
+  assert.equal(chart.liveWindowChecked, undefined);
+  const queued = await sim(HOLD, { liveWindowCheck: true, findPrevious });
+  assert.equal(queued.liveWindowChecked, true);
+  assert.deepEqual(sent, [false, true]);
+  assert.deepEqual(reuse, [{ needsWindowCheck: true }], 'legacy: solo vale una anterior comprobada');
+});
+
 test('distingue «sin pérdidas», «sin operaciones» y «sin dato», también tras pasar por JSON', async (t) => {
   const roundTrip = async (source, config) => JSON.parse(JSON.stringify(await sim(source, { config: { ...CONFIG, ...config } }))).metrics;
   const open = 'module.exports.evaluate = async (ctx) => (ctx.market.candles().length === 301 ? signal.long() : signal.hold());';

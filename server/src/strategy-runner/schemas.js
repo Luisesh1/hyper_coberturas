@@ -165,6 +165,7 @@ const resultSchemas = {
     warnings: list(strict({
       code: text, message: text, checked: number, differing: number, window: number,
     }), 5).optional(),
+    liveWindowChecked: z.literal(true).optional(),
   }),
 };
 

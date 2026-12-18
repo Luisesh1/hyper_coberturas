@@ -69,7 +69,7 @@ const RESULT = {
 
 /**
  * Trabajador con dobles. `sim.run(input, call)` decide cada simulación; por defecto,
- * RESULT. `sim.engineVersion`: la del ejecutor. `sim.inputs`: la huella de los demás datos. `sim.isUp`: si responde al preguntarle.
+ * RESULT. `sim.needsWindowCheck`: es legacy, y solo vale un resultado comprobado. `sim.engineVersion`: la del ejecutor. `sim.inputs`: la huella de los demás datos. `sim.isUp`: si responde al preguntarle.
  * `sim.hang` la deja en marcha hasta que se aborta.
  */
 function fakeWorker(_t, { config, timings, ...overrides } = {}) {
@@ -86,7 +86,7 @@ function fakeWorker(_t, { config, timings, ...overrides } = {}) {
       getEngineVersion: async () => sim.engineVersion,
       getWarmupBars: async () => 300,
       simulate: async (input) => {
-        const previous = await input.findPrevious?.(sim.inputs ?? 'i1');
+        const previous = await input.findPrevious?.(sim.inputs ?? 'i1', { needsWindowCheck: sim.needsWindowCheck ?? false });
         if (previous) return { previous };
         sim.calls.push(input);
         return { inputs: { fingerprint: sim.inputs ?? 'i1' }, ...await sim.run(input, sim.calls.length) };

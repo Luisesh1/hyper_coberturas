@@ -625,6 +625,8 @@ async function runBacktest(payload, ask) {
     },
     ...(payload.deterministic && { engineVersion: ENGINE_VERSION }),
     ...(windowWarning && { warnings: [windowWarning] }),
+    // Sin aviso no quiere decir lo mismo si no se comprobó.
+    ...(windowCheck && { liveWindowChecked: true }),
     ...(isV2 && {
       contract: 'v2',
       plots: Object.entries(definition.plots).map(([name, { pane, color }]) => ({

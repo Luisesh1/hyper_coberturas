@@ -183,8 +183,12 @@ function createExperimentWorker({
       lane: 'batch',
       signal,
       onState,
+      // Aquí sí: el aviso se guarda con la prueba (ver simulate).
+      liveWindowCheck: true,
       ...(engineVersion && {
-        findPrevious: (inputsFingerprint) => repository.findReusableRun(run, { candleSetId, engineVersion, inputsFingerprint }),
+        findPrevious: (inputsFingerprint, { needsWindowCheck = false } = {}) => repository.findReusableRun(run, {
+          candleSetId, engineVersion, inputsFingerprint, needsWindowCheck,
+        }),
       }),
     }), signal);
     if (previous) {
