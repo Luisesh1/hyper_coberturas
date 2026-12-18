@@ -210,10 +210,12 @@ test.describe('TradingView multi-temporalidad (móvil 390px)', () => {
       touchPoints: type === 'touchEnd' ? [] : [{ x: Math.round(x), y: Math.round(y) }],
     });
 
-    // 1) Mantener pulsado (> long tap de lightweight-charts) y arrastrar:
-    //    el puntero sincronizado aparece con este gráfico como origen.
+    // 1) Mantener pulsado (> long tap de lightweight-charts, 240 ms) y arrastrar:
+    //    el puntero sincronizado aparece con este gráfico como origen. Se espera
+    //    a que aparezca, no un tiempo fijo: con la máquina cargada, el
+    //    temporizador de la página puede llegar mucho más tarde.
     await touch('touchStart', x0);
-    await page.waitForTimeout(700);
+    await expect(page.getByTestId('sync-chip-1')).toHaveAttribute('data-status', 'source');
     for (let k = 1; k <= 6; k++) {
       await touch('touchMove', x0 - k * 12);
       await page.waitForTimeout(30);
@@ -227,14 +229,39 @@ test.describe('TradingView multi-temporalidad (móvil 390px)', () => {
     // 3) Un arrastre rápido posterior desplaza el gráfico: con
     //    exitMode=OnNextTap el gráfico seguía en modo seguimiento y este
     //    arrastre movía el puntero (reaparecían los chips).
-    await touch('touchStart', x0);
-    for (let k = 1; k <= 6; k++) {
+    //    El primer movimiento sale con el toque, sin esperar la respuesta de
+    //    este, y de 24 px: Chrome no entrega a la página los movimientos de
+    //    menos de unos 15 px (su margen de toque), así que uno de 12 dejaba el
+    //    temporizador de la pulsación larga en marcha hasta el siguiente. Aun así, con la máquina muy cargada la página puede tardar más
+    //    de 240 ms en atender el movimiento, y eso ya es una pulsación larga,
+    //    no el arrastre rápido que se prueba: la página mide ese hueco y, si
+    //    lo fue, se suelta y se repite.
+    await page.evaluate(() => {
+      let start = null;
+      window.addEventListener('touchstart', () => { start = performance.now(); window.dragGapMs = null; }, { capture: true, passive: true });
+      window.addEventListener('touchmove', () => {
+        if (start !== null) { window.dragGapMs = performance.now() - start; start = null; }
+      }, { capture: true, passive: true });
+    });
+    const chips = page.locator('[data-testid^="sync-chip-"]');
+    for (let attempt = 1; ; attempt++) {
+      await Promise.all([touch('touchStart', x0), touch('touchMove', x0 + 24)]);
+      const { ms: gap } = await (await page.waitForFunction(() => (typeof window.dragGapMs === 'number' ? { ms: window.dragGapMs } : null))).jsonValue();
+      if (gap >= 200 && attempt < 5) {
+        await touch('touchEnd', x0 + 24);
+        await expect(chips).toHaveCount(0);
+        continue;
+      }
+      expect(gap, 'la página no llegó a ver un arrastre rápido').toBeLessThan(200);
+      break;
+    }
+    for (let k = 3; k <= 6; k++) {
       await touch('touchMove', x0 + k * 12);
       await page.waitForTimeout(16);
-      await expect(page.locator('[data-testid^="sync-chip-"]')).toHaveCount(0);
+      await expect(chips).toHaveCount(0);
     }
     await touch('touchEnd', x0 + 72);
-    await expect(page.locator('[data-testid^="sync-chip-"]')).toHaveCount(0);
+    await expect(chips).toHaveCount(0);
   });
 });
 

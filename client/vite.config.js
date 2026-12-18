@@ -104,6 +104,9 @@ export default defineConfig({
   test: {
     environment: 'jsdom',
     setupFiles: './src/test/setup.js',
+    // Un caso con un formulario entero tarda 2-5 s en un equipo cargado; el límite es
+    // para cuelgues, no para medir.
+    testTimeout: 30_000,
     css: true,
     globals: true,
   },
