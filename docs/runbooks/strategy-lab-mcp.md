@@ -80,14 +80,21 @@ El servidor confía en un solo salto (`trust proxy` = 1) y toma esa misma IP. En
 Ningún otro servicio publica puertos. No sé qué hay delante en producción: no lo he
 comprobado.
 
+**Antes de empezar:** las reglas de Authelia de la sección 4 tienen que estar puestas.
+Sin ellas, el proxy de delante manda la petición a la página de inicio de sesión y nunca
+llega al nginx del contenedor: no saldrá ninguna línea en el paso 2. La marca va en el
+`User-Agent`, que nginx guarda en su registro, y sobre una ruta que Authelia deja pasar
+**sin nada después** (`?…` la saca de la regla: Authelia compara también la consulta).
+Con `MCP_PUBLIC_URL` sin definir, el servidor responde 404, pero nginx anota la línea.
+
 **Pasos** (unos minutos; el 1 y el 4, desde **fuera**: otra red, por ejemplo el móvil sin
 wifi):
 
 1. Anota tu IP pública de esa red (la que te dé tu operador o un servicio como
-   `ifconfig.me`) y pide una página con una marca:
+   `ifconfig.me`) y haz una petición marcada:
 
    ```sh
-   curl -s -o /dev/null "https://tudominio.com/?comprobar-ip=$(date +%s)"
+   curl -s -o /dev/null -A "comprobar-ip-$(date +%s)" https://tudominio.com/.well-known/oauth-authorization-server
    ```
 
 2. En el servidor, mira quién llegó según nginx. El primer campo de la línea es la IP:
@@ -107,24 +114,62 @@ wifi):
      2. El proxy de delante tiene que **añadir** la IP de quien conecta a
         `X-Forwarded-For` (Caddy lo hace por defecto; con nginx,
         `proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for`) o sobrescribirla.
-     3. Si ese proxy está en la misma máquina y llega a nginx por `127.0.0.1`, pon
-        `NGINX_BIND=127.0.0.1:` (con los dos puntos) en el `.env` de la raíz. Así nadie
-        llega a la aplicación por el puerto 80 o 443 de la máquina sin pasar por él (ni
-        por Authelia). Si llega por otra dirección, cierra esos puertos en el cortafuegos
-        para todo lo que no sea el proxy.
+     3. Que nadie llegue al nginx del contenedor sin pasar por el proxy (ni por Authelia):
+        - **Lo preferible:** si el proxy está en la misma máquina y llega a nginx por
+          `127.0.0.1`, pon `NGINX_BIND=127.0.0.1:` (con los dos puntos) en el `.env` de la
+          raíz. Docker publica entonces los puertos solo ahí, ni en la IPv4 pública ni en
+          IPv6.
+        - **Si no puede ser** (el proxy llega por otra dirección), cierra los puertos que
+          publica nginx en la cadena **`DOCKER-USER`** de iptables, para IPv4 y para IPv6.
+          ufw y las reglas de `INPUT` **no** filtran los puertos que publica Docker: una
+          regla ahí parece correcta y deja el puerto abierto. Por ejemplo, para cada
+          puerto que publica nginx (`<puerto>`) y la interfaz pública (`<interfaz>`):
+
+          ```sh
+          iptables  -I DOCKER-USER -i <interfaz> -p tcp -m conntrack --ctorigdstport <puerto> -j DROP
+          ip6tables -I DOCKER-USER -i <interfaz> -p tcp -m conntrack --ctorigdstport <puerto> -j DROP
+          ```
+
+          (`--ctorigdstport`: Docker ya ha cambiado el puerto de destino cuando la
+          petición pasa por esa cadena.) Estas reglas no sobreviven a un reinicio:
+          guárdalas como guardes las demás.
      4. Despliega nginx (`docker compose -f docker-compose.prod.yml up -d --build nginx`)
         y repite los pasos 1 y 2 hasta que salga tu IP pública.
-4. Desde fuera, comprueba que no se puede falsear ni saltar:
+4. Comprueba que no se puede falsear ni saltar.
+   1. **Falsear.** Desde fuera:
 
-   ```sh
-   curl -s -o /dev/null -H 'X-Forwarded-For: 203.0.113.9' "https://tudominio.com/?comprobar-ip=falsa"
-   curl -s -m 5 -o /dev/null -w '%{http_code}\n' http://<IP pública de la máquina>/
-   ```
+      ```sh
+      curl -s -o /dev/null -A "comprobar-ip-falsa-$(date +%s)" -H 'X-Forwarded-For: 203.0.113.9' \
+        https://tudominio.com/.well-known/oauth-authorization-server
+      ```
 
-   - En el registro (paso 2, con `grep comprobar-ip=falsa`) tiene que salir **tu IP**,
-     no `203.0.113.9`.
-   - Si hay proxy delante, la segunda orden **no** debe responder (`000`, sin conexión).
-     Si responde, la aplicación está abierta sin pasar por el proxy: vuelve al paso 3.3.
+      En el registro (paso 2, con `grep comprobar-ip-falsa`), el **primer campo** tiene
+      que ser **tu IP**, no `203.0.113.9` (al final de la línea sale la cabecera tal cual
+      llegó, con la dirección falsa dentro: eso es normal).
+   2. **Saltar el proxy** (solo si hay proxy delante). En el servidor, mira qué publica
+      nginx de verdad y las direcciones públicas de la máquina:
+
+      ```sh
+      docker port testbot-nginx-prod          # por ejemplo 80/tcp -> 0.0.0.0:8080 y [::]:8080
+      ip -4 addr show scope global; ip -6 addr show scope global
+      ```
+
+      Desde fuera, prueba **cada puerto publicado** (los de `docker port`; por defecto
+      `NGINX_PORT`=80 y `NGINX_TLS_PORT`=443, o los que tenga el `.env` de la raíz) en la
+      IPv4 pública y, si la máquina tiene, en la IPv6:
+
+      ```sh
+      curl -s -m 5 -o /dev/null -w '%{http_code}\n' http://<IPv4>:<puerto>/
+      curl -sk -m 5 -o /dev/null -w '%{http_code}\n' https://<IPv4>:<puerto TLS>/
+      curl -s -m 5 -o /dev/null -w '%{http_code}\n' 'http://[<IPv6>]:<puerto>/'
+      curl -sk -m 5 -o /dev/null -w '%{http_code}\n' 'https://[<IPv6>]:<puerto TLS>/'
+      ```
+
+      **Todas** tienen que dar `000` (sin conexión). No pruebes el 80 o el 443 de la
+      máquina si los tiene el proxy de delante y no nginx: ahí contesta el proxy, y eso
+      no dice nada de nginx. Si `docker port` solo muestra `127.0.0.1:…`, ya está.
+      Si alguna responde, la aplicación está abierta sin pasar por el proxy: vuelve al
+      paso 3.3.
 
 Hasta que los cuatro pasos salgan así, `MCP_PUBLIC_URL` se queda sin definir.
 
