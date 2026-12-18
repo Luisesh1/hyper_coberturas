@@ -88,11 +88,14 @@ test('en reposo sondea cada vez menos, y un alta lo despierta', { skip }, async 
   worker.start();
   await pause(600);
   assert.ok(claims >= 3 && claims <= 8, `${claims} sondeos`);
-  t.mock.method(singleton, 'wake', worker.wake);
+  await worker.stop();
+  // Otro que no miraría la cola en un minuto: solo el alta puede despertarlo antes
+  // de que untilStatus se canse (10 s). Sin cota de reloj, que con la máquina cargada falla.
+  const { worker: sleepy } = fakeWorker(t, { timings: { pollMinMs: 60_000, pollMaxMs: 60_000 } });
+  sleepy.start();
+  t.mock.method(singleton, 'wake', sleepy.wake);
   const { id } = await service.createExperiment(1, { versionId: 1001, config: CONFIG });
-  const started = Date.now();
   await untilStatus(1, id, 'completed');
-  assert.ok(Date.now() - started < 300);
 });
 
 test('si reclamar da null con trabajo pendiente, sigue intentándolo', { skip }, async (t) => {
@@ -217,8 +220,11 @@ test('parar a mitad de una carga de velas, o con la base caída, no se alarga ni
 test('si las renovaciones fallan más que la reserva, no se quita a sí mismo lo que está en marcha', { skip }, async (t) => {
   await setup(t, DATABASE_URL);
   let isDown = false;
+  // Reserva de 1 s, no menos: al volver la base, entre renovar y recuperar pasa un
+  // momento, y con la máquina cargada una reserva más corta vencía ahí y se la
+  // quitaba a sí mismo por eso, no por los latidos fallidos.
   const { worker, sim } = fakeWorker(t, {
-    config: { leaseMs: 100 },
+    config: { leaseMs: 1_000 },
     repository: {
       ...repository,
       renewLease: async (...args) => {
@@ -232,7 +238,7 @@ test('si las renovaciones fallan más que la reserva, no se quita a sí mismo lo
   worker.start();
   await until(() => sim.calls.length === 1);
   isDown = true;
-  await pause(400);
+  await pause(1_500);
   isDown = false;
   await pause(200);
   assert.deepEqual([sim.calls.length, worker.status().running, sim.aborted], [1, 1, 0]);
@@ -243,7 +249,7 @@ test('si las renovaciones fallan más que la reserva, no se quita a sí mismo lo
 });
 
 test('si vuelve a reclamar una prueba que perdió, el final del primer intento no borra el segundo', { skip }, async (t) => {
-  const pool = await setup(t, DATABASE_URL);
+  await setup(t, DATABASE_URL);
   // Sin latido: solo el sondeo puede ver que la ha perdido.
   const { worker, sim } = fakeWorker(t, { timings: { heartbeatMaxMs: 60_000 } });
   let endFirst;
@@ -251,8 +257,11 @@ test('si vuelve a reclamar una prueba que perdió, el final del primer intento n
   const { id } = await enqueue(1);
   worker.start();
   await until(() => endFirst);
-  await pool.query('UPDATE experiment_runs SET lease_until = 0');
-  await repository.recoverExpiredRuns();
+  // Vencida y recuperada de una vez, como si el reloj hubiera pasado la reserva: con
+  // un UPDATE antes, el sondeo podía renovarla en medio y no se perdía nunca. Y hasta
+  // que la recupere: se salta las filas que el sondeo tiene bloqueadas en ese momento.
+  const later = Date.now() + LAB.leaseMs + 60_000;
+  await until(async () => (await repository.recoverExpiredRuns({ now: later })).length === 1);
   await until(() => sim.calls.length === 2);
   endFirst();
   await pause(100);
@@ -674,7 +683,8 @@ test('mientras su propio trabajo está congelado dice por qué, y lo avisa', { s
   await until(() => sim.events.some(({ run }) => run?.waiting === 'MACHINE_BUSY' && run.reason === busy.reason && run.status === 'running'));
   go();
   await untilStatus(1, id, 'completed');
-  assert.equal(worker.status().waiting, null);
+  // Deja de decirlo en cuanto vuelve a mirar al ejecutor, que ya tiene margen.
+  await until(() => worker.status().waiting === null);
   const last = sim.events.filter(({ run }) => run?.status === 'running').at(-1);
   assert.deepEqual([last.run.waiting, last.run.reason ?? null], [undefined, null]);
 });

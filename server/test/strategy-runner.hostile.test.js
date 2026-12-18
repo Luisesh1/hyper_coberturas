@@ -97,17 +97,17 @@ test('el servidor principal sobrevive a resultados hostiles con poca memoria', a
     'series anidadas': backtestWith('overlays', `'[' + '{"series":[0]},'.repeat(4e5) + '0]'`),
   };
   const script = `
-    const { monitorEventLoopDelay } = require('node:perf_hooks');
+    const { createBlockMonitor } = require('./test/helpers/loop-block');
     const { createRunnerClient } = require('./src/strategy-runner/client');
     const client = createRunnerClient({ mode: 'socket', socketPath: process.env.SOCKET, liveSocketPath: process.env.SOCKET });
     (async () => {
       const out = {};
       for (const [name, request] of Object.entries(JSON.parse(require('node:fs').readFileSync(0, 'utf8')))) {
-        const delay = monitorEventLoopDelay({ resolution: 5 });
-        delay.enable();
+        const loop = createBlockMonitor().start();
         const code = await client.runJob(request).then(() => 'ACEPTADO', (error) => error.code);
         await new Promise((resolve) => setTimeout(resolve, 20));
-        out[name] = { code, blockMs: Math.round(delay.max / 1e6) };
+        const { blockMs, wallMs, measuredBy } = loop.stop();
+        out[name] = { code, blockMs, wallMs, measuredBy };
       }
       console.log(JSON.stringify(out));
     })();`;
@@ -122,7 +122,8 @@ test('el servidor principal sobrevive a resultados hostiles con poca memoria', a
   assert.deepEqual(Object.keys(results), Object.keys(cases));
   for (const [name, { code, blockMs }] of Object.entries(results)) {
     assert.equal(code, 'VALIDATION_ERROR', name);
-    // Holgura para máquinas cargadas: en reposo, el peor caso ronda los 300 ms.
+    // En CPU del hilo (loop-block.js): en reposo, el peor caso ronda los 300 ms. En
+    // reloj, con la máquina cargada, pasaba del segundo sin bloquear más.
     assert.ok(blockMs < 1_000, `${name} bloqueó ${blockMs} ms`);
   }
 });
