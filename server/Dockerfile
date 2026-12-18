@@ -1,7 +1,7 @@
 # ──────────────────────────────────────────────
 # Hyperliquid Bot — Backend
 # ──────────────────────────────────────────────
-# Dev:  docker-compose up (nodemon, hot reload)
+# Dev:  docker-compose up (node --watch, hot reload)
 # Prod: docker-compose -f docker-compose.prod.yml up (node)
 
 # === Base compartida ===
@@ -11,7 +11,7 @@ FROM node:22-alpine@sha256:8ea2348b068a9544dae7317b4f3aafcdc032df1647bb7d768a05a
 WORKDIR /app
 COPY package*.json ./
 
-# === Desarrollo (nodemon + hot reload) ===
+# === Desarrollo (node --watch + hot reload) ===
 # Nota: el target de desarrollo corre como root para evitar colisiones de
 # cuota inotify con el usuario host (uid 1000 compartido). El hardening
 # non-root se aplica solo en el target de produccion.
@@ -23,7 +23,9 @@ RUN install -d -o root -g node -m 0750 /run/strategy /run/strategy-live
 # El codigo se monta como volumen en docker-compose
 EXPOSE 3001
 STOPSIGNAL SIGTERM
-CMD ["node_modules/.bin/nodemon", "--signal", "SIGTERM", "index.js"]
+# node --watch, como `npm run dev`: sin dependencias, y al recibir SIGTERM se lo
+# pasa al servidor y espera a que acabe (cierre ordenado, stop_grace_period).
+CMD ["node", "--watch", "index.js"]
 
 # === Dependencias de produccion ===
 FROM base AS production-deps

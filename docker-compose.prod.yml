@@ -233,7 +233,7 @@ services:
     volumes:
       - strategy_live_socket:/run/strategy
 
-  # ── Backend Node.js (produccion, sin nodemon) ──────────────────────
+  # ── Backend Node.js (produccion, sin recarga) ──────────────────────
   server:
     build:
       context: ./server
