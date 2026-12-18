@@ -29,8 +29,11 @@ const MAX_DETAIL_BYTES = 16 * MB;
 const MAX_METRICS_BYTES = 1 * MB;
 const SLICE_LENGTH = 200;
 
+// created_by_app: la aplicación, si la lanzó un agente. Lo elige ella: texto no fiable.
 const EXPERIMENT_COLUMNS = `e.id, e.user_id, e.strategy_id, e.strategy_version_id, e.hypothesis, e.kind,
-  e.config_json, e.status, e.created_at, e.started_at, e.finished_at`;
+  e.config_json, e.status, e.created_at, e.started_at, e.finished_at,
+  (SELECT g.client_name FROM agent_experiments a JOIN agent_grants g ON g.id = a.grant_id
+    WHERE a.experiment_id = e.id) AS created_by_app`;
 
 const RUN_COLUMNS = `r.id, r.experiment_id, r.ordinal, r.params_json, r.from_ms, r.to_ms, r.actual_from_ms,
   r.actual_to_ms, r.partial, r.status, r.attempts, r.metrics_json, r.candle_set_id, r.engine_version,
@@ -65,11 +68,13 @@ const SQL = {
       ) next
      ORDER BY t.last_turn, next.id`,
 
+  /** Lo de la persona antes que lo de sus agentes, aunque estos lo pidieran antes. */
   nextRun: `
-    SELECT id, experiment_id FROM experiment_runs
-     WHERE user_id = $1 AND status = 'pending' AND retry_after <= $2
-     ORDER BY id LIMIT 1
-     FOR UPDATE SKIP LOCKED`,
+    SELECT r.id, r.experiment_id FROM experiment_runs r
+     WHERE r.user_id = $1 AND r.status = 'pending' AND r.retry_after <= $2
+     ORDER BY EXISTS (SELECT 1 FROM agent_experiments a WHERE a.experiment_id = r.experiment_id), r.id
+     LIMIT 1
+     FOR UPDATE OF r SKIP LOCKED`,
 
   /** Toma también el experimento: si alguien lo tiene, se recupera en la próxima pasada. */
   recoverExpired: `
@@ -119,6 +124,7 @@ function mapExperiment(row) {
     createdAt: Number(row.created_at),
     startedAt: toMs(row.started_at),
     finishedAt: toMs(row.finished_at),
+    createdByApp: row.created_by_app ?? null,
   };
 }
 
