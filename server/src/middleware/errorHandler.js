@@ -10,6 +10,7 @@ const HIDDEN_MESSAGE = 'Error interno del servidor';
  */
 function publicMessage(err) {
   if (err.code !== 'RUNNER_UNAVAILABLE') return HIDDEN_MESSAGE;
+  if (err.reason === 'busy') return 'La máquina está muy ocupada y el script no ha podido terminar. Vuelve a intentarlo en un momento.';
   return err.reason === 'killed'
     ? 'El script se interrumpió antes de terminar, quizá por usar demasiada memoria. Simplifícalo o prueba con menos velas.'
     : 'Ahora mismo no se pueden ejecutar estrategias ni indicadores. Vuelve a intentarlo en unos minutos.';

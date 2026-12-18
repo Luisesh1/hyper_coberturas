@@ -23,7 +23,7 @@ const singleton = require('../src/services/lab/experiment-worker.service');
 const { getCandleSet } = require('../src/services/lab/candle-sets.service');
 const { simulate } = require('../src/services/lab/simulation.service');
 const {
-  AppError, BacktestBusyError, ExternalServiceError, RunnerUnavailableError, ValidationError,
+  AppError, BacktestBusyError, ExternalServiceError, RunnerRequeueError, RunnerUnavailableError, ValidationError,
 } = require('../src/errors/app-error');
 const {
   CONFIG, FAST, HOUR, LAB, RESULT, at, enqueue, fakeWorker, onlyRun, setup, until, untilStatus, workers,
@@ -409,8 +409,9 @@ test('un corte de Hyperliquid se reintenta esperando cada vez más, sin gastar i
 });
 
 test('los reintentos gratis tienen un máximo, que sobrevive a un reinicio, y después lo explica', { skip }, async (t) => {
-  for (const error of [new RunnerUnavailableError(), new ExternalServiceError('Sin velas.')]) {
-    await t.test(error.code, async (st) => {
+  const busy = new RunnerRequeueError('La máquina está muy ocupada y el script no ha podido terminar. Vuelve a lanzarlo más tarde.');
+  for (const error of [new RunnerUnavailableError(), new ExternalServiceError('Sin velas.'), new RunnerRequeueError(), busy]) {
+    await t.test(`${error.code} ${error.message.slice(0, 20)}`, async (st) => {
       await setup(st, DATABASE_URL);
       let calls = 0;
       const start = () => {
@@ -426,8 +427,11 @@ test('los reintentos gratis tienen un máximo, que sobrevive a un reinicio, y de
       start();
       await untilStatus(1, id, 'failed');
       const run = await onlyRun(1, id);
-      assert.deepEqual([calls, run.error.code], [5, error.code]);
+      // Solo cuenta el último intento: las 4 vueltas a la cola no gastaron ninguno.
+      assert.deepEqual([calls, run.error.code, run.attempts], [5, error.code, 1]);
       assert.match(run.error.message, /[^.]\. Se reintentó 4 veces\. /);
+      // Sin recursos en la máquina: lo dice, y no culpa al script.
+      if (error.code === 'RUNNER_REQUEUE') assert.match(run.error.message, /^La máquina|a la máquina le falta memoria/);
     });
   }
 });
@@ -604,7 +608,65 @@ test('con la base caída el trabajador no lanza y sigue cuando vuelve', { skip }
   await untilStatus(1, id, 'completed');
 });
 
+// ── La máquina ocupada ───────────────────────────────────────────────────────
+
+test('con el ejecutor en espera no reclama nada, y dice por qué en su estado', { skip }, async (t) => {
+  await setup(t, DATABASE_URL);
+  const { worker, sim } = fakeWorker(t);
+  sim.runner = { mode: 'espera', reason: 'CPU ocupada: presión del 80 %', slots: 0, freeSlots: 0 };
+  const { id } = await enqueue(1);
+  worker.start();
+  await until(() => sim.statusChecks >= 3);
+  assert.deepEqual([sim.calls.length, (await onlyRun(1, id)).status], [0, 'pending']);
+  assert.deepEqual(worker.status().waiting, { code: 'MACHINE_BUSY', reason: 'CPU ocupada: presión del 80 %', until: null });
+  sim.runner = { mode: 'normal', reason: 'La máquina tiene margen', slots: 1, freeSlots: 1 };
+  await untilStatus(1, id, 'completed');
+  assert.equal(worker.status().waiting, null);
+});
+
+test('no manda más trabajos que huecos libres tiene el ejecutor', { skip }, async (t) => {
+  await setup(t, DATABASE_URL);
+  const { worker, sim } = fakeWorker(t, { config: { concurrency: 2 } });
+  sim.runner = { mode: 'ahorro', reason: 'Memoria justa: solo cabe un backtest', slots: 1, freeSlots: 1 };
+  sim.run = sim.hang;
+  for (const name of ['A', 'B', 'C']) await enqueue(1, { config: { ...CONFIG, asset: name } });
+  worker.start();
+  await until(() => sim.calls.length === 1);
+  await pause(200);
+  assert.deepEqual([sim.calls.length, worker.status().running], [1, 1]);
+  // Ya en marcha la suya, el ejecutor dice 0 libres: sigue sin mandar otro.
+  sim.runner = { ...sim.runner, freeSlots: 0 };
+  await pause(200);
+  assert.equal(sim.calls.length, 1);
+});
+
+test('si no se puede preguntar al ejecutor por su cola, sigue como antes', { skip }, async (t) => {
+  await setup(t, DATABASE_URL);
+  const { worker, sim } = fakeWorker(t);
+  sim.runner = new RunnerUnavailableError();
+  const { id } = await enqueue(1);
+  worker.start();
+  await untilStatus(1, id, 'completed');
+});
+
 // ── Reutilizar ───────────────────────────────────────────────────────────────
+
+test('tras volver a la cola por la máquina, también reutiliza un resultado idéntico', { skip }, async (t) => {
+  await setup(t, DATABASE_URL);
+  const { worker, sim } = fakeWorker(t);
+  worker.start();
+  const first = await enqueue(1);
+  await untilStatus(1, first.id, 'completed');
+  const [{ id: firstRunId }] = await repository.listRuns(1, [first.id]);
+  // La segunda vuelve a la cola antes de buscar resultados iguales: al cargar las velas.
+  let returned = 0;
+  sim.load = async () => { if (returned === 0) { returned += 1; throw new RunnerRequeueError(); } };
+  const { id } = await enqueue(1);
+  worker.wake();
+  await untilStatus(1, id, 'completed');
+  const run = await onlyRun(1, id);
+  assert.deepEqual([returned, sim.calls.length, run.metrics.reusedFromRunId, run.attempts], [1, 1, firstRunId, 1]);
+});
 
 test('una prueba idéntica reutiliza el resultado y lo dice; con repeat se repite', { skip }, async (t) => {
   await setup(t, DATABASE_URL);
@@ -789,5 +851,6 @@ test('cancelar de verdad: el proceso del script desaparece y el hueco queda libr
 // ── Configuración ────────────────────────────────────────────────────────────
 
 test('la configuración por defecto es la acordada', () => {
-  assert.deepEqual(config.lab, LAB);
+  // Un backtest de la cola a la vez: dos no están probados en el servidor.
+  assert.deepEqual(config.lab, { ...LAB, concurrency: 1 });
 });

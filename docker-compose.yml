@@ -89,6 +89,11 @@ services:
       # El limite lo pone Docker mas abajo; aqui, para que el ejecutor lo valide.
       STRATEGY_RUNNER_MEMORY: ${STRATEGY_RUNNER_MEMORY:-768m}
       STRATEGY_RUNNER_CPUS: ${STRATEGY_RUNNER_CPUS:-1}
+      # Los backtests ceden el paso si la maquina va justa (DEPLOYMENT.md, 3.3).
+      STRATEGY_RUNNER_GOVERNOR: ${STRATEGY_RUNNER_GOVERNOR:-on}
+      STRATEGY_RUNNER_RESERVE: ${STRATEGY_RUNNER_RESERVE:-512m}
+      STRATEGY_RUNNER_CPU_SAVE: ${STRATEGY_RUNNER_CPU_SAVE:-40}
+      STRATEGY_RUNNER_CPU_WAIT: ${STRATEGY_RUNNER_CPU_WAIT:-70}
     network_mode: none
     read_only: true
     # Root sin poderes: solo cambiar de usuario para cada script y poder matarlo.
@@ -109,8 +114,9 @@ services:
     cpus: ${STRATEGY_RUNNER_CPUS:-1}
     # Si falta memoria en la maquina, el kernel mata esto antes que el servidor.
     oom_score_adj: 900
-    # Si falta CPU en la maquina, ceden primero los backtests.
-    cpu_shares: 256
+    # Si falta CPU en la maquina, ceden primero los backtests. Con 256, en una maquina
+    # de 1 nucleo un backtest retrasaba a los bots un 29 % (p95); con 64, un 6 %.
+    cpu_shares: 64
     # Nada donde un script pueda dejar algo a otro: /tmp es de root, sin /dev/shm y
     # sin poder crear colas en /dev/mqueue.
     tmpfs:
@@ -129,7 +135,8 @@ services:
     healthcheck:
       test: ["CMD", "node", "-e", "require('http').get({socketPath:'/run/strategy/runner.sock',path:'/health'},r=>process.exit(r.statusCode===200?0:1)).on('error',()=>process.exit(1))"]
       interval: 30s
-      timeout: 5s
+      # Con todos los nucleos ocupados tarda mas de 5 s.
+      timeout: 15s
       retries: 3
       start_period: 10s
 
