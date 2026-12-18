@@ -12,10 +12,22 @@ const SCOPE_LABELS = { read: 'Ver', research: 'Investigar' };
 const SERVER_NAME = 'hypercover';
 
 /** Las conexiones con el mismo nombre juntas: una aplicación que se registró varias veces. */
-function groupByName(grants) {
+/**
+ * Juntas, las del mismo nombre y el mismo sitio de vuelta. El nombre lo elige la
+ * aplicación: otra que se llame igual pero responda a otro sitio va aparte, y avisada.
+ */
+function groupByApp(grants) {
   const groups = new Map();
-  for (const grant of grants) groups.set(grant.clientName, [...(groups.get(grant.clientName) ?? []), grant]);
-  return [...groups].map(([name, items]) => ({ name, items }));
+  for (const grant of grants) {
+    const key = JSON.stringify([grant.clientName, grant.redirectHost]);
+    if (!groups.has(key)) groups.set(key, { name: grant.clientName, host: grant.redirectHost, items: [] });
+    groups.get(key).items.push(grant);
+  }
+  const list = [...groups.values()];
+  return list.map((group) => ({
+    ...group,
+    otherHosts: list.filter(({ name, host }) => name === group.name && host !== group.host).map(({ host }) => host),
+  }));
 }
 
 /** Copia `text` y dice si lo ha conseguido; sin portapapeles, deja el texto seleccionado. */
@@ -87,7 +99,7 @@ function Connection({ grant, name, shared, onRevoke }) {
           {grant.scopes.map((scope) => <span key={scope} className={styles.tag}>{SCOPE_LABELS[scope] ?? scope}</span>)}
         </div>
         <span className={styles.small}>
-          Desde {grant.redirectHost} · conectada el {formatDate(grant.createdAt)}
+          Conectada el {formatDate(grant.createdAt)}
         </span>
         <span className={styles.small} title={grant.lastUsedAt ? formatAbsolute(grant.lastUsedAt) : undefined}>{used}</span>
       </div>
@@ -146,7 +158,7 @@ export function AgentAccessSection({ onStatusChange }) {
   }, [confirm, load]);
 
   const { status, grants, error, loading } = state;
-  const groups = grants ? groupByName(grants) : [];
+  const groups = grants ? groupByApp(grants) : [];
 
   return (
     <section className={styles.section} aria-labelledby="agent-access-title">
@@ -207,12 +219,18 @@ export function AgentAccessSection({ onStatusChange }) {
           ) : (
             <>
               <p className={styles.small}>El nombre lo pone cada aplicación; HyperCover no lo ha comprobado.</p>
-              {groups.map(({ name, items }, index) => (
-                <div key={name} role="group" aria-labelledby={`agent-app-${index}`} className={styles.app}>
+              {groups.map(({ name, host, items, otherHosts }, index) => (
+                <div key={`${name} ${host}`} role="group" aria-labelledby={`agent-app-${index} agent-host-${index}`} className={styles.app}>
                   <div className={styles.appHead}>
                     <bdi id={`agent-app-${index}`} className={styles.appName}>{name}</bdi>
+                    <span id={`agent-host-${index}`} className={styles.host}>{host}</span>
                     {items.length > 1 && <span className={styles.count}>{items.length} conexiones</span>}
                   </div>
+                  {otherHosts.length > 0 && (
+                    <Notice tone="warn">
+                      Hay otra aplicación llamada «<bdi>{name}</bdi>» que responde a {otherHosts.join(', ')}. Desconecta la que no reconozcas.
+                    </Notice>
+                  )}
                   <ul className={styles.connections}>
                     {items.map((grant) => (
                       <Connection key={grant.id} grant={grant} name={name} shared={items.length > 1} onRevoke={revoke} />

@@ -16,6 +16,7 @@ function createState({ enabled = true } = {}) {
       { id: 31, clientName: 'ChatGPT', scopes: ['read', 'research'], redirectHost: 'chatgpt.com', createdAt: NOW - 50 * HOUR, lastUsedAt: NOW - 2 * HOUR },
       { id: 30, clientName: 'Claude', scopes: ['read'], redirectHost: 'claude.ai', createdAt: NOW - 30 * HOUR, lastUsedAt: null },
       { id: 29, clientName: 'ChatGPT', scopes: ['read'], redirectHost: 'chatgpt.com', createdAt: NOW - 200 * HOUR, lastUsedAt: NOW - 120 * HOUR },
+      { id: 27, clientName: 'ChatGPT', scopes: ['read', 'research'], redirectHost: 'chatgpt.example.net', createdAt: NOW - 5 * HOUR, lastUsedAt: null },
       { id: 28, clientName: HOSTILE, scopes: ['read'], redirectHost: 'localhost:43117', createdAt: NOW - 3 * HOUR, lastUsedAt: NOW - HOUR },
     ],
     revoked: [],
@@ -101,10 +102,12 @@ for (const size of SIZES) {
         await expect(page.getByText('Dirección copiada')).toBeVisible();
         expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(MCP_URL);
 
-        const chatgpt = page.getByRole('group', { name: 'ChatGPT' });
+        const chatgpt = page.getByRole('group', { name: 'ChatGPT chatgpt.com', exact: true });
         await expect(chatgpt.getByText('2 conexiones')).toBeVisible();
         await expect(chatgpt.getByRole('listitem')).toHaveCount(2);
-        await expect(page.getByRole('group', { name: 'Claude' }).getByText('Sin usar todavía')).toBeVisible();
+        // Otra que se llama igual pero responde a otro sitio: aparte y avisada.
+        await expect(page.getByRole('group', { name: 'ChatGPT chatgpt.example.net', exact: true })).toContainText('Hay otra aplicación llamada «ChatGPT» que responde a chatgpt.com.');
+        await expect(page.getByRole('group', { name: 'Claude claude.ai', exact: true }).getByText('Sin usar todavía')).toBeVisible();
         // El nombre de la aplicación es texto: nada de lo que trae se interpreta.
         await expect(page.locator('main img')).toHaveCount(0);
         await expect(page.getByText('Si cambias la contraseña, se desconectan todas las aplicaciones.')).toBeVisible();
@@ -137,7 +140,7 @@ for (const size of SIZES) {
 
         await page.getByRole('button', { name: 'Desconectar Claude' }).click();
         await page.getByRole('dialog').getByRole('button', { name: 'Desconectar' }).click();
-        await expect(page.getByRole('group', { name: 'Claude' })).toHaveCount(0);
+        await expect(page.getByRole('group', { name: 'Claude claude.ai', exact: true })).toHaveCount(0);
         expect(state.revoked).toEqual([30]);
       });
 

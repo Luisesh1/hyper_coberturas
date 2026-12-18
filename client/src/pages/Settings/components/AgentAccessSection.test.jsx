@@ -55,16 +55,36 @@ describe('AgentAccessSection', () => {
       grant(1, 'ChatGPT', { redirectHost: 'chatgpt.com' }),
     ]);
     render(<AgentAccessSection onStatusChange={onStatusChange} />);
-    const chatgpt = await screen.findByRole('group', { name: 'ChatGPT' });
+    const chatgpt = await screen.findByRole('group', { name: 'ChatGPT chatgpt.com' });
     expect(within(chatgpt).getByText('2 conexiones')).toBeTruthy();
     expect(within(chatgpt).getAllByRole('listitem')).toHaveLength(2);
     expect(within(chatgpt).getByText('Investigar')).toBeTruthy();
     expect(within(chatgpt).getAllByText('Ver')).toHaveLength(2);
     expect(within(chatgpt).getAllByText(/Último uso: hace 1h/)).toHaveLength(2);
-    const claude = screen.getByRole('group', { name: 'Claude' });
+    const claude = screen.getByRole('group', { name: 'Claude claude.ai' });
     expect(within(claude).getByText('Sin usar todavía')).toBeTruthy();
     expect(within(claude).getByText(/claude\.ai/)).toBeTruthy();
     expect(onStatusChange).toHaveBeenLastCalledWith({ enabled: true, connected: 3 });
+  });
+
+  it('agrupa por nombre y sitio: otra con el mismo nombre que responde a otro sitio va aparte y avisada', async () => {
+    agentAccessApi.grants.mockResolvedValue([
+      grant(3, 'ChatGPT'), grant(2, 'ChatGPT', { redirectHost: 'chatgpt.example.net' }), grant(1, 'ChatGPT'),
+    ]);
+    render(<AgentAccessSection />);
+    const real = await screen.findByRole('group', { name: 'ChatGPT chatgpt.com' });
+    const other = screen.getByRole('group', { name: 'ChatGPT chatgpt.example.net' });
+    expect(within(real).getAllByRole('listitem')).toHaveLength(2);
+    expect(within(other).getAllByRole('listitem')).toHaveLength(1);
+    expect(real.textContent).toMatch(/Hay otra aplicación llamada «ChatGPT» que responde a chatgpt\.example\.net/);
+    expect(other.textContent).toMatch(/Hay otra aplicación llamada «ChatGPT» que responde a chatgpt\.com\./);
+  });
+
+  it('con un solo sitio por nombre no avisa de nada', async () => {
+    agentAccessApi.grants.mockResolvedValue([grant(2, 'ChatGPT'), grant(1, 'Claude', { redirectHost: 'claude.ai' })]);
+    render(<AgentAccessSection />);
+    await screen.findByRole('group', { name: 'ChatGPT chatgpt.com' });
+    expect(document.body.textContent).not.toMatch(/Hay otra aplicación llamada/);
   });
 
   it('el nombre lo pone la aplicación: se enseña como texto, aislado y avisado', async () => {
