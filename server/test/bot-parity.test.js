@@ -3,6 +3,8 @@ const assert = require('node:assert/strict');
 
 const { createFakeExchange } = require('./helpers/fake-exchange');
 const { createBotHarness } = require('./helpers/bot-runtime-harness');
+const { strategyPosition } = require('../src/services/bot-parity.mixin');
+const { matchManagedPosition } = require('../src/services/bot-managed-position');
 
 require('./helpers/free-wallets').useFreeWallets();
 
@@ -268,4 +270,36 @@ test('un bot con una ejecución desconocida no se puede cambiar aquí, ni por un
     assert.throws(() => resolveProfile(current, { sizingMode: 'usd' }, { actor, acceptParity: true }), (error) => error.code === 'EXECUTION_PROFILE_UNKNOWN' && error.status === 409);
   }
   assert.equal(resolveProfile({ executionProfile: 'parity' }, { sizingMode: 'usd' }, { actor: 'person' }), 'parity');
+});
+
+test('parity: las velas desde la entrada se cuentan por tiempo, también más allá de las que carga el bot', () => {
+  const HOUR = 3_600_000;
+  const close = (index) => ((index + 1) * HOUR) - 1;
+  // El bot solo tiene las 300 últimas velas; la entrada fue hace 699.
+  const window = Array.from({ length: 300 }, (_, i) => ({ closeTime: close(700 + i) }));
+  const managed = { side: 'long', size: 1, openedAt: Date.now(), entryCandle: close(300) };
+  const position = { side: 'long', size: 1, entryPrice: 100 };
+  for (const contract of ['v2', 'legacy']) {
+    const seen = strategyPosition({
+      contract, position, managed, closedCandles: window, interval: HOUR,
+    });
+    assert.equal(seen.barsSinceEntry, 699, contract);
+    if (contract === 'legacy') assert.equal(seen.position.entryBarsAgo, 699);
+  }
+  // Sin la vela de entrada (un registro anterior), desde cuándo se abrió: las cerradas después.
+  const old = strategyPosition({
+    contract: 'v2', position, managed: { ...managed, entryCandle: undefined, openedAt: close(990) + 5_000 }, closedCandles: window, interval: HOUR,
+  });
+  assert.equal(old.barsSinceEntry, 9);
+});
+
+test('parity: la vela de entrada se conserva al confirmar una entrada que estaba en duda', () => {
+  const record = {
+    side: 'long', size: 1, requestedSize: 1, openedAt: 5, entryCandle: 4, pending: true, referencePrice: 2000, midPrice: 2000, entryId: 'e1',
+  };
+  const confirmed = matchManagedPosition(record, { side: 'long', size: 1, entryPrice: 2000 }, 6);
+  assert.equal(confirmed.pending, undefined);
+  assert.equal(confirmed.entryCandle, 4);
+  const { entryCandle: _candle, ...legacy } = record;
+  assert.equal(Object.hasOwn(matchManagedPosition(legacy, { side: 'long', size: 1, entryPrice: 2000 }, 6), 'entryCandle'), false);
 });

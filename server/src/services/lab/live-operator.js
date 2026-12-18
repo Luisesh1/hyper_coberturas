@@ -646,6 +646,7 @@ async function executeActions({
       side: action.side,
       size: qty,
       openedAt: Date.now(),
+      entryCandle: time,
       pending: true,
       requestedSize: qty,
       referencePrice: price,

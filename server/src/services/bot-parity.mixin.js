@@ -57,12 +57,24 @@ function entryTimeOf(managed) {
  * (strategy-engine.core.js): en `v2`, { side, qty, entryPrice, entryTime, stop,
  * takeProfit }; en legacy, la de la cuenta con `qty`, `entryTime` y `entryBarsAgo`.
  * `protection`: los niveles que puso el operador. Devuelve { position, barsSinceEntry }.
+ *
+ * Las velas desde la entrada se cuentan por tiempo (`interval`, ms por vela): el bot
+ * solo carga las últimas, y contarlas tope en su número no dejaría pasar de ahí a
+ * una salida por tiempo. Son las velas cerradas después de la de entrada.
  */
-function strategyPosition({ contract, position, managed, protection = null, closedCandles }) {
+function strategyPosition({
+  contract, position, managed, protection = null, closedCandles, interval,
+}) {
   const own = toOperatorPosition(position, managed);
   if (!own) return { position: null, barsSinceEntry: null };
   const entryTime = entryTimeOf(managed);
-  const barsSinceEntry = entryTime == null ? null : closedCandles.filter((item) => item.closeTime > entryTime).length;
+  const lastClose = closedCandles.at(-1)?.closeTime;
+  let barsSinceEntry = null;
+  if (entryTime != null && lastClose != null) {
+    barsSinceEntry = interval > 0
+      ? Math.max(0, Math.ceil(((lastClose - entryTime) / interval) - 1e-9))
+      : closedCandles.filter((item) => item.closeTime > entryTime).length;
+  }
   if (contract !== 'v2') {
     return {
       position: {
@@ -327,7 +339,12 @@ const parityMethods = {
    */
   async _evaluateIntents(version, closedCandles, position, snapshot) {
     const seen = strategyPosition({
-      contract: version.contract, position, managed: this.managed, protection: this._strategyState().operator?.protection, closedCandles,
+      contract: version.contract,
+      position,
+      managed: this.managed,
+      protection: this._strategyState().operator?.protection,
+      closedCandles,
+      interval: marketDataService.TIMEFRAME_TO_MS[this.bot.timeframe],
     });
     if (version.contract !== 'v2') {
       const { signal } = await this._evaluateStrategy(version, closedCandles, seen.position);

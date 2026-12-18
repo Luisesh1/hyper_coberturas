@@ -99,7 +99,15 @@ function matchManagedPosition(record, position, now) {
     const fits = sizeOf(position) <= record.requestedSize * MAX_SIZE_RATIO && couldBeEntry(record, entryPrice, size);
     // Si no encaja puede ser suya o no: sigue en duda mientras esa posición exista.
     if (!fits) return record;
-    return { side: record.side, size, openedAt: record.openedAt, entryPrice, ...(record.entryId && { entryId: record.entryId, openedSize: size }) };
+    return {
+      side: record.side,
+      size,
+      openedAt: record.openedAt,
+      // Solo lo lleva el de un bot de paridad (live-operator.js).
+      ...(record.entryCandle != null && { entryCandle: record.entryCandle }),
+      entryPrice,
+      ...(record.entryId && { entryId: record.entryId, openedSize: size }),
+    };
   }
   if (isRecent(record, now)) return record;
   return position && record.previous?.side === position.side ? matchSameSide(record.previous, position, now) : null;
