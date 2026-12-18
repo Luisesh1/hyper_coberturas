@@ -80,6 +80,33 @@ describe('AgentAccessSection', () => {
     expect(other.textContent).toMatch(/Hay otra aplicación llamada «ChatGPT» que responde a chatgpt\.com\./);
   });
 
+  it('en este equipo cuenta como un solo sitio, sea cual sea el puerto; solo avisa si cambia el sitio real', async () => {
+    agentAccessApi.grants.mockResolvedValue([
+      grant(4, 'Claude Code', { redirectHost: '127.0.0.1:50001' }),
+      grant(3, 'Claude Code', { redirectHost: 'localhost:50002' }),
+      grant(2, 'Claude Code', { redirectHost: '[::1]:50003' }),
+    ]);
+    const { unmount } = render(<AgentAccessSection />);
+    const local = await screen.findByRole('group', { name: 'Claude Code En este equipo' });
+    expect(within(local).getAllByRole('listitem')).toHaveLength(3);
+    expect(screen.getAllByRole('group', { name: /^Claude Code/ })).toHaveLength(1);
+    expect(document.body.textContent).not.toMatch(/Hay otra aplicación llamada/);
+    expect(document.body.textContent).not.toMatch(/50001|50002|50003/);
+    unmount();
+
+    agentAccessApi.grants.mockResolvedValue([
+      grant(4, 'Claude Code', { redirectHost: '127.0.0.1:50001' }),
+      grant(3, 'Claude Code', { redirectHost: 'localhost:50002' }),
+      grant(2, 'Claude Code', { redirectHost: 'otro.example' }),
+    ]);
+    render(<AgentAccessSection />);
+    const mine = await screen.findByRole('group', { name: 'Claude Code En este equipo' });
+    const other = screen.getByRole('group', { name: 'Claude Code otro.example' });
+    expect(within(mine).getAllByRole('listitem')).toHaveLength(2);
+    expect(mine.textContent).toMatch(/Hay otra aplicación llamada «Claude Code» que responde a otro\.example\./);
+    expect(other.textContent).toMatch(/Hay otra aplicación llamada «Claude Code» que responde a este equipo\./);
+  });
+
   it('con un solo sitio por nombre no avisa de nada', async () => {
     agentAccessApi.grants.mockResolvedValue([grant(2, 'ChatGPT'), grant(1, 'Claude', { redirectHost: 'claude.ai' })]);
     render(<AgentAccessSection />);

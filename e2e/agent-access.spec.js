@@ -17,6 +17,9 @@ function createState({ enabled = true } = {}) {
       { id: 30, clientName: 'Claude', scopes: ['read'], redirectHost: 'claude.ai', createdAt: NOW - 30 * HOUR, lastUsedAt: null },
       { id: 29, clientName: 'ChatGPT', scopes: ['read'], redirectHost: 'chatgpt.com', createdAt: NOW - 200 * HOUR, lastUsedAt: NOW - 120 * HOUR },
       { id: 27, clientName: 'ChatGPT', scopes: ['read', 'research'], redirectHost: 'chatgpt.example.net', createdAt: NOW - 5 * HOUR, lastUsedAt: null },
+      // Claude Code abre un puerto distinto en cada conexión: es el mismo sitio.
+      { id: 26, clientName: 'Claude Code', scopes: ['read', 'research'], redirectHost: '127.0.0.1:50001', createdAt: NOW - 20 * HOUR, lastUsedAt: NOW - 4 * HOUR },
+      { id: 25, clientName: 'Claude Code', scopes: ['read'], redirectHost: '[::1]:50002', createdAt: NOW - 90 * HOUR, lastUsedAt: null },
       { id: 28, clientName: HOSTILE, scopes: ['read'], redirectHost: 'localhost:43117', createdAt: NOW - 3 * HOUR, lastUsedAt: NOW - HOUR },
     ],
     revoked: [],
@@ -108,6 +111,10 @@ for (const size of SIZES) {
         // Otra que se llama igual pero responde a otro sitio: aparte y avisada.
         await expect(page.getByRole('group', { name: 'ChatGPT chatgpt.example.net', exact: true })).toContainText('Hay otra aplicación llamada «ChatGPT» que responde a chatgpt.com.');
         await expect(page.getByRole('group', { name: 'Claude claude.ai', exact: true }).getByText('Sin usar todavía')).toBeVisible();
+        const local = page.getByRole('group', { name: 'Claude Code En este equipo', exact: true });
+        await expect(local.getByText('2 conexiones')).toBeVisible();
+        await expect(local).not.toContainText('Hay otra aplicación');
+        await expect(local).not.toContainText('5000');
         // El nombre de la aplicación es texto: nada de lo que trae se interpreta.
         await expect(page.locator('main img')).toHaveCount(0);
         await expect(page.getByText('Si cambias la contraseña, se desconectan todas las aplicaciones.')).toBeVisible();
@@ -128,7 +135,7 @@ for (const size of SIZES) {
 
       test('desconectar pide confirmación, también con teclado', async () => {
         await open();
-        await page.getByRole('button', { name: 'Desconectar Claude' }).focus();
+        await page.getByRole('button', { name: 'Desconectar Claude', exact: true }).focus();
         await page.keyboard.press('Enter');
         const dialog = page.getByRole('dialog');
         await expect(dialog).toContainText('dejará de poder entrar');
@@ -138,7 +145,7 @@ for (const size of SIZES) {
         await expect(dialog).toHaveCount(0);
         expect(state.revoked).toEqual([]);
 
-        await page.getByRole('button', { name: 'Desconectar Claude' }).click();
+        await page.getByRole('button', { name: 'Desconectar Claude', exact: true }).click();
         await page.getByRole('dialog').getByRole('button', { name: 'Desconectar' }).click();
         await expect(page.getByRole('group', { name: 'Claude claude.ai', exact: true })).toHaveCount(0);
         expect(state.revoked).toEqual([30]);

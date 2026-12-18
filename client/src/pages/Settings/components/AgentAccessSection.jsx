@@ -11,7 +11,19 @@ import styles from './AgentAccessSection.module.css';
 const SCOPE_LABELS = { read: 'Ver', research: 'Investigar' };
 const SERVER_NAME = 'hypercover';
 
-/** Las conexiones con el mismo nombre juntas: una aplicación que se registró varias veces. */
+const LOCAL_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]']);
+
+/**
+ * El sitio al que vuelve el acceso. En el propio equipo (Claude Code y otras de
+ * terminal o escritorio) cada conexión abre un puerto distinto: todas son el mismo sitio.
+ */
+function siteOf(redirectHost) {
+  const hostname = URL.canParse(`http://${redirectHost}`) ? new URL(`http://${redirectHost}`).hostname : redirectHost;
+  return LOCAL_HOSTS.has(hostname)
+    ? { key: 'local', label: 'En este equipo', mention: 'este equipo' }
+    : { key: redirectHost, label: redirectHost, mention: redirectHost };
+}
+
 /**
  * Juntas, las del mismo nombre y el mismo sitio de vuelta. El nombre lo elige la
  * aplicación: otra que se llame igual pero responda a otro sitio va aparte, y avisada.
@@ -19,14 +31,15 @@ const SERVER_NAME = 'hypercover';
 function groupByApp(grants) {
   const groups = new Map();
   for (const grant of grants) {
-    const key = JSON.stringify([grant.clientName, grant.redirectHost]);
-    if (!groups.has(key)) groups.set(key, { name: grant.clientName, host: grant.redirectHost, items: [] });
+    const site = siteOf(grant.redirectHost);
+    const key = JSON.stringify([grant.clientName, site.key]);
+    if (!groups.has(key)) groups.set(key, { name: grant.clientName, site, items: [] });
     groups.get(key).items.push(grant);
   }
   const list = [...groups.values()];
   return list.map((group) => ({
     ...group,
-    otherHosts: list.filter(({ name, host }) => name === group.name && host !== group.host).map(({ host }) => host),
+    otherSites: list.filter(({ name, site }) => name === group.name && site.key !== group.site.key).map(({ site }) => site.mention),
   }));
 }
 
@@ -219,16 +232,16 @@ export function AgentAccessSection({ onStatusChange }) {
           ) : (
             <>
               <p className={styles.small}>El nombre lo pone cada aplicación; HyperCover no lo ha comprobado.</p>
-              {groups.map(({ name, host, items, otherHosts }, index) => (
-                <div key={`${name} ${host}`} role="group" aria-labelledby={`agent-app-${index} agent-host-${index}`} className={styles.app}>
+              {groups.map(({ name, site, items, otherSites }, index) => (
+                <div key={`${name} ${site.key}`} role="group" aria-labelledby={`agent-app-${index} agent-host-${index}`} className={styles.app}>
                   <div className={styles.appHead}>
                     <bdi id={`agent-app-${index}`} className={styles.appName}>{name}</bdi>
-                    <span id={`agent-host-${index}`} className={styles.host}>{host}</span>
+                    <span id={`agent-host-${index}`} className={styles.host}>{site.label}</span>
                     {items.length > 1 && <span className={styles.count}>{items.length} conexiones</span>}
                   </div>
-                  {otherHosts.length > 0 && (
+                  {otherSites.length > 0 && (
                     <Notice tone="warn">
-                      Hay otra aplicación llamada «<bdi>{name}</bdi>» que responde a {otherHosts.join(', ')}. Desconecta la que no reconozcas.
+                      Hay otra aplicación llamada «<bdi>{name}</bdi>» que responde a {otherSites.join(', ')}. Desconecta la que no reconozcas.
                     </Notice>
                   )}
                   <ul className={styles.connections}>
