@@ -4,7 +4,9 @@ const { cleanText } = require('../utils/pg-text');
 
 /** Decisiones sobre versiones de estrategia. La tabla solo admite altas. */
 
-const COLUMNS = `id, user_id, strategy_id, strategy_version_id, decision, reason, experiment_ids, created_at`;
+// created_by_app: nombre de la aplicación, si la anotó un agente. Texto no fiable.
+const COLUMNS = `id, user_id, strategy_id, strategy_version_id, decision, reason, experiment_ids, created_at,
+  (SELECT g.client_name FROM agent_grants g WHERE g.id = created_by_grant_id) AS created_by_app`;
 
 function mapRow(row) {
   return {
@@ -16,6 +18,7 @@ function mapRow(row) {
     experimentIds: row.experiment_ids,
     createdAt: Number(row.created_at),
     createdBy: row.user_id,
+    createdByApp: row.created_by_app ?? null,
   };
 }
 

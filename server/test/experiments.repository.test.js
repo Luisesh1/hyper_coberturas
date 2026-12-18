@@ -569,7 +569,7 @@ test('las decisiones se añaden y se leen, pero no se editan ni borran', { skip 
   const first = await decide({ experimentIds: [e.id, e.id] });
   assert.deepEqual(first, {
     id: first.id, strategyId: 1, versionId: 1, decision: 'continuar', reason: 'aguanta la caída',
-    experimentIds: [e.id], createdAt: 5, createdBy: 1,
+    experimentIds: [e.id], createdAt: 5, createdBy: 1, createdByApp: null,
   });
   const second = await decide({ decision: 'descartar' });
   await decide({ versionId: 4 });

@@ -382,7 +382,7 @@ test('las decisiones se añaden con sus pruebas y se leen por páginas', { skip 
   assert.equal(status, 201);
   assert.deepEqual(data, {
     id: data.id, strategyId: 1, versionId: 1001, decision: 'continuar', reason: 'aguanta\nla caída 😀',
-    experimentIds: [experiment.id], createdAt: data.createdAt, createdBy: 1,
+    experimentIds: [experiment.id], createdAt: data.createdAt, createdBy: 1, createdByApp: null,
   });
   for (const reason of ['abc', 'x'.repeat(2_000)]) {
     assert.equal((await api(1, 'POST', '/strategies/1/decisions', { ...DECISION, decision: 'descartar', reason })).status, 201);

@@ -11,7 +11,9 @@ const { NotFoundError, ValidationError } = require('../errors/app-error');
 const SELECT_VERSION = `
   SELECT v.id, v.strategy_id, v.number, v.parent_version_id, v.script_source,
          v.params_json, v.indicators_json, v.contract, v.content_hash,
-         v.change_note, v.created_by_user_id, v.created_at
+         v.change_note, v.created_by_user_id, v.created_at,
+         -- Nombre de la aplicación, si la guardó un agente: texto no fiable.
+         (SELECT g.client_name FROM agent_grants g WHERE g.id = v.created_by_grant_id) AS created_by_app
     FROM strategy_versions v`;
 
 function mapSummary(row) {
@@ -23,6 +25,7 @@ function mapSummary(row) {
     changeNote: row.change_note,
     contentHash: row.content_hash,
     createdAt: Number(row.created_at),
+    createdByApp: row.created_by_app ?? null,
     createdBy: row.created_by_user_id,
   };
 }
@@ -57,7 +60,8 @@ async function create(client, row) {
       WHERE s.id = $1 AND s.user_id = $10
      RETURNING id, strategy_id, number, parent_version_id, script_source,
                params_json, indicators_json, contract, content_hash,
-               change_note, created_by_user_id, created_at`,
+               change_note, created_by_user_id, created_at,
+               (SELECT g.client_name FROM agent_grants g WHERE g.id = $13) AS created_by_app`,
     [
       row.strategyId,
       row.number,
@@ -108,7 +112,8 @@ async function assertAssignable(client, userId, strategyId, versionId) {
 async function listByStrategy(userId, strategyId) {
   const { rows } = await db.query(
     `SELECT v.id, v.strategy_id, v.number, v.parent_version_id, v.contract, v.content_hash,
-            v.change_note, v.created_by_user_id, v.created_at
+            v.change_note, v.created_by_user_id, v.created_at,
+            (SELECT g.client_name FROM agent_grants g WHERE g.id = v.created_by_grant_id) AS created_by_app
        FROM strategy_versions v
        JOIN strategies s ON s.id = v.strategy_id
       WHERE s.user_id = $1 AND v.strategy_id = $2

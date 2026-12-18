@@ -298,6 +298,15 @@ test('ciclo completo: crear, versionar, probar, consultar, comparar y decidir', 
   // Autoría y registro.
   const { rows: versions } = await pool.query('SELECT created_by_grant_id AS g, created_by_user_id AS u FROM strategy_versions WHERE strategy_id = $1', [strategy.strategyId]);
   assert.deepEqual(versions, [{ g: grantId, u: ana }, { g: grantId, u: ana }]);
+  // En la web, versiones y decisiones dicen qué aplicación las hizo; las de la persona, null.
+  const versionsService = require('../src/services/lab/strategy-versions.service');
+  const decisionsService = require('../src/services/lab/decisions.service');
+  assert.deepEqual((await versionsService.listVersions(ana, strategy.strategyId)).map(({ createdByApp }) => createdByApp), ['Agente', 'Agente']);
+  assert.equal((await versionsService.getVersion(ana, second.versionId)).createdByApp, 'Agente');
+  assert.deepEqual((await decisionsService.listDecisions(ana, strategy.strategyId)).items.map(({ createdByApp }) => createdByApp), ['Agente']);
+  assert.equal((await versionsService.getVersion(ana, 1001)).createdByApp, null);
+  const saved = await versionsService.saveVersion(ana, strategy.strategyId, { content: { scriptSource: `${LONG}\n// otra`, params: {}, indicators: [] }, grantId });
+  assert.equal(saved.createdByApp, 'Agente', 'también al crearla');
   assert.equal((await pool.query('SELECT created_by_grant_id AS g FROM strategy_decisions')).rows[0].g, grantId);
   const { rows: log } = await pool.query('SELECT * FROM mcp_audit_log ORDER BY id');
   assert.deepEqual(log.map(({ tool, ok: done_ }) => [tool, done_]), [
