@@ -9,10 +9,12 @@ import { botsApi } from '../../../services/api';
 import { isUsableByBots } from '../../../utils/accountPurpose';
 import { updateBlock } from '../../Bots/botView';
 import { botPath, strategyPath } from '../labRoutes';
+import { appDoubts, doubtsQuestion, markReviewed } from '../lib/appDoubts';
 import { describeLabError } from '../lib/labErrors';
 import { plural, signedUsd } from '../lib/labFormat';
 import ui from '../Lab.module.css';
 import { BotCard } from '../components/BotCard';
+import { ByApp } from '../components/ByApp';
 import { Field } from '../components/Field';
 import { LoadError } from '../components/LoadError';
 import styles from './DeployView.module.css';
@@ -30,15 +32,27 @@ export function DeployView({ strategy, versions, bots, allBots, experiments, dec
   const version = list.find(({ id }) => String(id) === params.get('version')) || list[0] || null;
   const accountOf = (id) => accounts.find((account) => Number(account.id) === Number(id)) || null;
 
-  // El bot se crea o cambia con esta versión: el borrador ni se lee ni se toca.
-  const load = () => navigate(botPath('nuevo', { estrategia: String(strategy.id), version: String(version.id) }));
+  // El bot se crea o cambia con esta versión: el borrador ni se lee ni se toca. Si lo que
+  // la respalda lo puso una aplicación, la persona lo confirma antes: una aplicación nunca
+  // decide por ella lo que va a una cuenta con dinero.
+  const load = async () => {
+    const doubts = appDoubts(version, decisions);
+    if (doubts.length) {
+      if (!await confirm(doubtsQuestion(`¿Cargar la v${version.number}?`, doubts))) return;
+      markReviewed(version.id);
+    }
+    navigate(botPath('nuevo', { estrategia: String(strategy.id), version: String(version.id) }));
+  };
   const change = async (bot) => {
     const hasOwnParams = Object.keys(bot.params || {}).length > 0;
-    const ok = await confirm({
-      title: `Cambiar el bot #${bot.id}`,
-      message: `Pasará ${bot.version ? `de la v${bot.version.number} ` : ''}a la v${version.number}, con la misma cuenta y el mismo tamaño. No se activará solo.${hasOwnParams ? ' Conserva sus parámetros propios: si cambian algo, se guardará una versión con ellos y el mismo código.' : ''}`,
-      confirmLabel: 'Cambiar', variant: 'info',
-    });
+    const title = `Cambiar el bot #${bot.id}`;
+    const move = `Pasará ${bot.version ? `de la v${bot.version.number} ` : ''}a la v${version.number}, con la misma cuenta y el mismo tamaño.`;
+    const own = hasOwnParams ? ' Conserva sus parámetros propios: si cambian algo, se guardará una versión con ellos y el mismo código.' : '';
+    // Este bot ya tiene cuenta: al reactivarlo ejecutaría lo que puso la aplicación.
+    const doubts = appDoubts(version, decisions);
+    const ok = await confirm(doubts.length
+      ? doubtsQuestion(title, doubts, ` ${move}${own}`)
+      : { title, message: `${move} No se activará solo.${own}`, confirmLabel: 'Cambiar', variant: 'info' });
     if (!ok) return;
     setChangingId(bot.id);
     setFailure(null);
@@ -68,6 +82,11 @@ export function DeployView({ strategy, versions, bots, allBots, experiments, dec
                   {list.map(({ id, number, changeNote }) => <option key={id} value={id}>v{number}{changeNote ? ` · ${changeNote.slice(0, 60)}` : ''}</option>)}
                 </select>
               </Field>
+              {version.createdByApp && (
+                <p className={ui.muted}>
+                  <ByApp verb="Guardada" name={version.createdByApp} />. <Link to={strategyPath(strategy.id, 'versiones', { version: version.id })}>Ver sus cambios</Link>
+                </p>
+              )}
               <ul className={styles.facts}>
                 <TestFact strategyId={strategy.id} version={version} experiments={experiments} />
                 <DecisionFact strategyId={strategy.id} version={version} decisions={decisions} />
@@ -127,7 +146,16 @@ function DecisionFact({ strategyId, version, decisions }) {
     const text = decisions.error ? 'No se han podido cargar.' : decisions.isLoading ? 'Cargando…' : decisions.nextCursor ? 'Ninguna entre las más recientes.' : 'No hay ninguna anotada.';
     return <Fact title="Decisión"><>{text} {decisions.isLoaded && <Link to={strategyPath(strategyId, 'versiones', { version: version.id })}>Ir a la v{version.number}</Link>}</></Fact>;
   }
-  return <Fact isOk={last.decision === 'continuar'} title={last.decision === 'continuar' ? 'Decidiste seguir con ella' : 'La descartaste'}>{last.reason}</Fact>;
+  const goOn = last.decision === 'continuar';
+  if (last.createdByApp) {
+    // De una aplicación: es su propuesta, no tu visto bueno.
+    return (
+      <Fact title={goOn ? 'Una aplicación propuso seguir con ella' : 'Una aplicación la descartó'}>
+        <ByApp verb="Anotada" name={last.createdByApp} />: {last.reason}
+      </Fact>
+    );
+  }
+  return <Fact isOk={goOn} title={goOn ? 'Decidiste seguir con ella' : 'La descartaste'}>{last.reason}</Fact>;
 }
 
 function AccountFact({ accounts, error, isLoading }) {

@@ -6,6 +6,9 @@ const { rateLimit, ipKeyGenerator } = require('express-rate-limit');
 const config = require('./config');
 const { IS_PROD } = require('./config');
 const routes = require('./routes');
+const { oauthRouter } = require('./routes/agent-oauth.routes');
+const mcpRouter = require('./mcp');
+const logger = require('./services/logger.service');
 const { errorHandler, notFound } = require('./middleware/errorHandler');
 const { requestContext } = require('./middleware/request-context.middleware');
 const { requestLogger } = require('./middleware/request-logger.middleware');
@@ -39,6 +42,17 @@ function rateLimitKey(req) {
 app.use(helmet({
   contentSecurityPolicy: IS_PROD ? undefined : false, // desactivar CSP en dev (Vite HMR)
 }));
+
+// Agentes: /mcp y su OAuth. Van antes que los límites, el CORS y los lectores de cuerpo
+// generales porque llevan los suyos. Sin dirección pública configurada no existen.
+if (config.agentOauth.enabled) {
+  app.use('/mcp', mcpRouter);
+  app.use(oauthRouter);
+  const { ignoredRedirectUris } = config.agentOauth;
+  if (ignoredRedirectUris) logger.warn('agent_oauth_redirects_ignored', { count: ignoredRedirectUris });
+} else {
+  logger.warn('agent_oauth_disabled', { reason: config.agentOauth.problem });
+}
 
 // ------------------------------------------------------------------
 // Rate limiting global

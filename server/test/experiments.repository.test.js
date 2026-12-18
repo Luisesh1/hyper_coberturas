@@ -64,13 +64,13 @@ test('055 se puede repetir, solo añade tablas y no usa CASCADE', { skip }, asyn
   const { rows } = await pool.query(
     `SELECT conrelid::regclass::text AS t, conname, confdeltype AS d FROM pg_constraint
       WHERE contype = 'f' AND conrelid::regclass::text = ANY($1)`, [NEW_TABLES]);
-  assert.equal(rows.length, 7);
+  assert.equal(rows.length, 9); // siete de 055, y de 057 la autoría de una decisión y quién canceló una prueba
   assert.deepEqual(rows.filter((r) => r.d !== 'r'), [], 'todas RESTRICT');
   // La versión anterior no conoce estas tablas: ninguna de las suyas puede depender de ellas.
   const { rows: inbound } = await pool.query(
     `SELECT conrelid::regclass::text AS t FROM pg_constraint
       WHERE contype = 'f' AND confrelid::regclass::text = ANY($1) AND NOT conrelid::regclass::text = ANY($1)`, [NEW_TABLES]);
-  assert.deepEqual(inbound, []);
+  assert.deepEqual(inbound, [{ t: 'agent_experiments' }], 'solo una tabla también nueva, de 057');
 });
 
 /** Nodos del plan que leen experiment_runs: [tipo, índice]. */
@@ -110,7 +110,7 @@ test('crear guarda el experimento y una ejecución por combinación', { skip }, 
   const single = await create(1);
   assert.deepEqual(single, {
     id: single.id, userId: 1, strategyId: 1, versionId: 1, hypothesis: 'sube', kind: 'single',
-    config: CONFIG, status: 'pending', createdAt: 10, startedAt: null, finishedAt: null,
+    config: CONFIG, status: 'pending', createdAt: 10, startedAt: null, finishedAt: null, createdByApp: null, cancelledByApp: null,
   });
   const run = await onlyRun(1, single.id);
   assert.deepEqual([run.status, run.from, run.to, run.params, run.attempts], ['pending', 1000, 2000, {}, 0]);
@@ -247,6 +247,63 @@ test('los turnos rotan entre todos, también con trabajadores simultáneos y con
   assert.deepEqual(order, [1, 2, 3, 1, 2, 3]);
   const together = await Promise.all([claim(5), claim(5), claim(5)]);
   assert.deepEqual(together.map((r) => r.userId).sort(), [1, 2, 3]);
+});
+
+/** Lo lanza un agente de `userId` con la aplicación `name`, como hace el MCP. */
+async function byAgent(pool, userId, experiment, name = 'Claude') {
+  const { rows: [{ id: grantId }] } = await pool.query(
+    `WITH c AS (INSERT INTO oauth_clients (id, name, redirect_uris, created_at)
+                VALUES ('c-' || gen_random_uuid(), $2, ARRAY['https://x.test/cb'], 1) RETURNING id)
+     INSERT INTO agent_grants (user_id, client_id, client_name, redirect_uri, scopes, resource, created_at)
+     SELECT $1, c.id, $2, 'https://x.test/cb', ARRAY['read','research'], 'https://h.test/mcp', 1 FROM c RETURNING id`,
+    [userId, name]);
+  await pool.query(
+    `INSERT INTO agent_experiments (experiment_id, user_id, grant_id, idempotency_key, request_hash)
+     VALUES ($1, $2, $3, gen_random_uuid()::text, 'h')`, [experiment.id, userId, grantId]);
+  return experiment;
+}
+
+test('lo de un agente espera a lo de la persona, aunque llegara antes', { skip }, async (t) => {
+  const pool = await setup(t);
+  const agent = await byAgent(pool, 1, await sweep(1, 2));
+  const own = await create(1, { now: 20 });
+  await create(2, { now: 30 });
+  const order = [];
+  for (let i = 0; i < 4; i++) { const run = await claim(100); order.push([run.userId, run.experimentId]); }
+  assert.deepEqual(order, [[1, own.id], [2, 3], [1, agent.id], [1, agent.id]], 'la persona primero; el turno entre usuarios no cambia');
+  assert.equal(await claim(101), null);
+});
+
+test('lo de un agente que lleva más de 30 minutos esperando compite por orden de llegada', { skip }, async (t) => {
+  const pool = await setup(t);
+  const MIN = 60_000;
+  const agent = await byAgent(pool, 1, await create(1, { now: 0 }));
+  const own = await create(1, { now: 5 * MIN });
+  assert.equal(experiments.AGENT_PATIENCE_MS, 30 * MIN);
+  // A los 30 minutos justos todavía espera; pasados, va por orden de llegada, y llegó antes.
+  const { rows: [{ id: first }] } = await pool.query(experiments.SQL.nextRun, [1, 30 * MIN]);
+  assert.equal((await pool.query('SELECT experiment_id FROM experiment_runs WHERE id = $1', [first])).rows[0].experiment_id, own.id);
+  assert.equal((await claim(30 * MIN + 1)).experimentId, agent.id);
+  assert.equal((await claim(30 * MIN + 2)).experimentId, own.id);
+});
+
+test('dos trabajadores a la vez: lo de la persona sale antes que lo del agente', { skip }, async (t) => {
+  const pool = await setup(t);
+  const agent = await byAgent(pool, 1, await sweep(1, 3));
+  const own = await sweep(1, 2, { now: 20 });
+  const [a, b] = await Promise.all([claim(100), claim(100)]);
+  assert.deepEqual([a, b].map((run) => run.experimentId), [own.id, own.id]);
+  assert.equal((await claim(101)).experimentId, agent.id);
+});
+
+test('cada prueba dice qué aplicación la lanzó; las de la persona, ninguna', { skip }, async (t) => {
+  const pool = await setup(t);
+  const agent = await byAgent(pool, 1, await create(1), 'Claude <b>');
+  const own = await create(1);
+  assert.equal((await experiments.getExperiment(1, agent.id)).createdByApp, 'Claude <b>');
+  assert.equal((await experiments.getExperiment(1, own.id)).createdByApp, null);
+  const { items } = await experiments.listExperiments(1, { strategyId: 1 });
+  assert.deepEqual(items.map(({ id, createdByApp }) => [id, createdByApp]), [[own.id, null], [agent.id, 'Claude <b>']]);
 });
 
 test('el turno recuerda al usuario aunque su cola se vacíe', { skip }, async (t) => {
@@ -569,7 +626,7 @@ test('las decisiones se añaden y se leen, pero no se editan ni borran', { skip 
   const first = await decide({ experimentIds: [e.id, e.id] });
   assert.deepEqual(first, {
     id: first.id, strategyId: 1, versionId: 1, decision: 'continuar', reason: 'aguanta la caída',
-    experimentIds: [e.id], createdAt: 5, createdBy: 1,
+    experimentIds: [e.id], createdAt: 5, createdBy: 1, createdByApp: null,
   });
   const second = await decide({ decision: 'descartar' });
   await decide({ versionId: 4 });

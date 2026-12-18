@@ -1,5 +1,6 @@
 const { randomUUID } = require('crypto');
 const db = require('../db');
+const agentActivity = require('./agent-activity.repository');
 const { setImmediate: yieldLoop } = require('node:timers/promises');
 const { NotFoundError, ValidationError } = require('../errors/app-error');
 const { cleanText, toCleanJson } = require('../utils/pg-text');
@@ -29,8 +30,14 @@ const MAX_DETAIL_BYTES = 16 * MB;
 const MAX_METRICS_BYTES = 1 * MB;
 const SLICE_LENGTH = 200;
 
+// created_by_app / cancelled_by_app: la aplicación, si la lanzó o la canceló un agente.
+// Lo elige ella: texto no fiable.
 const EXPERIMENT_COLUMNS = `e.id, e.user_id, e.strategy_id, e.strategy_version_id, e.hypothesis, e.kind,
-  e.config_json, e.status, e.created_at, e.started_at, e.finished_at`;
+  e.config_json, e.status, e.created_at, e.started_at, e.finished_at,
+  (SELECT g.client_name FROM agent_experiments a JOIN agent_grants g ON g.id = a.grant_id
+    WHERE a.experiment_id = e.id) AS created_by_app,
+  (SELECT g.client_name FROM agent_grants g
+    WHERE g.user_id = e.user_id AND g.id = e.cancelled_by_grant_id) AS cancelled_by_app`;
 
 const RUN_COLUMNS = `r.id, r.experiment_id, r.ordinal, r.params_json, r.from_ms, r.to_ms, r.actual_from_ms,
   r.actual_to_ms, r.partial, r.status, r.attempts, r.metrics_json, r.candle_set_id, r.engine_version,
@@ -43,6 +50,9 @@ const RUN_DETAIL = `${RUN_COLUMNS}, r.user_id, r.equity_json,
 const RUN_FROM = `experiment_runs r
   JOIN experiments e ON e.id = r.experiment_id
   LEFT JOIN candle_sets c ON c.id = r.candle_set_id`;
+
+/** Lo que espera como mucho una prueba de un agente detrás de las de su persona. */
+const AGENT_PATIENCE_MS = 30 * 60_000;
 
 const SQL = {
   // Candados consultivos. Primer número: 760218 es de opciones; 760219, la cola
@@ -65,11 +75,18 @@ const SQL = {
       ) next
      ORDER BY t.last_turn, next.id`,
 
+  /**
+   * Lo de la persona antes que lo de sus agentes, aunque estos lo pidieran antes. Lo de
+   * un agente que ya lleva más de AGENT_PATIENCE_MS esperando compite por orden de
+   * llegada: así su espera tiene un tope aunque la persona no deje de lanzar pruebas.
+   */
   nextRun: `
-    SELECT id, experiment_id FROM experiment_runs
-     WHERE user_id = $1 AND status = 'pending' AND retry_after <= $2
-     ORDER BY id LIMIT 1
-     FOR UPDATE SKIP LOCKED`,
+    SELECT r.id, r.experiment_id FROM experiment_runs r
+     WHERE r.user_id = $1 AND r.status = 'pending' AND r.retry_after <= $2
+     ORDER BY (r.created_at >= $2::bigint - ${AGENT_PATIENCE_MS}
+               AND EXISTS (SELECT 1 FROM agent_experiments a WHERE a.experiment_id = r.experiment_id)), r.id
+     LIMIT 1
+     FOR UPDATE OF r SKIP LOCKED`,
 
   /** Toma también el experimento: si alguien lo tiene, se recupera en la próxima pasada. */
   recoverExpired: `
@@ -119,6 +136,8 @@ function mapExperiment(row) {
     createdAt: Number(row.created_at),
     startedAt: toMs(row.started_at),
     finishedAt: toMs(row.finished_at),
+    createdByApp: row.created_by_app ?? null,
+    cancelledByApp: row.cancelled_by_app ?? null,
   };
 }
 
@@ -506,8 +525,10 @@ async function releaseRun(runId, token, { refund = true, retryAfter = null, now 
  * reserva. Devuelve el experimento como queda: si ya había acabado, no cambia.
  * null si no es del usuario o no existe.
  */
-async function cancelExperiment(userId, id, { now = Date.now() } = {}) {
+/** `grantId`: la cancela un agente. Queda a su nombre; si lo desconectan a la vez, no se cancela. */
+async function cancelExperiment(userId, id, { now = Date.now(), grantId = null } = {}) {
   return db.transaction(async (client) => {
+    if (grantId !== null) await agentActivity.lockLiveGrant(client, grantId);
     await client.query(
       `UPDATE experiment_runs
           SET status = 'cancelled', lease_token = NULL, lease_until = NULL, finished_at = $3
@@ -515,9 +536,9 @@ async function cancelExperiment(userId, id, { now = Date.now() } = {}) {
       [userId, id, now]
     );
     await client.query(
-      `UPDATE experiments SET status = 'cancelled', finished_at = $3
+      `UPDATE experiments SET status = 'cancelled', finished_at = $3, cancelled_by_grant_id = $4
         WHERE user_id = $1 AND id = $2 AND status IN ('pending', 'running')`,
-      [userId, id, now]
+      [userId, id, now, grantId]
     );
     const { rows } = await client.query(`SELECT ${EXPERIMENT_COLUMNS} FROM experiments e WHERE e.user_id = $1 AND e.id = $2`, [userId, id]);
     return mapExperiment(rows[0]);
@@ -552,6 +573,7 @@ async function pruneRunDetails({ before, limit }) {
 module.exports = {
   SQL,
   cancelExperiment,
+  AGENT_PATIENCE_MS,
   claimNextRun,
   countActive,
   createExperiment,

@@ -473,6 +473,50 @@ test('soltar un batch: muere el más reciente con un código propio y libera el 
   governor.shed(); // sin nadie en marcha no hace nada
 });
 
+test('las validaciones de los agentes también se regulan; si se sueltan, «máquina ocupada»', async () => {
+  const governor = manualGovernor(1);
+  const runner = createRunner({ governor });
+  const first = runner.run(batch(spin(1_500)));
+  await running(runner);
+  // Con un solo hueco, la del agente arranca congelada detrás del backtest.
+  const agent = assert.rejects(runner.run(raw(job(spin(300), { lane: 'agent' }))), { code: 'RUNNER_UNAVAILABLE', reason: 'busy', message: /ocupada/ });
+  const [, newest] = await frozen(runner, 1).then(() => running(runner, 2));
+  await waitFor(() => processState(newest) === 'T', 'la del agente congelada');
+  // La de la persona no espera a nada de eso.
+  assert.match(String(await runner.run(raw(job(HOLD, { lane: 'interactive' })))), /hold/);
+  governor.shed();
+  await agent;
+  assert.equal(processState(newest), 'muerto');
+  assert.match(String(await first), /hold/);
+});
+
+test('una validación de agente congelada 30 s acaba en «máquina ocupada» y deja el hueco al siguiente; un batch congelado sigue', async () => {
+  const { LANES } = require('../src/strategy-runner/run-job');
+  assert.equal(LANES.agent.maxFrozenMs, 30_000);
+  assert.equal(LANES.batch.maxFrozenMs, undefined, 'la cola espera lo que haga falta');
+  const governor = manualGovernor(1);
+  const runner = createRunner({ governor });
+  const backtest = runner.run(batch(spin(300), { timeoutMs: 5_000 }));
+  await running(runner);
+  // Arranca congelada detrás del backtest; después se congela todo.
+  const started = Date.now();
+  const first = runner.run(raw(job(HOLD, { lane: 'agent', timeoutMs: 1_500 }))).then(() => null, (error) => error);
+  await waitFor(() => runner.batchPids().length === 2 && processState(runner.batchPids()[1]) === 'T', 'la del agente congelada', 15_000);
+  governor.set(0);
+  await sleep(5_000);
+  const second = runner.run(raw(job(HOLD, { lane: 'agent', timeoutMs: 1_500 })));
+  const error = await first;
+  const waited = Date.now() - started;
+  assert.equal(error?.code, 'RUNNER_UNAVAILABLE');
+  assert.equal(error.reason, 'busy');
+  assert.match(error.message, /ocupada/);
+  assert.ok(waited >= 29_000 && waited < 34_000, `esperó ${waited} ms`);
+  // El hueco del agente queda libre: la siguiente entra en cuanto el regulador deja.
+  governor.set(2);
+  assert.match(String(await second), /hold/);
+  assert.match(String(await backtest), /hold/, 'el backtest, congelado más de 30 s, sigue');
+});
+
 test('si el cliente aborta con el hijo congelado, muere y libera el hueco', async () => {
   const governor = manualGovernor(1);
   const runner = createRunner({ governor });

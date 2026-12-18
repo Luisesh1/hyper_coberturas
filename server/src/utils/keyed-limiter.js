@@ -9,6 +9,8 @@
  *   const limiter = new KeyedLimiter({ maxConcurrent: 3 });
  *   await limiter.run(String(accountId), async () => { ... });
  */
+const { AsyncLocalStorage } = require('node:async_hooks');
+
 class KeyedLimiter {
   constructor({ maxConcurrent } = {}) {
     if (!Number.isInteger(maxConcurrent) || maxConcurrent < 1) {
@@ -27,7 +29,9 @@ class KeyedLimiter {
 
   run(key, fn) {
     return new Promise((resolve, reject) => {
-      this._queue.push({ key, fn, resolve, reject });
+      // Con el contexto de quien la pide: si no, heredaría el de la tarea que la despierta
+      // (p. ej., la marca de agente de agent-work.js).
+      this._queue.push({ key, fn: AsyncLocalStorage.bind(fn), resolve, reject });
       this._pump();
     });
   }

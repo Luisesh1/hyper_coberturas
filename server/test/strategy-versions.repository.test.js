@@ -244,7 +244,7 @@ test('el repositorio crea, lee y busca versiones sin salirse del usuario', { ski
   }));
   assert.deepEqual(v1, {
     id: v1.id, strategyId: 1, number: 1, parentVersionId: null, changeNote: 'primera', contentHash: 'h1',
-    createdAt: 100, createdBy: 1, scriptSource: 'return null;', params: { period: 14 },
+    createdAt: 100, createdBy: 1, createdByApp: null, scriptSource: 'return null;', params: { period: 14 },
     indicators: [{ slug: 'rsi', scriptSource: 'x' }], contract: 'legacy',
   });
   assert.equal(v2.parentVersionId, v1.id);

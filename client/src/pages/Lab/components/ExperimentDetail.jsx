@@ -8,6 +8,7 @@ import { describeConfig } from '../lib/runConfig';
 import { statusOf } from '../lib/runView';
 import { isActive } from '../hooks/useExperiments';
 import ui from '../Lab.module.css';
+import { ByApp } from './ByApp';
 import { RunResult } from './RunResult';
 import { Tag } from './Tag';
 
@@ -37,18 +38,24 @@ export function ExperimentDetail({ experiment, versionName, versionExists, decis
             <Tag tone={tone}>{label}</Tag>
           </div>
           <p className={ui.muted}>{describeConfig(config)}</p>
+          {experiment.createdByApp && <p className={ui.muted}><ByApp verb="Lanzada" name={experiment.createdByApp} /></p>}
           {run && Object.keys(run.params || {}).length > 0 && (
             <p className={ui.muted}>Parámetros cambiados: {Object.entries(run.params).map(([key, value]) => `${key} = ${JSON.stringify(value)}`).join(', ')}</p>
           )}
           {isActive(experiment) && (
             <Notice tone="info" actions={<button type="button" className="btn btn-secondary" disabled={isSending} onClick={() => act(() => onCancel(experiment))}>{isSending ? 'Cancelando…' : 'Cancelar la prueba'}</button>}>
-              <span role="status">{status === 'running' ? 'Se está calculando.' : 'Está en la cola y empezará sola.'}</span> Puedes salir de aquí: sigue en el servidor y avisará al terminar.
+              <span role="status">{status === 'running' ? 'Se está calculando.' : 'Está en la cola y empezará sola.'}</span>
+              {status === 'pending' && experiment.createdByApp && ' Si tienes pruebas tuyas esperando, van antes, durante 30 minutos como mucho.'} Puedes salir de aquí: sigue en el servidor y avisará al terminar.
             </Notice>
           )}
           {status === 'failed' && <Notice tone="error" role="alert"><strong>La prueba falló.</strong> {describeRunError(run?.error)}</Notice>}
-          {status === 'cancelled' && <p className={ui.muted}>La cancelaste antes de que terminara, así que no hay resultado.</p>}
+          {status === 'cancelled' && (
+            <p className={ui.muted}>
+              {experiment.cancelledByApp ? <ByApp verb="Cancelada" name={experiment.cancelledByApp} /> : 'La cancelaste'} antes de que terminara, así que no hay resultado.
+            </p>
+          )}
           {related.map((decision) => (
-            <Notice key={decision.id} tone="info"><strong>{decision.decision === 'descartar' ? 'Descartada' : 'Se sigue con ella'}</strong> el {formatMoment(decision.createdAt)}: {decision.reason}</Notice>
+            <Notice key={decision.id} tone="info"><strong>{decision.decision === 'descartar' ? 'Descartada' : 'Se sigue con ella'}</strong> el {formatMoment(decision.createdAt)}: {decision.reason}{decision.createdByApp && <> (<ByApp verb="anotada" name={decision.createdByApp} />)</>}</Notice>
           ))}
           {status === 'completed' && run && <RunResult key={run.id} run={run} experiment={experiment} />}
           {error && <Notice tone="error" role="alert">{describeLabError(error)}</Notice>}

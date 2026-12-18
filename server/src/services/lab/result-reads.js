@@ -87,4 +87,9 @@ async function respondWithRead(res, { userId, signal }, read) {
   });
 }
 
-module.exports = { createResultReads, respondWithRead };
+/** Lo mismo para quien no responde con el resultado entero: devuelve lo que dé `read()`. */
+function readInTurn({ userId, signal }, read) {
+  return reads.run({ userId, signal }, (process) => process(read));
+}
+
+module.exports = { createResultReads, readInTurn, respondWithRead };

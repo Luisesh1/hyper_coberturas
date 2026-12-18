@@ -196,13 +196,14 @@ test('cancelar, también dos veces; y la cola llena da EXPERIMENT_LIMIT', { skip
 
 test('muchas altas a la vez: pasan de una en una, y a partir de 10 por minuto, 429', { skip }, async (t) => {
   const { api } = await start(t);
-  const { createExperiment } = experimentsService;
+  const { lockUserQueue } = repository;
   let running = 0;
   let most = 0;
-  t.mock.method(experimentsService, 'createExperiment', async (...args) => {
+  // Cada alta espera aquí el candado de la persona con una conexión ocupada.
+  t.mock.method(repository, 'lockUserQueue', async (...args) => {
     running += 1;
     most = Math.max(most, running);
-    try { return await createExperiment(...args); } finally { running -= 1; }
+    try { return await lockUserQueue(...args); } finally { running -= 1; }
   });
   // Una petición mal escrita no gasta el cupo.
   for (let i = 0; i < 12; i += 1) assert.equal((await api(1, 'POST', '/experiments', {})).status, 400);
@@ -386,7 +387,7 @@ test('las decisiones se añaden con sus pruebas y se leen por páginas', { skip 
   assert.equal(status, 201);
   assert.deepEqual(data, {
     id: data.id, strategyId: 1, versionId: 1001, decision: 'continuar', reason: 'aguanta\nla caída 😀',
-    experimentIds: [experiment.id], createdAt: data.createdAt, createdBy: 1,
+    experimentIds: [experiment.id], createdAt: data.createdAt, createdBy: 1, createdByApp: null,
   });
   for (const reason of ['abc', 'x'.repeat(2_000)]) {
     assert.equal((await api(1, 'POST', '/strategies/1/decisions', { ...DECISION, decision: 'descartar', reason })).status, 201);

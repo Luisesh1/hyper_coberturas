@@ -37,6 +37,8 @@ const OptionsPage          = lazy(() => import('./pages/Options/OptionsPage'));
 const WalletLayout         = lazy(() => import('./wallet/WalletLayout'));
 const GtcDiagnosticPage    = lazy(() => import('./pages/Options/GtcDiagnosticPage'));
 
+const AgentConsentPage     = lazy(() => import('./pages/AgentConsentPage'));
+
 // DevLogPanel: solo se carga (y aparece) en dev. Vite remueve el chunk
 // completo en build de producción gracias al guard `import.meta.env.DEV`.
 const DevLogPanel = import.meta.env.DEV
@@ -243,6 +245,15 @@ function StatusBadge({ isConnected, isPriceStale }) {
 
 function AuthGate() {
   const { isAuthenticated } = useAuth();
+  const { pathname } = useLocation();
+  // Fuera del panel: esta página pide la sesión por su cuenta y no abre precios ni conexiones.
+  if (pathname === '/autorizar-agente') {
+    return (
+      <Suspense fallback={<div style={{ padding: 24, color: 'var(--text-tertiary)' }}>Cargando…</div>}>
+        <AgentConsentPage />
+      </Suspense>
+    );
+  }
   if (!isAuthenticated) return <LoginPage />;
   return (
     <TradingProvider>

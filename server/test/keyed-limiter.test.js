@@ -115,3 +115,23 @@ test('idle espera a que se vacíe', async () => {
   assert.equal(idle, true);
   assert.equal(limiter.size, 0);
 });
+
+test('cada tarea corre con el contexto de quien la pidió, no con el de la que acabó antes', async () => {
+  const { runAsAgent, currentAgent } = require('../src/services/agent-work');
+  for (const firstIsAgent of [true, false]) {
+    const limiter = new KeyedLimiter({ maxConcurrent: 1 });
+    const gate = deferred();
+    const seen = {};
+    const agent = { userId: 1, grantId: 7 };
+    const asAgent = (fn) => runAsAgent(agent, fn);
+    const asPerson = (fn) => fn();
+    const [runFirst, runSecond] = firstIsAgent ? [asAgent, asPerson] : [asPerson, asAgent];
+    const first = runFirst(() => limiter.run('u1', async () => { seen.first = currentAgent(); await gate.promise; }));
+    const second = runSecond(() => limiter.run('u1', async () => { seen.second = currentAgent(); }));
+    await flush();
+    gate.resolve();
+    await Promise.all([first, second]);
+    assert.deepEqual(seen, firstIsAgent ? { first: agent, second: undefined } : { first: undefined, second: agent },
+      firstIsAgent ? 'persona tras agente' : 'agente tras persona');
+  }
+});

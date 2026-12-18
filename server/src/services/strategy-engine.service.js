@@ -1,8 +1,12 @@
 const { runJob } = require('../strategy-runner/client');
 const { withBacktestBudget } = require('./backtest-budget');
 const { AppError, JobAbortedError, ValidationError } = require('../errors/app-error');
+const { currentAgent } = require('./agent-work');
 
 const DEFAULT_TIMEOUT_MS = 1_500;
+
+/** Lo que pide un agente no usa el hueco de lo que la persona tiene en pantalla. */
+const laneFor = (lane) => (lane === 'interactive' && currentAgent() ? 'agent' : lane);
 
 /**
  * Sin `lease`, la reserva de memoria solo dura hasta devolver el resultado:
@@ -17,7 +21,7 @@ function runBacktestJob(job, lease) {
 async function validateStrategy({ source, context, customIndicators = [], lane = 'interactive' }) {
   return runJob({
     type: 'validate',
-    lane,
+    lane: laneFor(lane),
     timeoutMs: DEFAULT_TIMEOUT_MS,
     payload: { source, context, customIndicators },
   });
@@ -101,7 +105,7 @@ async function simulateBacktest({
 async function validateIndicator({ slug, source, input, params, lane = 'interactive' }) {
   return runJob({
     type: 'indicator',
-    lane,
+    lane: laneFor(lane),
     timeoutMs: DEFAULT_TIMEOUT_MS,
     payload: { slug, source, input, params },
   });
@@ -116,7 +120,7 @@ async function validateIndicator({ slug, source, input, params, lane = 'interact
 async function analyzeIndicatorUsage(source, { timeoutMs = DEFAULT_TIMEOUT_MS, signal } = {}) {
   try {
     const { slugs } = await runJob({
-      type: 'analyze', lane: 'interactive', timeoutMs, payload: { source }, ...(signal && { signal }),
+      type: 'analyze', lane: laneFor('interactive'), timeoutMs, payload: { source }, ...(signal && { signal }),
     });
     return slugs;
   } catch (error) {

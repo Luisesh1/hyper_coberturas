@@ -41,7 +41,9 @@ router.put('/:id', requireSelfOrSuper, asyncHandler(async (req, res) => {
   if (req.user.role !== 'superuser') delete body.role;
 
   const user = await authService.updateUser(id, body);
-  res.json({ success: true, data: user });
+  // Cambiar la propia contraseña cierra también esta sesión: sigue con otra.
+  const sessionToken = body.password !== undefined && req.user.userId === id ? await authService.issueSession(id) : undefined;
+  res.json({ success: true, data: { ...user, ...(sessionToken && { sessionToken }) } });
 }));
 
 router.put('/:id/active', requireSuperuser, asyncHandler(async (req, res) => {

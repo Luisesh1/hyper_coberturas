@@ -1,5 +1,6 @@
 require('dotenv').config();
 const { resolveHyperliquidNetwork } = require('./hyperliquid-network');
+const { resolveAgentOauth } = require('./agent-oauth');
 
 // ------------------------------------------------------------------
 // Valores inseguros que NUNCA deben usarse en producción
@@ -212,6 +213,8 @@ const config = {
     maxAttempts: intFromEnv('LAB_MAX_ATTEMPTS', 3, 1, 10),
     retentionDays: intFromEnv('LAB_RETENTION_DAYS', 180, 1, 36_500),
   },
+  // Acceso de agentes por MCP (OAuth). Sin dirección pública válida, apagado.
+  agentOauth: resolveAgentOauth(process.env, IS_PROD),
   intervals: {
     hedgeMonitorMs: parseInt(process.env.HEDGE_MONITOR_INTERVAL_MS, 10) || 10_000,
     // Tiempo mínimo entre una entrada de una cobertura y la del ciclo siguiente: 20 s

@@ -11,7 +11,9 @@ const { NotFoundError, ValidationError } = require('../errors/app-error');
 const SELECT_VERSION = `
   SELECT v.id, v.strategy_id, v.number, v.parent_version_id, v.script_source,
          v.params_json, v.indicators_json, v.contract, v.content_hash,
-         v.change_note, v.created_by_user_id, v.created_at
+         v.change_note, v.created_by_user_id, v.created_at,
+         -- Nombre de la aplicación, si la guardó un agente: texto no fiable.
+         (SELECT g.client_name FROM agent_grants g WHERE g.id = v.created_by_grant_id) AS created_by_app
     FROM strategy_versions v`;
 
 function mapSummary(row) {
@@ -23,6 +25,7 @@ function mapSummary(row) {
     changeNote: row.change_note,
     contentHash: row.content_hash,
     createdAt: Number(row.created_at),
+    createdByApp: row.created_by_app ?? null,
     createdBy: row.created_by_user_id,
   };
 }
@@ -43,20 +46,22 @@ function mapRow(row) {
  * crea; si no, NotFoundError (igual que una estrategia inexistente). La tabla
  * no admite correcciones posteriores, así que la propiedad se comprueba aquí.
  * Un padre de otra estrategia lo rechaza la clave compuesta (23503).
+ * `grantId`: la concesión del agente que la crea, si no es la persona.
  */
 async function create(client, row) {
   const { rows } = await client.query(
     `INSERT INTO strategy_versions (
        strategy_id, number, parent_version_id, script_source, params_json,
        indicators_json, contract, content_hash, change_note, created_by_user_id, created_at,
-       used_indicators_json
+       used_indicators_json, created_by_grant_id
      )
-     SELECT s.id, $2, $3, $4, $5::jsonb, $6::jsonb, $7, $8, $9, s.user_id, $11, $12::jsonb
+     SELECT s.id, $2, $3, $4, $5::jsonb, $6::jsonb, $7, $8, $9, s.user_id, $11, $12::jsonb, $13
        FROM strategies s
       WHERE s.id = $1 AND s.user_id = $10
      RETURNING id, strategy_id, number, parent_version_id, script_source,
                params_json, indicators_json, contract, content_hash,
-               change_note, created_by_user_id, created_at`,
+               change_note, created_by_user_id, created_at,
+               (SELECT g.client_name FROM agent_grants g WHERE g.id = $13) AS created_by_app`,
     [
       row.strategyId,
       row.number,
@@ -70,10 +75,20 @@ async function create(client, row) {
       row.createdByUserId,
       row.now ?? Date.now(),
       row.usedIndicators ? JSON.stringify(row.usedIndicators) : null,
+      row.grantId ?? null,
     ]
   );
   if (!rows[0]) throw new NotFoundError('Estrategia no encontrada');
   return mapRow(rows[0]);
+}
+
+/** La concesión del agente que guardó esa versión de la estrategia, o null. */
+async function getAuthorGrant(client, strategyId, versionId) {
+  const { rows: [row] } = await client.query(
+    'SELECT created_by_grant_id FROM strategy_versions WHERE strategy_id = $1 AND id = $2',
+    [strategyId, versionId]
+  );
+  return row?.created_by_grant_id ?? null;
 }
 
 async function getById(userId, id) {
@@ -106,7 +121,8 @@ async function assertAssignable(client, userId, strategyId, versionId) {
 async function listByStrategy(userId, strategyId) {
   const { rows } = await db.query(
     `SELECT v.id, v.strategy_id, v.number, v.parent_version_id, v.contract, v.content_hash,
-            v.change_note, v.created_by_user_id, v.created_at
+            v.change_note, v.created_by_user_id, v.created_at,
+            (SELECT g.client_name FROM agent_grants g WHERE g.id = v.created_by_grant_id) AS created_by_app
        FROM strategy_versions v
        JOIN strategies s ON s.id = v.strategy_id
       WHERE s.user_id = $1 AND v.strategy_id = $2
@@ -147,4 +163,4 @@ async function nextNumber(client, strategyId) {
   return rows[0].next;
 }
 
-module.exports = { assertAssignable, create, findByHash, getById, getUsedIndicators, listByStrategy, nextNumber };
+module.exports = { assertAssignable, create, findByHash, getAuthorGrant, getById, getUsedIndicators, listByStrategy, nextNumber };
