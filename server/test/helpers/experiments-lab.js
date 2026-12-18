@@ -78,6 +78,8 @@ function fakeWorker(_t, { config, timings, ...overrides } = {}) {
     signal.addEventListener('abort', () => { sim.aborted += 1; reject(new JobAbortedError()); });
   });
   sim.run = async () => RESULT;
+  // Lo que dice el ejecutor de su cola (getRunnerStatus); null: no se regula.
+  sim.runner = null;
   let loading = 0;
   const worker = singleton.createExperimentWorker({
     simulation: {
@@ -104,6 +106,11 @@ function fakeWorker(_t, { config, timings, ...overrides } = {}) {
     },
     events: { publish: (event, experiment, run) => sim.events.push({ event, id: experiment.id, userId: experiment.userId, status: experiment.status, run }) },
     isRunnerUp: async () => { sim.probes += 1; return sim.isUp; },
+    getRunnerStatus: async () => {
+      sim.statusChecks = (sim.statusChecks ?? 0) + 1;
+      if (sim.runner instanceof Error) throw sim.runner;
+      return sim.runner ?? { mode: null, reason: null, freeSlots: null };
+    },
     config: { ...LAB, ...config },
     logger: { info() {}, warn() {}, error() {} },
     timings: { ...FAST, ...timings },

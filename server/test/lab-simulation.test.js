@@ -177,7 +177,11 @@ test('el plazo es uno por carga, también con varias a la vez', async (t) => {
   hlWeightBudget.record('meta', { weightOverride: 1_200 });
   const started = Date.now();
   const results = await Promise.all(range(1, 5).map(() => load(PERIOD).then(() => 0, () => Date.now() - started)));
-  assert.ok(results.every((ms) => ms >= 140 && ms < 600), String(results));
+  // Ninguna antes de su plazo, y todas a la vez: con un plazo para todas, acabarían
+  // de 150 en 150 ms. Sin cota absoluta: con la máquina cargada, los temporizadores
+  // llegan tarde, pero llegan tarde todos juntos.
+  assert.ok(Math.min(...results) >= 140, String(results));
+  assert.ok(Math.max(...results) - Math.min(...results) < 300, String(results));
 });
 
 test('la gráfica pasa delante de los experimentos, también del que ya espera cupo', async (t) => {
@@ -233,23 +237,31 @@ test('un experimento que ya ha esperado bastante tiene el siguiente turno, con e
   const started = Date.now();
   chart();
   chart();
-  const timeout = setTimeout(() => { isOver = true; }, 1_000);
+  // Por si nunca le toca: la gráfica deja de pedir y el experimento pasa el último.
+  let isStoppedByTimeout = false;
+  const timeout = setTimeout(() => { isStoppedByTimeout = true; isOver = true; }, 5_000);
   await load({ ...PERIOD, asset: 'EXP' });
   const waited = Date.now() - started;
   isOver = true;
   clearTimeout(timeout);
   await Promise.all(charts);
   const order = exchange.requests.map(({ coin }) => coin);
-  assert.ok(waited >= 75 && waited < 900, `esperó ${waited} ms`);
+  assert.ok(waited >= 75, `esperó ${waited} ms`);
   assert.ok(order.indexOf('EXP') >= 2, 'mientras no se le acaba la paciencia, cede el paso');
+  // Pasa delante con la gráfica aún pidiendo: no hace falta que pare. Sin cota de
+  // tiempo, que en una máquina cargada no dice nada.
+  assert.equal(isStoppedByTimeout, false, `esperó ${waited} ms`);
+  assert.notEqual(order.at(-1), 'EXP', String(order));
 });
 
 test('con el cupo ocupado por las coberturas, los experimentos retienen a la gráfica 60 s en total', async (t) => {
-  // A escala 1:200: paciencia 75 ms, retención 300, plazo de un experimento 600.
+  // A escala 1:100: paciencia 150 ms, retención 600, plazo de un experimento 1.200.
+  // No más pequeña: con la máquina cargada, el retraso de los temporizadores pesaría
+  // tanto como lo que se mide.
   stubExchange(t, { first: 0, last: 20_000 });
   stubStorage(t);
-  fastLimits(t, 5_000, { patienceMs: 75, maxHoldMs: 300 });
-  loadLimits.batch = 600;
+  fastLimits(t, 5_000, { patienceMs: 150, maxHoldMs: 600 });
+  loadLimits.batch = 1_200;
   // Con 540 de 1200 cabe una gráfica (26), pero no un experimento largo (más de 80).
   let used = 540;
   const occupy = () => {
@@ -259,7 +271,7 @@ test('con el cupo ocupado por las coberturas, los experimentos retienen a la gr�
   const keepBusy = setInterval(occupy, 1);
   t.after(() => clearInterval(keepBusy));
   occupy();
-  const end = Date.now() + 2_400;
+  const end = Date.now() + 4_800;
   const long = { from: at(1_000), to: at(5_000) };
   const retry = async (asset) => {
     while (Date.now() < end) await assert.rejects(load({ ...long, asset }), { status: 429 });
@@ -276,13 +288,14 @@ test('con el cupo ocupado por las coberturas, los experimentos retienen a la gr�
   })();
   await Promise.all([retry('EXP1'), retry('EXP2')]);
   // Los turnos normales de la gráfica también cuentan aquí: son pocos ms cada uno.
-  const held = waits.filter((ms) => ms > 60).reduce((sum, ms) => sum + ms, 0);
+  const held = waits.filter((ms) => ms > 120).reduce((sum, ms) => sum + ms, 0);
   // Y en cuanto un experimento cabe, sigue teniendo su turno.
   used = 480;
   await load({ ...long, asset: 'EXP3' });
   isOver = true;
   await charts;
-  assert.ok(held >= 200 && held < 800, `retenida ${held} ms: ${waits.filter((ms) => ms > 60)}`);
+  // Sin el máximo, la retendrían los 4.800 ms; con él, unos 600 más lo que tarde cada turno.
+  assert.ok(held >= 400 && held < 1_800, `retenida ${held} ms: ${waits.filter((ms) => ms > 120)}`);
 });
 
 test('agotada la retención, la gráfica pasa; tras un descanso se puede volver a retener', async () => {

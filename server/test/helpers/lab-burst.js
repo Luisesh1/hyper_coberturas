@@ -3,9 +3,9 @@
  * la vez muchos resultados grandes. Escribe en la última línea lo que midió.
  */
 const http = require('node:http');
-const { monitorEventLoopDelay } = require('node:perf_hooks');
 const express = require('express');
 const { setup, enqueue } = require('./experiments-lab');
+const { createBlockMonitor } = require('./loop-block');
 const authService = require('../../src/services/auth.service');
 const repository = require('../../src/repositories/experiments.repository');
 const { errorHandler } = require('../../src/middleware/errorHandler');
@@ -57,19 +57,18 @@ async function main() {
   await new Promise((resolve) => { setTimeout(resolve, 300); });
   let peak = 0;
   const sampler = setInterval(() => { peak = Math.max(peak, process.memoryUsage().rss); }, 10);
-  const delay = monitorEventLoopDelay({ resolution: 10 });
-  delay.enable();
+  const loop = createBlockMonitor().start();
   const requests = [1, 2].flatMap((userId) => [
     ...Array.from({ length: READS }, (_, i) => send(userId, 'GET', `/runs/${ids[userId][i % 5]}`)),
     ...Array.from({ length: COMPARISONS }, () => send(userId, 'POST', '/runs/compare', { runIds: ids[userId] })),
   ]);
   const statuses = {};
   for (const status of await Promise.all(requests)) statuses[status] = (statuses[status] ?? 0) + 1;
-  delay.disable();
+  const { blockMs, wallMs, measuredBy } = loop.stop();
   clearInterval(sampler);
   server.close();
   for (const cleanup of cleanups) await cleanup();
-  process.stdout.write(`\n${JSON.stringify({ requests: requests.length, statuses, mostReads, peakMb: Math.round(peak / 1e6), stallMs: Math.round(delay.max / 1e6) })}\n`);
+  process.stdout.write(`\n${JSON.stringify({ requests: requests.length, statuses, mostReads, peakMb: Math.round(peak / 1e6), stallMs: blockMs, stallWallMs: wallMs, measuredBy })}\n`);
   process.exit(0);
 }
 

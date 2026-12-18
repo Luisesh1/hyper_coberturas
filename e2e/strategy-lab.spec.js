@@ -156,6 +156,14 @@ for (const size of SIZES) {
         await expect(page.getByRole('heading', { name: 'Versión 3' })).toBeVisible();
       });
 
+      test('cola: con la máquina ocupada dice el motivo del servidor', async () => {
+        state.waiting = { code: 'MACHINE_BUSY', reason: 'Falta memoria: 300 MB libres y hay que dejar 512 MB al resto', until: null };
+        await page.goto('/laboratorio/11/experimentos');
+        const queue = page.getByRole('region', { name: 'Cola' });
+        await expect(queue).toContainText('El servidor está muy cargado y las pruebas esperan (Falta memoria: 300 MB libres y hay que dejar 512 MB al resto). Seguirán solas.');
+        await check('cola-maquina-ocupada');
+      });
+
       test('pruebas: resultado, periodo real, precio y fallo', async () => {
         state.isBusyOnce = true; // abrir un resultado con el servidor ocupado: espera y lo abre solo
         await page.goto('/laboratorio/11/experimentos');

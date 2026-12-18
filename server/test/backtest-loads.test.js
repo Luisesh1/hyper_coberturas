@@ -257,10 +257,17 @@ test('cerrar la conexión para el trabajo en las dos rutas', async (t) => {
   assert.equal(strategyEngine.simulateBacktest.mock.callCount(), 0, 'nadie espera ya el resultado');
 });
 
+// La memoria se mide por lo que el proceso retiene, no por su RSS: la basura que el
+// GC aún no ha recogido depende de la carga de la máquina (con un 7 de carga, el RSS
+// subió 258 MB sin retener más). Con el heap limitado, V8 recoge la basura antes de
+// rendirse, así que el proceso solo muere si retiene de verdad: 80 cargas de 20.000
+// velas a la vez son unos 230 MB; el servidor, sin backtests, unos 35.
+const HEAP_LIMIT_MB = 160;
+
 test('80 peticiones de 20.000 velas no llenan la memoria ni paran el proceso', { timeout: 180_000 }, async (t) => {
   for (const url of ['/backtesting/simulate', '/strategies/7/backtest']) {
     const stdout = await new Promise((resolve, reject) => {
-      execFile(process.execPath, ['--max-old-space-size=512', path.join(__dirname, 'helpers/backtest-burst.js'), 'run', url], { maxBuffer: 64 * 1024 * 1024 },
+      execFile(process.execPath, [`--max-old-space-size=${HEAP_LIMIT_MB}`, path.join(__dirname, 'helpers/backtest-burst.js'), 'run', url], { maxBuffer: 64 * 1024 * 1024 },
         (error, out, err) => (error ? reject(new Error(err.slice(-1_500))) : resolve(out)));
     });
     const result = JSON.parse(stdout.trim().split('\n').at(-1));
@@ -268,6 +275,15 @@ test('80 peticiones de 20.000 velas no llenan la memoria ni paran el proceso', {
     assert.equal(result.mostLoads, 1);
     assert.ok(result.statuses[200] >= 1);
     assert.equal(result.statuses[200] + result.statuses[429], 80);
-    assert.ok(result.peakMb - result.beforeMb < 250, `${result.beforeMb} → ${result.peakMb} MB`);
   }
+});
+
+test('el límite de heap de la ráfaga no deja vivir 80 cargas a la vez', { timeout: 60_000 }, async () => {
+  // Lo que pasaría si cada petición cargase sus velas sin esperar memoria.
+  const hoard = `const all = []; for (let k = 0; k < 80; k += 1) {
+    const c = []; for (let i = 0; i < 20000; i += 1) c.push({ time: i * 60000, closeTime: i, open: 100 + Math.random(), high: 102, low: 99, close: 100 + Math.random(), volume: Math.random(), trades: 1 });
+    all.push(c); }`;
+  await assert.rejects(new Promise((resolve, reject) => {
+    execFile(process.execPath, [`--max-old-space-size=${HEAP_LIMIT_MB}`, '-e', hoard], (error) => (error ? reject(error) : resolve()));
+  }));
 });

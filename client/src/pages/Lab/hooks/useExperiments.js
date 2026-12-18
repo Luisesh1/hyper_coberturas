@@ -91,7 +91,7 @@ export function useExperiments(strategyId = null) {
     if (!known.current.some(({ id }) => id === experiment.id)) { reload(); return; }
     setState((prev) => ({
       ...prev,
-      waiting: run?.waiting ? { code: run.waiting, until: null } : run?.status === 'running' ? null : prev.waiting,
+      waiting: run?.waiting ? { code: run.waiting, ...(run.reason && { reason: run.reason }), until: null } : run?.status === 'running' ? null : prev.waiting,
       items: prev.items.map((item) => (item.id !== experiment.id ? item : {
         ...item, ...experiment,
         runs: (item.runs || []).map((old) => (run && old.id === run.id ? { ...old, status: run.status } : old)),

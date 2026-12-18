@@ -22,12 +22,20 @@ const SERVER = `
     async () => ({ metrics: { trades: 1 }, omitido: undefined, relleno: 'ñ' + 'x'.repeat((input.mb ?? 64) * 1024 * 1024) }),
   );
   const app = require('./src/app');
+  // Lo retenido, no el RSS: tras recoger la basura, que si no depende de la carga de la
+  // máquina. heapUsed + external: los resultados guardados son Buffers, fuera del heap.
   let peak = 0;
-  setInterval(() => { peak = Math.max(peak, process.memoryUsage().rss); }, 10).unref();
+  let rssPeak = 0;
+  setInterval(() => {
+    global.gc();
+    const { heapUsed, external, rss } = process.memoryUsage();
+    peak = Math.max(peak, heapUsed + external);
+    rssPeak = Math.max(rssPeak, rss);
+  }, 50).unref();
   const server = http.createServer(app).listen(0, '127.0.0.1', () => {
     const token = (userId) => jwt.sign({ userId, role: 'user' }, config.jwt.secret);
     const client = spawn(process.execPath, ['-e', process.env.CLIENT], { stdio: 'inherit', env: { PORT: server.address().port, A: token(1), B: token(2), C: token(3), D: token(4), E: token(5) } });
-    client.on('exit', (code) => { console.log('PICO ' + Math.round(peak / 1048576)); process.exit(code); });
+    client.on('exit', (code) => { console.log('PICO ' + Math.round(peak / 1048576) + ' RSS ' + Math.round(rssPeak / 1048576)); process.exit(code); });
   });`;
 
 const CLIENT = `
@@ -51,7 +59,7 @@ const CLIENT = `
   (async () => { SCENARIO })().then(() => process.exit(0), (error) => { console.error(error); process.exit(1); });`;
 
 function scenario(t, body) {
-  const child = spawnSync(process.execPath, ['--max-old-space-size=524', '-e', SERVER], {
+  const child = spawnSync(process.execPath, ['--max-old-space-size=524', '--expose-gc', '-e', SERVER], {
     cwd: SERVER_DIR, encoding: 'utf8', timeout: 120_000,
     env: { ...process.env, CLIENT: CLIENT.replace('SCENARIO', () => body) },
   });
@@ -112,7 +120,9 @@ test('clientes que no leen: hay tope por usuario y total, y al cortar se libera'
     open.forEach((req) => req.destroy());
     await sleep(500);
     for (const user of ['A', 'B', 'C', 'D', 'E']) assert.equal((await call('POST', '/backtesting/simulate', user, { body })).status, 200, user);`);
-  assert.ok(peak < 700, `el servidor llegó a ${peak} MB`);
+  // Retenido tras el GC: el tope de 230 MB más el propio servidor (unos 40) y lo que
+  // se esté escribiendo. Sin topes, las 60 respuestas paradas de 8 MB pasarían de 500.
+  assert.ok(peak < 400, `el servidor retuvo ${peak} MB`);
 });
 
 test('/simulate y /strategies/:id/backtest reservan hasta que se cierra la respuesta', (t) => {

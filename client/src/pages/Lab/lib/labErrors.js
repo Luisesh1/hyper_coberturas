@@ -9,6 +9,9 @@ const BY_CODE = {
   SIMULATION_RUNNING: 'Ya tienes otro cálculo en marcha. Espera a que termine.',
   EXTERNAL_SERVICE_ERROR: 'No se han podido pedir los precios. Vuelve a intentarlo en unos minutos.',
   RUNNER_UNAVAILABLE: 'El servicio que ejecuta las estrategias no responde. Vuelve a intentarlo en unos minutos.',
+  RUNNER_KILLED: 'El script se interrumpió antes de terminar, quizá por usar demasiada memoria. Simplifícalo o prueba con menos velas.',
+  RUNNER_BUSY: 'La máquina está muy ocupada y el script no ha podido terminar. Vuelve a intentarlo en un momento.',
+  RUNNER_REQUEUE: 'El cálculo se detuvo porque a la máquina le falta memoria. Vuelve a lanzarlo en unos minutos.',
   NOT_FOUND: 'Ya no existe o está archivado.',
   INTERNAL_ERROR: 'Ha fallado algo en el servidor. Vuelve a intentarlo.',
   STRATEGY_CHANGED: 'El borrador se guardó desde otro sitio después de abrirlo aquí. En «Código», pulsa «Guardar borrador» para elegir con cuál te quedas.',
@@ -37,9 +40,15 @@ const WAITING = {
   RUNNER_REQUEUE: 'La prueba ha vuelto a la cola y empezará sola.',
   BACKTEST_BUSY: 'El servidor está ocupado. Tus pruebas empezarán cuando haya sitio.',
 };
-/** Por qué la cola no avanza, o null. Los códigos que no se conocen tienen un texto general. */
+/**
+ * Por qué la cola no avanza, o null. Los códigos que no se conocen tienen un texto general.
+ * MACHINE_BUSY lleva el motivo del servidor, ya en español.
+ */
 export function describeWaiting(waiting) {
   if (!waiting) return null;
+  if (waiting.code === 'MACHINE_BUSY') {
+    return `El servidor está muy cargado y las pruebas esperan${waiting.reason ? ` (${waiting.reason})` : ''}. Seguirán solas.`;
+  }
   return WAITING[waiting.code] || 'La cola está en pausa. Tus pruebas empezarán solas en un momento.';
 }
 

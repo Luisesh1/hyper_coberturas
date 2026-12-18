@@ -359,8 +359,9 @@ describe('AutoTradingTab · escritorio', () => {
       limits: { maxMarginUsdt: 1000, maxDailyLossUsdt: 100 },
     });
     await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Nuevo bot' })).toBeNull());
-    // Recorre el formulario completo (modo Avanzado): con la suite entera tarda más de 5 s.
-  }, 15_000);
+    // Recorre el formulario completo (modo Avanzado): con la máquina cargada pasaba de
+    // 15 s. Usa el límite general (vite.config.js), pensado para cuelgues.
+  });
 
   it('sin alertas elegibles muestra el enlace a Alertas', async () => {
     renderTab({ underlying: 'BTC' });
