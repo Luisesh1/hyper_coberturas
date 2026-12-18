@@ -18,7 +18,9 @@ const LOCAL_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]']);
  * terminal o escritorio) cada conexión abre un puerto distinto: todas son el mismo sitio.
  */
 function siteOf(redirectHost) {
-  const hostname = URL.canParse(`http://${redirectHost}`) ? new URL(`http://${redirectHost}`).hostname : redirectHost;
+  let hostname = redirectHost;
+  // Sin URL.canParse: no existe en iOS 16.
+  try { ({ hostname } = new URL(`http://${redirectHost}`)); } catch { /* se queda como llegó */ }
   return LOCAL_HOSTS.has(hostname)
     ? { key: 'local', label: 'En este equipo', mention: 'este equipo' }
     : { key: redirectHost, label: redirectHost, mention: redirectHost };

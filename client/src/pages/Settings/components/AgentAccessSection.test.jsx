@@ -107,6 +107,21 @@ describe('AgentAccessSection', () => {
     expect(other.textContent).toMatch(/Hay otra aplicación llamada «Claude Code» que responde a este equipo\./);
   });
 
+  it('funciona en navegadores sin URL.canParse (iOS 16)', async () => {
+    class OldUrl extends URL {}
+    Object.defineProperty(OldUrl, 'canParse', { value: undefined });
+    vi.stubGlobal('URL', OldUrl);
+    try {
+      expect(URL.canParse).toBeUndefined();
+      agentAccessApi.grants.mockResolvedValue([grant(2, 'Claude Code', { redirectHost: '127.0.0.1:50001' }), grant(1, 'Raro', { redirectHost: 'a b' })]);
+      render(<AgentAccessSection />);
+      expect(await screen.findByRole('group', { name: 'Claude Code En este equipo' })).toBeTruthy();
+      expect(screen.getByRole('group', { name: 'Raro a b' })).toBeTruthy();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('con un solo sitio por nombre no avisa de nada', async () => {
     agentAccessApi.grants.mockResolvedValue([grant(2, 'ChatGPT'), grant(1, 'Claude', { redirectHost: 'claude.ai' })]);
     render(<AgentAccessSection />);
