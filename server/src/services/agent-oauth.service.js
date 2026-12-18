@@ -437,6 +437,13 @@ async function revokeGrant(userId, grantId) {
   logger.info('agent_oauth_grant_revoked', { userId, grantId, reason: 'user' });
 }
 
+/** Emergencia: desconecta todos los agentes de todo el mundo. Ver el runbook del MCP. */
+async function revokeAllGrants(now = Date.now()) {
+  const count = await db.transaction((client) => repository.revokeAllGrants(client, now));
+  logger.warn('agent_oauth_all_revoked', { grants: count });
+  return count;
+}
+
 module.exports = {
   AUTHORIZE_PARAMS,
   OAuthError,
@@ -450,6 +457,7 @@ module.exports = {
   previewConsent,
   protectedResourceMetadata,
   purgeExpired,
+  revokeAllGrants,
   registerClient,
   revokeGrant,
   revokeToken,

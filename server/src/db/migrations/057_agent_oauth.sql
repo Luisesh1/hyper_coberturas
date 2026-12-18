@@ -31,8 +31,9 @@ CREATE TABLE IF NOT EXISTS agent_grants (
   created_at     BIGINT NOT NULL,
   last_used_at   BIGINT,
   revoked_at     BIGINT,
+  -- 'emergency': todas a la vez, desde el procedimiento del runbook.
   revoked_reason VARCHAR(16) CHECK (revoked_reason IN (
-                   'user', 'client', 'code_reused', 'refresh_reused', 'replaced', 'password_changed', 'user_deactivated')),
+                   'user', 'client', 'code_reused', 'refresh_reused', 'replaced', 'password_changed', 'user_deactivated', 'emergency')),
   CONSTRAINT agent_grants_revoked_check CHECK ((revoked_at IS NULL) = (revoked_reason IS NULL)),
   -- Destino de las claves compuestas: lo firmado por un agente es de su dueño.
   CONSTRAINT agent_grants_user_id_id_key UNIQUE (user_id, id)

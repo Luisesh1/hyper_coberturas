@@ -11,6 +11,7 @@
     "check": "npm run lint && npm run test",
     "migrate": "node src/scripts/migrate.js",
     "seed:dev": "node src/scripts/seed-dev.js",
+    "agents:revoke-all": "node src/scripts/revoke-all-agents.js",
     "verify:hedge-fix:live": "node src/scripts/verify-hedge-fix-live.js",
     "e2e:testnet": "node src/scripts/e2e-testnet-flow.js",
     "maintenance:dedupe-protected-pools": "node src/scripts/dedupe-protected-uniswap-pools.js",

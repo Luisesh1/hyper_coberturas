@@ -159,6 +159,28 @@ async function revokeUserGrants(client, userId, reason, now) {
   await client.query('UPDATE agent_grants SET revoked_at = $3, revoked_reason = $2 WHERE user_id = $1 AND revoked_at IS NULL', [userId, reason, now]);
 }
 
+/**
+ * Emergencia: desconecta todos los agentes de todas las personas, también los códigos
+ * aprobados sin canjear. Los códigos van primero: un canje a medias los tiene
+ * bloqueados, así que se espera a que acabe y su concesión cae con las demás.
+ * Devuelve cuántas conexiones vivas había.
+ */
+/** Para la emergencia, antes de aplicarla: conexiones vivas y códigos aprobados sin canjear. */
+async function countLive(now) {
+  const { rows } = await db.query(
+    `SELECT (SELECT count(*)::int FROM agent_grants WHERE revoked_at IS NULL) AS grants,
+            (SELECT count(*)::int FROM oauth_codes WHERE grant_id IS NULL AND expires_at > $1) AS codes`,
+    [now]
+  );
+  return rows[0];
+}
+
+async function revokeAllGrants(client, now) {
+  await client.query('UPDATE oauth_codes SET expires_at = $1 WHERE grant_id IS NULL AND expires_at > $1', [now]);
+  const { rowCount } = await client.query("UPDATE agent_grants SET revoked_at = $1, revoked_reason = 'emergency' WHERE revoked_at IS NULL", [now]);
+  return rowCount;
+}
+
 /** false si no es suya, no existe o ya estaba revocada. */
 async function revokeOwnGrant(userId, grantId, now) {
   const { rowCount } = await db.query(
@@ -195,6 +217,6 @@ async function purge({ expiredBefore, unusedBefore }) {
 }
 
 module.exports = {
-  countRefreshes, countUnusedClients, createGrantFromCode, deleteUnusedClients, getClient, getToken, insertClient, insertCode, insertToken,
-  listGrants, listLiveGrants, lockCode, lockToken, markTokenUsed, purge, revokeGrant, revokeOwnGrant, revokeUserGrants, touchClient, touchGrant,
+  countLive, countRefreshes, countUnusedClients, createGrantFromCode, deleteUnusedClients, getClient, getToken, insertClient, insertCode, insertToken,
+  listGrants, listLiveGrants, lockCode, lockToken, markTokenUsed, purge, revokeAllGrants, revokeGrant, revokeOwnGrant, revokeUserGrants, touchClient, touchGrant,
 };

@@ -647,6 +647,37 @@ test('un canje que coincide con el cambio de contraseña no deja una conexión v
   assert.equal((await ctx.pool.query('SELECT count(*)::int AS n FROM agent_grants WHERE revoked_at IS NULL')).rows[0].n, 0);
 });
 
+test('emergencia: revocar todo deja sin valor cada token, renovación y código aprobado, también los que coinciden', { skip }, async (t) => {
+  const ctx = await start(t);
+  const connected = [await ctx.connect(), await ctx.connect({ userId: 2 })];
+  const pending = [await ctx.approved(), await ctx.approved({ userId: 2 }), await ctx.approved()];
+  assert.deepEqual(await repository.countLive(Date.now()), { grants: 2, codes: 3 });
+
+  // Tres canjes a la vez que la revocación: ganen o pierdan, ninguno deja una conexión viva.
+  const outcomes = await collide(ctx.pool, 'oauth_codes', 4, (_, i) => (i < 3 ? ctx.token(pending[i].form) : service.revokeAllGrants()));
+  const exchanged = outcomes.slice(0, 3);
+  for (const { status, body } of exchanged) assert.ok(status === 200 || body.error === 'invalid_grant', JSON.stringify(body));
+  assert.equal(outcomes[3], 2 + exchanged.filter(({ status }) => status === 200).length);
+
+  const issued = exchanged.filter(({ status }) => status === 200).map(({ body }) => ({ ...body, clientId: null }));
+  for (const [i, tokens] of [...connected, ...issued].entries()) {
+    assert.equal((await ctx.mcp(tokens.access_token)).status, 401, `acceso ${i}`);
+    assert.equal(await service.verifyAccessToken(tokens.access_token), null);
+  }
+  for (const { clientId, refresh_token: refresh } of connected) assert.equal((await ctx.refresh(clientId, refresh)).body.error, 'invalid_grant');
+  for (const [i, { status }] of exchanged.entries()) {
+    if (status === 200) assert.equal((await ctx.refresh(pending[i].clientId, exchanged[i].body.refresh_token)).body.error, 'invalid_grant');
+    else assert.equal((await ctx.token(pending[i].form)).body.error, 'invalid_grant');
+  }
+  assert.deepEqual(await repository.countLive(Date.now()), { grants: 0, codes: 0 });
+  const { rows } = await ctx.pool.query('SELECT DISTINCT revoked_reason AS r FROM agent_grants');
+  assert.deepEqual(rows, [{ r: 'emergency' }]);
+
+  // No cierra la puerta: la persona puede volver a conectar.
+  const again = await ctx.connect();
+  assert.equal((await ctx.mcp(again.access_token)).status, 200);
+});
+
 test('volver a conectar la misma aplicación sustituye la conexión anterior', { skip }, async (t) => {
   const ctx = await start(t);
   const { body: { client_id: clientId } } = await ctx.register();
