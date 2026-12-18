@@ -1,0 +1,62 @@
+.diff { display: flex; flex-direction: column; gap: var(--sp-3); min-width: 0; }
+.diff section { min-width: 0; }
+
+.summary { margin: 0; color: var(--text-secondary); font-size: var(--fs-sm); line-height: var(--lh-normal); }
+.heading { margin: 0 0 var(--sp-2); color: var(--text-primary); font-size: var(--fs-sm); }
+
+.code {
+  max-height: 480px;
+  overflow-y: auto;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--bg-input);
+  color: var(--text-primary);
+  font-family: var(--font-mono);
+  font-size: var(--fs-xs);
+  line-height: 1.6;
+}
+
+/* Las líneas largas pasan a la siguiente: en el teléfono no hay que arrastrar a los lados. */
+.line {
+  position: relative;
+  min-height: 1.6em;
+  padding: 0 10px 0 26px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.added { background: var(--green-bg); }
+.removed { background: var(--red-bg); }
+.sign { position: absolute; left: 10px; font-weight: var(--fw-bold); }
+.added .sign { color: var(--status-ok); }
+.removed .sign { color: var(--status-error); }
+.cut { color: var(--text-secondary); font-family: var(--font-sans); }
+
+.gap {
+  display: block;
+  width: 100%;
+  min-height: 32px;
+  padding: 4px 10px 4px 26px;
+  border: none;
+  background: var(--overlay-soft);
+  color: var(--teal);
+  font-family: var(--font-sans);
+  font-size: var(--fs-xs);
+  text-align: left;
+  cursor: pointer;
+}
+
+.params { display: flex; flex-direction: column; gap: var(--sp-2); margin: 0; padding: 0; list-style: none; font-size: var(--fs-sm); }
+.params li { display: flex; flex-wrap: wrap; gap: 2px var(--sp-3); overflow-wrap: anywhere; min-width: 0; }
+.params code { color: var(--text-primary); font-family: var(--font-mono); }
+.params span { min-width: 0; color: var(--text-secondary); }
+
+.indicator { min-height: 32px; padding: 6px 0; color: var(--text-secondary); font-size: var(--fs-sm); cursor: pointer; overflow-wrap: anywhere; }
+.indicator h4 { display: inline; margin: 0; color: var(--text-primary); font-family: var(--font-mono); font-size: var(--fs-sm); }
+
+.srOnly { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+
+@media (max-width: 768px) {
+  .gap, .indicator { min-height: 44px; }
+  .indicator { padding: 12px 0; }
+}

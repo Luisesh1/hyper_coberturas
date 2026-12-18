@@ -51,6 +51,8 @@ describe('operationsFromResult', () => {
     const operations = operationsFromResult(result);
     expect(findOperation(operations, result.trades[1]).id).toBe('pos-1');
     expect(findOperation(operations, result.trades[3]).id).toBe(operations[1].id);
+    // Las filas hechas con operaciones del servidor ya dicen cuál es, aunque haya otra igual.
+    expect(findOperation([{ ...operations[1], id: 'a' }, { ...operations[1], id: 'b' }], { ...result.trades[3], operationId: 'b' }).id).toBe('b');
     expect(findOperation(operations, null)).toBeNull();
     expect(findOperation(operations, trade({ entryTime: 99 }))).toBeNull();
   });

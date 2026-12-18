@@ -1,0 +1,92 @@
+import { act, renderHook, waitFor } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { useExperiments } from './useExperiments';
+
+const { labApi, trading, listeners } = vi.hoisted(() => {
+  const set = new Set();
+  return {
+    listeners: set,
+    labApi: { listExperiments: vi.fn(), getExperiment: vi.fn() },
+    trading: { wsReady: true, addWsListener: (fn) => { set.add(fn); return () => set.delete(fn); } },
+  };
+});
+vi.mock('../../../services/api', () => ({ labApi }));
+vi.mock('../../../context/TradingContext', () => ({ useTradingContext: () => trading }));
+
+const experiment = (id, extra = {}) => ({ id, strategyId: 7, versionId: 1, status: 'completed', runs: [{ id: id * 10, status: 'completed' }], ...extra });
+const page = (items, extra = {}) => ({ items, nextCursor: null, queue: { waiting: null }, ...extra });
+const send = (message) => act(async () => listeners.forEach((fn) => fn({ type: 'lab_event', event: 'updated', ...message })));
+const start = async (id = 7) => {
+  const hook = renderHook(() => useExperiments(id));
+  await waitFor(() => expect(hook.result.current.isLoading).toBe(false));
+  return hook;
+};
+const ids = (hook) => hook.result.current.items.map(({ id }) => id);
+
+beforeEach(() => { vi.clearAllMocks(); trading.wsReady = true; });
+afterEach(() => vi.useRealTimers());
+
+describe('useExperiments', () => {
+  it('un fallo al cargar no es «no hay ninguna»', async () => {
+    labApi.listExperiments.mockRejectedValueOnce(new Error('sin red'));
+    const hook = await start();
+    expect(hook.result.current.error.message).toBe('sin red');
+    expect(hook.result.current.isLoaded).toBe(false);
+    labApi.listExperiments.mockResolvedValue(page([experiment(1)]));
+    await act(() => hook.result.current.reload());
+    expect(hook.result.current.error).toBeNull();
+    expect(ids(hook)).toEqual([1]);
+  });
+
+  it('sigue la cola con los avisos y solo pide el resultado al terminar', async () => {
+    labApi.listExperiments.mockResolvedValue(page([experiment(1, { status: 'pending', runs: [{ id: 10, status: 'pending' }] })]));
+    labApi.getExperiment.mockResolvedValue(experiment(1, { runs: [{ id: 10, status: 'completed', metrics: { netPnl: 5 } }] }));
+    const hook = await start();
+    await send({ experiment: { id: 1, strategyId: 7, status: 'running' }, run: { id: 10, status: 'running' } });
+    expect(hook.result.current.items[0]).toMatchObject({ status: 'running', runs: [{ status: 'running' }] });
+    expect(labApi.getExperiment).not.toHaveBeenCalled();
+    await send({ experiment: { id: 1, strategyId: 7, status: 'completed' }, run: { id: 10, status: 'completed' } });
+    expect(hook.result.current.items[0].runs[0].metrics.netPnl).toBe(5);
+    expect(labApi.listExperiments).toHaveBeenCalledOnce();
+  });
+
+  it('ignora los avisos de otra estrategia', async () => {
+    labApi.listExperiments.mockResolvedValue(page([experiment(1)]));
+    const hook = await start();
+    await send({ event: 'created', experiment: { id: 2, strategyId: 8, status: 'pending' } });
+    expect(ids(hook)).toEqual([1]);
+    expect(labApi.listExperiments).toHaveBeenCalledOnce();
+  });
+
+  it('varias pruebas nuevas provocan una sola recarga', async () => {
+    labApi.listExperiments.mockResolvedValue(page([experiment(1)]));
+    const hook = await start();
+    vi.useFakeTimers();
+    labApi.listExperiments.mockResolvedValue(page([experiment(3), experiment(2), experiment(1)]));
+    for (const id of [2, 3]) await send({ event: 'created', experiment: { id, strategyId: 7, status: 'pending' } });
+    await act(() => vi.advanceTimersByTimeAsync(2_100));
+    expect(labApi.listExperiments).toHaveBeenCalledTimes(2);
+    expect(ids(hook)).toEqual([3, 2, 1]);
+  });
+
+  it('cargar más conserva las anteriores, también al recargar', async () => {
+    labApi.listExperiments.mockResolvedValueOnce(page([experiment(4), experiment(3)], { nextCursor: 3 }));
+    const hook = await start();
+    labApi.listExperiments.mockResolvedValueOnce(page([experiment(2), experiment(1)]));
+    await act(() => hook.result.current.loadMore());
+    expect(ids(hook)).toEqual([4, 3, 2, 1]);
+    labApi.listExperiments.mockResolvedValueOnce(page([experiment(5), experiment(4)], { nextCursor: 4 }));
+    await act(() => hook.result.current.reload());
+    expect(ids(hook)).toEqual([5, 4, 3, 2, 1]);
+  });
+
+  it('sin WebSocket pregunta cada 15 s mientras haya algo en la cola', async () => {
+    trading.wsReady = false;
+    labApi.listExperiments.mockResolvedValue(page([experiment(1, { status: 'running' })]));
+    vi.useFakeTimers();
+    renderHook(() => useExperiments(7));
+    await act(() => vi.advanceTimersByTimeAsync(10));
+    await act(() => vi.advanceTimersByTimeAsync(15_100));
+    expect(labApi.listExperiments).toHaveBeenCalledTimes(2);
+  });
+});

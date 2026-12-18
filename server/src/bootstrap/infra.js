@@ -15,7 +15,6 @@ const walletMetricsService = require('../services/wallet-metrics.service');
 const uniswapOperationService = require('../services/uniswap-operation.service');
 const telegramCommandService = require('../services/telegram-command.service');
 const etherscanQueueService = require('../services/etherscan-queue.service');
-const backtestQueueService = require('../services/backtest-queue.service');
 const experimentWorker = require('../services/lab/experiment-worker.service');
 const labRetentionService = require('../services/lab/lab-retention.service');
 const alertsSchedulerService = require('../services/alerts/alerts-scheduler.service');
@@ -89,7 +88,6 @@ async function bootstrapInfra(httpServer) {
   uniswapOperationService.start();
   telegramCommandService.start();
   walletPurposeNotices.sendPendingNotices(); // sin esperar: no lanza
-  backtestQueueService.start();
   alertsSchedulerService.start().catch((err) =>
     logger.warn('alerts_scheduler_start_failed', { error: err.message })
   );
@@ -140,7 +138,6 @@ async function bootstrapInfra(httpServer) {
       uniswapOperationService.stop();
       telegramCommandService.stop();
       etherscanQueueService.shutdown();
-      backtestQueueService.stop();
       labRetentionService.stop();
       alertsSchedulerService.stop();
       optionsStrategyRunner.stop();

@@ -66,8 +66,9 @@ async function update(userId, strategyId, payload) {
             script_source = $7,
             default_params_json = $8,
             is_active_draft = $9,
-            updated_at = $10
+            updated_at = GREATEST($10, updated_at + 1)
       WHERE user_id = $1 AND id = $2 AND archived_at IS NULL
+        AND ($11::bigint IS NULL OR updated_at = $11)
       RETURNING *`,
     [
       userId,
@@ -80,6 +81,7 @@ async function update(userId, strategyId, payload) {
       payload.defaultParamsJson,
       payload.isActiveDraft,
       payload.now,
+      payload.expectedUpdatedAt ?? null,
     ]
   );
   return rows[0] || null;

@@ -1,0 +1,6 @@
+.param { display: flex; align-items: center; gap: 8px; min-height: 44px; padding: 8px 0; border-bottom: 1px solid var(--border-subtle); box-sizing: border-box; }
+.param > span { flex: 1; min-width: 0; font-size: 0.86rem; font-weight: 600; overflow-wrap: anywhere; }
+.param > input { flex: none; width: 104px; text-align: right; font-family: var(--font-mono); }
+.param > input[type='checkbox'] { width: 22px; height: 22px; accent-color: var(--indigo); }
+.none { padding: 10px 0; color: var(--text-secondary); }
+.param ~ details, .none ~ details { margin-top: 12px; }

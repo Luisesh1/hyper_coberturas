@@ -1,7 +1,8 @@
 // De los trades de un backtest a operaciones normalizadas. Cada trade es UNA
 // salida; las de una misma posición comparten `positionId`. Es la misma
-// conversión que `operationsFromBacktest` (server/src/services/lab/operations.js),
-// necesaria mientras la respuesta del backtest solo traiga trades.
+// conversión que `operationsFromBacktest` (server/src/services/lab/operations.js).
+// Las pruebas ya traen sus operaciones. La necesitan los ensayos, que solo traen
+// trades, y los backtests de antes guardados en el navegador.
 
 const numberOr0 = (value) => (Number.isFinite(Number(value)) ? Number(value) : 0);
 const roundTo = (value, digits) => Number(value.toFixed(digits));
@@ -65,6 +66,7 @@ export function operationsFromResult(result) {
 /** Operación a la que pertenece un trade de la lista, o null. */
 export function findOperation(operations, trade) {
   if (!trade) return null;
+  if (trade.operationId != null) return operations.find(({ id }) => id === trade.operationId) ?? null;
   return operations.find((operation) => operation.side === trade.side
     && operation.entry?.time === trade.entryTime
     && operation.exits.some((exit) => exit.time === trade.exitTime)) ?? null;
