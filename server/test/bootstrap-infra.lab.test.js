@@ -4,7 +4,7 @@ const assert = require('node:assert/strict');
 
 const HEDGE_LOOPS = ['protected-pool-refresh', 'protected-pool-dynamic', 'delta-neutral-integrity', 'protected-pool-delta-neutral', 'lp-orchestrator-monitor'];
 const OTHERS = [
-  'decision-log-retention', 'wallet-metrics', 'uniswap-operation', 'telegram-command', 'backtest-queue', 'cross-chain/cross-chain-monitor',
+  'decision-log-retention', 'wallet-metrics', 'uniswap-operation', 'telegram-command', 'cross-chain/cross-chain-monitor',
   'alerts/alerts-scheduler', 'options/options-strategy-runner', 'options/options-iv-recorder', 'options/options-premium-sampler',
   'options/options-backtest', 'options/options-auto-trading', 'lab/lab-retention', 'lab/experiment-worker',
 ];

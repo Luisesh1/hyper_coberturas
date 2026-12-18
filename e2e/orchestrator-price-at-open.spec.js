@@ -8,7 +8,7 @@ async function login(page) {
   await page.getByPlaceholder('admin').fill(process.env.E2E_USERNAME || 'admin');
   await page.getByPlaceholder('••••••••').fill(process.env.E2E_PASSWORD || 'admin123');
   await page.getByRole('button', { name: 'Entrar' }).click();
-  await expect(page.getByRole('button', { name: 'Backtesting' })).toBeVisible({ timeout: 10000 });
+  await expect(page.getByRole('button', { name: 'Laboratorio' })).toBeVisible({ timeout: 10000 });
 }
 
 test.describe('Orchestrator — priceAtOpen display', () => {

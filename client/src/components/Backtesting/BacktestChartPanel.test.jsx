@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { act, render, screen } from '@testing-library/react';
+import { act, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 
 const lw = vi.hoisted(() => ({ charts: [] }));
@@ -33,6 +33,7 @@ vi.mock('lightweight-charts', async () => {
   };
 });
 
+import { createChart } from 'lightweight-charts';
 import BacktestChartPanel from './BacktestChartPanel';
 
 const H = 3_600_000;
@@ -72,6 +73,15 @@ describe('BacktestChartPanel', () => {
     const times = chart.series[0].setData.mock.calls[0][0].map((c) => c.time);
     expect(entries().map((m) => [m.time, m.shape])).toEqual([[times[1], 'arrowUp'], [times[4], 'arrowDown']]);
     expect(chart.ts.fitContent).toHaveBeenCalled();
+  });
+
+  it('los colores siguen al tema, también si cambia con la gráfica abierta', async () => {
+    document.documentElement.setAttribute('data-theme', 'light');
+    const { container } = render(<BacktestChartPanel result={makeResult()} />);
+    expect(createChart.mock.lastCall[1].layout.background.color).toBe('#ffffff');
+    document.documentElement.removeAttribute('data-theme');
+    await waitFor(() => expect(lw.charts[0].applyOptions).toHaveBeenCalledWith(expect.objectContaining({ layout: expect.objectContaining({ textColor: '#cbd5e1' }) })));
+    expect(container.textContent).not.toMatch(/equity|drawdown|timeline|suite/i);
   });
 
   it('la leyenda sigue al cursor', () => {

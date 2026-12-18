@@ -13,9 +13,9 @@ test.describe('integrated smoke', () => {
     await page.getByRole('button', { name: 'Entrar' }).click();
 
     await expect(page.getByRole('button', { name: 'Trading Manual' })).toBeVisible();
-    await page.getByRole('button', { name: 'Bots' }).click();
-    await expect(page.getByText('Bot Control Room')).toBeVisible();
-    await page.getByRole('button', { name: 'Backtesting' }).click();
-    await expect(page.getByText('Backtesting Lab')).toBeVisible();
+    await page.getByRole('button', { name: 'Laboratorio' }).click();
+    await expect(page).toHaveURL(/\/laboratorio$/);
+    await page.getByRole('link', { name: 'Bots', exact: true }).click();
+    await expect(page).toHaveURL(/\/laboratorio\/bots/);
   });
 });

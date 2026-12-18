@@ -48,15 +48,6 @@ const CLIENT = `
   });
   const tally = (list) => list.reduce((out, { status }) => ({ ...out, [status]: (out[status] || 0) + 1 }), {});
   const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-  const finished = async (user, body) => {
-    const { text } = await call('POST', '/backtesting/queue', user, { body });
-    const { jobId } = JSON.parse(text).data;
-    for (;;) {
-      const list = JSON.parse((await call('GET', '/backtesting/jobs', user)).text).data;
-      if (list.find((job) => job.id === jobId).status === 'completed') return jobId;
-      await sleep(100);
-    }
-  };
   (async () => { SCENARIO })().then(() => process.exit(0), (error) => { console.error(error); process.exit(1); });`;
 
 function scenario(t, body) {
@@ -105,47 +96,30 @@ test('un cliente que deja de leer se corta a los dos minutos y devuelve la memor
   assert.equal(res.destroyed, true);
 });
 
-test('muchas lecturas a la vez de un resultado grande comparten su memoria', (t) => {
-  const peak = scenario(t, `
-    const id = await finished('A', {});
-    const all = await Promise.all(Array.from({ length: 40 }, () => call('GET', '/backtesting/jobs/' + id, 'A')));
-    console.log('INFO ' + JSON.stringify(tally(all)));
-    const good = all.filter(({ status }) => status === 200);
-    const busy = all.filter(({ status }) => status === 429);
-    assert.ok(good.length >= 1);
-    assert.equal(good.length + busy.length, 40);
-    for (const { size, length } of good) { assert.ok(size > 64 * 1024 * 1024); assert.equal(size, length); }
-    for (const { text } of busy) assert.match(text, /descarg/);
-    assert.equal((await call('GET', '/backtesting/jobs/' + id, 'A')).status, 200);`);
-  assert.ok(peak < 700, `el servidor llegó a ${peak} MB`);
-});
-
 test('clientes que no leen: hay tope por usuario y total, y al cortar se libera', (t) => {
   const peak = scenario(t, `
-    const ids = {};
-    for (const user of ['A', 'B', 'C', 'D', 'E']) ids[user] = await finished(user, { mb: 8, candles: 1000 });
-    const stuck = async (user) => tally(await Promise.all(Array.from({ length: 30 }, () => call('GET', '/backtesting/jobs/' + ids[user], user, { read: 'none' }))));
+    const body = { mb: 8, candles: 10 };
+    const stuck = async (user) => tally(await Promise.all(Array.from({ length: 12 }, () => call('POST', '/backtesting/simulate', user, { body, read: 'none' }))));
     const first = await stuck('A');
-    assert.ok(first[200] >= 1 && first[200] <= 6, JSON.stringify(first));
-    assert.equal(first[200] + first[429], 30);
+    assert.deepEqual(first, { 200: 4, 429: 8 });
     // Otro usuario no se queda fuera por culpa del primero.
-    assert.equal((await call('GET', '/backtesting/jobs/' + ids.B, 'B')).status, 200);
+    assert.equal((await call('POST', '/backtesting/simulate', 'B', { body })).status, 200);
     const rest = [await stuck('B'), await stuck('C'), await stuck('D'), await stuck('E')];
     console.log('INFO ' + JSON.stringify([first, ...rest]));
-    assert.ok([first, ...rest].reduce((sum, x) => sum + (x[200] || 0), 0) <= 16);
+    assert.equal([first, ...rest].reduce((sum, x) => sum + (x[200] || 0), 0), 16);
     // Lo pequeño no espera a lo grande.
-    assert.equal((await call('GET', '/backtesting/jobs', 'A')).status, 200);
+    assert.equal((await call('POST', '/backtesting/simulate', 'A', { body: { mb: 0, candles: 10 } })).status, 200);
     open.forEach((req) => req.destroy());
     await sleep(500);
-    for (const user of Object.keys(ids)) assert.equal((await call('GET', '/backtesting/jobs/' + ids[user], user)).status, 200, user);`);
+    for (const user of ['A', 'B', 'C', 'D', 'E']) assert.equal((await call('POST', '/backtesting/simulate', user, { body })).status, 200, user);`);
   assert.ok(peak < 700, `el servidor llegó a ${peak} MB`);
 });
 
-test('/run, /simulate y /strategies/:id/backtest reservan hasta que se cierra la respuesta', (t) => {
+test('/simulate y /strategies/:id/backtest reservan hasta que se cierra la respuesta', (t) => {
   scenario(t, `
     // Lo más que pesa un resultado que pasa los límites ronda los 115 MB.
     const body = { mb: 115 };
-    for (const path of ['/backtesting/simulate', '/strategies/7/backtest', '/backtesting/run']) {
+    for (const path of ['/backtesting/simulate', '/strategies/7/backtest']) {
       assert.equal((await call('POST', path, 'A', { body, read: 'none' })).status, 200, path);
       const second = await call('POST', '/backtesting/simulate', 'B', { body: { mb: 1 } });
       assert.equal(second.status, 429, path);

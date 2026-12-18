@@ -12,7 +12,6 @@ const jwt = require('jsonwebtoken');
 const app = require('../src/app');
 const config = require('../src/config');
 const authService = require('../src/services/auth.service');
-const backtestQueue = require('../src/services/backtest-queue.service');
 const botRegistry = require('../src/services/bot.registry');
 const botsService = require('../src/services/bots.service');
 const candleSets = require('../src/services/lab/candle-sets.service');
@@ -57,12 +56,10 @@ const CASES = {
   'GET /bots/:id': { path: ({ bot }) => `/bots/${bot}` },
   'GET /bots/:id/runs': { path: ({ bot }) => `/bots/${bot}/runs` },
   'GET /indicators/': { kind: 'list' },
-  'GET /backtesting/jobs': { kind: 'list' },
   'GET /lab/experiments': { kind: 'list' },
   'GET /lab/experiments/:id': { path: ({ experiment }) => `/lab/experiments/${experiment}` },
   'GET /lab/runs/:id': { path: ({ run }) => `/lab/runs/${run}` },
   'GET /lab/strategies/:id/decisions': { path: ({ strategy }) => `/lab/strategies/${strategy}/decisions` },
-  'GET /backtesting/jobs/:jobId': { path: ({ job }) => `/backtesting/jobs/${job}` },
 
   'POST /strategies/': { kind: 'own', body: () => DRAFT },
   'POST /strategies/validate-draft': { path: () => '/strategies/validate-draft', body: ({ strategy }) => ({ strategyId: strategy, draftStrategy: DRAFT }) },
@@ -74,8 +71,6 @@ const CASES = {
   'POST /strategies/:id/validate': { path: ({ strategy }) => `/strategies/${strategy}/validate`, body: () => ({}) },
   'POST /strategies/:id/backtest': { path: ({ strategy }) => `/strategies/${strategy}/backtest`, body: () => ({}) },
   'POST /backtesting/simulate': { path: () => '/backtesting/simulate', body: ({ strategy }) => ({ strategyId: strategy }) },
-  'POST /backtesting/run': { kind: 'job', path: () => '/backtesting/run', body: ({ strategy }) => ({ strategyId: strategy }) },
-  'POST /backtesting/queue': { kind: 'job', path: () => '/backtesting/queue', body: ({ strategy }) => ({ strategyId: strategy }) },
   'POST /indicators/': { kind: 'own', body: () => ({ name: 'Nuevo', scriptSource: 'module.exports.compute = (x) => x;' }) },
   'PUT /indicators/:id': { path: ({ indicator }) => `/indicators/${indicator}`, body: () => ({ name: 'Cambiado' }) },
   'DELETE /indicators/:id': { path: ({ indicator }) => `/indicators/${indicator}` },
@@ -150,7 +145,6 @@ async function setup(t, role) {
     const { userId } = jwt.verify(token, config.jwt.secret);
     return { userId, username: `u${userId}`, role: userId === other ? role : 'user', active: true };
   };
-  const job = backtestQueue.enqueue(1, { strategyId: 1 }).jobId;
   const server = http.createServer(app);
   await new Promise((resolve) => { server.listen(0, '127.0.0.1', resolve); });
   t.after(async () => {
@@ -174,8 +168,8 @@ async function setup(t, role) {
   const { experiment, run } = await addTest(1, bot.version.id);
   const { run: run2 } = await addTest(1, bot.version.id);
   const own = { account, strategy, version: ownBot.version.id, run: (await addTest(other, ownBot.version.id)).run };
-  const foreign = { strategy: 1, version: bot.version.id, version2: version2.id, bot: bot.id, indicator: indicator.id, account: 1, job, experiment, run, run2, own };
-  const missing = { strategy: 900001, version: 900002, version2: 900003, bot: 900004, indicator: 900005, account: 900006, job: 'no-existe', experiment: 900007, run: 900008, run2: 900009, own };
+  const foreign = { strategy: 1, version: bot.version.id, version2: version2.id, bot: bot.id, indicator: indicator.id, account: 1, experiment, run, run2, own };
+  const missing = { strategy: 900001, version: 900002, version2: 900003, bot: 900004, indicator: 900005, account: 900006, experiment: 900007, run: 900008, run2: 900009, own };
   const request = async (userId, route, item, ids) => {
     const [method, pattern] = route.split(' ');
     const path = (item.path ? item.path(ids) : pattern)
@@ -213,15 +207,9 @@ for (const role of ['user', 'superuser']) {
         assert.equal(seen.status, 200, route);
         continue;
       }
-      if (item.kind !== 'job') {
-        assert.equal(seen.status, item.kind === 'body' ? 400 : 404, `${route}: ${text}`);
-        // Ni siquiera se distingue de uno que no existe.
-        assert.deepEqual(seen, await s.request(s.other, route, item, s.missing), route);
-        continue;
-      }
-      // La cola acepta el trabajo: es él quien no encuentra la estrategia.
-      const job = await backtestQueue.waitForJob(seen.body.data.jobId ?? seen.body.data.id, s.other, { timeoutMs: 10_000 });
-      assert.deepEqual([job.status, job.result ?? null, job.error], ['failed', null, 'Estrategia no encontrada'], route);
+      assert.equal(seen.status, item.kind === 'body' ? 400 : 404, `${route}: ${text}`);
+      // Ni siquiera se distingue de uno que no existe.
+      assert.deepEqual(seen, await s.request(s.other, route, item, s.missing), route);
     }
     assert.equal(await s.owned(), before, 'las filas del dueño no cambian');
   });

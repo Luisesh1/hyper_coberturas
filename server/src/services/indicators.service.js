@@ -1,7 +1,7 @@
 const indicatorsRepository = require('../repositories/strategy-indicators.repository');
 const strategyEngine = require('./strategy-engine.service');
 const marketDataService = require('./market-data.service');
-const { ValidationError, NotFoundError } = require('../errors/app-error');
+const { AppError, ValidationError, NotFoundError } = require('../errors/app-error');
 
 const DEFAULT_INDICATOR_SOURCE = `module.exports.compute = function compute(input, params = {}) {
   const period = Number(params.period || 5);
@@ -95,9 +95,14 @@ async function createIndicator(userId, input) {
   return mapIndicator(row);
 }
 
-async function updateIndicator(userId, indicatorId, input) {
+const changedElsewhere = () => new AppError('El indicador se guardó desde otro sitio después de abrirlo aquí.', { status: 409, code: 'INDICATOR_CHANGED' });
+
+/** `input.expectedUpdatedAt`: el `updatedAt` que se leyó; si ya es otro, 409 en vez de pisar lo guardado. */
+async function updateIndicator(userId, indicatorId, { expectedUpdatedAt = null, ...input } = {}) {
+  if (expectedUpdatedAt !== null && !Number.isSafeInteger(expectedUpdatedAt)) throw new ValidationError('expectedUpdatedAt debe ser un entero');
   const current = await indicatorsRepository.getById(userId, indicatorId);
   if (!current) throw new NotFoundError('Indicador no encontrado');
+  if (expectedUpdatedAt !== null && Number(current.updated_at) !== expectedUpdatedAt) throw changedElsewhere();
 
   const indicator = normalizeInput({
     ...mapIndicator(current),
@@ -114,7 +119,12 @@ async function updateIndicator(userId, indicatorId, input) {
     ...indicator,
     parameterSchemaJson: JSON.stringify(indicator.parameterSchema),
     now: Date.now(),
+    expectedUpdatedAt,
   });
+  if (!row) {
+    if (expectedUpdatedAt !== null && await indicatorsRepository.getById(userId, indicatorId)) throw changedElsewhere();
+    throw new NotFoundError('Indicador no encontrado'); // se borró entretanto
+  }
   return mapIndicator(row);
 }
 

@@ -4,7 +4,7 @@ const backtestsRepository = require('../repositories/strategy-backtests.reposito
 const strategyEngine = require('./strategy-engine.service');
 const { withBacktestBudget } = require('./backtest-budget');
 const marketDataService = require('./market-data.service');
-const { ValidationError, NotFoundError } = require('../errors/app-error');
+const { AppError, ValidationError, NotFoundError } = require('../errors/app-error');
 
 const ANY_ASSET = '*';
 
@@ -235,8 +235,13 @@ async function createStrategy(userId, input) {
   return getStrategy(userId, row.id);
 }
 
-async function updateStrategy(userId, strategyId, input) {
+const changedElsewhere = () => new AppError('El borrador se guardó desde otro sitio después de abrirlo aquí.', { status: 409, code: 'STRATEGY_CHANGED' });
+
+/** `input.expectedUpdatedAt`: el `updatedAt` que se leyó; si ya es otro, 409 en vez de pisar lo guardado. */
+async function updateStrategy(userId, strategyId, { expectedUpdatedAt = null, ...input } = {}) {
+  if (expectedUpdatedAt !== null && !Number.isSafeInteger(expectedUpdatedAt)) throw new ValidationError('expectedUpdatedAt debe ser un entero');
   const current = await getStrategy(userId, strategyId);
+  if (expectedUpdatedAt !== null && current.updatedAt !== expectedUpdatedAt) throw changedElsewhere();
   const strategy = normalizeStrategyInput({
     ...current,
     ...input,
@@ -256,8 +261,12 @@ async function updateStrategy(userId, strategyId, input) {
     assetUniverseJson: JSON.stringify(strategy.assetUniverse),
     defaultParamsJson: JSON.stringify(strategy.defaultParams),
     now: Date.now(),
+    expectedUpdatedAt,
   });
-  if (!row) throw new NotFoundError('Estrategia no encontrada');
+  if (!row) {
+    await getStrategy(userId, strategyId); // 404 si se archivó entretanto
+    throw expectedUpdatedAt === null ? new NotFoundError('Estrategia no encontrada') : changedElsewhere();
+  }
   return getStrategy(userId, row.id);
 }
 

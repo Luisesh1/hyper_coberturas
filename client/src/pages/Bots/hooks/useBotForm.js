@@ -1,11 +1,15 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useUnsavedCopy } from '../../../hooks/useUnsavedCopy';
+import { digest } from '../../../lib/digest';
 import { botsApi } from '../../../services/api';
+import { dropOldestTrial } from '../../Lab/lib/trialRuns';
 import { UNSAVED_REASON } from '../botView';
 import { safeJsonParse, stringifyJson } from '../../../utils/json';
 
+/** `versionId`: solo en un bot nuevo, la versión que se eligió para él; null usa el borrador de la estrategia. */
 function blank(asset = 'BTC', accountId = null) {
   return {
-    id: null, strategyId: '', accountId, asset, timeframe: '15m',
+    id: null, strategyId: '', versionId: null, accountId, asset, timeframe: '15m',
     size: '100', leverage: '10', marginMode: 'cross',
     stopLossPct: '', takeProfitPct: '', params: stringifyJson({}),
   };
@@ -13,7 +17,7 @@ function blank(asset = 'BTC', accountId = null) {
 
 function fromApi(bot) {
   return {
-    id: bot.id, strategyId: String(bot.strategyId), accountId: bot.accountId,
+    id: bot.id, strategyId: String(bot.strategyId), versionId: null, accountId: bot.accountId,
     asset: bot.asset, timeframe: bot.timeframe || '15m',
     size: String(bot.sizeUsd ?? bot.size), leverage: String(bot.leverage),
     marginMode: bot.marginMode,
@@ -22,6 +26,9 @@ function fromApi(bot) {
     params: stringifyJson(bot.params),
   };
 }
+
+// `updatedAt` cambia con cada evaluación, pausa o arranque: si la configuración es otra se sabe comparándola.
+const sameSettings = (bot, form) => JSON.stringify(fromApi(bot)) === JSON.stringify(form);
 
 const ACTIONS = {
   activate: (id, updatedAt) => botsApi.activate(id, updatedAt),
@@ -49,6 +56,7 @@ export function useBotForm({ bots, selectedAsset, defaultAccountId, canUseAccoun
   const [runs, setRuns] = useState([]);
   const [errors, setErrors] = useState({});
   const [actionError, setActionError] = useState('');
+  const [isConflict, setIsConflict] = useState(false); // se guardó otra configuración desde otro sitio
   const [isSaving, setIsSaving] = useState(false);
   const [isActing, setIsActing] = useState(false);
 
@@ -100,6 +108,7 @@ export function useBotForm({ bots, selectedAsset, defaultAccountId, canUseAccoun
     setSelectedId(bot?.id || null);
     setErrors({});
     setActionError('');
+    setIsConflict(false);
     setForm(next);
     setSaved(next);
     setRuns([]);
@@ -112,12 +121,35 @@ export function useBotForm({ bots, selectedAsset, defaultAccountId, canUseAccoun
     setErrors((prev) => { if (!prev[field]) return prev; const n = { ...prev }; delete n[field]; return n; });
   }, []);
 
-  /** Devuelve el id guardado, o null. */
-  const save = useCallback(async () => {
+  /** `versionId`: la que se eligió para esa estrategia, o null. */
+  const chooseStrategy = useCallback((strategyId, versionId = null) => {
+    update('strategyId', strategyId);
+    setForm((prev) => ({ ...prev, versionId: prev.id ? null : versionId }));
+  }, [update]);
+
+  /** Un bot nuevo para `strategy` y esa versión: se puede cambiar, y por sí solo no cuenta como un cambio sin guardar. */
+  const prefill = useCallback((strategy, versionId = null) => {
+    const fill = (prev) => (prev.id || prev.strategyId ? prev : {
+      ...prev, strategyId: String(strategy.id), versionId,
+      asset: strategy.assetUniverse?.find((asset) => asset !== '*') || prev.asset, // «*»: vale para cualquiera
+      timeframe: strategy.timeframe || prev.timeframe,
+    });
+    setForm(fill);
+    setSaved(fill);
+  }, []);
+
+  /** Devuelve el id guardado, o null. Con `overwrite`, aunque se haya guardado otra cosa desde otro sitio. */
+  const save = useCallback(async ({ overwrite = false } = {}) => {
     if (!validate()) return null;
     setIsSaving(true);
     setActionError('');
+    setIsConflict(false);
     try {
+      const latest = form.id && !overwrite ? await botsApi.getById(form.id) : null;
+      if (latest && !sameSettings(latest, saved)) {
+        if (current.current.selectedId === form.id) setIsConflict(true);
+        return null;
+      }
       const payload = {
         strategyId: Number(form.strategyId), accountId: form.accountId,
         asset: form.asset, timeframe: form.timeframe,
@@ -126,6 +158,8 @@ export function useBotForm({ bots, selectedAsset, defaultAccountId, canUseAccoun
         stopLossPct: form.stopLossPct === '' ? null : Number(form.stopLossPct),
         takeProfitPct: form.takeProfitPct === '' ? null : Number(form.takeProfitPct),
         params: safeJsonParse(form.params, {}),
+        ...(!form.id && form.versionId && { strategyVersionId: form.versionId }),
+        ...(latest && { expectedUpdatedAt: latest.updatedAt }),
       };
       const result = form.id ? await botsApi.update(form.id, payload) : await botsApi.create(payload);
       await onReload();
@@ -140,7 +174,7 @@ export function useBotForm({ bots, selectedAsset, defaultAccountId, canUseAccoun
     } finally {
       setIsSaving(false);
     }
-  }, [form, validate, onReload, addNotification, select]);
+  }, [form, saved, validate, onReload, addNotification, select]);
 
   /**
    * Devuelve si se hizo. Un fallo se queda en la ficha: suele explicar qué hacer antes.
@@ -198,9 +232,30 @@ export function useBotForm({ bots, selectedAsset, defaultAccountId, canUseAccoun
     }
   }, [selected]);
 
+  const recover = useCallback((copy) => { setForm((prev) => ({ ...prev, ...copy.form, id: prev.id })); setErrors({}); }, []);
+  const copy = useUnsavedCopy({ scope: `bot:${form.id ?? 'nuevo'}`, form, saved, isDirty, base: form.id ? digest(JSON.stringify(saved)) : null, onRecover: recover, makeRoom: dropOldestTrial });
+
+  /** Se queda con lo que se guardó desde otro sitio. Lo de aquí pasa a ser una copia que se puede recuperar. */
+  const { setAside } = copy;
+  const loadSaved = useCallback(async () => {
+    setIsSaving(true);
+    try {
+      const bot = await botsApi.getById(form.id);
+      if (current.current.selectedId !== form.id) return;
+      setAside();
+      select(bot);
+      await onReload();
+    } catch (err) {
+      if (current.current.selectedId === form.id) setActionError(`No se ha podido cargar lo guardado: ${err.message}`);
+    } finally {
+      setIsSaving(false);
+    }
+  }, [form.id, setAside, select, onReload]);
+
   const discard = useCallback(() => {
     setForm(saved);
     setErrors({});
+    setIsConflict(false);
   }, [saved]);
 
   const refreshRuns = useCallback(async () => {
@@ -212,7 +267,7 @@ export function useBotForm({ bots, selectedAsset, defaultAccountId, canUseAccoun
   }, [selectedId, loadRuns]);
 
   return {
-    form, errors, selected, selectedId, runs, isDirty, isSaving, isActing, actionError,
-    select, update, discard, save, action, readSaved, refreshRuns,
+    form, errors, selected, selectedId, runs, isDirty, isSaving, isActing, actionError, isConflict,
+    copy, select, prefill, chooseStrategy, update, discard, save, loadSaved, action, readSaved, refreshRuns,
   };
 }

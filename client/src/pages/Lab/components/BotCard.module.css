@@ -1,0 +1,2 @@
+.card { display: flex; flex-direction: column; gap: 10px; padding: 13px; background: var(--bg-surface); border: 1px solid var(--border); border-radius: var(--radius-md); overflow-wrap: anywhere; }
+.real { border-color: var(--red-border); border-top: 3px solid #dc2626; }
