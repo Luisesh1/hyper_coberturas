@@ -217,8 +217,6 @@ async function validateAuthorization(params) {
 async function startAuthorization(params) {
   try {
     const { client, redirectUri, state, scopes, codeChallenge } = await validateAuthorization(params);
-    // Mientras la persona decide, la aplicación no cuenta como abandonada.
-    await repository.touchClient(client.id, Date.now());
     const request = new URLSearchParams({
       response_type: 'code', client_id: client.id, redirect_uri: redirectUri, scope: scopes.join(' '),
       code_challenge: codeChallenge, code_challenge_method: 'S256', resource: oauth().resource,
@@ -256,6 +254,10 @@ async function readConsentRequest(params) {
 
 async function previewConsent(user, params) {
   const request = await readConsentRequest(params);
+  // Mientras la persona decide, la aplicación no cuenta como abandonada. Solo aquí, con
+  // sesión: si bastara /oauth/authorize, cualquiera mantendría vivas mil sin usar y
+  // nadie podría registrar otra.
+  await repository.touchClient(request.client.id, Date.now());
   const expiresAt = Date.now() + CONSENT_TTL_MS;
   const nonce = crypto.randomBytes(16).toString('base64url');
   return {

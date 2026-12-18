@@ -299,7 +299,7 @@ test('registro: el nombre se limpia y se recorta', { skip }, async (t) => {
 });
 
 test('registro: hay un máximo de aplicaciones sin usar y de longitud de las direcciones', { skip }, async (t) => {
-  const { pool, register, connect, authorize, request } = await start(t);
+  const { pool, register, connect, authorize, request, consentRequest, preview } = await start(t);
   const { clientId } = await connect();
   const long = (length) => REDIRECT.padEnd(length, 'a');
   assert.equal((await register({ redirect_uris: [long(512)] })).status, 201);
@@ -313,11 +313,25 @@ test('registro: hay un máximo de aplicaciones sin usar y de longitud de las dir
   await pool.query("UPDATE oauth_clients SET created_at = $1 WHERE id LIKE 'lleno-%' OR id = $2", [Date.now() - (61 * 60_000), clientId]);
   // Una que se registró hace rato y cuya persona está ahora decidiendo no se borra.
   await pool.query("UPDATE oauth_clients SET created_at = $1 WHERE id = 'lleno-7'", [Date.now() - (61 * 60_000)]);
-  await pool.query("UPDATE oauth_clients SET redirect_uris = $1 WHERE id = 'lleno-7'", [[REDIRECT]]);
-  assert.equal((await authorize(request('lleno-7', pkce().challenge))).status, 302);
+  await pool.query("UPDATE oauth_clients SET redirect_uris = $1 WHERE id IN ('lleno-7', 'lleno-8')", [[REDIRECT]]);
+  const { location } = await authorize(request('lleno-7', pkce().challenge));
+  assert.equal((await preview(consentRequest(location))).status, 200);
+  // Pedir la autorización sin sesión no basta: la pantalla no la ha visto nadie.
+  assert.equal((await authorize(request('lleno-8', pkce().challenge))).status, 302);
   assert.equal((await register()).status, 201);
   const { rows } = await pool.query("SELECT count(*) FILTER (WHERE id LIKE 'lleno-%')::int AS old, count(*) FILTER (WHERE id = $1)::int AS used FROM oauth_clients", [clientId]);
   assert.deepEqual(rows, [{ old: 1, used: 1 }]);
+});
+
+test('pedir autorizaciones sin sesión no mantiene vivas las aplicaciones sin usar', { skip }, async (t) => {
+  const { pool, register, authorize, request } = await start(t);
+  await pool.query(`INSERT INTO oauth_clients SELECT 'basura-' || i, 'x', $1, $2 FROM generate_series(1, 1000) i`, [[REDIRECT], Date.now() - 8 * DAY]);
+  for (const id of ['basura-1', 'basura-500', 'basura-1000']) assert.equal((await authorize(request(id, pkce().challenge))).status, 302);
+  const { rows: [{ touched }] } = await pool.query('SELECT count(last_authorize_at)::int AS touched FROM oauth_clients');
+  assert.equal(touched, 0, 'sin sesión no se marca');
+  await service.purgeExpired();
+  assert.equal((await pool.query("SELECT count(*)::int AS n FROM oauth_clients WHERE id LIKE 'basura-%'")).rows[0].n, 0);
+  assert.equal((await register()).status, 201, 'se puede volver a registrar');
 });
 
 test('registro: cupo por IP, y las aplicaciones sin usar caducan', { skip }, async (t) => {
