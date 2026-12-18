@@ -470,6 +470,7 @@ module.exports = {
   NO_VERSION,
   appendRun,
   archive,
+  changedMeanwhile,
   countOtherActiveByAsset,
   create,
   getById,

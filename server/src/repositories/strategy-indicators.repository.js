@@ -53,8 +53,8 @@ async function update(userId, indicatorId, payload) {
             slug = $4,
             script_source = $5,
             parameter_schema_json = $6,
-            updated_at = $7
-      WHERE user_id = $1 AND id = $2
+            updated_at = GREATEST($7, updated_at + 1)
+      WHERE user_id = $1 AND id = $2 AND ($8::bigint IS NULL OR updated_at = $8)
       RETURNING *`,
     [
       userId,
@@ -64,6 +64,7 @@ async function update(userId, indicatorId, payload) {
       payload.scriptSource,
       payload.parameterSchemaJson,
       payload.now,
+      payload.expectedUpdatedAt ?? null,
     ]
   );
   return rows[0] || null;

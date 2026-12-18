@@ -10,6 +10,8 @@ const TEXTS = {
   RATE_LIMITED: 'Has hecho muchas peticiones seguidas. Espera un minuto y vuelve a intentarlo.',
   EXTERNAL_SERVICE_ERROR: 'No se pudieron pedir las velas. Vuelve a intentarlo en unos minutos.',
   RUNNER_UNAVAILABLE: 'El servicio que ejecuta las estrategias no responde. Vuelve a intentarlo en unos minutos.',
+  RUNNER_KILLED: 'El script se interrumpió antes de terminar, quizá por usar demasiada memoria. Simplifícalo o prueba con menos velas.',
+  RUNNER_BUSY: 'La máquina está muy ocupada y el script no ha podido terminar. Vuelve a intentarlo en un momento.',
   INTERNAL_ERROR: 'Falló algo en el servidor. Vuelve a intentarlo.',
 };
 // Segundos entre intentos; la última espera se repite. Una petición frecuente gastaría el límite de toda la app.

@@ -61,6 +61,9 @@ function makeRoom(bytes) {
  * la cola ya ha cedido bastante, solo a ella.
  */
 function turn() {
+  // Quien recupera su memoria va antes que nadie: su resultado ya está en camino.
+  const resuming = waiting.filter((entry) => entry.resuming);
+  if (resuming.length) return resuming;
   const overdue = waiting.find((entry) => !entry.onScreen && Date.now() - entry.since >= QUEUE_PATIENCE_MS);
   if (overdue) return [overdue];
   const onScreen = shareOut(waiting.filter((entry) => entry.onScreen));
@@ -95,6 +98,16 @@ function admit() {
 function createLease(bytes, userId) {
   count(bytes, userId);
   let released = false;
+  let suspended = false;
+  let restoring = null; // { entry, promise, reject } mientras espera recuperar su memoria
+  const dropRestore = (error) => {
+    if (!restoring) return;
+    const { entry, reject } = restoring;
+    restoring = null;
+    clearTimeout(entry.timer);
+    if (waiting.includes(entry)) waiting.splice(waiting.indexOf(entry), 1);
+    reject(error);
+  };
   const lease = {
     bytes,
     remaining: bytes,
@@ -102,7 +115,7 @@ function createLease(bytes, userId) {
     /** Ajusta la reserva a lo que de verdad se conserva. */
     resize(size) {
       if (released) return;
-      count(size - lease.bytes, userId);
+      if (!suspended) count(size - lease.bytes, userId);
       lease.bytes = size;
       admit();
     },
@@ -121,12 +134,59 @@ function createLease(bytes, userId) {
       admit();
     },
     forbidDiscard() { discardable.delete(lease); },
+    /**
+     * Mientras el trabajo no avanza (congelado o esperando turno en el ejecutor), su
+     * memoria queda para los demás. Antes de leer su resultado hay que recuperarla
+     * con `restore`.
+     */
+    suspend() {
+      if (released) return;
+      // Congelado otra vez antes de recuperarla: deja de pedirla.
+      dropRestore(new JobAbortedError());
+      if (suspended) return;
+      suspended = true;
+      count(-lease.bytes, userId);
+      admit();
+    },
+    /**
+     * Vuelve a reservar lo suyo, antes que nadie que espere; sin plazo, porque el
+     * resultado ya viene. Resuelve al tenerla. `signal`: deja de esperar (JobAbortedError).
+     */
+    restore({ signal } = {}) {
+      if (released || !suspended) return Promise.resolve();
+      if (signal?.aborted) return Promise.reject(new JobAbortedError());
+      if (!restoring) {
+        const entry = { bytes: lease.bytes, onScreen: false, resuming: true, since: Date.now() };
+        let reject;
+        const promise = new Promise((resolve, fail) => {
+          reject = fail;
+          entry.start = () => {
+            restoring = null;
+            suspended = false;
+            count(lease.bytes, userId);
+            resolve();
+          };
+        });
+        promise.catch(() => {});
+        restoring = { entry, promise, reject };
+        waiting.push(entry);
+        admit();
+      }
+      const { promise } = restoring ?? { promise: Promise.resolve() };
+      if (!signal) return promise;
+      return new Promise((resolve, reject) => {
+        const onAbort = () => reject(new JobAbortedError());
+        signal.addEventListener('abort', onAbort, { once: true });
+        promise.then(resolve, reject).finally(() => signal.removeEventListener('abort', onAbort));
+      });
+    },
     /** Sin avisar a los que esperan: lo usa makeRoom a mitad de su cuenta. */
     free() {
       if (released) return;
       released = true;
       discardable.delete(lease);
-      count(-lease.bytes, userId);
+      dropRestore(new JobAbortedError());
+      if (!suspended) count(-lease.bytes, userId);
     },
     release() {
       lease.free();

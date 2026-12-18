@@ -241,5 +241,6 @@ test('una ráfaga de lecturas de 14 MB no agota la memoria ni para el proceso', 
   assert.ok(result.mostReads <= 2, `${result.mostReads} lecturas a la vez`);
   assert.equal(result.statuses[200] + result.statuses[429], result.requests);
   assert.ok(result.peakMb < 600, `${result.peakMb} MB`);
-  assert.ok(result.stallMs < 1_000, `${result.stallMs} ms sin atender nada más`);
+  // En CPU del hilo, no en reloj: esperar turno en una máquina cargada no es bloquear.
+  assert.ok(result.stallMs < 1_000, `${result.stallMs} ms sin atender nada más (${result.measuredBy})`);
 });

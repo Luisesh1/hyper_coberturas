@@ -473,9 +473,9 @@ export const botsApi = {
   update: (id, payload) => request('PUT', `/bots/${id}`, payload),
   remove: (id) => request('DELETE', `/bots/${id}`),
   duplicate: (id) => request('POST', `/bots/${id}/duplicate`, {}),
-  // Guarda el borrador actual de su estrategia como versión y se la asigna al bot.
-  // `acceptParity`: la persona ha visto lo que cambia al pasar a la ejecución nueva.
-  updateVersion: (id, { acceptParity = false } = {}) => request('POST', `/bots/${id}/update-version`, { acceptParity }),
+  // Le asigna `strategyVersionId`; sin ella, guarda antes el borrador actual de su estrategia
+  // como versión. `acceptParity`: la persona ha visto lo que cambia al pasar a la ejecución nueva.
+  updateVersion: (id, { strategyVersionId, acceptParity = false } = {}) => request('POST', `/bots/${id}/update-version`, { strategyVersionId, acceptParity }),
   // `updatedAt`: el del bot que se le enseñó al usuario; si ya cambió, el servidor lo rechaza.
   activate: (id, updatedAt) => request('POST', `/bots/${id}/activate`, { updatedAt }),
   pause: (id) => request('POST', `/bots/${id}/pause`, {}),
@@ -484,16 +484,13 @@ export const botsApi = {
 };
 
 export const backtestingApi = {
-  run: (payload) => request('POST', '/backtesting/run', payload),
   // Solo: 10 s de espera por memoria, las velas y 3 simulaciones de 8 s. El resto
   // del plazo es para esperar a otros tres que también estén en pantalla.
-  simulate: (payload) => request('POST', '/backtesting/simulate', payload, {
+  simulate: (payload, { signal } = {}) => request('POST', '/backtesting/simulate', payload, {
+    signal,
     timeoutMs: 120_000,
     timeoutMessage: 'Sin respuesta en 2 minutos. El resultado no se guarda: vuelve a ejecutarlo en un momento.',
   }),
-  enqueue: (payload) => request('POST', '/backtesting/queue', payload),
-  getJob: (jobId) => request('GET', `/backtesting/jobs/${jobId}`),
-  getJobs: () => request('GET', '/backtesting/jobs'),
 };
 
 // ------------------------------------------------------------------

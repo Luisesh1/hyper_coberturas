@@ -1,0 +1,7 @@
+.chart { display: block; width: 100%; height: auto; }
+.chart text { fill: var(--text-secondary); font: 500 11.5px var(--font-sans); }
+.chart .end { fill: var(--text-bright); font-weight: 700; }
+.line { fill: none; stroke-width: 2; stroke-linejoin: round; }
+.zero { stroke: var(--border-strong); }
+.shade { fill: var(--overlay-strong); }
+.empty { color: var(--text-secondary); }

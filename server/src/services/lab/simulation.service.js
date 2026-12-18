@@ -113,6 +113,7 @@ async function getWarmupBars(version) {
  *
  * `signal`: al abortarlo, el ejecutor mata la ejecución en marcha (JobAbortedError).
  * `onLease`: recibe la reserva de memoria al acabar bien (ver withBacktestBudget).
+ * `onState`: avisos del ejecutor de cada ejecución ('started', 'frozen', 'resumed'; ver runJob).
  *
  * `userId`: en pantalla, para repartir el cupo de Hyperliquid entre usuarios.
  * `findPrevious(huella)`: si devuelve algo, no se ejecuta nada y el resultado es
@@ -127,7 +128,7 @@ async function getWarmupBars(version) {
  * estrategia o de los datos.
  */
 async function simulate({
-  version, config, candleSet, lane, overlayRequests = [], withBenchmarks = true, timeoutMs, signal, onLease, userId, findPrevious,
+  version, config, candleSet, lane, overlayRequests = [], withBenchmarks = true, timeoutMs, signal, onLease, onState, userId, findPrevious,
 }) {
   if (!Object.hasOwn(LANES, lane)) throw new ValidationError('Una simulación usa el carril interactive o batch');
   const { onScreen, waitMs, timeoutMs: laneTimeoutMs } = LANES[lane];
@@ -179,6 +180,7 @@ async function simulate({
       lane,
       lease,
       signal,
+      onState,
     });
     // Solo la estrategia, no las comparativas: avisa si en vivo, con menos velas, decidiría otra cosa.
     const result = await run({ ...strategy, overlayRequests: normalizeOverlayRequests(overlayRequests), liveWindowCheck: true });

@@ -14,6 +14,7 @@ const http = require('node:http');
 const path = require('node:path');
 const { randomBytes, timingSafeEqual } = require('node:crypto');
 const { ENGINE_VERSION } = require('./engine-version');
+const { createGovernor, parseGovernorConfig, readProcessMemory } = require('./governor');
 const { LANES, MAX_REQUEST_BYTES, createRunner, lanesWithBatchSlots } = require('./run-job');
 
 const DELIVERY_TIMEOUT_MS = 60_000;
@@ -57,12 +58,13 @@ function isAuthorized(req, token) {
   return received.length === expected.length && timingSafeEqual(received, expected);
 }
 
-async function handle(req, res, { token, runner }) {
+async function handle(req, res, { token, runner, governor }) {
   const [pathname, query] = req.url.split('?', 2);
   if (req.method === 'GET' && pathname === '/health') {
+    const status = { engineVersion: ENGINE_VERSION, ...governor?.status(), ...(governor && runner.batchRoom()) };
     const fault = await runner.findIsolationFault();
-    if (fault) return reply(res, 503, { ok: false, engineVersion: ENGINE_VERSION, error: `No puede aislar los scripts: ${fault}` });
-    return reply(res, 200, { ok: true, engineVersion: ENGINE_VERSION });
+    if (fault) return reply(res, 503, { ok: false, ...status, error: `No puede aislar los scripts: ${fault}` });
+    return reply(res, 200, { ok: true, ...status });
   }
   if (req.method !== 'POST' || pathname !== '/jobs') return reject(res, 404, 'No encontrado');
   if (!isAuthorized(req, token)) return reject(res, 401, 'No autorizado');
@@ -85,6 +87,11 @@ async function handle(req, res, { token, runner }) {
       // Los bytes del hijo tal cual: volver a serializarlos puede triplicarlos.
       deliver: (line) => send(res, 200, line),
       signal: abort.signal,
+      // Solo a quien los pide. Son respuestas 1xx, anteriores a la definitiva. Sin `link`,
+      // Node no las envía; no significa nada más.
+      onState: params.get('states') !== '1' ? undefined : (state) => {
+        if (!res.headersSent && !res.destroyed) res.writeEarlyHints({ link: '</jobs>; rel=status', 'x-job-state': state });
+      },
     });
   } catch (error) {
     return reject(res, error.code === 'VALIDATION_ERROR' ? 422 : 503, error.message, error.reason);
@@ -137,11 +144,20 @@ function parseFilter({ STRATEGY_RUNNER_FILTER: filterPath, STRATEGY_RUNNER_WITHO
   return { withoutFilter: true };
 }
 
-async function startServer({ socketPath, lanes, childUid, filter }) {
+async function startServer({ socketPath, lanes, childUid, filter, governorConfig }) {
   const dir = path.dirname(socketPath);
   const tokenPath = path.join(dir, 'token');
   const token = randomBytes(32).toString('hex');
-  const runner = createRunner({ lanes, childUid, ...filter });
+  // Solo si atiende la cola: el ejecutor de los bots no se regula.
+  let runner = null;
+  const governor = governorConfig && lanes.batch && createGovernor({
+    readOwnMemory: () => readProcessMemory(runner.batchPids()),
+    config: { ...governorConfig, maxSlots: lanes.batch.slots },
+  });
+  // Para revisar tras desplegar: cuánto esperó núcleo cada trabajo y cómo acabó.
+  const onJobEnd = (info) => { if (info.activeMs !== undefined) console.log(`[strategy-runner] trabajo ${JSON.stringify(info)}`); };
+  runner = createRunner({ lanes, childUid, ...filter, governor, onJobEnd });
+  governor?.start();
 
   // Un solo ejecutor por volumen: lo que haya aquí es de un arranque anterior.
   // El grupo (node en el contenedor) es el del servidor principal; los scripts
@@ -155,7 +171,7 @@ async function startServer({ socketPath, lanes, childUid, filter }) {
 
   const server = http.createServer(SERVER_OPTIONS, (req, res) => {
     res.on('error', () => {});
-    handle(req, res, { token, runner })
+    handle(req, res, { token, runner, governor })
       .catch(() => reject(res, 400, 'Petición no válida'))
       .catch(() => res.destroy());
   });
@@ -185,9 +201,10 @@ async function main() {
   for (const name of ['SIGTERM', 'SIGINT']) process.on(name, () => process.exit(0));
   const lanes = parseLanes(process.env.STRATEGY_RUNNER_LANES, process.env.STRATEGY_RUNNER_BATCH_SLOTS);
   assertContainerLimits(process.env);
+  const governorConfig = parseGovernorConfig(process.env);
   const childUid = parseChildUid(process.env.STRATEGY_RUNNER_CHILD_UID);
   const filter = parseFilter(process.env);
-  await startServer({ socketPath: process.env.STRATEGY_RUNNER_SOCKET || '/run/strategy/runner.sock', lanes, childUid, filter });
+  await startServer({ socketPath: process.env.STRATEGY_RUNNER_SOCKET || '/run/strategy/runner.sock', lanes, childUid, filter, governorConfig });
   console.log(`[strategy-runner] escuchando: ${Object.keys(lanes).join(', ')}`);
 }
 

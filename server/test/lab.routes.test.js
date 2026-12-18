@@ -174,6 +174,11 @@ test('la lista pagina por cursor, filtra y dice por qué espera la cola', { skip
     assert.deepEqual((await api(1, 'GET', '/experiments?status=pending')).data.queue, { waiting: { code: shown, until: 9 } });
     mock.mock.restore();
   }
+  // La máquina ocupada: con su motivo, en español.
+  const reason = 'CPU ocupada: presión del 80 %';
+  const mock = t.mock.method(worker, 'status', () => ({ running: 0, waiting: { code: 'MACHINE_BUSY', reason, until: null } }));
+  assert.deepEqual((await api(1, 'GET', '/experiments')).data.queue, { waiting: { code: 'MACHINE_BUSY', reason, until: null } });
+  mock.mock.restore();
 });
 
 test('cancelar, también dos veces; y la cola llena da EXPERIMENT_LIMIT', { skip }, async (t) => {

@@ -53,7 +53,7 @@ function assertWarmupApplied(result, candleCount, warmupBars) {
   }
 }
 
-/** `warmupBars`, `deterministic`, `liveWindowCheck`, `contract`, `extraSeries`, `market` y `funding`: ver runBacktest en strategy-engine.core.js. `signal`: ver runJob. */
+/** `warmupBars`, `deterministic`, `liveWindowCheck`, `contract`, `extraSeries`, `market` y `funding`: ver runBacktest en strategy-engine.core.js. `signal` y `onState`: ver runJob. */
 async function simulateBacktest({
   source,
   baseContext,
@@ -80,11 +80,13 @@ async function simulateBacktest({
   lane = 'batch',
   lease,
   signal,
+  onState,
 }) {
   const result = await runBacktestJob({
     lane,
     timeoutMs,
     signal,
+    ...(onState && { onState }),
     payload: {
       source,
       baseContext,

@@ -99,13 +99,19 @@ async function startRunnerProcess(t, { dir = tempDir(t), lanes = 'live,interacti
   const socketPath = path.join(dir, 'runner.sock');
   const preload = execPath ? ['--import', `data:text/javascript,process.execPath=${JSON.stringify(execPath)}`] : [];
   const child = spawn(process.execPath, ['--disable-sigusr1', ...preload, RUNNER_ENTRY], {
-    env: { STRATEGY_RUNNER_SOCKET: socketPath, STRATEGY_RUNNER_LANES: lanes, MARCA_SECRETA: 'no-debe-verse', ...isolation, ...env },
+    env: { STRATEGY_RUNNER_SOCKET: socketPath, STRATEGY_RUNNER_LANES: lanes, MARCA_SECRETA: 'no-debe-verse',
+      // Los tests no dependen de lo cargada que esté la máquina.
+      STRATEGY_RUNNER_GOVERNOR: 'off', ...isolation, ...env },
     stdio: ['ignore', 'pipe', 'inherit'],
   });
   t.after(async () => {
     if (child.exitCode != null || child.signalCode != null) return;
-    child.kill('SIGKILL');
-    await once(child, 'exit');
+    // Con SIGTERM mata a sus hijos; con SIGKILL los deja huérfanos.
+    const exited = once(child, 'exit');
+    child.kill('SIGTERM');
+    const force = setTimeout(() => child.kill('SIGKILL'), 2_000);
+    await exited;
+    clearTimeout(force);
   });
   await once(child.stdout, 'data');
   return {

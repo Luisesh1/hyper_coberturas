@@ -46,7 +46,7 @@ test('lab_event va solo a los sockets de su dueño', async (t) => {
     type: 'lab_event',
     event: 'updated',
     experiment: { id: 5, strategyId: 2, versionId: 3, kind: 'single', status: 'failed', createdAt: 1, startedAt: 2, finishedAt: 3 },
-    run: { id: 9, status: 'failed', errorCode: 'VALIDATION_ERROR', waiting: null },
+    run: { id: 9, status: 'failed', errorCode: 'VALIDATION_ERROR', waiting: null, reason: null },
   });
 });
 

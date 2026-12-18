@@ -205,8 +205,9 @@ const config = {
     maxPendingPerUser: intFromEnv('LAB_MAX_PENDING_PER_USER', 20, 1, 1_000),
     maxCombinations: intFromEnv('LAB_MAX_COMBINATIONS', 200, 1, 10_000),
     maxCandles: intFromEnv('LAB_MAX_CANDLES', 20_000, 1, 20_000),
-    // Más que los huecos `batch` del ejecutor no acelera nada y retiene memoria.
-    concurrency: intFromEnv('LAB_CONCURRENCY', 2, 1, 2),
+    // Más que los huecos `batch` del ejecutor no acelera nada y retiene memoria. Uno por
+    // defecto: dos a la vez no están probados en el servidor.
+    concurrency: intFromEnv('LAB_CONCURRENCY', 1, 1, 2),
     leaseMs: intFromEnv('LAB_LEASE_MS', 60_000, 15_000, 3_600_000),
     maxAttempts: intFromEnv('LAB_MAX_ATTEMPTS', 3, 1, 10),
     retentionDays: intFromEnv('LAB_RETENTION_DAYS', 180, 1, 36_500),

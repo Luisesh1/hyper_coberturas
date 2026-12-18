@@ -7,9 +7,14 @@ import { TradingPanel } from './components/TradingPanel/TradingPanel';
 import { HedgePanel } from './components/HedgePanel/HedgePanel';
 import { Notifications } from './components/Layout/Notifications';
 import { ThemeToggle } from './components/Layout/ThemeToggle';
+import { ConfirmDialog } from './components/shared/ConfirmDialog';
 import { ErrorBoundary } from './components/shared/ErrorBoundary';
+import { useConfirmAction } from './hooks/useConfirmAction';
+import { hasUnsaved } from './lib/unsavedCopies';
 import { useTradingContext } from './context/TradingContext';
 import LoginPage from './pages/LoginPage';
+import { BacktestingRedirect, BotsRedirect, StrategiesRedirect } from './pages/Lab/LegacyRedirects';
+import { useLabNotifications } from './pages/Lab/hooks/useLabNotifications';
 import UpdateToast from './pwa/UpdateToast';
 import styles from './App.module.css';
 
@@ -22,9 +27,7 @@ const UsersPage            = lazy(() => import('./pages/Users/UsersPage'));
 const UniswapPoolsPage     = lazy(() => import('./pages/UniswapPools/UniswapPoolsPage'));
 const LpOrchestratorPage   = lazy(() => import('./pages/LpOrchestrator/LpOrchestratorPage'));
 const MetricasPage         = lazy(() => import('./pages/Metricas/MetricasPage'));
-const StrategyStudioPage   = lazy(() => import('./pages/StrategyStudio/StrategyStudioPage'));
-const BotsPage             = lazy(() => import('./pages/Bots/BotsPage'));
-const BacktestingPage      = lazy(() => import('./pages/Backtesting/BacktestingPage'));
+const LabPage              = lazy(() => import('./pages/Lab/LabPage'));
 const HidenActionsPage     = lazy(() => import('./pages/HidenActions/HidenActionsPage'));
 const TradingViewPage      = lazy(() => import('./pages/TradingView/TradingViewPage'));
 const MultiTimeframePage   = lazy(() => import('./pages/TradingView/multi/MultiTimeframePage'));
@@ -44,9 +47,7 @@ const IS_DEV = import.meta.env.DEV;
 const BASE_NAV = [
   { id: 'manual',   path: '/trade',      label: '💹 Trading Manual', activeClass: 'modeBtnActive',  title: 'Trading' },
   { id: 'hedge',    path: '/coberturas', label: '🛡️ Coberturas',     activeClass: 'modeHedgeActive', title: 'Coberturas' },
-  { id: 'strategies', path: '/estrategias', label: '🧭 Estrategias', activeClass: 'modeBtnActive', title: 'Estrategias' },
-  { id: 'backtesting', path: '/backtesting', label: '🧪 Backtesting', activeClass: 'modeBtnActive', title: 'Backtesting' },
-  { id: 'bots', path: '/bots', label: '🤖 Bots', activeClass: 'modeBtnActive', title: 'Bots' },
+  { id: 'lab', path: '/laboratorio', label: '🧪 Laboratorio', activeClass: 'modeBtnActive', title: 'Laboratorio' },
   { id: 'alerts', path: '/alertas', label: '🔔 Alertas', activeClass: 'modeBtnActive', title: 'Alertas' },
   { id: 'uniswap',  path: '/uniswap-pools', label: '🦄 Uniswap Pools', activeClass: 'modeBtnActive', title: 'Uniswap Pools' },
   { id: 'lp-orchestrator', path: '/lp-orchestrator', label: '🎛 Orquestador LP', activeClass: 'modeBtnActive', title: 'Orquestador LP' },
@@ -60,7 +61,8 @@ const BASE_NAV = [
 const FULLSCREEN_ROUTES = new Set(['/trading-view', '/trading-view/multi']);
 // Rutas a todo el ancho (sin el panel de precios lateral) pero con el
 // padding y el scroll normales del contenido.
-const WIDE_ROUTES = new Set(['/opciones', '/bots', '/config']);
+const WIDE_ROUTES = new Set(['/opciones', '/laboratorio', '/config']);
+const sectionOf = (pathname) => (pathname.startsWith('/laboratorio/') ? '/laboratorio' : pathname);
 
 const SUPER_NAV = [
   { id: 'users', path: '/usuarios', label: '👥 Usuarios', activeClass: 'modeBtnActive', title: 'Usuarios' },
@@ -71,21 +73,32 @@ function AppContent() {
   const [selectedAsset, setSelectedAsset] = useState('BTC');
   const [menuOpen, setMenuOpen] = useState(false);
   const { isConnected, isPriceStale } = useTradingContext();
+  useLabNotifications();
   const navigate = useNavigate();
   const location = useLocation();
+
+  const { dialog, confirm } = useConfirmAction();
+  const askLogout = async () => {
+    if (hasUnsaved() && !(await confirm({
+      title: 'Hay cambios sin guardar',
+      message: 'Si cierras la sesión ahora, no se guardan. Este navegador intentará conservar una copia para ofrecértela cuando vuelvas a entrar.',
+      confirmLabel: 'Cerrar sesión',
+    }))) return;
+    logout();
+  };
 
   const navItems = isSuperuser ? [...BASE_NAV, ...SUPER_NAV] : BASE_NAV;
   // Rutas que quieren solo el navbar + su contenido edge-to-edge (sin sidebar,
   // sin padding del main). Ej: TradingView a pantalla completa.
   const isFullscreen = FULLSCREEN_ROUTES.has(location.pathname);
-  const isWide = WIDE_ROUTES.has(location.pathname);
+  const isWide = WIDE_ROUTES.has(sectionOf(location.pathname));
 
   const goTo = (path) => {
     navigate(path);
     setMenuOpen(false);
   };
 
-  const isActive = (path) => location.pathname === path || (path === '/trade' && location.pathname === '/');
+  const isActive = (path) => sectionOf(location.pathname) === path || (path === '/trade' && location.pathname === '/');
 
   // Dynamic page title
   useEffect(() => {
@@ -162,7 +175,7 @@ function AppContent() {
             {user?.name || user?.username}
             {isSuperuser && <span className={styles.roleBadge}>SU</span>}
           </span>
-          <button className={styles.logoutBtn} onClick={logout} title="Cerrar sesión">↩</button>
+          <button className={styles.logoutBtn} onClick={askLogout} title="Cerrar sesión">↩</button>
           <span className={styles.version}>v1.0</span>
         </div>
       </header>
@@ -181,9 +194,11 @@ function AppContent() {
                 <Route path="/"           element={<Navigate to="/trade" replace />} />
                 <Route path="/trade"      element={<TradingPanel selectedAsset={selectedAsset} />} />
                 <Route path="/coberturas" element={<HedgePanel selectedAsset={selectedAsset} />} />
-                <Route path="/estrategias" element={<StrategyStudioPage />} />
-                <Route path="/backtesting" element={<BacktestingPage />} />
-                <Route path="/bots" element={<BotsPage selectedAsset={selectedAsset} />} />
+                <Route path="/laboratorio/*" element={<LabPage selectedAsset={selectedAsset} />} />
+                {/* Antes del Laboratorio: enlaces guardados y avisos antiguos. */}
+                <Route path="/estrategias" element={<StrategiesRedirect />} />
+                <Route path="/backtesting" element={<BacktestingRedirect />} />
+                <Route path="/bots" element={<BotsRedirect />} />
                 {/* Rutas que firman transacciones: el stack wallet se carga sólo aquí. */}
                 <Route element={<WalletLayout />}>
                   <Route path="/uniswap-pools" element={<UniswapPoolsPage />} />
@@ -209,6 +224,7 @@ function AppContent() {
       </main>
 
       <Notifications />
+      <ConfirmDialog {...dialog} />
 
       {IS_DEV && DevLogPanel && (
         <Suspense fallback={null}>

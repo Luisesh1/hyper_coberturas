@@ -1,6 +1,6 @@
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
-import { BrowserRouter } from 'react-router-dom';
+import { createBrowserRouter, RouterProvider } from 'react-router-dom';
 import './styles/tokens.css';
 import './styles/components.css';
 import App from './App';
@@ -16,12 +16,12 @@ if (import.meta.env.DEV) {
   }).catch(() => { /* noop si el módulo no existe en build */ });
 }
 
+// Router de datos: sin él no se puede avisar antes de salir con cambios sin
+// guardar (useBlocker), y menos aún con el botón «atrás» del navegador.
+const router = createBrowserRouter([{ path: '*', element: <ThemeProvider><App /></ThemeProvider> }]);
+
 createRoot(document.getElementById('root')).render(
   <StrictMode>
-    <BrowserRouter>
-      <ThemeProvider>
-        <App />
-      </ThemeProvider>
-    </BrowserRouter>
+    <RouterProvider router={router} />
   </StrictMode>
 );

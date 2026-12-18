@@ -100,17 +100,17 @@ test('el servidor principal sobrevive a resultados hostiles con poca memoria', a
     'series anidadas': backtestWith('overlays', `'[' + '{"series":[0]},'.repeat(4e5) + '0]'`),
   };
   const script = `
-    const { monitorEventLoopDelay } = require('node:perf_hooks');
+    const { createBlockMonitor } = require('./test/helpers/loop-block');
     const { createRunnerClient } = require('./src/strategy-runner/client');
     const client = createRunnerClient({ mode: 'socket', socketPath: process.env.SOCKET, liveSocketPath: process.env.SOCKET });
     (async () => {
       const out = {};
       for (const [name, request] of Object.entries(JSON.parse(require('node:fs').readFileSync(0, 'utf8')))) {
-        const delay = monitorEventLoopDelay({ resolution: 5 });
-        delay.enable();
+        const loop = createBlockMonitor().start();
         const code = await client.runJob(request).then(() => 'ACEPTADO', (error) => error.code);
         await new Promise((resolve) => setTimeout(resolve, 20));
-        out[name] = { code, blockMs: Math.round(delay.max / 1e6) };
+        const { blockMs, wallMs, measuredBy } = loop.stop();
+        out[name] = { code, blockMs, wallMs, measuredBy };
       }
       console.log(JSON.stringify(out));
     })();`;
@@ -125,7 +125,8 @@ test('el servidor principal sobrevive a resultados hostiles con poca memoria', a
   assert.deepEqual(Object.keys(results), Object.keys(cases));
   for (const [name, { code, blockMs }] of Object.entries(results)) {
     assert.equal(code, 'VALIDATION_ERROR', name);
-    // Holgura para máquinas cargadas: en reposo, el peor caso ronda los 300 ms.
+    // En CPU del hilo (loop-block.js): en reposo, el peor caso ronda los 300 ms. En
+    // reloj, con la máquina cargada, pasaba del segundo sin bloquear más.
     assert.ok(blockMs < 1_000, `${name} bloqueó ${blockMs} ms`);
   }
 });
@@ -198,10 +199,18 @@ test('un hijo muerto por SIGKILL ajeno es un fallo del ejecutor; pasarse de su m
   const expected = { 'strategy-child.js': { code: 'VALIDATION_ERROR' }, 'child.js': { code: 'RUNNER_UNAVAILABLE', reason: 'killed' } };
   for (const victim of ['strategy-child.js', 'child.js']) {
     const pending = assert.rejects(
-      runner.runJob(job('const end = Date.now() + 8000; while (Date.now() < end) {}', { timeoutMs: 20_000 })),
+      runner.runJob(job('while (true) {}', { timeoutMs: 60_000 })),
       expected[victim],
     );
-    await new Promise((resolve) => setTimeout(resolve, 1_500));
+    // Arrancar gasta mucho menos de 2 s de CPU: con eso ya corre el script, por
+    // cargada que esté la máquina. Antes, su muerte sería un fallo de arranque.
+    let cpuMs = 0;
+    while (cpuMs < 2_000) {
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      const strategy = processOf(jobProcesses(runner.child.pid), 'strategy-child.js');
+      const [user, system] = strategy ? fs.readFileSync(`/proc/${strategy}/stat`, 'latin1').split(') ')[1].split(' ').slice(11, 13) : [0, 0];
+      cpuMs = (Number(user) + Number(system)) * 10;
+    }
     process.kill(processOf(jobProcesses(runner.child.pid), victim), 'SIGKILL');
     await pending;
     assert.deepEqual(jobProcesses(runner.child.pid), []);

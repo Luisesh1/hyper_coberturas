@@ -28,12 +28,17 @@ const createLimiter = rateLimit({
 // conexiones (10 en total) a las coberturas. Aquí esperan sin ocupar ninguna.
 const creations = new KeyedLimiter({ maxConcurrent: 3 });
 
-const WAITING_CODES = new Set(['RUNNER_UNAVAILABLE', 'RUNNER_REQUEUE', 'BACKTEST_BUSY']);
+const WAITING_CODES = new Set(['RUNNER_UNAVAILABLE', 'RUNNER_REQUEUE', 'BACKTEST_BUSY', 'MACHINE_BUSY']);
 
-/** Por qué no avanza la cola en este proceso, o null. Un código interno no se enseña. */
+/**
+ * Por qué no avanza la cola en este proceso, o null. Un código interno no se enseña.
+ * Con MACHINE_BUSY va también `reason`, en español, y `until` es null.
+ */
 function describeQueue() {
   const { waiting } = experimentWorker.status();
-  return { waiting: waiting && { code: WAITING_CODES.has(waiting.code) ? waiting.code : 'INTERNAL_ERROR', until: waiting.until } };
+  if (!waiting) return { waiting: null };
+  if (waiting.code === 'MACHINE_BUSY') return { waiting: { code: waiting.code, reason: waiting.reason, until: null } };
+  return { waiting: { code: WAITING_CODES.has(waiting.code) ? waiting.code : 'INTERNAL_ERROR', until: waiting.until } };
 }
 
 // Se valida antes de contar: una petición mal escrita no gasta el cupo.

@@ -1,0 +1,5 @@
+.panel { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.full { position: fixed; inset: 0; z-index: var(--z-modal); display: flex; flex-direction: column; background: var(--bg-primary); padding-bottom: env(safe-area-inset-bottom); }
+.bar { display: flex; align-items: center; gap: 12px; padding: 8px 12px; background: var(--bg-card); border-bottom: 1px solid var(--border); color: var(--text-secondary); font-size: 0.8rem; }
+.full > :last-child { flex: 1; min-height: 0; border: 0; border-radius: 0; }
+.full :global(.cm-editor) { height: 100%; font-size: 16px; }

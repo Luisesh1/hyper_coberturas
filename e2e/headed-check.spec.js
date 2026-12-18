@@ -8,7 +8,7 @@ async function login(page) {
   await page.getByPlaceholder('admin').fill(process.env.E2E_USERNAME || 'admin');
   await page.getByPlaceholder('••••••••').fill(process.env.E2E_PASSWORD || 'admin123');
   await page.getByRole('button', { name: 'Entrar' }).click();
-  await expect(page.getByRole('button', { name: 'Backtesting' })).toBeVisible({ timeout: 10000 });
+  await expect(page.getByRole('button', { name: 'Laboratorio' })).toBeVisible({ timeout: 10000 });
 }
 
 test.describe('Platform headed checks', () => {
@@ -38,9 +38,7 @@ test.describe('Platform headed checks', () => {
     const navButtons = [
       'Trading Manual',
       'Coberturas',
-      'Estrategias',
-      'Backtesting',
-      'Bots',
+      '🧪 Laboratorio',
       '🦄 Uniswap Pools',
       '⚙ Config',
     ];
@@ -58,19 +56,19 @@ test.describe('Platform headed checks', () => {
     expect(pageErrors).toEqual([]);
   });
 
-  test('3 — Strategy Studio page loads and renders', async ({ page }) => {
+  test('3 — Laboratorio page loads and renders', async ({ page }) => {
     const errors = [];
     page.on('pageerror', err => errors.push(err.message));
 
     await login(page);
-    await page.goto('/estrategias');
+    await page.goto('/laboratorio');
     await page.waitForLoadState('networkidle');
     await page.waitForTimeout(2000);
 
     // Page should render something
     const bodyText = await page.textContent('body');
     expect(bodyText.length).toBeGreaterThan(0);
-    console.log('Strategy Studio loaded, content length:', bodyText.length);
+    console.log('Laboratorio loaded, content length:', bodyText.length);
 
     // Check for CodeMirror if a strategy editor is visible
     const cmEditors = page.locator('.cm-editor');
@@ -80,36 +78,12 @@ test.describe('Platform headed checks', () => {
     expect(errors).toEqual([]);
   });
 
-  test('4 — Backtesting page loads and config drawer works', async ({ page }) => {
-    const errors = [];
-    page.on('pageerror', err => errors.push(err.message));
-
-    await login(page);
-    await page.goto('/backtesting');
-    await page.waitForLoadState('networkidle');
-    await page.waitForTimeout(2000);
-
-    const labText = page.getByText('Backtesting Lab');
-    await expect(labText).toBeVisible({ timeout: 10000 });
-    console.log('Backtesting Lab visible');
-
-    const strategySelect = page.getByRole('combobox', { name: 'Estrategia' }).first();
-    await expect(strategySelect).toBeVisible({ timeout: 10000 });
-    console.log('Strategy selector visible');
-
-    const configToggle = page.getByRole('button', { name: 'Toggle configuracion' });
-    await expect(configToggle).toBeVisible();
-    console.log('Config toggle visible');
-
-    expect(errors).toEqual([]);
-  });
-
   test('5 — Bots page loads', async ({ page }) => {
     const errors = [];
     page.on('pageerror', err => errors.push(err.message));
 
     await login(page);
-    await page.goto('/bots');
+    await page.goto('/laboratorio/bots');
     await page.waitForLoadState('networkidle');
     await page.waitForTimeout(2000);
 
@@ -155,7 +129,7 @@ test.describe('Platform headed checks', () => {
 
     await login(page);
 
-    const routes = ['/trade', '/estrategias', '/backtesting', '/bots', '/config', '/uniswap-pools'];
+    const routes = ['/trade', '/laboratorio', '/laboratorio/bots', '/laboratorio/indicadores', '/config', '/uniswap-pools'];
     for (const route of routes) {
       await page.goto(route);
       await page.waitForLoadState('networkidle');
