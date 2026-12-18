@@ -62,8 +62,10 @@ const LANES = {
   // Las validaciones de los agentes: un hueco aparte para no quitar el de la persona,
   // y nice 10 y el regulador para no quitarle CPU. El plazo, como el de batch: con
   // nice 10 en una máquina ocupada, el reloj solo mataría validaciones que no fallan.
+  // `maxFrozenMs`: quien espera la respuesta no puede quedarse colgado; congelada más
+  // de eso en total, acaba en «máquina ocupada» y deja el hueco.
   agent: {
-    slots: 1, queueWaitMs: 30_000, nice: 10, killFirst: true, governed: true, maxWallFactor: 10, maxWallMinMs: 10_000,
+    slots: 1, queueWaitMs: 30_000, nice: 10, killFirst: true, governed: true, maxWallFactor: 10, maxWallMinMs: 10_000, maxFrozenMs: 30_000,
   },
 };
 
@@ -329,7 +331,7 @@ function createDeadline() {
  * lo que le pasa: 'started', 'frozen' o 'resumed'. `wallMs`: ver maxWallMs.
  */
 function runChild({
-  execPath, type, body, timeoutMs, wallMs, busyError, readUsage, nice, killFirst, uid, signal, onSpawn, onState, onEnd,
+  execPath, type, body, timeoutMs, wallMs, maxFrozenMs = null, busyError, readUsage, nice, killFirst, uid, signal, onSpawn, onState, onEnd,
 }) {
   return new Promise((resolve, reject) => {
     let child;
@@ -339,6 +341,10 @@ function runChild({
     let size = 0;
     let frozen = false;
     const deadline = createDeadline();
+    // Tiempo congelado en total, con `maxFrozenMs`; no cuenta para el plazo del script.
+    let frozenMs = 0;
+    let frozenSince = 0;
+    let frozenTimer = null;
 
     // Un SIGKILL antes de la primera salida del hijo ocurre antes de que corra
     // código del usuario (arranque), así que no se achaca al script: 'unreachable'.
@@ -350,6 +356,7 @@ function runChild({
     let starved = null; // el error de «máquina muy ocupada», si acabó así
     const finish = () => {
       deadline.clear();
+      clearTimeout(frozenTimer);
       try {
         // «Máquina muy ocupada» aparte de las demás devoluciones a la cola.
         const { error } = outcome;
@@ -468,11 +475,19 @@ function runChild({
         frozen = true;
         child.kill('SIGSTOP');
         deadline.pause();
+        if (maxFrozenMs !== null) {
+          frozenSince = performance.now();
+          frozenTimer = setTimeout(() => settle({ error: starved = busyError() }), Math.max(0, maxFrozenMs - frozenMs));
+        }
         onState?.('frozen');
       },
       resume() {
         if (outcome || !frozen) return;
         frozen = false;
+        if (maxFrozenMs !== null) {
+          clearTimeout(frozenTimer);
+          frozenMs += performance.now() - frozenSince;
+        }
         deadline.resume();
         child.kill('SIGCONT');
         onState?.('resumed');
@@ -598,7 +613,8 @@ function createRunner({
         const uid = childUid === undefined ? undefined : childUid + slot;
         const { nice, killFirst } = lanes[lane];
         const line = await (isGoverned(lane) ? runGoverned : runChild)({
-          execPath, type, body, timeoutMs, wallMs: maxWallMs(lanes[lane], timeoutMs), busyError: () => starvedError(lane), readUsage,
+          execPath, type, body, timeoutMs, wallMs: maxWallMs(lanes[lane], timeoutMs), maxFrozenMs: lanes[lane].maxFrozenMs ?? null,
+          busyError: () => starvedError(lane), readUsage,
           nice, killFirst, uid, signal, onState, onEnd: onJobEnd && ((info) => onJobEnd({ lane, type, ...info })),
         }).catch((error) => {
           // Solo la cola vuelve a lanzar lo soltado; a quien espera la respuesta (un agente) se le dice.
