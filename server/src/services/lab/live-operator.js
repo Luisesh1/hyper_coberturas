@@ -684,8 +684,9 @@ async function executeActions({
     let entryPrice = Number(sent.response?.result?.avgPx) || sent.price || null;
     if (!entryPrice) entryPrice = Number((await hooks.readPosition?.().catch(() => null))?.entryPrice) || price;
     current = { side: action.side, qty: filled, entryPrice };
+    // `entryCandle`: la vela de la entrada, desde la que la estrategia cuenta como en el histórico.
     const opened = {
-      side: action.side, size: filled, openedAt: Date.now(), entryPrice, entryId: pending.entryId, openedSize: filled,
+      side: action.side, size: filled, openedAt: Date.now(), entryCandle: time, entryPrice, entryId: pending.entryId, openedSize: filled,
     };
     await setManaged(opened);
     results.push({

@@ -46,6 +46,55 @@ function toOperatorPosition(position, record) {
   return { side: position.side, qty, entryPrice: Number(position.entryPrice) || record?.entryPrice || null };
 }
 
+/** Vela de la entrada (su cierre), como la cuenta el histórico; sin ella, cuándo se abrió. */
+function entryTimeOf(managed) {
+  if (!managed || managed.pending) return null;
+  return managed.entryCandle ?? managed.openedAt ?? null;
+}
+
+/**
+ * La posición que ve la estrategia, con los mismos campos que le da el histórico
+ * (strategy-engine.core.js): en `v2`, { side, qty, entryPrice, entryTime, stop,
+ * takeProfit }; en legacy, la de la cuenta con `qty`, `entryTime` y `entryBarsAgo`.
+ * `protection`: los niveles que puso el operador. Devuelve { position, barsSinceEntry }.
+ */
+function strategyPosition({ contract, position, managed, protection = null, closedCandles }) {
+  const own = toOperatorPosition(position, managed);
+  if (!own) return { position: null, barsSinceEntry: null };
+  const entryTime = entryTimeOf(managed);
+  const barsSinceEntry = entryTime == null ? null : closedCandles.filter((item) => item.closeTime > entryTime).length;
+  if (contract !== 'v2') {
+    return {
+      position: {
+        ...position, side: own.side, qty: own.qty, entryPrice: own.entryPrice, entryTime, ...(barsSinceEntry != null && { entryBarsAgo: barsSinceEntry }),
+      },
+      barsSinceEntry,
+    };
+  }
+  const levels = protection?.side === own.side ? protection : {};
+  return {
+    position: {
+      side: own.side, qty: own.qty, entryPrice: own.entryPrice, entryTime, stop: levels.stop ?? null, takeProfit: levels.takeProfit ?? null,
+    },
+    barsSinceEntry,
+  };
+}
+
+/** Lo que el reductor necesita del bot para una vela: tamaño, SL/TP y límites del mercado. */
+function liveSizing(bot, { contract, price, equity, market }) {
+  return {
+    contract,
+    price,
+    equity,
+    sizingMode: bot.sizingMode,
+    sizeUsd: bot.sizeUsd,
+    pctEquity: bot.pctEquity,
+    stopLossPct: bot.stopLossPct,
+    takeProfitPct: bot.takeProfitPct,
+    ...market,
+  };
+}
+
 const parityMethods = {
   _isParity() {
     return this.bot.executionProfile === 'parity';
@@ -277,22 +326,23 @@ const parityMethods = {
    * siempre pasada a intenciones.
    */
   async _evaluateIntents(version, closedCandles, position, snapshot) {
+    const seen = strategyPosition({
+      contract: version.contract, position, managed: this.managed, protection: this._strategyState().operator?.protection, closedCandles,
+    });
     if (version.contract !== 'v2') {
-      const { signal } = await this._evaluateStrategy(version, closedCandles, position);
+      const { signal } = await this._evaluateStrategy(version, closedCandles, seen.position);
       return { contract: 'legacy', signal, intents: legacyToIntents(signal, position && { side: position.side }) };
     }
     const definition = await this._loadDefinition(version);
-    const own = toOperatorPosition(position, this.managed);
     // La misma vela otra vez (reinicio): se parte del `state` de antes de ella.
     const saved = this._strategyState();
     const candleTime = closedCandles.at(-1)?.closeTime ?? null;
     const before = (saved.strategyCandle === candleTime ? saved.strategyBefore : saved.strategy) ?? {};
-    const openedAt = this.managed && !this.managed.pending ? this.managed.openedAt : null;
     const context = {
       market: { candles: closedCandles },
-      position: own && { side: own.side, qty: own.qty, entryPrice: own.entryPrice, entryTime: openedAt },
+      position: seen.position,
       equity: Number(snapshot.accountValue) || null,
-      barsSinceEntry: own && openedAt ? closedCandles.filter((item) => item.closeTime > openedAt).length : null,
+      barsSinceEntry: seen.barsSinceEntry,
       params: version.params,
       state: before,
       extraSeries: await this._loadExtraSeries(definition),
@@ -312,17 +362,9 @@ const parityMethods = {
     const trading = await this._operatorTrading();
     const market = await trading.getMarketLimits({ asset: this.bot.asset });
     const equity = Number(snapshot.accountValue);
-    const { actions, rejected } = reduceIntents(position && { side: position.side }, evaluation.intents, {
-      contract: evaluation.contract,
-      price: Number(candle.close),
-      equity,
-      sizingMode: this.bot.sizingMode,
-      sizeUsd: this.bot.sizeUsd,
-      pctEquity: this.bot.pctEquity,
-      stopLossPct: this.bot.stopLossPct,
-      takeProfitPct: this.bot.takeProfitPct,
-      ...market,
-    });
+    const { actions, rejected } = reduceIntents(position && { side: position.side }, evaluation.intents, liveSizing(this.bot, {
+      contract: evaluation.contract, price: Number(candle.close), equity, market,
+    }));
     const exits = actions.some(({ type }) => type === 'close' || type === 'reduce');
     // Mayor que la suya y sin confirmar que lo suyo siga: como en legacy, se espera.
     if (ownership === 'unconfirmed' && exits) {
@@ -378,5 +420,5 @@ const parityMethods = {
 };
 
 module.exports = {
-  KNOWN_EXECUTION_PROFILES, UNCONFIRMED_NOTICE, parityMethods, toOperatorPosition,
+  KNOWN_EXECUTION_PROFILES, UNCONFIRMED_NOTICE, liveSizing, parityMethods, strategyPosition, toOperatorPosition,
 };
