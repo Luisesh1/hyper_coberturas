@@ -24,9 +24,9 @@ function mapRow(row) {
  * estrategia; si no, NotFoundError, igual que si no existieran. `grantId`: la concesión
  * del agente que la registra, si no es la persona.
  */
-async function create({ userId, versionId, decision, reason, experimentIds = [], grantId = null, now = Date.now() }) {
+async function create({ userId, versionId, decision, reason, experimentIds = [], grantId = null, now = Date.now() }, client = db) {
   const ids = [...new Set(experimentIds)];
-  const { rows } = await db.query(
+  const { rows } = await client.query(
     `INSERT INTO strategy_decisions (
        user_id, strategy_id, strategy_version_id, decision, reason, experiment_ids, created_at, created_by_grant_id
      )

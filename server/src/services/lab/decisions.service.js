@@ -6,6 +6,8 @@
 const strategiesRepository = require('../../repositories/strategies.repository');
 const decisionsRepository = require('../../repositories/strategy-decisions.repository');
 const strategiesService = require('../strategies.service');
+const db = require('../../db');
+const agentActivity = require('../../repositories/agent-activity.repository');
 const versionsService = require('./strategy-versions.service');
 const { decisionSchema, pageSchema, parse } = require('../../schemas/lab.schema');
 const { NotFoundError } = require('../../errors/app-error');
@@ -23,7 +25,12 @@ async function recordDecision(userId, input, { strategyId, grantId } = {}) {
   }
   const ids = experimentIds.map(strategiesService.parseId);
   if (ids.includes(null)) throw new NotFoundError('Versión o experimento no encontrado');
-  return decisionsRepository.create({ userId, versionId: version.id, decision, reason, experimentIds: ids, grantId });
+  const row = { userId, versionId: version.id, decision, reason, experimentIds: ids, grantId };
+  if (!grantId) return decisionsRepository.create(row);
+  return db.transaction(async (client) => {
+    await agentActivity.lockLiveGrant(client, grantId);
+    return decisionsRepository.create(row, client);
+  });
 }
 
 /** { items, nextCursor }, de la más reciente a la más antigua. */

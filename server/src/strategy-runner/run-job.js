@@ -45,6 +45,9 @@ const LANES = {
   live: { slots: 2, queueWaitMs: 30_000, nice: 0 },
   interactive: { slots: 1, queueWaitMs: 30_000, nice: 0, killFirst: true },
   batch: { slots: 1, queueWaitMs: null, nice: 10, killFirst: true },
+  // Las validaciones de los agentes: un hueco aparte para no quitar el de la
+  // persona, y nice 10 para no quitarle CPU.
+  agent: { slots: 1, queueWaitMs: 30_000, nice: 10, killFirst: true },
 };
 
 /** LANES con los huecos de `batch` que pida STRATEGY_RUNNER_BATCH_SLOTS. */
@@ -84,6 +87,7 @@ function assertJob({ type, lane, timeoutMs }) {
   if (!Object.hasOwn(RESULT_LIMITS, type)) throw new ValidationError(`${UNSUPPORTED_TYPE}: ${type}`);
   if (!Object.hasOwn(LANES, lane)) throw new ValidationError(`Carril no soportado: ${lane}`);
   if (type === 'analyze' && lane === 'live') throw new ValidationError('El carril live es solo para los bots');
+  if (lane === 'agent' && !['validate', 'analyze', 'indicator'].includes(type)) throw new ValidationError('El carril agent es solo para validar');
   if (!Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > MAX_TIMEOUT_MS) {
     throw new ValidationError('El plazo del trabajo no es válido');
   }

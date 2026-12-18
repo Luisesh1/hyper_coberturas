@@ -1,5 +1,5 @@
 const { Router } = require('express');
-const { rateLimit } = require('express-rate-limit');
+const { createLimiter } = require('../middleware/new-experiments-limit');
 const abortable = require('../middleware/abortable');
 const asyncHandler = require('../middleware/async-handler');
 const { authenticate } = require('../middleware/auth.middleware');
@@ -15,14 +15,6 @@ const { compareRunsSchema, createExperimentSchema, listExperimentsSchema, parse 
 const router = Router();
 router.use(authenticate);
 
-const createLimiter = rateLimit({
-  windowMs: 60_000,
-  max: 10,
-  standardHeaders: true,
-  legacyHeaders: false,
-  keyGenerator: (req) => `lab:${req.user?.userId}`,
-  message: { success: false, error: 'Demasiadas pruebas nuevas en un minuto, espera un momento', code: 'RATE_LIMITED' },
-});
 
 const WAITING_CODES = new Set(['RUNNER_UNAVAILABLE', 'RUNNER_REQUEUE', 'BACKTEST_BUSY']);
 

@@ -6,6 +6,7 @@ const versionsRepository = require('../../repositories/strategy-versions.reposit
 const indicatorsRepository = require('../../repositories/strategy-indicators.repository');
 const strategiesService = require('../strategies.service');
 const strategyEngine = require('../strategy-engine.service');
+const agentActivity = require('../../repositories/agent-activity.repository');
 const { collectIndicators, findUsedSlugs, selectIndicators } = require('./collect-indicators');
 const { createDiffBudget, diffKeys, diffLines } = require('./version-diff');
 const { ValidationError, NotFoundError } = require('../../errors/app-error');
@@ -201,6 +202,7 @@ async function saveVersion(userId, strategyId, options) {
 
 function freeze(userId, strategy, version) {
   return db.transaction(async (client) => {
+    if (version.grantId) await agentActivity.lockLiveGrant(client, version.grantId);
     // Desde aquí la estrategia está bloqueada: otro guardado o un archivado esperan.
     const number = await versionsRepository.nextNumber(client, strategy.id);
     await strategiesRepository.assertUsable(client, userId, strategy.id);

@@ -148,6 +148,7 @@ async function createExperiment(userId, { versionId, strategyId, hypothesis, kin
   const { experiment, twinId } = await db.transaction(async (client) => {
     const active = await experimentsRepository.lockUserQueue(client, userId);
     if (agent) {
+      await agentActivity.lockLiveGrant(client, agent.grantId);
       // Otra vez, ya con el turno: la misma petición pudo llegar a la vez.
       const found = await findRepeated(agent, requestHash, client);
       if (found) return { twinId: found };

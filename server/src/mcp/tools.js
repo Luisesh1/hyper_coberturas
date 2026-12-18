@@ -7,7 +7,6 @@
  * límites o lea claves.
  */
 const { z } = require('zod');
-const { MemoryStore } = require('express-rate-limit');
 const config = require('../config');
 const agentActivity = require('../repositories/agent-activity.repository');
 const botsService = require('../services/bots.service');
@@ -18,6 +17,7 @@ const decisionsService = require('../services/lab/decisions.service');
 const experimentsService = require('../services/lab/experiments.service');
 const versionsService = require('../services/lab/strategy-versions.service');
 const { publicMessage } = require('../middleware/errorHandler');
+const { chargeNewExperiment } = require('../middleware/new-experiments-limit');
 const { readInTurn } = require('../services/lab/result-reads');
 const { presentComparedRun, presentExperiment } = require('../services/lab/run-view');
 const { createExperimentSchema, parse } = require('../schemas/lab.schema');
@@ -25,17 +25,15 @@ const KeyedLimiter = require('../utils/keyed-limiter');
 const { AppError, ValidationError } = require('../errors/app-error');
 const { MAX_RESULT_BYTES, clip, fit, pageById, pageItems, pageText } = require('./bounds');
 const { STRATEGY_GUIDE } = require('./guide');
+const { runAsAgent } = require('../services/agent-work');
 
 const KB = 1024;
 const MAX_INT = 2_147_483_647;
 const MAX_BLOCK = 3_000;
-const RUNS_PER_MINUTE = 10; // como en la web
 
-// Validar usa el hueco del ejecutor reservado a lo que la persona tiene en pantalla: los
-// agentes lo piden de uno en uno por persona, y dos como mucho entre todos.
+// Las validaciones de los agentes tienen un solo hueco en el ejecutor (carril agent, ver
+// agent-work.js): una a la vez por persona y dos entre todas, para que nadie llene su cola.
 const validations = new KeyedLimiter({ maxConcurrent: 2 });
-const newRuns = new MemoryStore();
-newRuns.init({ windowMs: 60_000 });
 
 // ── Piezas de los argumentos ─────────────────────────────────────────────────
 
@@ -46,14 +44,20 @@ const code = z.string().trim().min(1).describe('JavaScript que exporta evaluate(
 const instant = z.union([z.iso.date(), z.iso.datetime({ offset: true }), z.int().nonnegative()], 'debe ser una fecha como 2025-01-31 o 2025-01-31T00:00:00Z');
 const sections = (values) => z.enum(values).default('overview');
 
-/** Postgres no admite \0 ni medio emoji: se rechaza aquí en vez de fallar al guardar. */
-function assertStorable(value) {
+const MAX_DEPTH = 32; // como los parámetros
+
+/**
+ * Postgres no admite \0 ni medio emoji: se rechaza aquí en vez de fallar al guardar.
+ * Antes de bajar un nivel más de MAX_DEPTH, se rechaza: si no, se agotaría la pila.
+ */
+function assertStorable(value, depth = 0) {
   if (typeof value === 'string') {
     if (value.includes('\0') || !value.isWellFormed()) throw new ValidationError('Los argumentos contienen caracteres no válidos');
   } else if (value !== null && typeof value === 'object') {
+    if (depth >= MAX_DEPTH) throw new ValidationError(`Los argumentos tienen más de ${MAX_DEPTH} niveles`);
     for (const [key, item] of Object.entries(value)) {
       assertStorable(key);
-      assertStorable(item);
+      assertStorable(item, depth + 1);
     }
   }
 }
@@ -301,10 +305,8 @@ async function validateStrategy({ userId }, { strategyId, code: scriptSource, pa
 async function runExperiment({ userId, grantId }, { idempotencyKey, config: { from, to, ...runConfig }, ...input }) {
   const toMs = (value) => (typeof value === 'number' ? value : Date.parse(value));
   const request = parse(createExperimentSchema, { ...input, config: { ...runConfig, from: toMs(from), to: toMs(to) } });
-  const { totalHits } = await newRuns.increment(String(userId));
-  if (totalHits > RUNS_PER_MINUTE) {
-    throw new AppError('Demasiadas pruebas nuevas en un minuto, espera un momento', { status: 429, code: 'RATE_LIMITED' });
-  }
+  // Un reintento con la misma clave no es una prueba nueva: no gasta cupo.
+  if (!await agentActivity.findExperiment(grantId, idempotencyKey)) await chargeNewExperiment(userId);
   const { id: experimentId } = await experimentsService.enqueueExperiment(userId, request, { agent: { grantId, idempotencyKey } });
   const { runs, ...experiment } = await experimentsService.getExperiment(userId, experimentId);
   return { experimentId, strategyId: experiment.strategyId, status: experiment.status, ...linksOf(experiment, runs) };
@@ -518,7 +520,7 @@ async function callTool(name, args, { agent, signal }) {
     const context = { userId, grantId, signal };
     assertStorable(args);
     const input = parse(tool.input, args);
-    const data = await (tool.audited ? runAudited(tool, name, context, input) : tool.run(context, input));
+    const data = await runAsAgent({ userId, grantId }, () => (tool.audited ? runAudited(tool, name, context, input) : tool.run(context, input)));
     const result = reply(data);
     if (Buffer.byteLength(result.content[0].text) > MAX_RESULT_BYTES) throw new Error(`${name} devolvió más de ${MAX_RESULT_BYTES} bytes`);
     return result;

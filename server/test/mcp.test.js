@@ -6,6 +6,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
+const jwt = require('jsonwebtoken');
 const http = require('node:http');
 const { Client } = require('@modelcontextprotocol/sdk/client/index.js');
 const { StreamableHTTPClientTransport } = require('@modelcontextprotocol/sdk/client/streamableHttp.js');
@@ -400,14 +401,27 @@ test('los agentes no llenan la cola: la persona conserva la mitad', { skip }, as
   }
 });
 
-test('10 pruebas nuevas por minuto, como en la web', { skip }, async (t) => {
-  const { ana, connect } = await start(t);
+test('10 pruebas nuevas por minuto entre la persona y sus agentes; repetir una clave no gasta', { skip }, async (t) => {
+  const { ana, origin, connect } = await start(t);
   const { ok, fails } = await connect(ana, ['read', 'research']);
-  for (let i = 0; i < 10; i += 1) {
+  const session = jwt.sign({ userId: ana, username: 'ana', role: 'user' }, config.jwt.secret, { expiresIn: '5m' });
+  const fromWeb = () => fetch(`${origin}/api/lab/experiments`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', authorization: `Bearer ${session}` },
+    body: JSON.stringify({ versionId: 1001, config: { ...PERIOD, from: Date.UTC(2025, 0, 1), to: Date.UTC(2025, 0, 10) } }),
+  });
+  const first = await ok('run_experiment', { versionId: 1001, idempotencyKey: 'k0', config: PERIOD });
+  await ok('cancel_experiment', { experimentId: first.experimentId });
+  for (let i = 1; i < 6; i += 1) {
     const { experimentId } = await ok('run_experiment', { versionId: 1001, idempotencyKey: `k${i}`, config: PERIOD });
     await ok('cancel_experiment', { experimentId });
   }
+  for (let i = 0; i < 4; i += 1) assert.equal((await fromWeb()).status, 201);
+  assert.equal((await fromWeb()).status, 429, 'la web ya no tiene cupo');
   assert.equal((await fails('run_experiment', { versionId: 1001, idempotencyKey: 'k10', config: PERIOD })).code, 'RATE_LIMITED');
+  for (let i = 0; i < 3; i += 1) {
+    assert.equal((await ok('run_experiment', { versionId: 1001, idempotencyKey: 'k0', config: PERIOD })).experimentId, first.experimentId, 'un reintento no es una prueba nueva');
+  }
 });
 
 // ── Lo ajeno ─────────────────────────────────────────────────────────────────
@@ -539,6 +553,55 @@ test('argumentos mal escritos, de más o con caracteres que la base no admite se
   await assert.rejects(client.callTool({ name: 'activate_bot', arguments: { botId: 1 } }), /activate_bot/);
 });
 
+test('una escritura que coincide con la revocación de su conexión no se guarda', { skip }, async (t) => {
+  const { pool, ana, grant, count } = await start(t);
+  const versionsService = require('../src/services/lab/strategy-versions.service');
+  const decisionsService = require('../src/services/lab/decisions.service');
+  const writes = {
+    strategy_versions: (grantId) => versionsService.saveVersion(ana, 1, { changeNote: 'nueva', grantId }),
+    experiments: (grantId) => experimentsService.createExperiment(ana, { versionId: 1001, config: { ...PERIOD, from: Date.UTC(2025, 0, 1), to: Date.UTC(2025, 0, 10) } }, { agent: { grantId, idempotencyKey: 'k' } }),
+    strategy_decisions: (grantId) => decisionsService.recordDecision(ana, { versionId: 1001, decision: 'continuar', reason: 'Gana más que la anterior' }, { grantId }),
+  };
+  for (const [table, write] of Object.entries(writes)) {
+    const { grantId } = await grant(ana, ['read', 'research']);
+    const before = await count(table);
+    const blocker = await pool.connect();
+    let pending;
+    try {
+      // La revocación, a medias: la concesión bloqueada.
+      await blocker.query('BEGIN');
+      await blocker.query("UPDATE agent_grants SET revoked_at = 1, revoked_reason = 'password_changed' WHERE id = $1", [grantId]);
+      pending = write(grantId).then(() => null, (error) => error);
+      for (let waiting = 0, tries = 0; waiting < 1; tries += 1) {
+        assert.ok(tries < 400, `${table}: la escritura no esperó a la revocación`);
+        await new Promise((resolve) => { setTimeout(resolve, 25); });
+        ({ rows: [{ waiting }] } = await pool.query("SELECT count(*)::int AS waiting FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND query LIKE '%agent_grants%'"));
+      }
+      await blocker.query('COMMIT');
+    } finally {
+      blocker.release();
+    }
+    const error = await pending;
+    assert.equal(error?.status, 401, `${table}: ${error?.message}`);
+    assert.equal(await count(table), before, table);
+  }
+});
+
+test('argumentos con demasiados niveles: error del campo, no un fallo interno', { skip }, async (t) => {
+  const { ana, grant, raw } = await start(t);
+  const { token } = await grant(ana, ['read', 'research']);
+  // A mano: el cliente oficial no llega a escribir tantos niveles.
+  const nested = (levels, key) => `${`{"${key}":`.repeat(levels)}1${'}'.repeat(levels)}`;
+  const call = (args) => `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"validate_strategy","arguments":${args}}}`;
+  for (const args of [`{"code":"x","params":${nested(40_000, 'a')}}`, `{"code":"x","otro":${nested(100_000, 'b')}}`, `{"code":"x","params":${nested(33, 'a')}}`]) {
+    const response = await raw(call(args), { token });
+    assert.equal(response.status, 200);
+    const { result } = await response.json();
+    assert.equal(result.isError, true);
+    assert.equal(JSON.parse(result.content[0].text).error.code, 'VALIDATION_ERROR');
+  }
+});
+
 test('un fallo interno no cuenta detalles', { skip }, async (t) => {
   const { ana, connect } = await start(t);
   const { fails } = await connect(ana, ['read']);
@@ -548,6 +611,40 @@ test('un fallo interno no cuenta detalles', { skip }, async (t) => {
   const error = await fails('list_strategies');
   assert.equal(error.code, 'RUNNER_UNAVAILABLE');
   assert.doesNotMatch(error.message, /ENOENT|sock/);
+});
+
+test('dos agentes validando sin parar no retrasan la validación que la persona tiene en pantalla', { skip }, async (t) => {
+  const { ana, beto, connect } = await start(t, { realEngine: true });
+  // Cada una agota el plazo del ejecutor (1,5 s): con un solo hueco, la persona esperaría eso o más.
+  const SPIN = 'module.exports.evaluate = async () => { for (;;) {} };';
+  let running = true;
+  const loop = async ({ call }) => { while (running) await call('validate_strategy', { code: SPIN }); };
+  const agents = [loop(await connect(ana, ['read', 'research'])), loop(await connect(beto, ['read', 'research']))];
+  try {
+    await new Promise((resolve) => { setTimeout(resolve, 500); });
+    for (let i = 0; i < 3; i += 1) {
+      const started = Date.now();
+      const { signal } = await strategiesService.validateStrategy(ana, 1, { asset: 'BTC', timeframe: '1h' });
+      const elapsed = Date.now() - started;
+      assert.equal(signal.type, 'hold');
+      assert.ok(elapsed < 1_200, `la persona esperó ${elapsed} ms`);
+    }
+  } finally {
+    running = false;
+    await Promise.all(agents);
+  }
+});
+
+test('las velas de un agente esperan su turno en el cupo de los experimentos, no en el de la gráfica', { skip }, async (t) => {
+  const { ana, connect } = await start(t);
+  const { ok } = await connect(ana, ['read', 'research']);
+  await ok('validate_strategy', { code: HOLD, asset: 'BTC', timeframe: '1h' });
+  const [, , agentOptions] = marketData.getCandles.mock.calls.at(-1).arguments;
+  assert.equal(agentOptions.turn?.lane, 'batch');
+  assert.equal(agentOptions.turn.userId, ana);
+  await strategiesService.validateDraftStrategy(ana, { strategyId: 1, asset: 'BTC', timeframe: '1h' });
+  const [, , personOptions] = marketData.getCandles.mock.calls.at(-1).arguments;
+  assert.equal(personOptions.turn, undefined, 'la persona no cambia');
 });
 
 test('la guía es correcta: sus ejemplos se validan en el ejecutor de verdad', { skip }, async (t) => {

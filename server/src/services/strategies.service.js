@@ -4,6 +4,7 @@ const backtestsRepository = require('../repositories/strategy-backtests.reposito
 const strategyEngine = require('./strategy-engine.service');
 const { withBacktestBudget } = require('./backtest-budget');
 const marketDataService = require('./market-data.service');
+const { currentAgent } = require('./agent-work');
 const { ValidationError, NotFoundError } = require('../errors/app-error');
 
 const ANY_ASSET = '*';
@@ -158,6 +159,9 @@ async function resolveRuntimeStrategy(userId, { strategyId, draftStrategy } = {}
   };
 }
 
+const AGENT_CANDLES_WAIT_MS = 30_000;
+const agentTurn = (userId) => currentAgent() && { lane: 'batch', userId, deadline: Date.now() + AGENT_CANDLES_WAIT_MS };
+
 async function buildValidationContext(userId, strategy, overrides = {}) {
   const asset = resolveStrategyAsset(strategy.assetUniverse, overrides.asset);
   const timeframe = marketDataService.normalizeTimeframe(overrides.timeframe || strategy.timeframe);
@@ -167,7 +171,8 @@ async function buildValidationContext(userId, strategy, overrides = {}) {
     startTime: overrides.startTime || overrides.from,
     endTime: overrides.endTime || overrides.to,
     force: !!overrides.force,
-    turn: overrides.turn,
+    // Las de un agente esperan turno y cupo como un experimento: el de la gráfica es de la persona.
+    turn: overrides.turn ?? agentTurn(userId),
   });
   const indicators = await indicatorsRepository.listByUser(userId);
   const position = overrides.position && typeof overrides.position === 'object' ? overrides.position : null;

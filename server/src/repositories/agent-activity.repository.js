@@ -1,4 +1,5 @@
 const db = require('../db');
+const { AuthError } = require('../errors/app-error');
 
 /** Lo que hace un agente: el registro de sus escrituras y los experimentos que lanzó. */
 
@@ -17,6 +18,16 @@ async function finishAudit(id, { errorCode = null, details }) {
     'UPDATE mcp_audit_log SET ok = $2, error_code = $3, details_json = $4::jsonb WHERE id = $1',
     [id, errorCode === null, errorCode, JSON.stringify(details)]
   );
+}
+
+/**
+ * Dentro de la transacción que escribe en nombre de un agente: bloquea su concesión
+ * hasta el final y lanza si ya está revocada. Una revocación en curso se espera, así
+ * que nada que empezó antes de ella se guarda después.
+ */
+async function lockLiveGrant(client, grantId) {
+  const { rows: [row] } = await client.query('SELECT revoked_at FROM agent_grants WHERE id = $1 FOR SHARE', [grantId]);
+  if (!row || row.revoked_at !== null) throw new AuthError('Esta aplicación ya no está conectada');
 }
 
 /** { experimentId, requestHash } del que creó esa concesión con esa clave, o null. */
@@ -47,4 +58,4 @@ async function countPending(userId, client = db) {
   return rows[0].pending;
 }
 
-module.exports = { countPending, findExperiment, finishAudit, linkExperiment, startAudit };
+module.exports = { countPending, findExperiment, finishAudit, linkExperiment, lockLiveGrant, startAudit };
