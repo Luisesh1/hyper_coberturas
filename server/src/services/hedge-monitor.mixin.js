@@ -28,9 +28,12 @@ const POSITION_VISIBLE_MS = 10_000;
 const monitorMethods = {
   _startMonitor() {
     this._monitorInterval = setInterval(() => {
-      this._monitorPositions().catch((err) => {
+      // Una vuelta a la vez: una que arranca encima de otra lenta trabaja con
+      // ordenes leidas antes de lo que la otra acaba de colocar.
+      if (this._monitorRun) return;
+      this._monitorRun = this._monitorPositions().catch((err) => {
         logger.error('hedge_monitor_error', { userId: this.userId, error: err.message });
-      });
+      }).finally(() => { this._monitorRun = null; });
     }, MONITOR_INTERVAL_MS);
   },
 
