@@ -567,20 +567,32 @@ const FOREVER = 'while (true) {}';
 /** Lo que vería el ejecutor si la máquina no le diera nada de CPU al hijo: todo el tiempo, en cola. */
 const starved = () => ({ queuedMs: performance.now() });
 
+/** Un bucle de `iterations` vueltas que dice cuánto tardó por dentro. */
+const counted = (iterations) => `const t0 = Date.now(); let x = 1; for (let i = 0; i < ${iterations}; i += 1) x = (x * 31 + i) % 1000003; return signal.hold({ x, ms: Date.now() - t0 });`;
+
 test('con un núcleo disputado, el backtest tarda más pero no falla por plazo', { skip: spawnSync('taskset', ['-V']).error !== undefined }, async (t) => {
-  // Todo en el mismo núcleo: el hijo, con nice 10, recibe un 10 %. Lo demás que corra en
-  // la máquina solo lo frena más, y el tope de reloj deja sitio de sobra.
-  const rival = spawn('taskset', ['-c', '0', process.execPath, '-e', 'const end = Date.now() + 120000; while (Date.now() < end);'], { stdio: 'ignore' });
-  t.after(() => rival.kill('SIGKILL'));
   const governor = manualGovernor(1);
   const runner = createRunner({ withoutFilter: true, governor, lanes: { ...RUNNER_LANES, batch: { ...RUNNER_LANES.batch, maxWallFactor: 100 } } });
-  const started = Date.now();
   const timeoutMs = 1_000;
-  const pending = runner.run(batch('let x = 1; for (let i = 0; i < 5e7; i += 1) x = (x * 31 + i) % 1000003; return signal.hold({ x });', { timeoutMs }));
-  const [pid] = await running(runner);
-  spawnSync('taskset', ['-a', '-p', '-c', '0', String(pid)]);
-  assert.match(String(await pending), /hold/);
-  assert.ok(Date.now() - started > timeoutMs, 'debe durar más que el plazo para probar algo');
+  // Trabajo a la medida de esta máquina: unos 0,4 s de CPU, lejos del plazo, medido en un
+  // trabajo de verdad (mismo node y mismas opciones que el hijo). Con la máquina ocupada al
+  // medir sale menos trabajo, pero aun así varias veces más que el plazo al 10 % de un núcleo.
+  const SAMPLE = 5e6;
+  const { ms: sampleMs } = JSON.parse(String(await runner.run(batch(counted(SAMPLE))))).result.signal;
+  const iterations = Math.round(SAMPLE * ((0.4 * timeoutMs) / Math.max(sampleMs, 1)));
+
+  // Todo en el mismo núcleo: los dos procesos del trabajo (motor y estrategia), con nice 10,
+  // contra un rival con nice 0. El trabajo recibe en torno al 10 % del núcleo.
+  const rival = spawn('taskset', ['-c', '0', process.execPath, '-e', 'const end = Date.now() + 120000; while (Date.now() < end);'], { stdio: 'ignore' });
+  t.after(() => rival.kill('SIGKILL'));
+  const started = Date.now();
+  const pending = runner.run(batch(counted(iterations), { timeoutMs }));
+  const pids = await running(runner);
+  for (const pid of pids) assert.equal(spawnSync('taskset', ['-a', '-p', '-c', '0', String(pid)]).status, 0, `fijar ${pid}`);
+  const result = String(await pending);
+  assert.match(result, /hold/);
+  const elapsed = Date.now() - started;
+  assert.ok(elapsed > timeoutMs, `debe durar más que el plazo para probar algo: ${elapsed} ms, ${iterations} vueltas (muestra ${sampleMs} ms)`);
 });
 
 test('sin CPU acaba en «máquina ocupada», nunca en un error del script', async () => {
