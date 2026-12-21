@@ -162,6 +162,29 @@ describe('barridos', () => {
     expect(windows.textContent).toMatch(/Aún entrenando/);
     expect(screen.getByText(/Suma de las pruebas \(1 de 2\)/)).toBeTruthy();
   });
+
+  it('de un walk-forward se crea una sola versión: la que eligió el entrenamiento de la última ventana', async () => {
+    const slot = (index, params, id, netPnl) => ({
+      index, train: { from: T + index * 100 * HOUR, to: T + (index * 100 + 70) * HOUR }, test: { from: T + (index * 100 + 70) * HOUR, to: T + (index + 1) * 100 * HOUR },
+      params, run: { id, status: 'completed', metrics: metrics({ netPnl }), error: null },
+    });
+    const forward = experiment(71, {
+      kind: 'walk_forward', status: 'completed',
+      runs: [run(703, { params: { fast: 9 }, metrics: metrics({ netPnl: 50 }) }), run(704, { params: { fast: 5 }, metrics: metrics({ netPnl: -3 }) })],
+      walkForward: [slot(0, { fast: 9 }, 703, 50), slot(1, { fast: 5 }, 704, -3)],
+    });
+    labApi.listExperiments.mockResolvedValue(page([forward]));
+    labApi.getExperiment.mockResolvedValue(forward);
+    labApi.createVersionFromRun.mockResolvedValue({ id: 46, number: 6 });
+    renderLab('/laboratorio/7/experimentos?prueba=71');
+    const windows = await screen.findByRole('list', { name: 'Ventanas' });
+    // Las pruebas de cada ventana son la evidencia: de ninguna se crea una versión.
+    expect(within(windows).queryByRole('button', { name: /Crear versión/ })).toBeNull();
+    expect(screen.getByText(/elegida en el entrenamiento de la última ventana/).textContent).toMatch(/fast = 5/);
+    await userEvent.click(screen.getByRole('button', { name: 'Crear versión con fast = 5' }));
+    expect(labApi.createVersionFromRun).toHaveBeenCalledWith(704);
+    expect(await screen.findByRole('link', { name: 'Ver la v6' })).toBeTruthy();
+  });
 });
 
 describe('el aviso de historial', () => {

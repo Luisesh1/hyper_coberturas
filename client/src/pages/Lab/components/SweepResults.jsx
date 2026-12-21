@@ -77,12 +77,11 @@ export function SweepResults({ experiment, onCreateVersion }) {
                 <p className={ui.muted}>Elige en {formatPeriod(window.train.from, window.train.to)} · prueba en {formatPeriod(window.test.from, window.test.to)}</p>
                 <p className={styles.params}>{window.params ? describeParams(window.params) : 'Aún entrenando'}</p>
                 {window.run?.metrics && <Figures metrics={window.run.metrics} />}
-                {window.run && versionAction(window.run)}
-                {window.run && failureOf(window.run)}
               </li>
             ))}
           </ol>
           <WalkForwardTotal windows={experiment.walkForward || []} />
+          <LastChoice window={(experiment.walkForward || []).at(-1)} action={versionAction} failureOf={failureOf} />
         </>
       ) : (
         <>
@@ -110,6 +109,24 @@ export function SweepResults({ experiment, onCreateVersion }) {
           )}
         </>
       )}
+    </div>
+  );
+}
+
+/**
+ * Lo que se pondría en real: la combinación elegida en el entrenamiento de la última
+ * ventana. Elegir entre las pruebas de las ventanas sería elegir con datos de prueba.
+ */
+function LastChoice({ window, action, failureOf }) {
+  if (!window?.params || window.run?.status !== 'completed') return null;
+  return (
+    <div className={ui.stack}>
+      <p>
+        Para usar en real: <strong>{describeParams(window.params)}</strong>, la elegida en el entrenamiento de la última ventana.
+        Las pruebas de cada ventana son la evidencia, no otra elección.
+      </p>
+      {action({ ...window.run, params: window.params })}
+      {failureOf(window.run)}
     </div>
   );
 }

@@ -268,6 +268,34 @@ test('«Crear versión» congela la combinación elegida, y solo una terminada d
   assert.equal(derive.mock.callCount(), 1);
 });
 
+test('walk-forward: «Crear versión» solo con lo que eligió el entrenamiento de la última ventana', { skip }, async (t) => {
+  await setup(t, DATABASE_URL);
+  const { worker: running, sim } = fakeWorker(t);
+  const derive = t.mock.method(versions, 'deriveVersion', async (userId, versionId, params) => ({ id: 78, versionId, params }));
+  const forward = await service.createExperiment(1, {
+    ...SWEEP, kind: 'walk_forward', ranges: { period: { values: [5, 9] } }, windows: 2,
+  });
+  const [, second] = forward.config.windows;
+  // La primera ventana elige 9 en entrenamiento; la segunda, 5.
+  sim.run = async (input) => {
+    const { period } = input.version.params;
+    const net = input.candleSet.actualFrom >= second.train.from ? -period : period;
+    return { ...RESULT, metrics: { netPnl: net, trades: 1 } };
+  };
+  running.start();
+  await until(async () => {
+    const { status, runs } = await service.getExperiment(1, forward.id);
+    return status === 'completed' && runs.length === 6;
+  });
+  const { runs, walkForward } = await service.getExperiment(1, forward.id);
+  assert.deepEqual(walkForward.map(({ params }) => params), [{ period: 9 }, { period: 5 }]);
+  const training = runs.find((run) => run.from === second.train.from);
+  await assert.rejects(service.createVersionFromRun(1, training.id), { status: 400 });
+  await assert.rejects(service.createVersionFromRun(1, walkForward[0].run.id), /última ventana/);
+  assert.deepEqual(await service.createVersionFromRun(1, walkForward[1].run.id), { id: 78, versionId: versionOf(1), params: { period: 5 } });
+  assert.equal(derive.mock.callCount(), 1);
+});
+
 test('qué parámetros se pueden barrer: los de la versión, con sus límites si es v2', { skip }, async (t) => {
   await setup(t, DATABASE_URL);
   assert.deepEqual(await service.getSweepParams(1, 1001), {

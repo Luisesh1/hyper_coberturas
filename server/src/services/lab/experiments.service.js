@@ -324,8 +324,22 @@ async function createVersionFromRun(userId, runId) {
   const run = await getRunSummary(userId, runId);
   if (!['sweep', 'walk_forward'].includes(run.kind)) throw new ValidationError('Solo se crea una versión desde una combinación de un barrido o un walk-forward');
   if (run.status !== 'completed') throw new ValidationError('La combinación aún no tiene resultado');
+  if (run.kind === 'walk_forward') await assertLastWindowChoice(userId, run);
   const version = await versionsService.getVersion(userId, run.versionId);
   return versionsService.deriveVersion(userId, run.versionId, { ...version.params, ...run.params });
+}
+
+/**
+ * De un walk-forward solo vale lo que se pondría en real: la combinación que eligió el
+ * entrenamiento de la última ventana, es decir, su prueba. Elegir entre las pruebas de
+ * las ventanas, o entre las de entrenamiento, sería elegir con los datos de prueba.
+ */
+async function assertLastWindowChoice(userId, run) {
+  const experiment = await experimentsRepository.getExperiment(userId, run.experimentId);
+  const last = experiment?.config.windows?.at(-1);
+  if (!last || walkForward.placeOf([last], run)?.phase !== 'test') {
+    throw new ValidationError('De un walk-forward solo se crea la versión con la combinación que eligió el entrenamiento de la última ventana');
+  }
 }
 
 async function getRunSummary(userId, runId) {
