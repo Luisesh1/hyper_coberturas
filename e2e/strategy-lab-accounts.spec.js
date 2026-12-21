@@ -79,7 +79,7 @@ for (const size of SIZES) {
 
       test('bots: reanudar confirma lo guardado y nunca arranca con cambios a medias', async () => {
         await page.goto('/laboratorio/bots?bot=12');
-        await page.getByLabel(/Monto/).fill('50');
+        await page.getByRole('textbox', { name: /Monto en USD/ }).fill('50');
         await expect(page.getByRole('button', { name: 'Reanudar' })).toBeDisabled();
         await expect(page.getByText('Guarda o descarta los cambios antes de activarlo.')).toBeVisible();
         await expectFits(page, size);
