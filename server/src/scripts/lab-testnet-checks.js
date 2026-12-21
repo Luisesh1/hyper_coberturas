@@ -40,8 +40,8 @@ const TESTNET_API_URL = 'https://api.hyperliquid-testnet.xyz';
 const TESTNET_WS_URL = 'wss://api.hyperliquid-testnet.xyz/ws';
 const MIN_ORDER_USD = 10;
 const SIZE_MARGIN = 1.1; // por encima del mínimo, para que un tick de precio no lo deje corto
-const SLIPPAGE = 0.05;
-const POLL_MS = 200; // consultas de estado mientras se envía: sin rozar el límite de peticiones // precio límite de una orden «a mercado» (IOC)
+const SLIPPAGE = 0.05; // precio límite de una orden «a mercado» (IOC)
+const POLL_MS = 200; // consultas de estado mientras se envía: sin rozar el límite de peticiones
 const KEY_PATTERN = /^(0x)?[0-9a-fA-F]{64}$/;
 const ASSET_PATTERN = /^[A-Z0-9]{2,12}$/;
 
