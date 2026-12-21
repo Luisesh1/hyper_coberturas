@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { ConfirmDialog } from '../../../components/shared/ConfirmDialog';
+import { Notice } from '../../../components/shared/Notice';
 import { ReasonedAction } from '../../../components/shared/ReasonedAction';
 import { SkeletonCardList } from '../../../components/shared/Skeleton';
 import { useTradingContext } from '../../../context/TradingContext';
@@ -11,6 +12,7 @@ import { updateBlock } from '../../Bots/botView';
 import { botPath, strategyPath } from '../labRoutes';
 import { describeLabError } from '../lib/labErrors';
 import { plural, signedUsd } from '../lib/labFormat';
+import { describeHistoryWarning, historyWarning } from '../lib/runView';
 import ui from '../Lab.module.css';
 import { BotCard } from '../components/BotCard';
 import { PARITY_REQUIRED, changeConsents, consentFields } from '../components/ChangeConsents';
@@ -90,6 +92,7 @@ export function DeployView({ strategy, versions, bots, allBots, experiments, dec
                 <DecisionFact strategyId={strategy.id} version={version} decisions={decisions} />
                 <AccountFact accounts={accounts} error={accountsError} isLoading={isLoadingAccounts} />
               </ul>
+              <HistoryNotice strategyId={strategy.id} version={version} experiments={experiments} />
               <div className={ui.actions}><button type="button" className="btn btn-primary" onClick={load}>Cargar la v{version.number} en una cuenta</button></div>
               <p className={ui.muted}>Se abre un bot nuevo con esa versión para elegir la cuenta y el tamaño. No opera hasta que lo actives y confirmes.</p>
             </>
@@ -136,6 +139,21 @@ function TestFact({ strategyId, version, experiments }) {
   }
   const { netPnl, trades } = last.runs[0].metrics;
   return <Fact isOk title="Pruebas de esta versión"><Link to={strategyPath(strategyId, 'experimentos', { prueba: last.id })}>Prueba {last.id}</Link>: {signedUsd(netPnl)} en {plural(trades, 'operación', 'operaciones')}.</Fact>;
+}
+
+/** Si alguna prueba de esta versión avisó de que en vivo, con menos velas, decidiría otra cosa. */
+function HistoryNotice({ strategyId, version, experiments }) {
+  const found = experiments.items
+    .filter((item) => item.versionId === version.id)
+    .flatMap((item) => (item.runs || []).map((run) => ({ experiment: item, warning: historyWarning(run) })))
+    .find(({ warning }) => warning);
+  if (!found) return null;
+  return (
+    <Notice tone="warn">
+      <strong>Antes de cargarla: en vivo puede operar distinto.</strong> {describeHistoryWarning(found.warning)}{' '}
+      <Link to={strategyPath(strategyId, 'experimentos', { prueba: found.experiment.id })}>Ver la prueba {found.experiment.id}</Link>
+    </Notice>
+  );
 }
 
 function DecisionFact({ strategyId, version, decisions }) {

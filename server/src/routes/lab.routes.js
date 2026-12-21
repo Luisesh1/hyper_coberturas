@@ -75,6 +75,12 @@ router.get('/runs/:id', abortable(async (req, res, signal) => {
 }));
 
 // «Crear versión»: congela la combinación de un barrido o walk-forward.
+// Qué se puede barrer de una versión: lo usa el formulario del barrido.
+router.get('/versions/:id/sweep', asyncHandler(async (req, res) => {
+  const data = await experimentsService.getSweepParams(req.user.userId, req.params.id);
+  res.json({ success: true, data });
+}));
+
 router.post('/runs/:id/version', asyncHandler(async (req, res) => {
   const data = await experimentsService.createVersionFromRun(req.user.userId, req.params.id);
   res.status(201).json({ success: true, data });

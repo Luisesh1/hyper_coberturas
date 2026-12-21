@@ -15,7 +15,9 @@ const labEvents = require('./lab-events');
 const { assertListed } = require('./listed-assets');
 const { resolveRunConfig } = require('./run-config');
 const { describeVersion } = require('./strategy-definition');
-const { expandSweep, reservePeriod, sweepSchema } = require('./sweeps');
+const {
+  RESERVED_PCT, expandSweep, reservePeriod, sweepSchema,
+} = require('./sweeps');
 const walkForward = require('./walk-forward');
 const { AppError, NotFoundError, ValidationError } = require('../../errors/app-error');
 
@@ -146,6 +148,12 @@ async function planRuns(kind, { runConfig, version, ownParams, ranges, windows, 
  *
  * Guarda la configuración ya resuelta, con los valores por defecto: lo que se
  * registra es lo que se ejecutó.
+ *
+ * TODO(fase 3, MCP): la herramienta MCP de barridos aún no existe porque la
+ * fase 3 no está fusionada. Debe llamar aquí mismo, createExperiment(userId,
+ * { kind: 'sweep' | 'walk_forward', ranges, windows, trainPct, ... }), con el
+ * carril del agente (con envejecimiento, para que no espere para siempre) y
+ * compartiendo la cuota de la persona: nada de una cola ni un límite aparte.
  */
 async function createExperiment(userId, {
   versionId, strategyId, hypothesis, kind = 'single', config: input, params, repeat = false, ranges, windows, trainPct,
@@ -195,6 +203,22 @@ async function advanceWalkForward(experimentId) {
   });
   if (added.length) worker.wake();
   return added;
+}
+
+/**
+ * Lo que necesita el formulario de un barrido: qué parámetros de la versión se pueden
+ * barrer (con sus límites si es v2), cuántas combinaciones caben y qué parte del
+ * periodo queda reservada.
+ */
+async function getSweepParams(userId, versionId) {
+  const version = await versionsService.getVersion(userId, versionId);
+  const definition = await describeVersion(version);
+  return {
+    contract: definition.contract === 'v2' ? 'v2' : 'legacy',
+    params: sweepSchema(definition, version),
+    maxCombinations: config.lab.maxCombinations,
+    reservedPct: RESERVED_PCT,
+  };
 }
 
 /** Las métricas sin las curvas de las comparativas, que solo hacen falta al abrir una prueba. */
@@ -307,5 +331,5 @@ async function compareRuns(userId, runIds) {
 }
 
 module.exports = {
-  advanceWalkForward, cancelExperiment, compareRuns, createExperiment, createVersionFromRun, getExperiment, getRun, listExperiments,
+  advanceWalkForward, cancelExperiment, compareRuns, createExperiment, createVersionFromRun, getExperiment, getRun, getSweepParams, listExperiments,
 };

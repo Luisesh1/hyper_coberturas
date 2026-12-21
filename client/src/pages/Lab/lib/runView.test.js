@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { signedUsd } from './labFormat';
-import { chartResult, lastStretch, METRICS, operationRows, outcome, readMetric, runNotices } from './runView';
+import { chartResult, historyWarning, lastStretch, METRICS, operationRows, outcome, readMetric, runNotices } from './runView';
 
 const DAY = 86_400_000;
 const metric = (key) => METRICS.find((item) => item.key === key);
@@ -24,6 +24,17 @@ describe('cómo se cuenta una prueba', () => {
     expect(notices[0].text).toMatch(/50 días de 100 días/);
     expect(notices[0].text).toMatch(/300 velas/);
     expect(runNotices({ ...run, partial: false, coverage: { missingCandles: 0 } }, { feeBps: 4 })).toEqual([]);
+  });
+  it('avisa si en vivo, con menos velas, decidiría otra cosa', () => {
+    const warning = { code: 'LIVE_WINDOW_HISTORY', message: 'Esta estrategia usa más historial del que tendrá en vivo; en vivo puede abrir en otras velas.', checked: 20, differing: 3, window: 300 };
+    const run = { metrics: { trades: 50, warnings: [warning], liveWindowChecked: true } };
+    expect(historyWarning(run)).toEqual(warning);
+    const [notice] = runNotices(run, { feeBps: 4 });
+    expect(notice).toMatchObject({ id: 'history', tone: 'warn', title: 'En vivo puede operar distinto.' });
+    expect(notice.text).toMatch(/en 3 de 20 velas/);
+    expect(notice.text).toMatch(/300 velas/);
+    expect(historyWarning({ metrics: { warnings: [] } })).toBeNull();
+    expect(historyWarning({ metrics: null })).toBeNull();
   });
   it('el último 30 % se mide por tiempo', () => {
     expect(lastStretch([{ time: 0, value: 0 }, { time: 70, value: 10 }, { time: 100, value: 4 }])).toEqual({ from: 70, value: -6 });

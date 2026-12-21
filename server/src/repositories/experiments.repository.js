@@ -65,11 +65,18 @@ const SQL = {
       ) next
      ORDER BY t.last_turn, next.id`,
 
+  /**
+   * Un barrido o un walk-forward ocupa como mucho un hueco del ejecutor: con una de
+   * sus pruebas en marcha, las demás esperan y pasan las de otros experimentos.
+   */
   nextRun: `
-    SELECT id, experiment_id FROM experiment_runs
-     WHERE user_id = $1 AND status = 'pending' AND retry_after <= $2
-     ORDER BY id LIMIT 1
-     FOR UPDATE SKIP LOCKED`,
+    SELECT r.id, r.experiment_id FROM experiment_runs r
+     WHERE r.user_id = $1 AND r.status = 'pending' AND r.retry_after <= $2
+       AND NOT EXISTS (
+         SELECT 1 FROM experiment_runs o JOIN experiments e ON e.id = o.experiment_id
+          WHERE o.experiment_id = r.experiment_id AND o.status = 'running' AND e.kind <> 'single')
+     ORDER BY r.id LIMIT 1
+     FOR UPDATE OF r SKIP LOCKED`,
 
   /** Toma también el experimento: si alguien lo tiene, se recupera en la próxima pasada. */
   recoverExpired: `

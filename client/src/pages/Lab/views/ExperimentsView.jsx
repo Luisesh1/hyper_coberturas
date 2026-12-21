@@ -92,6 +92,12 @@ export function ExperimentsView({ strategy, versions, experiments, decisions, on
     addNotification('success', 'Decisión guardada');
     setDeciding(null);
   };
+  const createVersion = async (run) => {
+    const version = await labApi.createVersionFromRun(run.id);
+    addNotification('success', `Combinación guardada como v${version.number}`);
+    versions.retry();
+    return version;
+  };
   const start = () => (versions.data?.length ? onNewExperiment(versions.data[0].id) : onTryDraft());
   const isEmpty = experiments.isLoaded && !items.length;
 
@@ -132,7 +138,7 @@ export function ExperimentsView({ strategy, versions, experiments, decisions, on
                   {selected && (
                     <ExperimentDetail
                       key={selected.id} experiment={selected} versionName={versionName} versionExists={Boolean(versions.data?.some(({ id }) => id === selected.versionId))}
-                      decisions={decisions.items} onRelaunch={onRelaunch} onCancel={cancel} onDecide={setDeciding}
+                      decisions={decisions.items} onRelaunch={onRelaunch} onCancel={cancel} onDecide={setDeciding} onCreateVersion={createVersion}
                     />
                   )}
                 </>

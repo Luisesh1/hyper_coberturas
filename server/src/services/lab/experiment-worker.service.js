@@ -36,6 +36,10 @@ const TIMINGS = {
   maxOutdatedRetries: 5,
 };
 const BENCHMARK_POINTS = 200;
+// Velas de las pruebas de un barrido o walk-forward: todas usan las mismas, y se
+// cargan una vez. Pocas y por poco tiempo: ocupan memoria fuera del presupuesto.
+const SHARED_SETS = 2;
+const SHARED_SET_MS = 10 * 60_000;
 const MAX_MESSAGE = 1_000;
 
 /**
@@ -100,6 +104,8 @@ function createExperimentWorker({
   config = defaultConfig.lab,
   logger = defaultLogger,
   timings,
+  // Al acabar una prueba de walk-forward, pone las de prueba que ya se puedan hacer.
+  advanceWalkForward = (experimentId) => require('./experiments.service').advanceWalkForward(experimentId),
 } = {}) {
   const times = { ...TIMINGS, ...timings };
   const { concurrency, leaseMs, maxAttempts } = config;
@@ -119,6 +125,7 @@ function createExperimentWorker({
   let runnerBusy = null;
   let frozenReason = 'La máquina está ocupada'; // motivo de la última congelación propia
   let loading = Promise.resolve();
+  const sharedSets = new Map(); // clave -> { set: Promise, until }
 
   const sleep = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });
 
@@ -157,6 +164,25 @@ function createExperimentWorker({
   }
 
   /**
+   * Las de una prueba de barrido o walk-forward se guardan un rato para las siguientes
+   * del mismo experimento y periodo. Un periodo sin cerrar (parcial) no: cambia.
+   */
+  function loadShared(run, request, signal) {
+    if (run.kind === 'single') return loadInTurn(request, signal);
+    const now = Date.now();
+    for (const [key, entry] of sharedSets) if (entry.until <= now) sharedSets.delete(key);
+    const key = JSON.stringify([run.experimentId, request]);
+    const known = sharedSets.get(key);
+    if (known) return untilAborted(known.set, signal);
+    const set = loadInTurn(request, signal);
+    sharedSets.set(key, { set, until: now + SHARED_SET_MS });
+    while (sharedSets.size > SHARED_SETS) sharedSets.delete(sharedSets.keys().next().value);
+    const forget = () => { if (sharedSets.get(key)?.set === set) sharedSets.delete(key); };
+    set.then((loaded) => { if (loaded.partial) forget(); }, forget);
+    return set;
+  }
+
+  /**
    * Devuelve lo que guarda finishRun. `metrics.coverage` lleva lo demás que diga
    * loadCandleSet sobre las velas (calentamiento y lo que añada), y lo que añada
    * simulate() va también con las métricas, salvo las líneas de la estrategia, que no se
@@ -166,7 +192,7 @@ function createExperimentWorker({
   async function execute(run, signal, onState) {
     const version = await versions.getVersion(run.userId, run.versionId);
     const { asset, timeframe, datasource } = run.config;
-    const candleSet = await untilAborted(loadInTurn({
+    const candleSet = await untilAborted(loadShared(run, {
       asset, timeframe, datasource, from: run.from, to: run.to, lane: 'batch', warmupBars: await simulation.getWarmupBars(version),
     }, signal), signal);
     const {
@@ -243,7 +269,10 @@ function createExperimentWorker({
     if (policy === 'final' || isExhausted) {
       if (isFree) failure.message = `${failure.message.replace(/([^.!?…])$/, '$1.')} Se reintentó ${run.requeues} veces. Vuelve a lanzarla más tarde.`;
       const isSaved = await save(() => repository.finishRun(run.id, run.leaseToken, { status: 'failed', error: failure }));
-      if (isSaved) await publish(run, { status: 'failed', errorCode: failure.code });
+      if (isSaved) {
+        await publish(run, { status: 'failed', errorCode: failure.code });
+        await advance(run);
+      }
       return;
     }
     // Antes de devolverla: si no, se reclamaría otra al instante.
@@ -251,6 +280,19 @@ function createExperimentWorker({
     if (policy === 'shared' && error.code === 'RUNNER_UNAVAILABLE') isRunnerInDoubt = true;
     const retries = isFree ? run.requeues : run.attempts - 1;
     await giveBack(run, { refund: isFree, retryAfter: Date.now() + backoff(retries), waiting: failure.code });
+  }
+
+  /**
+   * Walk-forward: al acabar el entrenamiento de una ventana, pone su prueba. Si falla,
+   * lo hará la siguiente que acabe; no lanza.
+   */
+  async function advance(run) {
+    if (run.kind !== 'walk_forward') return;
+    try {
+      await advanceWalkForward(run.experimentId);
+    } catch (error) {
+      logger.warn('lab_walk_forward_advance_failed', { experimentId: run.experimentId, error: error.message });
+    }
   }
 
   /** Si ya no es suya (la cancelaron desde otro proceso o la recuperó otro intento), la para. */
@@ -290,7 +332,10 @@ function createExperimentWorker({
         }
         const isSaved = await save(() => repository.finishRun(run.id, run.leaseToken, { status: 'completed', ...result }));
         pauses = 0;
-        if (isSaved) await publish(run, { status: 'completed' });
+        if (isSaved) {
+          await publish(run, { status: 'completed' });
+          await advance(run);
+        }
         else logger.info('lab_run_dropped', { runId: run.id });
       } catch (error) {
         await settleFailure(job, error);

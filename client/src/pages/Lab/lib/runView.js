@@ -52,6 +52,20 @@ export function lastStretch(series, share = 0.3) {
   return start && end.time > start.time ? { from, value: end.value - start.value } : null;
 }
 
+/**
+ * El aviso de una prueba legacy que, con las velas que tendrá un bot en vivo (menos que
+ * en el histórico), decidió otra cosa en alguna de las velas repetidas. null si no lo hay.
+ */
+export function historyWarning(run) {
+  const warnings = run?.metrics?.warnings;
+  return (Array.isArray(warnings) && warnings.find(({ code }) => code === 'LIVE_WINDOW_HISTORY')) || null;
+}
+
+/** El texto del aviso de historial, para la prueba y antes de cargar en una cuenta. */
+export function describeHistoryWarning({ checked, differing, window }) {
+  return `Usa más velas del pasado de las que tendrá un bot (${formatNumber(window, 0)} velas): repetida con esas, decidió otra cosa en ${formatNumber(differing, 0)} de ${formatNumber(checked, 0)} velas. El resultado en vivo puede no parecerse a este.`;
+}
+
 /** Lo que hay que saber antes de fiarse de las cifras: `[{ id, tone, title, text }]`. */
 export function runNotices(run, config = {}) {
   const notices = [];
@@ -76,6 +90,8 @@ export function runNotices(run, config = {}) {
   if (metrics && !Number(config.feeBps) && !Number(config.slippageBps)) {
     notices.push({ id: 'costs', tone: 'warn', title: 'Sin costes.', text: 'Se calculó sin comisiones ni deslizamiento: en real saldría peor.' });
   }
+  const history = historyWarning(run);
+  if (history) notices.unshift({ id: 'history', tone: 'warn', title: 'En vivo puede operar distinto.', text: describeHistoryWarning(history) });
   return notices;
 }
 

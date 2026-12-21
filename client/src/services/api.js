@@ -498,6 +498,7 @@ export const backtestingApi = {
 // ------------------------------------------------------------------
 export const labApi = {
   // { versionId | strategyId, config, hypothesis, params, repeat }. Con strategyId guarda antes el borrador.
+  // Barrido: kind 'sweep' y ranges; walk-forward: kind 'walk_forward', ranges, windows y trainPct.
   createExperiment: (payload) => request('POST', '/lab/experiments', payload),
   // { items, nextCursor, queue }. Los cambios llegan por WebSocket (lab_event): no hace falta sondear.
   listExperiments: ({ strategyId, status, cursor } = {}) =>
@@ -507,6 +508,10 @@ export const labApi = {
   // Con operaciones y curva: hasta 16 MB. El servidor corta el envío a los 2 minutos.
   getRun: (id, { signal } = {}) => request('GET', `/lab/runs/${id}`, null, { signal, timeoutMs: 120_000 }),
   compareRuns: (runIds) => request('POST', '/lab/runs/compare', { runIds }),
+  // { contract, params, maxCombinations, reservedPct }: lo que se puede barrer de una versión.
+  getSweepParams: (versionId) => request('GET', `/lab/versions/${versionId}/sweep`),
+  // «Crear versión»: congela como versión la combinación de esa prueba de un barrido o walk-forward.
+  createVersionFromRun: (runId) => request('POST', `/lab/runs/${runId}/version`, {}),
   listDecisions: (strategyId, { cursor } = {}) =>
     request('GET', `/lab/strategies/${strategyId}/decisions${buildQueryString({ cursor })}`),
   recordDecision: (strategyId, { versionId, decision, reason, experimentIds }) =>
