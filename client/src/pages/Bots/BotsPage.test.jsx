@@ -533,4 +533,78 @@ describe('BotsPage', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Reintentar' }));
     expect(trading.refreshAccounts).toHaveBeenCalled();
   });
+
+  describe('requisitos para operar con dinero real', () => {
+    const missing = (extra = []) => Object.assign(new Error('No cumple los requisitos para operar en real: …'), {
+      status: 400,
+      details: {
+        gates: [
+          { id: 'backtest', passed: false, waivable: true, detail: 'La última prueba válida tiene 12 operaciones y necesita 30.' },
+          { id: 'shadow', passed: false, waivable: true, detail: 'No hay ninguna sombra de esta versión en BTC 15m.' },
+          { id: 'account', passed: true, waivable: false, detail: 'Cuenta de bots, sin coberturas y sin otro bot activo en BTC.' },
+          ...extra,
+        ],
+      },
+    });
+
+    it('al activar sin cumplirlos dice qué falta, y con un motivo de 20 caracteres o más lo reintenta', async () => {
+      const active = buildBot({ status: 'active' });
+      botsApi.activate.mockRejectedValueOnce(missing()).mockResolvedValue(active);
+      botsApi.list.mockResolvedValue([buildBot()]);
+      renderPage();
+      await openBot();
+      await userEvent.click(screen.getByRole('button', { name: 'Activar' }));
+      await userEvent.click(await screen.findByRole('button', { name: 'Operar con dinero real' }));
+      const sheet = await screen.findByRole('dialog', { name: 'Activar sin cumplir los requisitos' });
+      expect(within(sheet).getByText(/tiene 12 operaciones y necesita 30/)).toBeTruthy();
+      expect(within(sheet).getByText(/No hay ninguna sombra/)).toBeTruthy();
+      expect(within(sheet).getAllByText('Falta')).toHaveLength(2);
+      expect(within(sheet).getByText('Cumplido')).toBeTruthy();
+      // Sin motivo, o corto, no se envía.
+      await userEvent.click(within(sheet).getByRole('button', { name: 'Activar con excepción' }));
+      expect(within(sheet).getByText(/Explica por qué, en 20 caracteres/)).toBeTruthy();
+      await userEvent.type(within(sheet).getByLabelText(/Motivo/), 'Muy corto');
+      await userEvent.click(within(sheet).getByRole('button', { name: 'Activar con excepción' }));
+      expect(within(sheet).getByText(/Faltan 12 caracteres/)).toBeTruthy();
+      expect(botsApi.activate).toHaveBeenCalledTimes(1);
+      await userEvent.type(within(sheet).getByLabelText(/Motivo/), ' pero ya lo he visto bien');
+      await userEvent.click(within(sheet).getByRole('button', { name: 'Activar con excepción' }));
+      await waitFor(() => expect(botsApi.activate).toHaveBeenLastCalledWith(21, 1710000000000, 'Muy corto pero ya lo he visto bien'));
+      await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Activar sin cumplir los requisitos' })).toBeNull());
+    });
+
+    it('si falla el de cuenta no ofrece excepción: dice cómo marcarla para bots', async () => {
+      const refused = missing();
+      refused.details.gates[2] = { id: 'account', passed: false, waivable: false, detail: 'Esta cuenta no está asignada a bots. Asígnale el uso «Bots» en Cuentas, sin posiciones ni órdenes abiertas.' };
+      botsApi.activate.mockRejectedValueOnce(refused);
+      renderPage();
+      await openBot();
+      await userEvent.click(screen.getByRole('button', { name: 'Activar' }));
+      await userEvent.click(await screen.findByRole('button', { name: 'Operar con dinero real' }));
+      const sheet = await screen.findByRole('dialog', { name: 'Activar sin cumplir los requisitos' });
+      expect(within(sheet).getAllByText(/no admite excepción/).length).toBeGreaterThan(0);
+      expect(within(sheet).queryByLabelText(/Motivo/)).toBeNull();
+      expect(within(sheet).queryByRole('button', { name: 'Activar con excepción' })).toBeNull();
+      expect(within(sheet).getAllByRole('link', { name: 'Cuentas' })[0].getAttribute('href')).toBe('/config?section=accounts');
+    });
+
+    it('al crear un bot real sin cumplirlos se puede crear con el motivo', async () => {
+      botsApi.create.mockRejectedValueOnce(missing()).mockResolvedValue(buildBot({ id: 30, status: 'draft' }));
+      renderPage('/laboratorio/bots?bot=nuevo');
+      await userEvent.selectOptions(await screen.findByLabelText(/^Estrategia/), '11');
+      await userEvent.click(screen.getByRole('button', { name: 'Crear bot' }));
+      const sheet = await screen.findByRole('dialog', { name: 'Crear sin cumplir los requisitos' });
+      await userEvent.type(within(sheet).getByLabelText(/Motivo/), 'La he seguido a mano dos semanas');
+      await userEvent.click(within(sheet).getByRole('button', { name: 'Crear con excepción' }));
+      await waitFor(() => expect(botsApi.create).toHaveBeenLastCalledWith(expect.objectContaining({ strategyId: 11, waiverReason: 'La he seguido a mano dos semanas' })));
+      expect(botsApi.create.mock.calls[0][0].waiverReason).toBeUndefined();
+    });
+
+    it('un bot anterior al Laboratorio sin versión no se presenta como listo para activar', async () => {
+      botsApi.list.mockResolvedValue([buildBot({ version: null, gateExemptReason: 'pre_lab' })]);
+      renderPage();
+      await openBot();
+      expect(await screen.findByText(/no tiene versión: no se puede activar así/)).toBeTruthy();
+    });
+  });
 });

@@ -126,4 +126,12 @@ describe('ModalShell', () => {
     await userEvent.keyboard('{Escape}');
     expect(onClose).toHaveBeenCalledTimes(1);
   });
+
+  it('la variante sheet es un diálogo como los demás, con sus clases de hoja (abajo y a todo el ancho en el teléfono)', () => {
+    renderShell({ variant: 'sheet' });
+    const dialog = screen.getByRole('dialog', { name: 'Editar configuración' });
+    expect(dialog.className).toMatch(/sheet/);
+    expect(screen.getByTestId('modal-overlay').className).toMatch(/overlaySheet/);
+    expect(dialog.getAttribute('aria-modal')).toBe('true');
+  });
 });

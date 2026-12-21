@@ -477,7 +477,8 @@ export const botsApi = {
   // como versión. `acceptParity`: la persona ha visto lo que cambia al pasar a la ejecución nueva.
   updateVersion: (id, { strategyVersionId, acceptParity = false } = {}) => request('POST', `/bots/${id}/update-version`, { strategyVersionId, acceptParity }),
   // `updatedAt`: el del bot que se le enseñó al usuario; si ya cambió, el servidor lo rechaza.
-  activate: (id, updatedAt) => request('POST', `/bots/${id}/activate`, { updatedAt }),
+  // `waiverReason`: sin cumplir los requisitos para operar en real, por qué se activa igualmente.
+  activate: (id, updatedAt, waiverReason) => request('POST', `/bots/${id}/activate`, { updatedAt, ...(waiverReason && { waiverReason }) }),
   pause: (id) => request('POST', `/bots/${id}/pause`, {}),
   stop: (id) => request('POST', `/bots/${id}/stop`, {}),
   getRuns: (id) => request('GET', `/bots/${id}/runs`),
@@ -511,6 +512,21 @@ export const labApi = {
     request('GET', `/lab/strategies/${strategyId}/decisions${buildQueryString({ cursor })}`),
   recordDecision: (strategyId, { versionId, decision, reason, experimentIds }) =>
     request('POST', `/lab/strategies/${strategyId}/decisions`, { versionId, decision, reason, experimentIds }),
+  // Requisitos para operar en real: { ready, gates: [backtest, shadow, account] }.
+  getGates: ({ versionId, asset, timeframe, accountId }) =>
+    request('GET', `/lab/gates${buildQueryString({ versionId, asset, timeframe, accountId })}`),
+  // Sombras: precios en vivo y dinero simulado, sin cuenta.
+  listShadows: () => request('GET', '/lab/shadows'),
+  startShadow: ({ versionId, config, equityUsd }) => request('POST', '/lab/shadows', { versionId, config, equityUsd }),
+  stopShadow: (id) => request('POST', `/lab/shadows/${id}/stop`, {}),
+  // Paso a real: pedirlo (de una sombra) y que la persona lo apruebe o lo rechace.
+  listLiveRequests: () => request('GET', '/lab/live-requests'),
+  proposeLive: ({ shadowId, config, note }) => request('POST', '/lab/live-requests', { shadowId, ...(config && { config }), ...(note && { note }) }),
+  // Crea el bot real en borrador. `confirm: true` siempre: lo confirma la persona en la pantalla.
+  approveLive: (id, { accountId, sizeUsd, leverage, maxDailyLossUsd, waiverReason }) => request('POST', `/lab/live-requests/${id}/approve`, {
+    accountId, sizeUsd, leverage, maxDailyLossUsd, ...(waiverReason && { waiverReason }), confirm: true,
+  }),
+  rejectLive: (id, reason) => request('POST', `/lab/live-requests/${id}/reject`, { reason }),
   // { versionId, config, params, overlays }. Una a la vez: al abortar `signal`, el servidor la para.
   simulate: (payload, { signal } = {}) => request('POST', '/lab/simulate', payload, {
     signal,

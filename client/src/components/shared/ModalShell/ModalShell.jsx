@@ -58,14 +58,18 @@ export default function ModalShell({
   const handleDialogKeyDown = useDialogFocus(dialogRef);
 
   const isDrawer = variant === 'drawer';
+  // 'sheet': en el teléfono sube desde abajo, a todo el ancho; en pantalla grande, como 'center'.
+  const isSheet = variant === 'sheet';
   const overlayClass = [
     styles.overlay,
     isDrawer ? styles.overlayDrawer : '',
+    isSheet ? styles.overlaySheet : '',
     stacked ? styles.overlayStacked : '',
   ].filter(Boolean).join(' ');
   const surfaceClass = [
     isDrawer ? styles.drawer : styles.modal,
     isDrawer ? '' : styles[`size_${size}`],
+    isSheet ? styles.sheet : '',
     className,
   ].filter(Boolean).join(' ');
 

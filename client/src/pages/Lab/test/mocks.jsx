@@ -60,4 +60,7 @@ export function answerDefaults({ strategiesApi, botsApi, indicatorsApi, labApi }
   labApi.getExperiment.mockImplementation(async (id) => experiment(id));
   labApi.getRun.mockImplementation(async (id) => fullRun(id));
   labApi.listDecisions.mockResolvedValue(page([]));
+  labApi.getGates?.mockResolvedValue({ ready: false, gates: [] });
+  labApi.listShadows?.mockResolvedValue([]);
+  labApi.listLiveRequests?.mockResolvedValue(page([]));
 }

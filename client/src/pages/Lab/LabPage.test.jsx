@@ -9,7 +9,7 @@ const api = vi.hoisted(() => {
     strategiesApi: fns('list', 'getById', 'create', 'update', 'remove', 'validateDraft', 'listVersions', 'saveVersion', 'getVersion', 'diffVersions'),
     indicatorsApi: fns('list', 'create', 'update', 'remove'),
     botsApi: fns('list', 'getById', 'getRuns'),
-    labApi: fns('listExperiments', 'getExperiment', 'createExperiment', 'cancelExperiment', 'getRun', 'compareRuns', 'listDecisions', 'recordDecision'),
+    labApi: fns('listExperiments', 'getExperiment', 'createExperiment', 'cancelExperiment', 'getRun', 'compareRuns', 'listDecisions', 'recordDecision', 'getGates', 'listShadows', 'startShadow', 'stopShadow', 'listLiveRequests', 'proposeLive', 'approveLive', 'rejectLive'),
     backtestingApi: fns('simulate'),
     marketApi: fns('getCandles'),
   };
@@ -346,5 +346,48 @@ describe('despliegue', () => {
     await click('Más acciones');
     expect(screen.getByRole('button', { name: 'Archivar estrategia' }).disabled).toBe(true);
     expect(screen.getByText(/La usa un bot activo \(#12\)/)).toBeTruthy();
+  });
+
+  const liveShadow = (extra = {}) => ({
+    id: 5, mode: 'shadow', strategyId: 7, version: { id: 42, number: 2 }, asset: 'BTC', timeframe: '1h', sizeUsd: 100, leverage: 2, status: 'active',
+    runtime: {}, lastError: null, lastCandleAt: Date.now() - 3_600_000, createdAt: Date.now() - 86_400_000,
+    shadow: { equityUsd: 1000, realizedPnl: 0, position: null, startedAt: Date.now() - 86_400_000, gaps: [] },
+    evidence: { activeMs: 86_400_000, gapMs: 0, closedOperations: 2, fundingComplete: true }, ...extra,
+  });
+
+  it('separa los bots reales de las sombras, y sin sombra de la versión no deja pasar a real', async () => {
+    botsApi.list.mockResolvedValue([{ id: 12, strategyId: 7, status: 'paused', version: { id: 42, number: 2 }, account: { alias: 'Bots' }, asset: 'BTC', timeframe: '1h', leverage: 3, sizeUsd: 10, gateExemptReason: 'pre_lab' }]);
+    labApi.listShadows.mockResolvedValue([liveShadow(), liveShadow({ id: 6, strategyId: 99 })]);
+    labApi.getGates.mockResolvedValue({ ready: false, gates: [
+      { id: 'backtest', passed: false, waivable: true, current: { trades: 3 }, required: { trades: 30 }, detail: 'Faltan operaciones.' },
+      { id: 'shadow', passed: false, waivable: true, current: { days: 1, closedOperations: 2 }, required: { days: 14, closedOperations: 10 }, detail: 'Lleva 1 día.' },
+      { id: 'account', passed: false, waivable: false, detail: 'Elige la cuenta.' },
+    ] });
+    renderLab('/laboratorio/7/despliegue?version=41');
+    const real = await screen.findByRole('region', { name: 'Bots reales de esta estrategia' });
+    expect(within(real).getByText('Anterior al Laboratorio')).toBeTruthy();
+    const shadows = await screen.findByRole('region', { name: 'Sombras de esta estrategia' });
+    expect(await within(shadows).findByRole('article', { name: 'Sombra #5' })).toBeTruthy();
+    expect(within(shadows).queryByRole('article', { name: 'Sombra #6' })).toBeNull();
+    expect(within(shadows).getByText(/2 de 5 en uso · dinero simulado/)).toBeTruthy();
+    // Los requisitos de la v1: la cuenta se elige al aprobar.
+    expect(await screen.findByText('Faltan operaciones.')).toBeTruthy();
+    expect(screen.queryByText('Elige la cuenta.')).toBeNull();
+    expect(labApi.getGates).toHaveBeenCalledWith({ versionId: 41, asset: 'BTC', timeframe: '1h' });
+    // La sombra es de la v2: con la v1 elegida no hay de dónde pasar a real.
+    expect(screen.getByRole('button', { name: 'Pasar a real…' }).disabled).toBe(true);
+    expect(screen.getByText(/Inicia antes una sombra de la v1 en BTC 1h/)).toBeTruthy();
+  });
+
+  it('lo que pide una aplicación queda pendiente: solo se aprueba revisándolo y confirmándolo', async () => {
+    labApi.listShadows.mockResolvedValue([liveShadow()]);
+    labApi.getGates.mockResolvedValue({ ready: true, gates: [] });
+    labApi.listLiveRequests.mockResolvedValue(page([{ id: 70, strategyId: 7, versionId: 42, shadowId: 5, asset: 'BTC', timeframe: '1h', status: 'pending', createdByGrantId: 9, config: {} }]));
+    renderLab('/laboratorio/7/despliegue?version=42');
+    expect(await screen.findByText(/Una aplicación conectada pide/)).toBeTruthy();
+    expect(labApi.approveLive).not.toHaveBeenCalled();
+    await click('Revisar y aprobar');
+    expect(await screen.findByRole('heading', { name: 'Pasar la v2 a real' })).toBeTruthy();
+    expect(labApi.approveLive).not.toHaveBeenCalled();
   });
 });

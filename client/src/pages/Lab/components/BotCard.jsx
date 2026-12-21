@@ -9,6 +9,26 @@ import styles from './BotCard.module.css';
 
 const TONES = { active: 'ok', paused: 'warn', error: 'bad' };
 
+/** Los máximos que aprobó la persona al pasarlo a real (subirlos pide otra aprobación). */
+export function limitsText(bot) {
+  const parts = [
+    bot.maxSizeUsd != null && `${formatUsd(bot.maxSizeUsd)} por operación`,
+    bot.maxLeverage != null && `x${bot.maxLeverage}`,
+    bot.maxDailyLossUsd != null && `pérdida de ${formatUsd(bot.maxDailyLossUsd)} al día`,
+  ].filter(Boolean);
+  return parts.length ? `Máximos aprobados: ${parts.join(', ')}. Para subirlos hace falta otra aprobación.` : null;
+}
+
+/**
+ * Un bot de antes del Laboratorio no necesita pruebas ni sombra con su versión, activo y
+ * temporalidad. Sin versión no se puede activar tal cual: antes hay que fijarle una.
+ */
+export function preLabText(bot) {
+  if (bot.gateExemptReason !== 'pre_lab') return null;
+  if (!bot.version) return 'Existía antes del Laboratorio, pero no tiene versión: no se puede activar así. Con «Actualizar bot» se le fija una; si no cambias su estrategia, activo ni temporalidad, seguirá sin necesitar pruebas ni sombra.';
+  return 'Existía antes del Laboratorio: con esta versión, activo y temporalidad no necesita pruebas ni sombra. Si cambias alguno, sí.';
+}
+
 /** Un bot de la estrategia. Lo demás se maneja en su ficha, con sus avisos y confirmaciones. `children`: más botones. */
 export function BotCard({ bot, account, error = null, children }) {
   const problem = describeMixedAccount(bot, account) || describeError(bot, account) || describePendingStop(bot);
@@ -18,10 +38,14 @@ export function BotCard({ bot, account, error = null, children }) {
         <span className={ui.row}>
           {isReal(bot) && <Tag tone="real">Real</Tag>}
           <strong>#{bot.id} · {versionLabel(bot)}</strong>
+          {bot.gateExemptReason === 'pre_lab' && <Tag tone="info">Anterior al Laboratorio</Tag>}
+          {bot.gateExemptReason === 'excepcion' && <Tag tone="warn">Con excepción</Tag>}
         </span>
         <Tag tone={TONES[bot.status]}>{statusLabel(bot.status)}</Tag>
       </div>
       <p className={ui.muted}>{bot.status === 'active' ? 'Opera' : 'Operaría'} {bot.asset} {bot.timeframe} con dinero real en «{bot.account?.alias || 'sin cuenta'}»: {formatUsd(bot.sizeUsd ?? bot.size)} por operación a {bot.leverage}x.</p>
+      {preLabText(bot) && <p className={ui.muted}>{preLabText(bot)}</p>}
+      {limitsText(bot) && <p className={ui.muted}>{limitsText(bot)}</p>}
       {bot.managedPosition && <p>Posición registrada: {positionLabel({ asset: bot.asset, ...bot.managedPosition })}</p>}
       {problem && <p className={ui.error}>⚠ {problem}</p>}
       {bot.hasPendingChanges === true && <p className={ui.muted}>El borrador tiene cambios que este bot aún no usa.</p>}

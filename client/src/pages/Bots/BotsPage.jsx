@@ -24,6 +24,8 @@ import { BotVersionHint } from './components/BotVersionHint';
 import { BotActionBar } from './components/BotActionBar';
 import { BotLiveStatus } from './components/BotLiveStatus';
 import { BotRunLogs } from './components/BotRunLogs';
+import { GateWaiverSheet } from './components/GateWaiverSheet';
+import { limitsText, preLabText } from '../Lab/components/BotCard';
 import { TIMEFRAMES } from '../../config/timeframes';
 import {
   PARITY_CHANGES, START_LABEL, executionLabel, needsParityConsent, positionLabel, protectionHint, saveBlock, statusLabel, versionLabel,
@@ -212,6 +214,17 @@ function BotsPage({ selectedAsset }) {
     if (id) guard.allow(() => route.open(id));
   };
 
+  /** Reintenta crear o activar con el motivo de la excepción; devuelve si se hizo. */
+  const waive = async (waiverReason) => {
+    const block = botForm.gateBlock;
+    if (block.kind === 'create') {
+      const id = await botForm.save({ acceptParity: needsParityConsent(selected), waiverReason });
+      if (id) guard.allow(() => route.open(id));
+      return Boolean(id);
+    }
+    return botForm.action('activate', block.updatedAt, { waiverReason });
+  };
+
   const { form, errors, update } = botForm;
   const accountOf = (id) => accounts.find((a) => Number(a.id) === Number(id)) || null;
   const selectedStrategy = strategies.find((s) => Number(s.id) === Number(form.strategyId)) || null;
@@ -263,6 +276,7 @@ function BotsPage({ selectedAsset }) {
                 <span className={`${styles.statusBadge} ${styles[`status_${shown.status}`]}`}>{statusLabel(shown.status)}</span>
               </div>
               <p className={styles.sub}>Opera {shown.asset} en {formatAccountIdentity(shown.account)} · {executionLabel(shown)}</p>
+              {(preLabText(shown) || limitsText(shown)) && <p className={styles.sub}>{[preLabText(shown), limitsText(shown)].filter(Boolean).join(' ')}</p>}
               <BotNotices
                 bot={shown}
                 account={accountOf(shown.accountId)}
@@ -425,6 +439,13 @@ function BotsPage({ selectedAsset }) {
         </div>
       </div>
 
+      {botForm.gateBlock && (
+        <GateWaiverSheet
+          key={`${botForm.gateBlock.kind}:${botForm.gateBlock.message}`}
+          block={botForm.gateBlock} asset={botForm.gateBlock.kind === 'create' ? form.asset : selected?.asset}
+          onSubmit={waive} onClose={botForm.clearGateBlock}
+        />
+      )}
       <ConfirmDialog {...(guard.dialog.open ? guard.dialog : dialog)} />
     </div>
     </LabHome>

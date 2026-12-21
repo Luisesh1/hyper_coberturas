@@ -26,6 +26,7 @@
 .tag_bad { color: var(--status-error); background: var(--status-error-bg); }
 .tag_info { color: var(--status-info); background: var(--status-info-bg); }
 .tag_real { border-radius: 4px; background: #b91c1c; color: #fff; }
+.tag_shadow { border-radius: 4px; background: none; color: var(--uni-violet); box-shadow: inset 0 0 0 1px var(--uni-violet); }
 
 .segment { display: inline-flex; gap: 2px; max-width: 100%; padding: 3px; background: var(--bg-card); border: 1px solid var(--border); border-radius: var(--radius-md); overflow-x: auto; scrollbar-width: none; }
 .card .segment { background: var(--bg-input); }

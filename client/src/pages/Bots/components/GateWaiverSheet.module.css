@@ -1,0 +1,6 @@
+.stack { display: flex; flex-direction: column; gap: 12px; min-width: 0; overflow-wrap: anywhere; }
+.field { display: flex; flex-direction: column; gap: 6px; }
+.field > span { color: var(--text-secondary); font-size: 0.8rem; font-weight: 700; }
+.field textarea { width: 100%; min-height: 88px; font: inherit; }
+.hint { color: var(--text-secondary); font-size: 0.78rem; }
+.error { color: var(--status-error); font-size: 0.8rem; font-weight: 600; }

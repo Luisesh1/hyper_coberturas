@@ -1,40 +1,67 @@
-import { useState } from 'react';
+import { useCallback, useMemo, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { ConfirmDialog } from '../../../components/shared/ConfirmDialog';
+import { Notice } from '../../../components/shared/Notice';
 import { ReasonedAction } from '../../../components/shared/ReasonedAction';
 import { SkeletonCardList } from '../../../components/shared/Skeleton';
 import { useTradingContext } from '../../../context/TradingContext';
 import { useConfirmAction } from '../../../hooks/useConfirmAction';
-import { botsApi } from '../../../services/api';
-import { isUsableByBots } from '../../../utils/accountPurpose';
+import { useRequest } from '../../../hooks/useRequest';
+import { botsApi, labApi } from '../../../services/api';
 import { updateBlock } from '../../Bots/botView';
 import { botPath, strategyPath } from '../labRoutes';
 import { describeLabError } from '../lib/labErrors';
-import { plural, signedUsd } from '../lib/labFormat';
 import ui from '../Lab.module.css';
 import { BotCard } from '../components/BotCard';
 import { PARITY_REQUIRED, changeConsents, consentFields } from '../components/ChangeConsents';
 import { Field } from '../components/Field';
+import { GateList } from '../components/GateList';
+import { LiveRequestSheet, RejectRequestSheet } from '../components/LiveRequestSheet';
 import { LoadError } from '../components/LoadError';
+import { ShadowCard, StartShadowSheet } from '../components/ShadowPanel';
 import styles from './DeployView.module.css';
 
-const ACCOUNTS = '/config?section=accounts';
+const MAX_SHADOWS = 5;
 
-export function DeployView({ strategy, versions, bots, allBots, experiments, decisions }) {
+/** Los activos que se pueden elegir: los de la estrategia, sin el comodín «*». */
+const assetsOf = (strategy) => (strategy.assetUniverse || []).filter((asset) => asset && asset !== '*');
+
+/**
+ * Poner una versión a operar: primero en sombra (precios en vivo, dinero simulado),
+ * después con dinero real. Pasar a real lo aprueba aquí la persona con su sesión: lo
+ * que pida una aplicación queda como solicitud que solo ella puede aprobar o rechazar.
+ */
+export function DeployView({ strategy, versions, bots, allBots, decisions }) {
   const navigate = useNavigate();
-  const { accounts = [], accountsError, isLoadingAccounts, addNotification } = useTradingContext();
+  const { accounts = [], addNotification } = useTradingContext();
   const [params, setParams] = useSearchParams();
   const { dialog, confirm } = useConfirmAction();
   const [changingId, setChangingId] = useState(null);
   const [failure, setFailure] = useState(null); // { botId, error }
+  const [sheet, setSheet] = useState(null); // { kind: 'shadow' | 'live' | 'reject', request? }
+  const [stoppingId, setStoppingId] = useState(null);
   const list = versions.data || [];
   const version = list.find(({ id }) => String(id) === params.get('version')) || list[0] || null;
+  const assets = assetsOf(strategy);
+  const asset = assets.includes(params.get('activo')) ? params.get('activo') : assets[0] || 'BTC';
+  const timeframe = strategy.timeframe;
   const accountOf = (id) => accounts.find((account) => Number(account.id) === Number(id)) || null;
+  const setParam = (name, value) => setParams((prev) => { const next = new URLSearchParams(prev); next.set(name, value); return next; }, { replace: true });
+
+  const gates = useRequest(useMemo(() => (version ? () => labApi.getGates({ versionId: version.id, asset, timeframe }) : null), [version, asset, timeframe]));
+  const shadows = useRequest(useCallback(() => labApi.listShadows(), []));
+  const requests = useRequest(useCallback(() => labApi.listLiveRequests(), []));
+  const mine = (shadows.data || []).filter(({ strategyId }) => Number(strategyId) === Number(strategy.id));
+  const activeShadows = (shadows.data || []).filter(({ status }) => status !== 'stopped').length;
+  // La sombra de la que sale el paso a real: la más reciente de esta versión, activo y temporalidad.
+  const source = version ? mine.filter((item) => item.version?.id === version.id && item.asset === asset && item.timeframe === timeframe).sort((a, b) => b.id - a.id)[0] || null : null;
+  const pending = (requests.data?.items || []).filter((item) => Number(item.strategyId) === Number(strategy.id) && item.status === 'pending');
+  const shadowGates = (gates.data?.gates || []).filter(({ id }) => id !== 'account');
+
+  const refresh = () => { gates.retry(); shadows.retry(); requests.retry(); allBots.retry(); };
 
   // El bot se crea o cambia con esta versión: el borrador ni se lee ni se toca.
   const load = () => navigate(botPath('nuevo', { estrategia: String(strategy.id), version: String(version.id) }));
-  // Lo que haya que aceptar (la ejecución nueva, si el bot usa la anterior) se
-  // enseña en el mismo diálogo y solo se envía si la persona confirma.
   const ask = (bot, consents) => {
     const hasOwnParams = Object.keys(bot.params || {}).length > 0;
     const base = `Pasará ${bot.version ? `de la v${bot.version.number} ` : ''}a la v${version.number}, con la misma cuenta y el mismo tamaño. No se activará solo.${hasOwnParams ? ' Conserva sus parámetros propios: si cambian algo, se guardará una versión con ellos y el mismo código.' : ''}`;
@@ -71,86 +98,159 @@ export function DeployView({ strategy, versions, bots, allBots, experiments, dec
     }
   };
 
+  const startShadow = async (payload) => {
+    const created = await labApi.startShadow(payload);
+    setSheet(null);
+    addNotification('success', `Sombra #${created.id} iniciada: sigue ${created.asset} ${created.timeframe} con dinero simulado`);
+    refresh();
+  };
+  const stopShadow = async (shadow) => {
+    const ok = await confirm({
+      title: `Detener la sombra #${shadow.id}`,
+      message: 'Deja de seguir los precios. Lo que hizo se conserva, pero no seguirá sumando días ni operaciones para pasar a real.',
+      confirmLabel: 'Detener', variant: 'info',
+    });
+    if (!ok) return;
+    setStoppingId(shadow.id);
+    try {
+      await labApi.stopShadow(shadow.id);
+      shadows.retry();
+      gates.retry();
+    } catch (error) {
+      addNotification('error', `No se ha podido detener la sombra #${shadow.id}: ${describeLabError(error)}`);
+    } finally {
+      setStoppingId(null);
+    }
+  };
+  const approved = (bot) => {
+    setSheet(null);
+    addNotification('success', `Bot real #${bot.id} creado en borrador: actívalo desde Bots cuando quieras`);
+    refresh();
+  };
+  const rejected = () => {
+    setSheet(null);
+    addNotification('success', 'Solicitud rechazada');
+    requests.retry();
+  };
+  const shadowOf = (request) => mine.find(({ id }) => id === request.shadowId) || null;
+  const liveReason = !version ? null
+    : !source ? `Inicia antes una sombra de la v${version.number} en ${asset} ${timeframe}: el paso a real sale de ella.`
+      : null;
+  const shadowReason = activeShadows >= MAX_SHADOWS ? `Ya tienes ${MAX_SHADOWS} sombras en uso: detén una para iniciar otra.` : null;
+
   return (
     <div className={styles.grid}>
-      <section className={ui.card} aria-label="Poner a operar">
+      <section className={ui.card} aria-label="Pasar a real">
         <div className={ui.stack}>
-          <h2 className={ui.cardTitle}>Poner a operar</h2>
+          <h2 className={ui.cardTitle}>Pasar a real</h2>
           {versions.error && <LoadError what="No se han podido cargar las versiones" error={versions.error} onRetry={versions.retry} />}
           {versions.data && !version && <p>Guarda antes una versión: los bots trabajan siempre con una versión fija. <Link to={strategyPath(strategy.id)}>Ir al código</Link></p>}
           {version && (
             <>
-              <Field label="Versión">
-                <select value={version.id} onChange={(event) => setParams({ version: event.target.value }, { replace: true })}>
-                  {list.map(({ id, number, changeNote }) => <option key={id} value={id}>v{number}{changeNote ? ` · ${changeNote.slice(0, 60)}` : ''}</option>)}
-                </select>
-              </Field>
-              <ul className={styles.facts}>
-                <TestFact strategyId={strategy.id} version={version} experiments={experiments} />
-                <DecisionFact strategyId={strategy.id} version={version} decisions={decisions} />
-                <AccountFact accounts={accounts} error={accountsError} isLoading={isLoadingAccounts} />
-              </ul>
-              <div className={ui.actions}><button type="button" className="btn btn-primary" onClick={load}>Cargar la v{version.number} en una cuenta</button></div>
-              <p className={ui.muted}>Se abre un bot nuevo con esa versión para elegir la cuenta y el tamaño. No opera hasta que lo actives y confirmes.</p>
+              <div className={ui.fields}>
+                <Field label="Versión">
+                  <select value={version.id} onChange={(event) => setParam('version', event.target.value)}>
+                    {list.map(({ id, number, changeNote }) => <option key={id} value={id}>v{number}{changeNote ? ` · ${changeNote.slice(0, 60)}` : ''}</option>)}
+                  </select>
+                </Field>
+                <Field label="Activo" hint={`Velas de ${timeframe}`}>
+                  {assets.length > 1
+                    ? <select value={asset} onChange={(event) => setParam('activo', event.target.value)}>{assets.map((item) => <option key={item} value={item}>{item}</option>)}</select>
+                    : <input value={asset} readOnly />}
+                </Field>
+              </div>
+              <p className={ui.muted}>Con dinero real solo opera lo que se ha probado: la prueba con precios pasados y la sombra tienen que ser de esta versión, en {asset} y con velas de {timeframe}. La cuenta se elige al aprobar.</p>
+              {gates.isLoading && <SkeletonCardList count={1} height={90} />}
+              {gates.error && <LoadError what="No se han podido comprobar los requisitos" error={gates.error} onRetry={gates.retry} />}
+              {gates.data && <GateList gates={shadowGates} asset={asset} />}
+              <DecisionFact strategyId={strategy.id} version={version} decisions={decisions} />
+              {pending.map((request) => (
+                <Notice key={request.id} tone="warn" actions={(
+                  <>
+                    <button type="button" className="btn btn-primary" onClick={() => setSheet({ kind: 'live', request })} disabled={!shadowOf(request) || !list.some(({ id }) => id === request.versionId)}>Revisar y aprobar</button>
+                    <button type="button" className="btn btn-secondary" onClick={() => setSheet({ kind: 'reject', request })}>Rechazar</button>
+                  </>
+                )}>
+                  <strong>{request.createdByGrantId ? 'Una aplicación conectada pide' : 'Pendiente:'} pasar a real la sombra #{request.shadowId}</strong>
+                  {' '}({request.asset} {request.timeframe}). Solo tú puedes aprobarla, con tu sesión.
+                  {request.note ? <> Nota: «{request.note}».</> : null}
+                </Notice>
+              ))}
+              <div className={ui.actions}>
+                <ReasonedAction className="btn-primary" reason={liveReason} onClick={() => setSheet({ kind: 'live' })}>Pasar a real…</ReasonedAction>
+                <ReasonedAction className="btn-secondary" reason={shadowReason} onClick={() => setSheet({ kind: 'shadow' })}>Iniciar sombra</ReasonedAction>
+              </div>
+              <p className={ui.muted}>
+                Otra forma: <button type="button" className={styles.link} onClick={load}>Cargar la v{version.number} en una cuenta</button> desde Bots. También pide los requisitos o un motivo para saltártelos.
+              </p>
             </>
           )}
         </div>
       </section>
-      <section className={ui.card} aria-label="Bots de esta estrategia">
-        <div className={ui.stack}>
-          <div className={ui.spread}><h2 className={ui.cardTitle}>Bots de esta estrategia</h2><span className={ui.muted}>Dinero real</span></div>
-          {allBots.isLoading && <SkeletonCardList count={1} height={120} />}
-          {allBots.error && <LoadError what="No se han podido cargar los bots" error={allBots.error} onRetry={allBots.retry} />}
-          {allBots.data && !bots.length && <p className={ui.muted}>Ningún bot la usa todavía.</p>}
-          {bots.map((bot) => (
-            <BotCard key={bot.id} bot={bot} account={accountOf(bot.accountId)} error={failure?.botId === bot.id ? describeLabError(failure.error) : null}>
-              {version && bot.version?.id !== version.id && (
-                <ReasonedAction className="btn-secondary" reason={updateBlock(bot)} disabled={changingId !== null} aria-label={`Cambiar el bot #${bot.id} a la v${version.number}`} onClick={() => change(bot)}>
-                  {changingId === bot.id ? 'Cambiando…' : `Cambiar a la v${version.number}`}
-                </ReasonedAction>
-              )}
-            </BotCard>
-          ))}
-        </div>
-      </section>
+
+      <div className={ui.stack}>
+        <section className={ui.card} aria-label="Bots reales de esta estrategia">
+          <div className={ui.stack}>
+            <div className={ui.spread}><h2 className={ui.cardTitle}>Bots reales</h2><span className={ui.muted}>Dinero real</span></div>
+            {allBots.isLoading && <SkeletonCardList count={1} height={120} />}
+            {allBots.error && <LoadError what="No se han podido cargar los bots" error={allBots.error} onRetry={allBots.retry} />}
+            {allBots.data && !bots.length && <p className={ui.muted}>Ningún bot real la usa todavía.</p>}
+            {bots.map((bot) => (
+              <BotCard key={bot.id} bot={bot} account={accountOf(bot.accountId)} error={failure?.botId === bot.id ? describeLabError(failure.error) : null}>
+                {version && bot.version?.id !== version.id && (
+                  <ReasonedAction className="btn-secondary" reason={updateBlock(bot)} disabled={changingId !== null} aria-label={`Cambiar el bot #${bot.id} a la v${version.number}`} onClick={() => change(bot)}>
+                    {changingId === bot.id ? 'Cambiando…' : `Cambiar a la v${version.number}`}
+                  </ReasonedAction>
+                )}
+              </BotCard>
+            ))}
+          </div>
+        </section>
+        <section className={ui.card} aria-label="Sombras de esta estrategia">
+          <div className={ui.stack}>
+            <div className={ui.spread}>
+              <h2 className={ui.cardTitle}>En sombra</h2>
+              <span className={ui.muted}>{shadows.data ? `${activeShadows} de ${MAX_SHADOWS} en uso · ` : ''}dinero simulado</span>
+            </div>
+            {shadows.isLoading && <SkeletonCardList count={1} height={120} />}
+            {shadows.error && <LoadError what="No se han podido cargar las sombras" error={shadows.error} onRetry={shadows.retry} />}
+            {shadows.data && !mine.length && <p className={ui.muted}>Ninguna sombra de esta estrategia. Una sombra sigue los precios en vivo con dinero simulado: así se ve cómo opera antes de arriesgar nada.</p>}
+            {mine.map((shadow) => (
+              <ShadowCard key={shadow.id} shadow={shadow} onStop={stopShadow} isBusy={stoppingId === shadow.id} />
+            ))}
+          </div>
+        </section>
+      </div>
+
+      {sheet?.kind === 'shadow' && version && (
+        <StartShadowSheet version={version} asset={asset} timeframe={timeframe} onSubmit={startShadow} onClose={() => setSheet(null)} />
+      )}
+      {sheet?.kind === 'live' && (() => {
+        const request = sheet.request || null;
+        const shadow = request ? shadowOf(request) : source;
+        const target = request ? list.find(({ id }) => id === request.versionId) : version;
+        if (!shadow || !target) return null;
+        return (
+          <LiveRequestSheet
+            version={target} asset={request?.asset ?? asset} timeframe={request?.timeframe ?? timeframe} shadow={shadow} request={request}
+            accounts={accounts} onClose={() => setSheet(null)} onDone={approved}
+          />
+        );
+      })()}
+      {sheet?.kind === 'reject' && <RejectRequestSheet request={sheet.request} onClose={() => setSheet(null)} onDone={rejected} />}
       <ConfirmDialog {...dialog} />
     </div>
   );
 }
 
-function Fact({ isOk, title, children }) {
-  return (
-    <li>
-      <span className={isOk ? styles.ok : styles.todo} aria-hidden="true">{isOk ? '✓' : '!'}</span>
-      <div><strong>{title}</strong><p className={ui.muted}>{children}</p></div>
-    </li>
-  );
-}
-
-function TestFact({ strategyId, version, experiments }) {
-  const last = experiments.items.find((item) => item.versionId === version.id && item.status === 'completed' && item.runs?.[0]?.metrics);
-  if (!last) {
-    const text = experiments.error ? 'No se han podido cargar.' : experiments.isLoading ? 'Cargando…'
-      : experiments.nextCursor ? 'Ninguna entre las más recientes.' : 'No se ha probado con precios pasados.';
-    return <Fact title="Pruebas de esta versión">{text}</Fact>;
-  }
-  const { netPnl, trades } = last.runs[0].metrics;
-  return <Fact isOk title="Pruebas de esta versión"><Link to={strategyPath(strategyId, 'experimentos', { prueba: last.id })}>Prueba {last.id}</Link>: {signedUsd(netPnl)} en {plural(trades, 'operación', 'operaciones')}.</Fact>;
-}
-
 function DecisionFact({ strategyId, version, decisions }) {
   const last = decisions.items.find(({ versionId }) => versionId === version.id);
-  if (!last) {
-    const text = decisions.error ? 'No se han podido cargar.' : decisions.isLoading ? 'Cargando…' : decisions.nextCursor ? 'Ninguna entre las más recientes.' : 'No hay ninguna anotada.';
-    return <Fact title="Decisión"><>{text} {decisions.isLoaded && <Link to={strategyPath(strategyId, 'versiones', { version: version.id })}>Ir a la v{version.number}</Link>}</></Fact>;
-  }
-  return <Fact isOk={last.decision === 'continuar'} title={last.decision === 'continuar' ? 'Decidiste seguir con ella' : 'La descartaste'}>{last.reason}</Fact>;
-}
-
-function AccountFact({ accounts, error, isLoading }) {
-  const usable = accounts.filter(isUsableByBots);
-  if (usable.length) return <Fact isOk title="Cuenta para bots">{usable.length === 1 ? `«${usable[0].alias}»` : `Tienes ${usable.length} para elegir.`}</Fact>;
-  if (error) return <Fact title="Cuenta para bots">No se han podido cargar las cuentas.</Fact>;
-  if (isLoading) return <Fact title="Cuenta para bots">Cargando…</Fact>;
-  return <Fact title="Cuenta para bots">No tienes ninguna. <Link to={ACCOUNTS}>Ir a las cuentas</Link></Fact>;
+  if (!last) return null;
+  const isWaiver = last.decision === 'excepcion';
+  return (
+    <p className={ui.muted}>
+      Última decisión de la v{version.number}: <strong>{isWaiver ? 'con excepción' : last.decision}</strong>. {last.reason}
+      {' '}<Link to={strategyPath(strategyId, 'versiones', { version: version.id })}>Ver la versión</Link>
+    </p>
+  );
 }
