@@ -99,6 +99,10 @@ jobs:
             docker compose -f docker-compose.prod.yml run --rm --no-deps -T server \
               node -e 'try { require(\"./src/config\"); } catch (error) { console.error(error.message); process.exit(1); }' \
               || stop 'La configuracion del servidor no es valida (motivo arriba). El servidor anterior sigue en marcha.'
+            # Ejecutor de estrategias (docs/runbooks/strategy-lab-4-predeploy.md, 1-3): interruptores,
+            # arquitectura, seccomp y la prueba en seco de la imagen nueva con los ajustes de compose.
+            sh scripts/deploy/strategy-runner-preflight.sh before \
+              || stop 'El ejecutor nuevo no pasa sus comprobaciones (motivo arriba). Despliegue abortado: los ejecutores y el servidor anteriores no se han tocado y siguen en marcha.'
             # Puerta de base de datos: con un pg_dump o una transaccion larga, la
             # migracion (lock_timeout 10 s) fallaria con el servidor viejo ya parado.
             # Espera un rato y, si sigue ocupada o no se puede comprobar, aborta aqui.
@@ -131,6 +135,8 @@ jobs:
               || stop 'La comprobacion previa no termino bien (sin la confirmacion predeploy_db_check=pass o, al saltar la puerta, predeploy_bots_check). Despliegue abortado: el servidor anterior no se ha tocado y sigue en marcha.'
             docker compose -f docker-compose.prod.yml up -d --wait --wait-timeout 150 strategy-runner strategy-runner-live \
               || stop 'Los ejecutores de estrategias no arrancan. El servidor anterior sigue en marcha; bots y backtests pueden estar sin ejecutor.'
+            sh scripts/deploy/strategy-runner-preflight.sh runners-healthy \
+              || stop 'Los ejecutores nuevos no estan sanos. SIN VUELTA ATRAS AUTOMATICA: el servidor anterior sigue en marcha sin tocar; bots y backtests pueden estar sin ejecutor.'
             # Primero el servidor: al sustituirlo, Docker usa el limite de parada guardado
             # en el contenedor anterior, que puede ser el de 10 s por defecto. Es un maximo.
             docker compose -f docker-compose.prod.yml up -d --timeout 60 server \

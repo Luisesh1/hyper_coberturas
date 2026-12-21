@@ -4,6 +4,17 @@ Lista corta para esta versión. Primero lo que solo lee; después, una prueba en
 seco de la imagen nueva del ejecutor en el servidor de producción, **antes** de
 sustituir los ejecutores que están corriendo. Si algo falla, no se despliega.
 
+**Las secciones 1 a 3 las hace solo el despliegue** (`.github/workflows/deploy.yml`,
+con `scripts/deploy/strategy-runner-preflight.sh before`): tras construir la imagen
+nueva y antes de sustituir nada. Si una falla, el job se para ahí y los ejecutores
+y el servidor en marcha no se tocan. La prueba en seco usa `docker compose run` del
+servicio `strategy-runner`, con los mismos ajustes de aislamiento que compose. El
+despliegue también se para si `BOTS_PARITY_ENABLED` vale `true`, en el servidor en
+marcha o en el nuevo. Tras levantar los ejecutores, espera a que los dos estén
+sanos (`runners-healthy`) antes de tocar el servidor; si no lo están, se para y lo
+dice: no hay vuelta atrás automática a la imagen anterior. Las órdenes de abajo
+sirven para repetirlas a mano.
+
 ## 1. Interruptores
 
 - `docker exec testbot-server-prod printenv BOTS_PARITY_ENABLED`: vacío o
