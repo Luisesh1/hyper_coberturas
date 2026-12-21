@@ -58,7 +58,7 @@ export function ExperimentDetail({ experiment, versionName, versionExists, decis
           {status === 'failed' && <Notice tone="error" role="alert"><strong>La prueba falló.</strong> {describeRunError(run?.error)}</Notice>}
           {status === 'cancelled' && (
             <p className={ui.muted}>
-              {experiment.cancelledByApp ? <ByApp verb="Cancelada" name={experiment.cancelledByApp} /> : 'La cancelaste'} antes de que terminara, así que no hay resultado.
+              {experiment.cancelledByApp ? <ByApp verb="Cancelada" name={experiment.cancelledByApp} /> : 'La cancelaste'} antes de que terminara{isSweep ? '. Se conservan las que ya habían terminado.' : ', así que no hay resultado.'}
             </p>
           )}
           {related.map((decision) => (

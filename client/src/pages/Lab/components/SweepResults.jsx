@@ -61,7 +61,7 @@ export function SweepResults({ experiment, onCreateVersion }) {
       {warned && <Notice tone="warn"><strong>En vivo puede operar distinto.</strong> {describeHistoryWarning(warned)}</Notice>}
       {reserved && (
         <Notice tone="info">
-          <strong>Sin usar: {formatPeriod(reserved.from, reserved.to)}.</strong> Es el último 30 % del periodo. Prueba ahí la combinación que elijas, con precios que el {experiment.kind === 'walk_forward' ? 'walk-forward' : 'barrido'} no ha visto, antes de fiarte de ella.
+          <strong>Sin usar: {formatPeriod(reserved.from, reserved.to)}.</strong> Es el último 30 % del periodo. Prueba ahí la combinación que elijas, una sola vez, con precios que el {experiment.kind === 'walk_forward' ? 'walk-forward' : 'barrido'} no ha visto, antes de fiarte de ella. Si después cambias y vuelves a probar ahí, ya no son precios nuevos.
         </Notice>
       )}
       {experiment.kind === 'walk_forward' ? (
@@ -72,10 +72,10 @@ export function SweepResults({ experiment, onCreateVersion }) {
               <li key={window.index} className={styles.item}>
                 <div className={styles.top}>
                   <strong>Ventana {window.index + 1}</strong>
-                  <WindowResult run={window.run} />
+                  <WindowResult run={window.run} pending={!window.params && !isFinished(experiment.status)} />
                 </div>
                 <p className={ui.muted}>Elige en {formatPeriod(window.train.from, window.train.to)} · prueba en {formatPeriod(window.test.from, window.test.to)}</p>
-                <p className={styles.params}>{window.params ? describeParams(window.params) : 'Aún entrenando'}</p>
+                <p className={styles.params}>{window.params ? describeParams(window.params) : withoutChoice(experiment.status)}</p>
                 {window.run?.metrics && <Figures metrics={window.run.metrics} />}
               </li>
             ))}
@@ -85,6 +85,9 @@ export function SweepResults({ experiment, onCreateVersion }) {
         </>
       ) : (
         <>
+          {runs.length > 1 && (
+            <p className={ui.muted}>Con {runs.length} combinaciones, la mejor casi siempre parece mejor de lo que será: compruébala en el tramo sin usar antes de fiarte de ella.</p>
+          )}
           <ol className={styles.list} aria-label="Combinaciones, de mejor a peor">
             {rankRuns(runs).slice(0, showAll ? undefined : SHOWN).map((run, index) => {
               const status = statusOf(run.status);
@@ -140,8 +143,16 @@ function Figures({ metrics }) {
   );
 }
 
-function WindowResult({ run }) {
-  if (!run) return <Tag>Entrenando</Tag>;
+const isFinished = (status) => ['completed', 'failed', 'cancelled'].includes(status);
+
+/** Una ventana sin combinación elegida: aún entrena, o ya no la tendrá. */
+function withoutChoice(status) {
+  if (!isFinished(status)) return 'Aún entrenando';
+  return status === 'cancelled' ? 'Sin combinación: se canceló antes de elegir' : 'Sin combinación: falló el entrenamiento';
+}
+
+function WindowResult({ run, pending = true }) {
+  if (!run) return pending ? <Tag>Entrenando</Tag> : <Tag tone="warn">Sin prueba</Tag>;
   if (run.status !== 'completed') {
     const status = statusOf(run.status);
     return <Tag tone={status.tone}>{status.label}</Tag>;

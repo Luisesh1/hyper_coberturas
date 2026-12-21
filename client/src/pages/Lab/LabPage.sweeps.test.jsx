@@ -134,7 +134,8 @@ describe('barridos', () => {
     expect(items.map((item) => item.textContent)).toEqual([
       expect.stringMatching(/#1.*\+\$80\.00.*fast = 10/), expect.stringMatching(/#2.*\+\$10\.00.*fast = 5/), expect.stringMatching(/En marcha.*fast = 15/),
     ]);
-    expect(screen.getByText(/Sin usar:/)).toBeTruthy();
+    expect(screen.getByText(/Sin usar:/).closest('div').textContent).toMatch(/una sola vez/);
+    expect(screen.getByText(/Con 3 combinaciones, la mejor casi siempre parece mejor de lo que será/)).toBeTruthy();
     expect(screen.getByText('2 de 3 combinaciones terminadas.')).toBeTruthy();
     expect(within(items[2]).queryByRole('button', { name: /Crear versión/ })).toBeNull();
     await userEvent.click(within(items[0]).getByRole('button', { name: 'Crear versión con fast = 10' }));
@@ -146,7 +147,7 @@ describe('barridos', () => {
 
   it('de un walk-forward solo enseña las pruebas, nunca el entrenamiento', async () => {
     const forward = experiment(70, {
-      kind: 'walk_forward',
+      kind: 'walk_forward', status: 'running',
       runs: [run(701, { params: { fast: 5 }, metrics: metrics({ netPnl: 999 }) }), run(702, { params: { fast: 5 }, metrics: metrics({ netPnl: -12 }) })],
       walkForward: [
         { index: 0, train: { from: T, to: T + 70 * HOUR }, test: { from: T + 70 * HOUR, to: T + 100 * HOUR }, params: { fast: 5 }, run: { id: 702, status: 'completed', metrics: metrics({ netPnl: -12 }), error: null } },
@@ -184,6 +185,31 @@ describe('barridos', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Crear versión con fast = 5' }));
     expect(labApi.createVersionFromRun).toHaveBeenCalledWith(704);
     expect(await screen.findByRole('link', { name: 'Ver la v6' })).toBeTruthy();
+  });
+  it('una ventana cuyo entrenamiento falló entero no dice que sigue entrenando', async () => {
+    const forward = experiment(72, {
+      kind: 'walk_forward', status: 'completed',
+      runs: [run(705, { status: 'failed', metrics: null })],
+      walkForward: [{ index: 0, train: { from: T, to: T + 70 * HOUR }, test: { from: T + 70 * HOUR, to: T + 100 * HOUR }, params: null, run: null }],
+    });
+    labApi.listExperiments.mockResolvedValue(page([forward]));
+    labApi.getExperiment.mockResolvedValue(forward);
+    renderLab('/laboratorio/7/experimentos?prueba=72');
+    const windows = await screen.findByRole('list', { name: 'Ventanas' });
+    expect(windows.textContent).toMatch(/Sin combinación: falló el entrenamiento/);
+    expect(windows.textContent).not.toMatch(/entrenando/i);
+  });
+
+  it('un barrido cancelado conserva lo terminado y no dice que no hay resultado', async () => {
+    const sweep = experiment(61, {
+      kind: 'sweep', status: 'cancelled',
+      runs: [run(611, { params: { fast: 5 }, metrics: metrics({ netPnl: 10 }) }), run(612, { params: { fast: 10 }, status: 'cancelled', metrics: null })],
+    });
+    labApi.listExperiments.mockResolvedValue(page([sweep]));
+    labApi.getExperiment.mockResolvedValue(sweep);
+    renderLab('/laboratorio/7/experimentos?prueba=61');
+    expect(await screen.findByText(/Se conservan las que ya habían terminado/)).toBeTruthy();
+    expect(screen.queryByText(/no hay resultado/)).toBeNull();
   });
 });
 
