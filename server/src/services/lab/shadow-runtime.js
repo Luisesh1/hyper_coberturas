@@ -262,6 +262,10 @@ function mapShadow(row) {
       funding: state.funding ?? null,
       droppedTrades,
       dropped,
+      // Cerradas hasta ahora, también las que ya no se guardan. Sin las operaciones (getForStep), las cuenta la consulta.
+      closedTrades: row.closed_trade_count != null
+        ? Number(row.closed_trade_count) + Number(row.dropped_trade_count ?? 0)
+        : trades.length + droppedTrades,
       warning: state.warning ?? null,
       lastStep: state.lastStep ?? null,
     },
@@ -285,9 +289,9 @@ function summary(bot) {
     realizedPnl: shadow.realizedPnl,
     position: shadow.position,
     gaps: shadow.gaps.length,
-    // Cerradas hasta ahora, también las que ya no se guardan: si no cambia, ni esto ni
-    // la posición, sus operaciones son las mismas y la gráfica no las vuelve a pedir.
-    closedTrades: (bot.shadowState?.trades?.length ?? 0) + (shadow.droppedTrades ?? 0),
+    // Si no cambia, ni esto ni la posición, sus operaciones son las mismas y la gráfica
+    // no las vuelve a pedir.
+    closedTrades: shadow.closedTrades,
   };
 }
 

@@ -79,6 +79,7 @@
     "runtime.state",
     "runtime.systemPauseReason",
     "shadow",
+    "shadow.closedTrades",
     "shadow.costs",
     "shadow.costs.feeBps",
     "shadow.costs.slippageBps",

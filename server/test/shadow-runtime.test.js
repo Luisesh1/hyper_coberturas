@@ -320,18 +320,29 @@ test('un hueco que Hyperliquid ya no tiene queda marcado y no cuenta como eviden
 });
 
 test('las novedades de una sombra llegan solo a su dueño', { skip }, async (t) => {
-  const { world, shadows, pass } = await setup(t);
+  const { pool, world, shadows, pass } = await setup(t);
   const received = [];
   t.after(shadows.subscribe((userId, payload) => received.push({ userId, payload })));
+  world.plan = {
+    2: [{ kind: 'open', side: 'long', reason: 'entrada' }], 3: [{ kind: 'close', reason: 'salida' }],
+    4: [{ kind: 'open', side: 'short', reason: 'entrada' }], 5: [{ kind: 'close', reason: 'salida' }],
+  };
   const bot = await startOne(shadows);
-  world.now = BASE + (3 * HOUR) + 60_000;
+  world.now = BASE + (7 * HOUR) + 60_000;
   await pass();
   assert.ok(received.length >= 2);
   assert.ok(received.every(({ userId }) => userId === 1));
   const { payload } = received.at(-1);
   assert.equal(payload.type, 'shadow_event');
   assert.equal(payload.shadow.id, bot.id);
-  assert.equal(typeof payload.shadow.closedTrades, 'number'); // la gráfica no repide si no cambia
+  // Las cerradas de verdad, aunque el aviso salga de la fila sin operaciones: la gráfica no repide si no cambia.
+  const closed = shadows.operationsFromShadow(await shadows.getShadow(1, bot.id)).filter(({ status }) => status === 'closed').length;
+  assert.ok(closed >= 2, `cerró ${closed}`);
+  assert.equal(payload.shadow.closedTrades, closed);
+  // Las que ya no caben también cuentan.
+  await pool.query(`UPDATE bot_instances SET shadow_trades_json = jsonb_set(shadow_trades_json, '{dropped}', '{"count":3,"evidence":1,"pnl":0,"evidencePnl":0}') WHERE id = $1`, [bot.id]);
+  await shadows.stopShadow(1, bot.id);
+  assert.equal(received.at(-1).payload.shadow.closedTrades, closed + 3);
   assert.equal(JSON.stringify(payload).includes(V2_SOURCE), false);
 });
 

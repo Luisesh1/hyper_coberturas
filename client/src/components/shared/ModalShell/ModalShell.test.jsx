@@ -137,18 +137,35 @@ describe('ModalShell', () => {
     expect(dialog.getAttribute('aria-modal')).toBe('true');
   });
 
-  it('al abrirse quita los avisos de éxito que ya había, no los de error', () => {
+  /** Abre el diálogo con un aviso de éxito y otro de error ya en pantalla; devuelve los que quedan. */
+  function openOverToasts({ variant, phone }) {
+    window.matchMedia.mockImplementation((query) => ({
+      matches: phone && query === '(max-width: 640px)', media: query, addEventListener: vi.fn(), removeEventListener: vi.fn(),
+    }));
     let api;
     function Probe({ open }) {
       api = useNotifications();
-      return open ? <ModalShell title="Hoja" onClose={() => {}}>x</ModalShell> : null;
+      return open ? <ModalShell title="Hoja" variant={variant} onClose={() => {}}>x</ModalShell> : null;
     }
     const view = render(<NotificationsProvider><Probe open={false} /></NotificationsProvider>);
     act(() => { api.addNotification('success', 'Sombra iniciada'); api.addNotification('error', 'Algo falló'); });
     expect(api.notifications.map(({ type }) => type)).toEqual(['success', 'error']);
     view.rerender(<NotificationsProvider><Probe open /></NotificationsProvider>);
-    expect(api.notifications.map(({ type }) => type)).toEqual(['error']);
-    act(() => { api.addNotification('success', 'Creado'); }); // los que llegan con él abierto, sí
-    expect(api.notifications.map(({ type }) => type)).toEqual(['error', 'success']);
+    return { api, types: () => api.notifications.map(({ type }) => type) };
+  }
+
+  it('una hoja en el teléfono quita al abrirse los avisos de éxito que ya había, no los de error', () => {
+    const { api, types } = openOverToasts({ variant: 'sheet', phone: true });
+    expect(types()).toEqual(['error']);
+    act(() => { api.addNotification('success', 'Creado'); }); // los que llegan con ella abierta, sí
+    expect(types()).toEqual(['error', 'success']);
+  });
+
+  it('los demás diálogos (coberturas, LP, opciones) y la hoja en pantalla grande no quitan ningún aviso', () => {
+    for (const [variant, phone] of [['center', true], ['drawer', true], ['sheet', false], ['center', false]]) {
+      const { types } = openOverToasts({ variant, phone });
+      expect(types(), `${variant} ${phone ? 'teléfono' : 'pantalla grande'}`).toEqual(['success', 'error']);
+      cleanup();
+    }
   });
 });

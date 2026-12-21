@@ -20,6 +20,13 @@ const SELECT_STEP = `
          b.consecutive_failures, b.next_retry_at, b.last_error, b.last_candle_at, b.last_evaluated_at,
          b.shadow_equity_usd, b.shadow_state_json, b.source_shadow_id,
          b.created_by_grant_id, b.created_at, b.updated_at,
+         -- Cuántas cerró, sin leerlas: las guardadas y las que ya no caben (dropped, número u objeto).
+         CASE WHEN jsonb_typeof(b.shadow_trades_json->'trades') = 'array'
+              THEN jsonb_array_length(b.shadow_trades_json->'trades') ELSE 0 END AS closed_trade_count,
+         CASE jsonb_typeof(b.shadow_trades_json->'dropped')
+              WHEN 'number' THEN (b.shadow_trades_json->>'dropped')::numeric::int
+              WHEN 'object' THEN COALESCE((b.shadow_trades_json->'dropped'->>'count')::numeric::int, 0)
+              ELSE 0 END AS dropped_trade_count,
          v.number AS strategy_version_number, s.name AS strategy_name, s.timeframe AS strategy_timeframe,
          s.archived_at AS strategy_archived_at
     FROM bot_instances b

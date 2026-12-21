@@ -3,6 +3,9 @@ import { useOptionalNotifications } from '../../../context/NotificationsContext'
 import { useDialogFocus } from '../useDialogFocus';
 import styles from './ModalShell.module.css';
 
+// El de ModalShell.module.css: ahí la hoja pasa a ocupar el ancho desde abajo.
+const PHONE = '(max-width: 640px)';
+
 /**
  * Cáscara compartida de todos los diálogos del orquestador.
  *
@@ -56,12 +59,15 @@ export default function ModalShell({
     return () => { document.body.style.overflow = previous; };
   }, []);
 
-  // Los avisos de éxito que ya había quedan viejos al abrir un diálogo, y en el móvil
-  // tapaban su título. Los de error se quedan: pueden explicar por qué se abre.
+  // Una hoja en el teléfono sube hasta arriba y los avisos de éxito que ya había le tapaban
+  // el título: al abrirla se quitan. Los de error se quedan: pueden explicar por qué se
+  // abre. Los demás diálogos (coberturas, LP, opciones) y la pantalla grande no los tocan.
   const notifications = useOptionalNotifications();
-  const atOpen = useRef(notifications);
+  const atOpen = useRef({ notifications, clears: variant === 'sheet' && window.matchMedia?.(PHONE).matches === true });
   useEffect(() => {
-    const { notifications: shown = [], removeNotification } = atOpen.current ?? {};
+    const { notifications: api, clears } = atOpen.current;
+    if (!clears || !api) return;
+    const { notifications: shown = [], removeNotification } = api;
     shown.filter(({ type }) => type === 'success' || type === 'info').forEach(({ id }) => removeNotification(id));
   }, []);
 
