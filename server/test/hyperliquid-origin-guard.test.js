@@ -247,6 +247,9 @@ const SIGNERS = {
   'services/lab/live-operator.js': 'bot, recibe el trading del bot (bot-parity.mixin)',
   'scripts/ops/margin-topup.js': 'hedge',
   'scripts/debug-delta-neutral-position-gap.js': 'simulado; para leer, hedge',
+  // Solo testnet (exige la URL exacta y lo comprueba antes de firmar), con su propio
+  // cliente y sin base de datos: no hay propósito de wallet que comprobar.
+  'scripts/lab-testnet-checks.js': 'testnet, cliente propio',
   // Binance o simulaciones: el método se llama igual, no es Hyperliquid.
   'repositories/options-strategies.repository.js': 'base de datos',
   'routes/options-auto-bots.routes.js': 'Binance',
