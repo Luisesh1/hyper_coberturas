@@ -112,10 +112,13 @@ describe('enlaces y encuadre', () => {
     expect(layerKey({ origin: 'live', botId: 4, versionId: 1 })).toBe('live:4');
     expect(layerKey({ origin: 'shadow', botId: 4 })).not.toBe(layerKey({ origin: 'live', botId: 4 }));
     expect(layerNotices({ origin: 'shadow', datasource: 'hyperliquid', dropped: 37, omitted: 0 })).toEqual([
-      { id: 'older', text: '37 operaciones más antiguas no se muestran: la sombra solo guarda las más recientes, aunque cuenta todas en su resultado.' },
+      { id: 'older', text: '37 operaciones más antiguas no se muestran: la sombra solo guarda las más recientes. El resultado de aquí es solo el de las que se ven; el de la sombra, con todas, está en el Laboratorio.' },
     ]);
-    expect(layerNotices({ origin: 'live', datasource: 'hyperliquid', omitted: 1 })[0].text).toBe('1 operación más antigua no se muestra: se pintan solo las más recientes.');
+    expect(layerNotices({ origin: 'live', datasource: 'hyperliquid', omitted: 1 })[0].text).toBe('1 operación más antigua no se muestra: se pintan solo las más recientes, y el resultado de aquí es solo el de esas.');
     expect(layerNotices({ origin: 'live', datasource: 'hyperliquid', isCapped: true })[0].text).toMatch(/^Las operaciones más antiguas no se muestran/);
     expect(labPath({ origin: 'shadow', strategyId: 3, versionId: 30 })).toBe('/laboratorio/3/despliegue?version=30');
+    expect(layerNotices({ origin: 'live', datasource: 'hyperliquid', asset: 'ETH', otherAssets: { count: 3, assets: ['BTC'] } })).toEqual([
+      { id: 'asset', text: '3 operaciones son de cuando el bot operaba BTC y no se pintan aquí, sobre ETH.' },
+    ]);
   });
 });

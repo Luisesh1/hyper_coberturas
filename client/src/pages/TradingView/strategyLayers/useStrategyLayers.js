@@ -158,10 +158,20 @@ export function useStrategyLayers({ asset, notify }) {
   const addExperiment = useCallback((spec, options) => add({ ...spec, origin: 'experiment' }, options), [add]);
   const addBot = useCallback((spec, options) => add(spec, options), [add]);
 
-  /** Vuelve a leer las operaciones de un bot. Si falla, se queda con las que tenía: ya llegará otro aviso. */
+  /**
+   * Vuelve a leer las operaciones de un bot. Si falla, se queda con las que tenía: ya llegará otro aviso.
+   * Si ya se estaban leyendo, se vuelve a leer una vez al acabar: lo que estaba en marcha pudo leer
+   * antes del fill que avisa.
+   */
+  const again = useRef(new Set());
+  const refreshRef = useRef(null);
   const refresh = useCallback(async (id) => {
     const layer = find(id);
-    if (!layer || !isBotLayer(layer) || jobs.current.has(id)) return;
+    if (!layer || !isBotLayer(layer)) return;
+    if (jobs.current.has(id)) {
+      again.current.add(id);
+      return;
+    }
     const controller = new AbortController();
     jobs.current.set(id, controller);
     try {
@@ -169,8 +179,10 @@ export function useStrategyLayers({ asset, notify }) {
       if (!controller.signal.aborted && find(id)) patch(id, { ...result, status: 'ready', error: null });
     } catch { /* se mantiene lo anterior */ } finally {
       if (jobs.current.get(id) === controller) jobs.current.delete(id);
+      if (again.current.delete(id) && !controller.signal.aborted) refreshRef.current?.(id);
     }
   }, [patch]);
+  refreshRef.current = refresh;
 
   const remove = useCallback((id) => {
     stop(id);

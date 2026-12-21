@@ -285,6 +285,9 @@ function summary(bot) {
     realizedPnl: shadow.realizedPnl,
     position: shadow.position,
     gaps: shadow.gaps.length,
+    // Cerradas hasta ahora, también las que ya no se guardan: si no cambia, ni esto ni
+    // la posición, sus operaciones son las mismas y la gráfica no las vuelve a pedir.
+    closedTrades: (bot.shadowState?.trades?.length ?? 0) + (shadow.droppedTrades ?? 0),
   };
 }
 

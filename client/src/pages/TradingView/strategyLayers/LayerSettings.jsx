@@ -17,11 +17,13 @@ function Result({ layer, cutoffMs, shownCount }) {
     const start = layer.actualFrom ?? layer.from;
     return <p>{start > cutoffMs ? `Este momento del replay es anterior a las operaciones calculadas, que empiezan el ${formatTradeTime(start)}.` : 'Todavía no hay operaciones en este momento del replay.'}</p>;
   }
+  // Si faltan las más antiguas, el resultado es solo el de las que hay: no el del bot.
+  const isPartial = (layer.omitted ?? 0) + (layer.dropped ?? 0) + (layer.otherAssets?.count ?? 0) > 0 || layer.isCapped;
   return (
     <>
       <p>
         {isReplay && 'Hasta este momento del replay: '}{plural(total, 'operación', 'operaciones')}, {plural(closed, 'cerrada', 'cerradas')}.
-        {closed > 0 && <> Resultado de las cerradas: <b className={net > 0 ? styles.win : net < 0 ? styles.loss : undefined}>{formatSignedUsd(net)}</b>.</>}
+        {closed > 0 && <> Resultado de las cerradas{isPartial && ' que se ven aquí'}: <b className={net > 0 ? styles.win : net < 0 ? styles.loss : undefined}>{formatSignedUsd(net)}</b>.</>}
       </p>
       {shownCount < total && <p className={styles.muted}>En las velas cargadas se {shownCount === 1 ? 've 1' : `ven ${shownCount}`}. Desplaza la gráfica para cargar más.</p>}
     </>

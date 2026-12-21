@@ -28,7 +28,7 @@ function operation(id, hoursAgo, side = 'long') {
   const sign = side === 'long' ? 1 : -1;
   const pnl = sign * (priceAt(exit) - priceAt(entry));
   return {
-    id, side, qty: 0.1, status: 'closed', pnl, fees: 0.2, funding: 0, stop: [], takeProfit: [],
+    id, side, qty: 0.1, status: 'closed', pnl, fees: 0.2, funding: 0, stop: [], takeProfit: [], asset: 'ETH', versionNumber: 3,
     entry: { time: entry, price: priceAt(entry) + 0.37, reason: 'signal' },
     exits: [{ time: exit, price: priceAt(exit) - 0.21, qty: 0.1, pnl, reason: 'signal_close' }],
   };
@@ -39,7 +39,8 @@ function createState() {
     sockets: [],
     requests: { [LIVE.id]: 0, [SHADOW.id]: 0 },
     operations: {
-      [LIVE.id]: [operation('oid-1', 60), operation('oid-2', 40, 'short'), operation('oid-3', 20)],
+      // La primera es de cuando el bot operaba BTC: no se pinta sobre ETH.
+      [LIVE.id]: [{ ...operation('oid-0', 80), asset: 'BTC', versionNumber: 2 }, operation('oid-1', 60), operation('oid-2', 40, 'short'), operation('oid-3', 20)],
       [SHADOW.id]: [operation('s-1', 50, 'short'), operation('s-2', 30), operation('s-3', 12, 'short'), operation('s-4', 6)],
     },
   };
@@ -141,9 +142,15 @@ for (const size of SIZES) {
         await expect.poll(() => state.sockets.length).toBeGreaterThan(0);
         const liveRequests = state.requests[LIVE.id];
         state.operations[SHADOW.id] = [...state.operations[SHADOW.id], operation('s-5', 3)];
-        send(state, { type: 'shadow_event', event: 'updated', shadow: { id: SHADOW.id } });
+        const summary = { id: SHADOW.id, status: 'active', position: null, realizedPnl: 1, closedTrades: 5 };
+        send(state, { type: 'shadow_event', event: 'updated', shadow: summary });
         await expect.poll(() => countOf(page)).toEqual([3, 5]);
         expect(state.requests[LIVE.id]).toBe(liveRequests);
+        // Otra vela sin nada nuevo: no se pide.
+        const shadowRequests = state.requests[SHADOW.id];
+        send(state, { type: 'shadow_event', event: 'updated', shadow: { ...summary, lastCandleAt: Date.now() } });
+        await page.waitForTimeout(2500);
+        expect(state.requests[SHADOW.id]).toBe(shadowRequests);
 
         // La sombra avisa de que no se ven las más antiguas; el real dice que es dinero real.
         await chipOf(page, SHADOW).click();
@@ -156,6 +163,8 @@ for (const size of SIZES) {
         await chipOf(page, LIVE).click();
         settings = page.getByRole('dialog', { name: `${LIVE.name} v${LIVE.number}` });
         await expect(settings).toContainText('Dinero real');
+        await expect(settings).toContainText('1 operación es de cuando el bot operaba BTC y no se pinta aquí, sobre ETH.');
+        await expect(settings).toContainText('Resultado de las cerradas que se ven aquí');
         await expect(settings.getByRole('link', { name: 'Abrir el bot' })).toHaveAttribute('href', `/laboratorio/bots?bot=${LIVE.id}`);
         await page.keyboard.press('Escape');
       });

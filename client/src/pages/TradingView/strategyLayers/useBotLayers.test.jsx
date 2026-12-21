@@ -28,6 +28,12 @@ const answer = (operations, extra = {}) => ({
   operations, omitted: 0, dropped: 0, isCapped: false, nextBefore: null, ...extra,
 });
 const flush = (ms = 0) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+/** Una respuesta que llega cuando se diga. */
+function later() {
+  let resolve;
+  const promise = new Promise((done) => { resolve = done; });
+  return { promise, resolve: (value) => act(async () => { resolve(value); await Promise.resolve(); }) };
+}
 
 let listeners;
 let notify;
@@ -140,5 +146,75 @@ describe('capas de bots', () => {
     send({ type: 'shadow_event', event: 'updated', shadow: { id: 40 } });
     await flush(REFRESH_DELAY_MS);
     expect(botsApi.getOperations).toHaveBeenCalledWith(40, expect.anything());
+  });
+
+  it('un aviso mientras se actualiza no se pierde: al acabar se pide otra vez', async () => {
+    const view = await withLiveBot();
+    botsApi.getOperations.mockClear();
+    const slow = later();
+    botsApi.getOperations.mockReturnValueOnce(slow.promise); // leyó antes del fill 3
+    botsApi.getOperations.mockResolvedValue(answer([operation(1, 0, 100), operation(2, H, 101), operation(3, 2 * H, 102)]));
+    send({ type: 'bot_operations', botId: 12 });
+    await flush(REFRESH_DELAY_MS);
+    expect(botsApi.getOperations).toHaveBeenCalledTimes(1);
+    send({ type: 'bot_operations', botId: 12 }); // el fill 3, con la primera aún en marcha
+    await flush(REFRESH_DELAY_MS);
+    expect(botsApi.getOperations).toHaveBeenCalledTimes(1);
+    await slow.resolve(answer([operation(1, 0, 100), operation(2, H, 101)]));
+    await flush();
+    expect(botsApi.getOperations).toHaveBeenCalledTimes(2);
+    expect(view.result.current.layers[0].operations.map(({ id }) => id)).toEqual(['1', '2', '3']);
+  });
+
+  it('un aviso durante la primera carga se pide en cuanto termina', async () => {
+    const first = later();
+    botsApi.getOperations.mockReturnValueOnce(first.promise); // leyó antes del fill 2
+    botsApi.getOperations.mockResolvedValue(answer([operation(1, 0, 100), operation(2, H, 101)]));
+    const view = mount();
+    act(() => { view.result.current.addBot({ origin: 'live', botId: 12 }); });
+    expect(view.result.current.layers[0].status).toBe('loading');
+    send({ type: 'bot_operations', botId: 12 });
+    await flush(REFRESH_DELAY_MS);
+    expect(botsApi.getOperations).toHaveBeenCalledTimes(1);
+    await first.resolve(answer([operation(1, 0, 100)]));
+    await flush();
+    expect(botsApi.getOperations).toHaveBeenCalledTimes(2);
+    expect(view.result.current.layers[0].operations.map(({ id }) => id)).toEqual(['1', '2']);
+  });
+
+  it('un bot que cambió de activo y de versión: solo se pintan las del activo, cada una con su versión', async () => {
+    botsApi.getOperations.mockResolvedValue(answer([
+      { ...operation('50', 0, 60_000), asset: 'BTC', versionNumber: 1 },
+      { ...operation('52', 2 * H, 2300), asset: 'ETH', versionNumber: 2 },
+      { ...operation('54', 3 * H, 2310), asset: 'ETH', versionNumber: null },
+    ], { asset: 'ETH', number: 2 }));
+    const view = mount();
+    act(() => { view.result.current.addBot({ origin: 'live', botId: 12 }); });
+    await flush();
+    const [layer] = view.result.current.layers;
+    expect(layer.operations.map(({ id }) => id)).toEqual(['52', '54']);
+    expect(layer.otherAssets).toEqual({ count: 1, assets: ['BTC'] });
+    const [shown] = tradeLayers(view.result.current.layers, { symbol: 'ETH', datasource: 'hyperliquid' });
+    expect(shown.operations.every(({ entry }) => entry.price < 10_000)).toBe(true);
+    expect([...shown.operationLabels]).toEqual([['52', 'Real v2'], ['54', 'Real']]);
+  });
+
+  it('una sombra cuyo resumen no cambia no se vuelve a pedir', async () => {
+    botsApi.getOperations.mockResolvedValue(answer([operation('pos-1', 0, 100)], { botId: 40, mode: 'shadow' }));
+    const view = mount();
+    act(() => { view.result.current.addBot({ origin: 'shadow', botId: 40 }); });
+    await flush();
+    botsApi.getOperations.mockClear();
+    const summary = { id: 40, status: 'active', position: null, realizedPnl: 5, closedTrades: 3 };
+    send({ type: 'shadow_event', event: 'updated', shadow: summary });
+    await flush(REFRESH_DELAY_MS);
+    expect(botsApi.getOperations).toHaveBeenCalledTimes(1);
+    send({ type: 'shadow_event', event: 'updated', shadow: { ...summary, lastCandleAt: 99 } }); // otra vela, nada nuevo
+    await flush(REFRESH_DELAY_MS);
+    expect(botsApi.getOperations).toHaveBeenCalledTimes(1);
+    send({ type: 'shadow_event', event: 'updated', shadow: { ...summary, closedTrades: 4 } });
+    await flush(REFRESH_DELAY_MS);
+    expect(botsApi.getOperations).toHaveBeenCalledTimes(2);
+    expect(view.result.current.layers).toHaveLength(1);
   });
 });

@@ -129,7 +129,12 @@ export function layoutTrades({ layers, selected = null, reserved = [], xOf, yOf,
   const visible = new Set();
   const several = layers.length > 1;
   // Las de un bot (`isLabelled`) llevan siempre su etiqueta, «Real» o «Sombra»: el color no basta.
-  const prefixed = (layer, text) => ((several || layer.isLabelled) && layer.label ? `${layer.label} ${text}` : text);
+  // `operationLabels`: la etiqueta de cada operación, si no es la de la capa (la versión de un bot).
+  const labelOf = (layer, operationId) => layer.operationLabels?.get(operationId) ?? layer.label;
+  const prefixed = (layer, operationId, text) => {
+    const label = labelOf(layer, operationId);
+    return (several || layer.isLabelled) && label ? `${label} ${text}` : text;
+  };
   const stateOf = (layer, operationId) => {
     const isSelected = isSame(selected, layer.id, operationId);
     return { isSelected, alpha: selected && !isSelected ? DIMMED : 1 };
@@ -173,7 +178,7 @@ export function layoutTrades({ layers, selected = null, reserved = [], xOf, yOf,
         hits.push({ ...ownerOf(layer, link.operationId), x1, y1, x2, y2 });
       }
       if (link.text && inView(x2)) {
-        want({ ...state, text: prefixed(layer, link.text), color: NEUTRAL_TEXT, x: x2, y: y2, direction: -1, offset: 16, rank: RANK.open });
+        want({ ...state, text: prefixed(layer, link.operationId, link.text), color: NEUTRAL_TEXT, x: x2, y: y2, direction: -1, offset: 16, rank: RANK.open });
       }
     }
   }
@@ -187,7 +192,7 @@ export function layoutTrades({ layers, selected = null, reserved = [], xOf, yOf,
     arrows.push({ ...state, x, y, size, direction, color: layer.color, mark: layer.mark ?? 'solid' });
     want({
       ...state,
-      text: layer.label ? `${layer.label} ${marker.text}` : marker.text,
+      text: labelOf(layer, marker.operationId) ? `${labelOf(layer, marker.operationId)} ${marker.text}` : marker.text,
       color: layer.color, x, y: stackEnd, direction, offset: size / 2 + 10, rank: RANK.entry,
     });
   }
@@ -216,7 +221,7 @@ export function layoutTrades({ layers, selected = null, reserved = [], xOf, yOf,
     busy.add(box);
     hits.push({ ...ownerOf(layer, marker.operationId), x1: x, y1: y, x2: x, y2: y });
     want({
-      ...state, text: prefixed(layer, marker.text), color: TEXT_COLORS[marker.outcome] ?? NEUTRAL_TEXT,
+      ...state, text: prefixed(layer, marker.operationId, marker.text), color: TEXT_COLORS[marker.outcome] ?? NEUTRAL_TEXT,
       x, y, direction, offset: 17, rank: marker.kind === 'exit' ? RANK.result : RANK.partial,
     });
   }

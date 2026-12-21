@@ -29,10 +29,11 @@ const fill = (tid, oid, time, side, price, size, role, extra = {}) => ({
 
 // ── Sin base: el cálculo y las páginas ───────────────────────────────────────
 
-function mockLive(t, fills) {
+function mockLive(t, fills, versions = new Map()) {
   t.mock.method(botsRepository, 'getById', async () => ({ id: 4, strategy_id: 1, strategy_version_id: 9, strategy_version_number: 2, strategy_name: 'S', asset: 'BTC', timeframe: '1h', status: 'active' }));
   const calls = [];
   t.mock.method(fillsRepository, 'listRecentByBot', async (...args) => { calls.push(args); return fills; });
+  t.mock.method(fillsRepository, 'listOrderVersions', async () => versions);
   return calls;
 }
 
@@ -93,7 +94,37 @@ test('`limit` y `before` fuera de rango dan 400', async () => {
   for (const query of [{ limit: '0' }, { limit: '501' }, { limit: 'x' }, { before: '-1' }, { before: '1.5' }]) {
     assert.throws(() => botOperations.parsePage(query), { status: 400 });
   }
-  assert.deepEqual(botOperations.parsePage({}), { limit: botOperations.DEFAULT_LIMIT, before: null });
+  assert.throws(() => botOperations.parsePage({ beforeId: 'pos-1' }), { status: 400 }); // sin `before`
+  assert.throws(() => botOperations.parsePage({ before: '5', beforeId: 'a b' }), { status: 400 });
+  assert.deepEqual(botOperations.parsePage({}), { limit: botOperations.DEFAULT_LIMIT, before: null, beforeId: null });
+});
+
+test('por páginas no se salta ninguna que empiece a la misma hora que la del corte', () => {
+  const at = (id, time) => ({ id, entry: { time } });
+  const operations = [at('a', 1), at('b', 2), at('c', 2), at('d', 2), at('e', 3)];
+  const seen = [];
+  let cursor = {};
+  for (let i = 0; i < 5; i += 1) {
+    const result = botOperations.page(operations, { limit: 2, ...cursor });
+    seen.unshift(...result.operations.map(({ id }) => id));
+    if (result.nextBefore == null) break;
+    cursor = { before: result.nextBefore, beforeId: result.nextBeforeId };
+  }
+  assert.deepEqual(seen, ['a', 'b', 'c', 'd', 'e']);
+});
+
+test('cada operación real lleva su activo y la versión con la que se envió su entrada', async (t) => {
+  mockLive(t, [
+    fill(1, 50, CANDLE, 'buy', 60_000, 1, 'entry'),
+    fill(2, 51, CANDLE + HOUR, 'sell', 60_500, 1, 'exit'),
+    fill(3, 52, CANDLE + 2 * HOUR, 'buy', 2300, 1, 'entry', { asset: 'ETH' }),
+    fill(4, 53, CANDLE + 3 * HOUR, 'sell', 2305, 1, 'exit', { asset: 'ETH' }),
+    fill(5, 54, CANDLE + 4 * HOUR, 'buy', 2310, 1, 'entry', { asset: 'ETH' }),
+  ], new Map([[50, { versionId: 8, versionNumber: 1 }], [52, { versionId: 9, versionNumber: 2 }]]));
+  const result = await botOperations.listBotOperations(1, 4, {});
+  assert.deepEqual(result.operations.map(({ entry, asset, versionNumber }) => [entry.price, asset, versionNumber]), [
+    [60_000, 'BTC', 1], [2300, 'ETH', 2], [2310, 'ETH', null], // la última, de antes de guardarse la versión
+  ]);
 });
 
 test('en sombra: las cerradas guardadas, la abierta y cuántas ya no se guardan', async (t) => {
@@ -112,7 +143,9 @@ test('en sombra: las cerradas guardadas, la abierta y cuántas ya no se guardan'
   const result = await botOperations.listBotOperations(1, 8, {});
   assert.equal(result.mode, 'shadow');
   assert.equal(result.dropped, 37);
-  assert.deepEqual(result.operations.map(({ id, status }) => [id, status]), [['pos-1', 'closed'], ['pos-2', 'open']]);
+  assert.deepEqual(result.operations.map(({ id, status, asset, versionNumber }) => [id, status, asset, versionNumber]), [
+    ['pos-1', 'closed', 'BTC', 2], ['pos-2', 'open', 'BTC', 2],
+  ]);
 });
 
 test('sin bot real ni sombra suya: 404', async (t) => {
@@ -160,4 +193,30 @@ test('la ruta lee los fills más recientes del dueño, y a otro usuario le da 40
   const foreign = await get(2);
   assert.equal(foreign.status, 404);
   assert.doesNotMatch(JSON.stringify(foreign.body), /BTC|Principal/);
+});
+
+test('un bot que cambia de activo y de versión: cada operación dice las suyas, y se avisa a la gráfica', { skip }, async (t) => {
+  const { pool } = await setupLab(t, DATABASE_URL);
+  const bot = await botsService.createBot(1, { strategyId: 1, accountId: 1, asset: 'BTC', timeframe: '1h', sizeUsd: 100, leverage: 1, params: {} });
+  const store = async (tid, oid, time, asset, side, price, role) => {
+    if (role !== 'exit') await fillsRepository.saveOrder({ userId: 1, botId: bot.id, accountId: 1, asset, role, oid, createdAt: time });
+    await pool.query(`INSERT INTO bot_fills (bot_instance_id,user_id,tid,oid,time,asset,side,price,size,fee,closed_pnl,role,candle_time,created_at)
+      VALUES ($1,1,$2,$3,$4,$5,$6,$7,1,0.05,0,$8,$9,1)`, [bot.id, tid, oid, time, asset, side, price, role, CANDLE]);
+  };
+  await store(1, 50, CANDLE, 'BTC', 'buy', 60_000, 'entry');
+  await fillsRepository.saveOrder({ userId: 1, botId: bot.id, accountId: 1, asset: 'BTC', role: 'exit', oid: 51, createdAt: CANDLE + HOUR });
+  await store(2, 51, CANDLE + HOUR, 'BTC', 'sell', 60_500, 'exit');
+
+  const changed = [];
+  t.after(botOperations.onChanged((event) => changed.push(event)));
+  await botsService.updateBot(1, bot.id, { asset: 'ETH', params: { period: 20, fast: 3 } });
+  assert.deepEqual(changed, [{ userId: 1, botId: bot.id }]);
+  await store(3, 52, CANDLE + 2 * HOUR, 'ETH', 'buy', 2300, 'entry');
+
+  const result = await botOperations.listBotOperations(1, bot.id, {});
+  assert.equal(result.asset, 'ETH');
+  assert.notEqual(result.number, bot.version.number);
+  assert.deepEqual(result.operations.map(({ entry, status, asset, versionNumber }) => [entry.price, status, asset, versionNumber]), [
+    [60_000, 'closed', 'BTC', bot.version.number], [2300, 'open', 'ETH', result.number],
+  ]);
 });

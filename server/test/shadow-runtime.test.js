@@ -310,6 +310,7 @@ test('las novedades de una sombra llegan solo a su dueño', { skip }, async (t) 
   const { payload } = received.at(-1);
   assert.equal(payload.type, 'shadow_event');
   assert.equal(payload.shadow.id, bot.id);
+  assert.equal(typeof payload.shadow.closedTrades, 'number'); // la gráfica no repide si no cambia
   assert.equal(JSON.stringify(payload).includes(V2_SOURCE), false);
 });
 

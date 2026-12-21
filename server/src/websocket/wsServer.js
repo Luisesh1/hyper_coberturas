@@ -16,6 +16,7 @@ const hedgeRegistry = require('../services/hedge.registry');
 const hlRegistry    = require('../services/hyperliquid.registry');
 const botRegistry   = require('../services/bot.registry');
 const botFills      = require('../services/lab/bot-fills.service');
+const botOperations = require('../services/lab/bot-operations.service');
 const accountsService = require('../services/hyperliquid-accounts.service');
 const authService   = require('../services/auth.service');
 const db            = require('../db');
@@ -313,6 +314,9 @@ function createWsServer(httpServer) {
   // Fills nuevos de un bot: solo el aviso, a su dueño. Quien tenga el bot en la gráfica pide sus operaciones.
   const stopFillEvents = botFills.onStored(({ userId, botId }) => broadcastToUser(wss, userId, { type: 'bot_operations', botId }));
   wss.on('close', stopFillEvents);
+  // Un bot editado (activo, versión): lo mismo, para que la gráfica no siga con lo de antes.
+  const stopBotChanges = botOperations.onChanged(({ userId, botId }) => broadcastToUser(wss, userId, { type: 'bot_operations', botId }));
+  wss.on('close', stopBotChanges);
 
   // Suscribir feed global de precios
   hlWsClient.subscribe({ type: 'allMids' });

@@ -189,11 +189,18 @@ function ExperimentList({ strategies, asset, layers, isFull, onAdd, onOpenAsset,
 }
 
 /** Los bots reales y las sombras: lo que hacen o han hecho, sin calcular nada. */
-function BotList({ asset, layers, isFull, onAdd, onOpenAsset, onRemove }) {
+/** Una sombra parada: ya no opera, pero su historia se puede seguir viendo. */
+const isStoppedShadow = (bot) => bot.origin === 'shadow' && (bot.botStatus === 'stopped' || bot.botStatus === 'error');
+
+function BotList({ asset, layers, isFull, mobile, onAdd, onOpenAsset, onRemove }) {
   const bots = useLoaded(loadBots);
+  const [showStopped, setShowStopped] = useState(false);
   if (bots.error) return <Failure text={`No se pudieron cargar tus bots. ${bots.error}`} onRetry={bots.reload} />;
   if (!bots.data) return <p className={styles.muted} role="status">Cargando tus bots…</p>;
   const isHere = (bot) => !layerMismatch(bot, asset);
+  // En el móvil, las sombras paradas que no están en la gráfica van plegadas: la lista se haría larga.
+  const isFolded = (bot) => mobile && !showStopped && isStoppedShadow(bot) && !layers.some((item) => layerKey(item) === layerKey(bot));
+  const folded = bots.data.filter(isFolded).length;
   return (
     <>
       <p className={styles.muted}>
@@ -202,7 +209,7 @@ function BotList({ asset, layers, isFull, onAdd, onOpenAsset, onRemove }) {
       </p>
       {!bots.data.length && <p className={styles.muted}>Todavía no tienes bots ni sombras. <Link to="/laboratorio">Ponlos en marcha desde el Laboratorio</Link>.</p>}
       <ul className={styles.list}>
-        {[...bots.data].sort((a, b) => isHere(b) - isHere(a) || (a.origin === 'live' ? -1 : 1)).map((bot) => {
+        {[...bots.data].filter((bot) => !isFolded(bot)).sort((a, b) => isHere(b) - isHere(a) || (a.origin === 'live' ? -1 : 1)).map((bot) => {
           const shown = layers.find((item) => layerKey(item) === layerKey(bot));
           const mismatch = layerMismatch(bot, asset);
           const about = `${ORIGIN_LABELS[bot.origin]} #${bot.botId} de ${layerName(bot)}`;
@@ -224,6 +231,11 @@ function BotList({ asset, layers, isFull, onAdd, onOpenAsset, onRemove }) {
           );
         })}
       </ul>
+      {folded > 0 && (
+        <button type="button" className={styles.button} onClick={() => setShowStopped(true)}>
+          Ver {folded === 1 ? 'la sombra detenida' : `las ${folded} sombras detenidas`}
+        </button>
+      )}
     </>
   );
 }
@@ -251,7 +263,7 @@ export default function StrategyPicker({
       </div>
       {tab !== 'bot' && strategies.error && <Failure text={`No se pudieron cargar tus estrategias. ${strategies.error}`} onRetry={strategies.reload} />}
       {tab !== 'bot' && !strategies.data && !strategies.error && <p className={styles.muted} role="status">Cargando tus estrategias…</p>}
-      {tab === 'bot' && <BotList asset={asset} layers={layers} isFull={isFull} onAdd={onAddBot} onOpenAsset={onOpenAsset} onRemove={onRemove} />}
+      {tab === 'bot' && <BotList asset={asset} layers={layers} isFull={isFull} mobile={mobile} onAdd={onAddBot} onOpenAsset={onOpenAsset} onRemove={onRemove} />}
       {tab !== 'bot' && strategies.data && (tab === 'simulation'
         ? <SimulationForm strategies={strategies.data} asset={asset} layers={layers} timeframes={timeframes} rangeOf={rangeOf} isFull={isFull} onSimulate={onSimulate} />
         : <ExperimentList strategies={strategies.data} asset={asset} layers={layers} isFull={isFull} onAdd={onAddExperiment} onOpenAsset={onOpenAsset} onRemove={onRemove} />)}

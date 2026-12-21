@@ -77,6 +77,11 @@ describe('layoutTrades', () => {
     expect(layoutTrades({ layers: [layer('v7')], ...view }).arrows[0].mark).toBe('solid');
   });
 
+  it('cada operación de un bot lleva la etiqueta de su versión, no la de la capa', () => {
+    const real = layer('Real', { mark: 'ringed', isLabelled: true, operationLabels: new Map([['x', 'Real v2']]) });
+    expect(layoutTrades({ layers: [real], ...view }).labels.map((l) => l.text).sort()).toEqual(['Real v2 Ganó +$10.00', 'Real v2 Largo']);
+  });
+
   it('una sola capa no repite su nombre en cada salida', () => {
     const { labels } = layoutTrades({ layers: [layer('v7')], ...view });
     expect(labels.map((l) => l.text).sort()).toEqual(['Ganó +$10.00', 'v7 Largo']);

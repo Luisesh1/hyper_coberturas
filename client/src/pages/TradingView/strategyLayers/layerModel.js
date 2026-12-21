@@ -79,10 +79,15 @@ export function layerMismatch(layer, asset) {
 export function tradeLayers(layers, asset) {
   const shown = layers.filter((layer) => layer.visible && layer.operations && !layerMismatch(layer, asset));
   return shown.map(({ id, origin, color, number, operations, showLinks, showLevels }) => {
-    const version = shown.length > 1 && number ? `v${number}` : '';
-    // Las de un bot siempre dicen de dónde son, también solas: «Real» no se puede confundir con una prueba.
-    const label = isBotLayer({ origin }) ? [ORIGIN_LABELS[origin], version].filter(Boolean).join(' ') : version || undefined;
-    return { id, color, operations, showLinks, showLevels, label, mark: ORIGIN_MARKS[origin] ?? 'solid', isLabelled: isBotLayer({ origin }) };
+    const common = { id, color, operations, showLinks, showLevels, mark: ORIGIN_MARKS[origin] ?? 'solid' };
+    if (!isBotLayer({ origin })) return { ...common, label: shown.length > 1 && number ? `v${number}` : undefined, isLabelled: false };
+    // Las de un bot siempre dicen de dónde son, también solas: «Real» no se puede confundir con una
+    // prueba. Y cada operación, su versión: la del bot cuando se hizo, no la de ahora.
+    const origins = ORIGIN_LABELS[origin];
+    const operationLabels = new Map(operations.map((operation) => [
+      operation.id, operation.versionNumber ? `${origins} v${operation.versionNumber}` : origins,
+    ]));
+    return { ...common, label: origins, operationLabels, isLabelled: true };
   });
 }
 
@@ -149,8 +154,18 @@ export function layerNotices(layer) {
   const older = (layer.omitted ?? 0) + (layer.dropped ?? 0);
   if (older > 0 || layer.isCapped) {
     const count = older > 0 ? `${plural(older, 'operación más antigua', 'operaciones más antiguas')} no se ${older === 1 ? 'muestra' : 'muestran'}` : 'Las operaciones más antiguas no se muestran';
-    const why = layer.dropped > 0 ? ': la sombra solo guarda las más recientes, aunque cuenta todas en su resultado' : ': se pintan solo las más recientes';
+    const why = layer.dropped > 0
+      ? ': la sombra solo guarda las más recientes. El resultado de aquí es solo el de las que se ven; el de la sombra, con todas, está en el Laboratorio'
+      : ': se pintan solo las más recientes, y el resultado de aquí es solo el de esas';
     notices.push({ id: 'older', text: `${count}${why}.` });
+  }
+  const other = layer.otherAssets;
+  if (other?.count > 0) {
+    const assets = other.assets.join(', ');
+    notices.push({
+      id: 'asset',
+      text: `${plural(other.count, 'operación es', 'operaciones son')} de cuando el bot operaba ${assets} y no se ${other.count === 1 ? 'pinta' : 'pintan'} aquí, sobre ${layer.asset}.`,
+    });
   }
   if (datasource && datasource !== 'hyperliquid') {
     notices.push({ id: 'source', text: `Calculada con datos de ${sourceLabel(datasource)}. Los bots operan en Hyperliquid y allí el resultado puede ser otro.` });

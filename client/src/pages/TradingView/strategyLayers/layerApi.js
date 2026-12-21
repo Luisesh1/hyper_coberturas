@@ -69,13 +69,20 @@ function layerData({ strategyId, versionId, config, operations, from, to, actual
   };
 }
 
-/** Las operaciones de un bot real o una sombra: las más recientes, de una vez. */
+/**
+ * Las operaciones de un bot real o una sombra: las más recientes, de una vez. Solo las de su
+ * activo de ahora, que es donde se pinta la capa: las de otro activo (el bot cambió) se cuentan
+ * en `otherAssets` y no se pintan, que sus precios no son de estas velas.
+ */
 export async function loadBotLayer({ botId }, { signal } = {}) {
   const data = await botsApi.getOperations(botId, { signal });
+  const operations = data.operations.filter(({ asset }) => !asset || asset === data.asset);
+  const otherAssets = [...new Set(data.operations.filter(({ asset }) => asset && asset !== data.asset).map(({ asset }) => asset))];
   return {
     botId: data.botId, strategyId: data.strategyId, versionId: data.versionId, number: data.number, name: data.name,
     asset: data.asset, datasource: 'hyperliquid', timeframe: data.timeframe, botStatus: data.status,
-    operations: data.operations, omitted: data.omitted ?? 0, dropped: data.dropped ?? 0, isCapped: Boolean(data.isCapped),
+    operations, omitted: data.omitted ?? 0, dropped: data.dropped ?? 0, isCapped: Boolean(data.isCapped),
+    otherAssets: { count: data.operations.length - operations.length, assets: otherAssets },
   };
 }
 

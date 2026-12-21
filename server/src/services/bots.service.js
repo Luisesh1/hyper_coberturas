@@ -9,6 +9,7 @@ const strategyEngine = require('./strategy-engine.service');
 const marketDataService = require('./market-data.service');
 const versionsService = require('./lab/strategy-versions.service');
 const botFills = require('./lab/bot-fills.service');
+const botOperations = require('./lab/bot-operations.service');
 const { getActivationBlock } = require('./bot-activation');
 const botRegistry = require('./bot.registry');
 const { readPendingChanges } = require('./lab/pending-changes');
@@ -441,6 +442,8 @@ async function updateBot(userId, botId, { expectedUpdatedAt = null, ...input }, 
     await liveGates.carryPreLab({ botId: row.id, hadVersion: current.version != null, versionId: strategyVersionId, asset: bot.asset, timeframe: bot.timeframe });
   }
   await reloadRuntime(userId, row.id, { withoutPosition });
+  // La gráfica vuelve a pedir sus operaciones: su nombre, activo o versión pueden ser otros.
+  botOperations.notifyChanged(userId, row.id);
   return getBot(userId, row.id);
 }
 
@@ -465,6 +468,7 @@ async function updateBotVersion(userId, botId, { actor = null, acceptParity = fa
   if (!saved) throw new NotFoundError('Bot no encontrado');
   await liveGates.carryPreLab({ botId: row.id, hadVersion: bot.version != null, versionId: version.id, asset: bot.asset, timeframe: bot.timeframe });
   await reloadRuntime(userId, row.id, { withoutPosition: true });
+  botOperations.notifyChanged(userId, row.id);
   return getBot(userId, row.id);
 }
 
