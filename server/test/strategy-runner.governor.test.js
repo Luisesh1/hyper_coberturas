@@ -701,10 +701,10 @@ test('sabe si un proceso está parado de verdad: ni en marcha, ni terminado, ni 
 });
 
 test('un nombre de proceso con paréntesis no engaña a la lectura del estado', async (t) => {
-  const tricky = path.join(tempDir(t), 'x) R (y');
-  fs.copyFileSync(spawnSync('sh', ['-c', 'command -v sleep']).stdout.toString().trim(), tricky);
-  fs.chmodSync(tricky, 0o700);
-  const child = spawn(tricky, ['30'], { stdio: 'ignore' });
+  // Node se pone ese nombre él mismo (/proc/self/comm). No una copia de `sleep`: en
+  // alpine es busybox, que con otro nombre no sabe qué hacer y se va.
+  const script = "require('node:fs').writeFileSync('/proc/self/comm', 'x) R (y'); setTimeout(() => {}, 30_000);";
+  const child = spawn(process.execPath, ['-e', script], { stdio: 'ignore' });
   t.after(() => child.kill('SIGKILL'));
   await waitFor(() => fs.readFileSync(`/proc/${child.pid}/stat`, 'latin1').includes('(x) R (y)'), 'en marcha');
   child.kill('SIGSTOP');
