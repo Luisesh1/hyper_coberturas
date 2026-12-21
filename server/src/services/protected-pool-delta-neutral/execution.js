@@ -493,9 +493,23 @@ const executionMethods = {
       }
     } catch (err) {
       this.twapSessions.delete(protection.id);
-      const remainingQty = Math.max(totalQty - executedQtyReal, 0);
+      let remainingQty = Math.max(totalQty - executedQtyReal, 0);
       // Cortado por una desactivacion: el resto no se manda (seria abrir short
       // contra el "apagar" de la persona); la desactivacion cierra lo que haya.
+      if (!session.cancelRequested && (remainingQty * currentPrice) >= DEFAULT_EMERGENCY_IOC_NOTIONAL_USD) {
+        // Lo que falta se mide en el exchange, no con lo contado: un tramo que
+        // dio timeout pudo llenarse. Sin lectura no se manda nada a ciegas.
+        const position = typeof hl?.getPosition === 'function'
+          ? await hl.getPosition(protection.inferredAsset).catch(() => undefined)
+          : undefined;
+        if (position === undefined) remainingQty = 0;
+        else {
+          const shortQty = Number(position?.szi) < 0 ? Math.abs(Number(position.szi)) : 0;
+          const targetQty = direction === 'increase' ? actualQty + totalQty : Math.max(actualQty - totalQty, 0);
+          remainingQty = Math.max(direction === 'increase' ? targetQty - shortQty : shortQty - targetQty, 0);
+          executedQtyReal = Math.max(totalQty - remainingQty, 0);
+        }
+      }
       if (!session.cancelRequested && (remainingQty * currentPrice) >= DEFAULT_EMERGENCY_IOC_NOTIONAL_USD) {
         try {
           const emergency = await this._runSingleAdjustment({

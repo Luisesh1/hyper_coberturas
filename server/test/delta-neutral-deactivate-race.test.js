@@ -338,3 +338,58 @@ test('M1: si el cierre del short falla al cerrar el LP, la proteccion sigue gest
   assert.equal(ex.szi, 0);
   assert.equal(row.status, 'inactive');
 });
+
+// --- M5: tramo de TWAP que da timeout pero se lleno ------------------------------
+
+test('M5: si un tramo da timeout y si se lleno, la IOC de emergencia solo manda lo que falta de verdad', async () => {
+  const svc = new ProtectedPoolDeltaNeutralService({ logger: { info() {}, warn() {}, error() {} } });
+  const ex = fakeExchange(0.5);
+  let calls = 0;
+  const open = ex.trading.openPosition;
+  ex.trading.openPosition = async (args) => {
+    calls += 1;
+    const result = await open(args);
+    // Hyperliquid lo ejecuto, pero la respuesta no llego.
+    if (calls === 2) throw new Error('Request timed out');
+    return result;
+  };
+
+  const result = await svc._runTwap({
+    protection: { id: 79, inferredAsset: 'ETH', leverage: 5, twapSlices: 5, twapDurationSec: 0.004 },
+    tradingService: ex.trading,
+    hl: ex.hl,
+    currentPrice: PRICE,
+    driftQty: 1,
+    actualQty: 0.5,
+  });
+
+  assert.ok(Math.abs(ex.szi - -1.5) < 1e-9, `objetivo 1.5 de short, hay ${-ex.szi}: ${JSON.stringify(ex.orders)}`);
+  assert.equal(ex.orders.length, 3);
+  assert.ok(Math.abs(ex.orders[2].size - 0.6) < 1e-9, `la emergencia manda 0.6: ${ex.orders[2].size}`);
+  assert.equal(result.partial, false);
+});
+
+test('M5: si no se puede leer la posicion tras el fallo, no se manda emergencia a ciegas', async () => {
+  const svc = new ProtectedPoolDeltaNeutralService({ logger: { info() {}, warn() {}, error() {} } });
+  const ex = fakeExchange(0);
+  let calls = 0;
+  const open = ex.trading.openPosition;
+  ex.trading.openPosition = async (args) => {
+    calls += 1;
+    const result = await open(args);
+    if (calls === 2) throw new Error('Request timed out');
+    return result;
+  };
+  ex.hl.getPosition = async () => { throw new Error('info unavailable'); };
+
+  const result = await svc._runTwap({
+    protection: { id: 80, inferredAsset: 'ETH', leverage: 5, twapSlices: 5, twapDurationSec: 0.004 },
+    tradingService: ex.trading,
+    hl: ex.hl,
+    currentPrice: PRICE,
+    driftQty: 1,
+  });
+
+  assert.equal(ex.orders.length, 2, JSON.stringify(ex.orders));
+  assert.equal(result.partial, true);
+});
