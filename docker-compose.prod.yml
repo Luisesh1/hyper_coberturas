@@ -198,7 +198,8 @@ services:
     # de 1 nucleo un backtest retrasaba a los bots un 29 % (p95); con 64, un 6 %.
     cpu_shares: 64
     # Nada donde un script pueda dejar algo a otro: /tmp es de root, sin /dev/shm y
-    # sin poder crear colas en /dev/mqueue.
+    # sin poder crear colas en /dev/mqueue. El loopback, que comparten, lo niega el
+    # filtro seccomp de la imagen (strategy-runner/seccomp-filter.js).
     tmpfs:
       - /tmp:mode=0700
     ipc: none
@@ -250,6 +251,9 @@ services:
       # Activar bots con dinero real: solo `true` lo permite (DEPLOYMENT.md, 3.3).
       # Se ajusta en el .env de la raiz; anula lo que diga server/.env.
       BOTS_LIVE_ACTIVATION_ENABLED: ${BOTS_LIVE_ACTIVATION_ENABLED:-false}
+      # La ejecución nueva de los bots: solo `true` la enciende, tras las comprobaciones de
+      # testnet (docs/runbooks/bots-parity-rollback.md).
+      BOTS_PARITY_ENABLED: ${BOTS_PARITY_ENABLED:-false}
       NODE_ENV: production
       STRATEGY_RUNNER_MODE: socket
       STRATEGY_RUNNER_SOCKET: /run/strategy/runner.sock

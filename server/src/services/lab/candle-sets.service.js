@@ -8,11 +8,12 @@ const { setImmediate: yieldLoop } = require('node:timers/promises');
 const candleSetsRepository = require('../../repositories/candle-sets.repository');
 const marketData = require('../market-data.service');
 const { normalizeCandles } = require('../marketdata-providers/candle-history');
+const { MAX_WARMUP } = require('../../strategy-runner/contract/params');
 const { MAX_CANDLES } = require('../../strategy-runner/run-job');
 const { AppError, ExternalServiceError, NotFoundError, ValidationError } = require('../../errors/app-error');
 
 const WARMUP_BARS = 300;
-const MAX_WARMUP_BARS = 1_000;
+const MAX_WARMUP_BARS = MAX_WARMUP; // lo que puede pedir una estrategia
 // Veces que se buscan más atrás las velas de calentamiento que falten, en un
 // tramo cada vez mayor: la bolsa cierra noches y fines de semana.
 const WARMUP_SEARCHES = 3;
@@ -159,7 +160,7 @@ function assertRequest({ from, to, warmupBars, now, lane }) {
  */
 async function loadCandleSet({
   asset: assetInput, timeframe: timeframeInput, datasource: datasourceInput, from, to,
-  warmupBars = WARMUP_BARS, lane = 'batch', userId, save = true, now = Date.now(),
+  warmupBars = WARMUP_BARS, lane = 'batch', userId, save = true, isExtra = false, now = Date.now(),
 }) {
   const timeframe = marketData.normalizeTimeframe(timeframeInput);
   const datasource = marketData.normalizeDatasource(datasourceInput);
@@ -170,7 +171,9 @@ async function loadCandleSet({
   const timeframeMs = marketData.TIMEFRAME_TO_MS[timeframe];
   // Las semanas y los meses no empiezan en un múltiplo de su duración.
   const firstBar = ['1w', '1M'].includes(timeframe) ? from : Math.ceil(from / timeframeMs) * timeframeMs;
-  assertCandleCount(barsBetween(firstBar, to + 1, timeframe), lane);
+  // Las de data.extra tienen su propio máximo: ver run-inputs.service.js.
+  const countLane = isExtra ? 'batch' : lane;
+  assertCandleCount(barsBetween(firstBar, to + 1, timeframe), countLane);
   const deadline = Date.now() + limits[lane];
   const end = Math.min(to, now - 1);
 
@@ -211,7 +214,7 @@ async function loadCandleSet({
   const periodCandles = candles.slice(before);
   candles = candles.slice(start - warmupBars);
   const evaluated = candles.slice(warmupBars);
-  assertCandleCount(evaluated.length, lane);
+  assertCandleCount(evaluated.length, countLane);
 
   const actualFrom = evaluated[0].time;
   const actualTo = evaluated[evaluated.length - 1].closeTime;
@@ -254,7 +257,9 @@ async function getCandleSet(id) {
 
 module.exports = {
   CANDLE_LIMITS,
+  addBars,
   assertCandleCount,
+  barsBetween,
   WARMUP_BARS,
   getCandleSet,
   loadCandleSet,

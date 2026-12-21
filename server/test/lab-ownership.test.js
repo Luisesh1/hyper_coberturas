@@ -59,6 +59,8 @@ const CASES = {
   'GET /lab/experiments': { kind: 'list' },
   'GET /lab/experiments/:id': { path: ({ experiment }) => `/lab/experiments/${experiment}` },
   'GET /lab/runs/:id': { path: ({ run }) => `/lab/runs/${run}` },
+  'POST /lab/runs/:id/version': { path: ({ run }) => `/lab/runs/${run}/version` },
+  'GET /lab/versions/:id/sweep': { path: ({ version }) => `/lab/versions/${version}/sweep` },
   'GET /lab/strategies/:id/decisions': { path: ({ strategy }) => `/lab/strategies/${strategy}/decisions` },
 
   'POST /strategies/': { kind: 'own', body: () => DRAFT },

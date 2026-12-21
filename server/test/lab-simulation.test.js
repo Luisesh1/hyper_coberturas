@@ -13,7 +13,10 @@ const hyperliquid = require('../src/services/marketdata-providers/hyperliquid.pr
 const marketData = require('../src/services/market-data.service');
 const candleSetsRepository = require('../src/repositories/candle-sets.repository');
 const strategyEngine = require('../src/services/strategy-engine.service');
-const engineCore = require('../src/services/strategy-engine.core');
+const engineCore = require('./helpers/strategy-engine');
+const { compileModule, createMarket } = require('../src/strategy-runner/strategy-host');
+const { createRunnerClient } = require('../src/strategy-runner/client');
+const { ENGINE_VERSION } = require('../src/strategy-runner/engine-version');
 const { withBacktestBudget } = require('../src/services/backtest-budget');
 const { RunnerUnavailableError, ValidationError } = require('../src/errors/app-error');
 const { _limits: loadLimits, getCandleSet, loadCandleSet } = require('../src/services/lab/candle-sets.service');
@@ -799,8 +802,9 @@ const CROSS = `module.exports.evaluate = async function evaluate(ctx) {
   return position && position.side === side ? signal.hold() : signal[side]();
 };`;
 const ALTERNATE = 'module.exports.evaluate = async (ctx) => (ctx.market.candles().length % 2 ? signal.long() : signal.short());';
+// Binance no tiene funding que cargar: de eso tratan lab-funding y lab-run-inputs.
 const CONFIG = {
-  asset: 'BTC', timeframe: '1h', datasource: 'hyperliquid', sizingMode: 'usd', sizeUsd: 100, pctEquity: null, leverage: 2, marginMode: 'cross', stopLossPct: 3, takeProfitPct: null, feeBps: 5, slippageBps: 2,
+  asset: 'BTC', timeframe: '1h', datasource: 'binance', sizingMode: 'usd', sizeUsd: 100, pctEquity: null, leverage: 2, marginMode: 'cross', stopLossPct: 3, takeProfitPct: null, feeBps: 5, slippageBps: 2,
 };
 const version = (scriptSource, overrides = {}) => ({ id: 7, scriptSource, params: {}, indicators: [], contract: 'legacy', ...overrides });
 const candleSet = (count, warmupBars = 300) => {
@@ -829,7 +833,7 @@ test('la primera evaluación es en la vela 301 y el calentamiento no cuenta', as
   assert.equal(result.operations.length, 1);
   assert.equal(result.operations[0].entry.time, set.candles[300].closeTime);
   assert.equal(result.metrics.exposurePct, 100);
-  assert.deepEqual([result.actualFrom, result.actualTo, result.engineVersion], [set.actualFrom, set.actualTo, 'legacy-1']);
+  assert.deepEqual([result.actualFrom, result.actualTo, result.engineVersion], [set.actualFrom, set.actualTo, ENGINE_VERSION]);
   assert.equal(await getEngineVersion(), result.engineVersion, 'la misma con la que se busca qué reutilizar');
 });
 
@@ -923,7 +927,7 @@ test('Date e Intl simulados se comportan como los de verdad con una fecha dada',
 
 test('los bots y la pantalla siguen viendo el reloj, el azar y los objetos de siempre', async () => {
   const source = 'module.exports.evaluate = async () => ({ type: "hold", Date, Math, Intl, now: Date.now() });';
-  const exports = engineCore.compileModule(source, { filename: 'x' });
+  const exports = compileModule(source, { filename: 'x' });
   const seen = await exports.evaluate();
   assert.equal(seen.Date, Date);
   assert.equal(seen.Math, Math);
@@ -947,19 +951,23 @@ test('candles() rápido da lo mismo que la copia por JSON, con cualquier forma d
     standard.map(({ time, ...rest }) => ({ ...rest, time })),
   ];
   const limits = [undefined, 0, null, 1, 2, 60, 329, 330, 331, 1e9, Infinity, -1, -5, -999, 2.7, 0.4, '7', 'x', NaN, true, [3]];
-  for (const candles of shapes) {
-    const at329 = engineCore.createBacktestMarket(candles);
-    for (const index of [0, 1, 150, 329]) {
-      const fast = at329(index);
-      const slow = engineCore.buildRuntimeContext({ market: { candles: candles.slice(0, index + 1) } }).ctx.market;
+  // Lo que hacía antes: todo por JSON. Las velas llegan así al proceso de la estrategia.
+  const copy = (value) => JSON.parse(JSON.stringify(value));
+  for (const candles of shapes.map(copy)) {
+    const market = createMarket();
+    candles.forEach((candle, index) => {
+      market.push([candle]);
+      if (![0, 1, 150, 329].includes(index)) return;
+      const seen = candles.slice(0, index + 1);
       for (const limit of limits) {
-        assert.equal(JSON.stringify(fast.candles({ limit })), JSON.stringify(slow.candles({ limit })), `${index} ${limit}`);
-        assert.deepStrictEqual(fast.candles({ limit }), slow.candles({ limit }));
+        const expected = copy(limit ? seen.slice(-Number(limit)) : seen);
+        assert.equal(JSON.stringify(market.view.candles({ limit })), JSON.stringify(expected), `${index} ${limit}`);
+        assert.deepStrictEqual(market.view.candles({ limit }), expected);
       }
-      assert.deepStrictEqual(fast.candles(), slow.candles());
-      assert.deepStrictEqual(fast.currentCandle(), slow.currentCandle());
-      assert.equal(fast.lastPrice(), slow.lastPrice());
-    }
+      assert.deepStrictEqual(market.view.candles(), seen);
+      assert.deepStrictEqual(market.view.currentCandle(), seen.at(-1));
+      assert.equal(market.view.lastPrice(), Number(seen.at(-1).close));
+    });
   }
 });
 
@@ -1051,21 +1059,11 @@ const TRICKS = {
 TRICKS['la pila de llamadas dentro de toJSON'] = `${TRICKS['la pila de llamadas']}
   Object.defineProperty(Object.prototype, 'toJSON', { configurable: true, value() { look(); return this; } });`;
 
-/** En un proceso aparte: lo que cambia la estrategia son las funciones nativas de este. */
-function runIsolated(payload) {
-  const { spawnSync } = require('node:child_process');
-  const child = spawnSync(process.execPath, ['-e', `
-    const { runBacktest } = require('./src/services/strategy-engine.core');
-    const { stringify, parse } = JSON;
-    runBacktest(parse(require('node:fs').readFileSync(0, 'utf8')))
-      .then((result) => process.stdout.write(stringify(result)), (error) => { process.stderr.write(String(error.stack)); process.exitCode = 1; });
-  `], { cwd: require('node:path').join(__dirname, '..'), input: JSON.stringify(payload), encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
-  assert.equal(child.status, 0, child.stderr);
-  return JSON.parse(child.stdout);
-}
+/** Por los procesos reales: lo que cambia la estrategia son las funciones nativas del suyo. */
+const runIsolated = (payload) => createRunnerClient({ mode: 'embedded' }).runJob({ type: 'backtest', lane: 'batch', timeoutMs: 60_000, payload });
 
 for (const [name, trick] of Object.entries(TRICKS)) {
-  test(`una estrategia no ve velas futuras cambiando ${name}`, () => {
+  test(`una estrategia no ve velas futuras cambiando ${name}`, async () => {
     const source = `${SPY} ${trick}
       module.exports.evaluate = async (ctx) => {
         if (typeof look === 'function') look();
@@ -1074,7 +1072,7 @@ for (const [name, trick] of Object.entries(TRICKS)) {
         return signal.hold({ future: future ? future.close : null });
       };`;
     for (const custom of [[], [{ slug: 'x', scriptSource: `${SPY} ${trick} module.exports.compute = (input) => input.map(() => 1);` }]]) {
-      const { signals } = runIsolated({
+      const { signals } = await runIsolated({
         source, customIndicators: custom, baseContext: { market: { candles: candleSet(340).candles }, params: {} }, warmupBars: 300, deterministic: true,
       });
       assert.equal(signals.length, 40);
@@ -1083,7 +1081,7 @@ for (const [name, trick] of Object.entries(TRICKS)) {
   });
 }
 
-test('una estrategia no puede cambiar un precio futuro del motor', () => {
+test('una estrategia no puede cambiar un precio futuro del motor', async () => {
   const body = (attack) => `${SPY} ${attack}
     module.exports.evaluate = async (ctx) => {
       const future = stolen(ctx.market.currentCandle().time);
@@ -1093,8 +1091,8 @@ test('una estrategia no puede cambiar un precio futuro del motor', () => {
   const run = (attack) => runIsolated({
     source: body(attack), baseContext: { market: { candles: candleSet(340).candles }, params: {} }, warmupBars: 300, sizeUsd: 100,
   });
-  const clean = run('');
-  for (const [name, trick] of Object.entries(TRICKS)) assert.deepEqual(run(trick), clean, name);
+  const clean = await run('');
+  for (const [name, trick] of Object.entries(TRICKS)) assert.deepEqual(await run(trick), clean, name);
 });
 
 test('en pantalla hay un máximo menor de velas, y se dice antes de pedirlas o ejecutarlas', async (t) => {
@@ -1176,6 +1174,23 @@ test('usa el código, los parámetros e indicadores de la versión, y las reglas
   await sim(HOLD, { version: version(HOLD, { params: { useFullEquity: true, sizeUsd: 250, feeBps: 9 }, indicators }), config: { ...CONFIG, feeBps: null }, lane: 'interactive' });
   assert.deepEqual([sent.source, sent.customIndicators, sent.lane], [HOLD, indicators, 'interactive']);
   assert.deepEqual([sent.sizingMode, sent.pctEquity, sent.sizeUsd, sent.feeBps, sent.slippageBps], ['pct_equity', 100, 250, 9, 2]);
+});
+
+test('la ventana en vivo solo se comprueba si se pide (la cola), y lo devuelve marcado', async (t) => {
+  const sent = [];
+  t.mock.method(strategyEngine, 'simulateBacktest', async (input) => {
+    sent.push(input.liveWindowCheck);
+    return { metrics: {}, trades: [], equitySeries: [], overlays: [], ...(input.liveWindowCheck && { liveWindowChecked: true }) };
+  });
+  const reuse = [];
+  const findPrevious = async (_fingerprint, options) => { reuse.push(options); return null; };
+  // La gráfica (pantalla) no lo pide: no gasta el único hueco en algo que no enseña.
+  const chart = await sim(HOLD, { lane: 'interactive' });
+  assert.equal(chart.liveWindowChecked, undefined);
+  const queued = await sim(HOLD, { liveWindowCheck: true, findPrevious });
+  assert.equal(queued.liveWindowChecked, true);
+  assert.deepEqual(sent, [false, true]);
+  assert.deepEqual(reuse, [{ needsWindowCheck: true }], 'legacy: solo vale una anterior comprobada');
 });
 
 test('distingue «sin pérdidas», «sin operaciones» y «sin dato», también tras pasar por JSON', async (t) => {

@@ -1,10 +1,12 @@
 const { z } = require('zod');
-const { MAX_CANDLES, MAX_LIST_LENGTH: MAX_TRADES } = require('./run-job');
+const { MAX_FILLS, MAX_RISK_SEGMENTS } = require('./simulator');
+const { MAX_CANDLES, MAX_LIST_LENGTH: MAX_TRADES } = require('./safe-json');
+const { FREEFORM_DEPTH, fits, fitsIntents } = require('./contract/answer-limits');
+const { MAX_PLOTS, readDefinition } = require('./contract/params');
 
 const MAX_METRICS = 100;
 const MAX_OVERLAYS = 50;
 const MAX_SERIES = 50;
-const FREEFORM_DEPTH = 8;
 
 /** `undefined` si el valor es válido, o su primer problema. */
 function firstIssue(schema, value) {
@@ -33,19 +35,6 @@ function list(item, max) {
   });
 }
 
-/** Recorre un valor libre y se detiene al agotar el presupuesto. */
-function fits(value, budget, depth = 0) {
-  budget.values -= 1;
-  if (typeof value === 'string') budget.characters -= value.length;
-  if (budget.values < 0 || budget.characters < 0 || depth > FREEFORM_DEPTH) return false;
-  if (!value || typeof value !== 'object') return true;
-  for (const key in value) {
-    budget.characters -= key.length;
-    if (!fits(value[key], budget, depth + 1)) return false;
-  }
-  return true;
-}
-
 /** Datos que el script escribe con la forma que quiera, con presupuesto propio. */
 function freeform(values, characters) {
   return [
@@ -66,10 +55,7 @@ const strict = (shape) => z.strictObject(shape, {
   error: (issue) => (issue.code === 'unrecognized_keys' ? 'tiene campos desconocidos' : 'debe ser un objeto'),
 });
 
-// Un stop y un take profit cambian pocas veces por posicion (hoy el motor emite
-// 2 tramos como mucho: apertura y break-even tras el parcial).
 // Los precios no tienen minimo: un stop o TP de mas del 100% da un precio negativo valido.
-const MAX_RISK_SEGMENTS = 8;
 const instant = z.number({ error: 'debe ser un número' }).finite();
 const level = z.number({ error: 'debe ser un número' }).finite().nullable();
 const riskHistory = list(strict({
@@ -81,6 +67,18 @@ const riskHistory = list(strict({
  * bot.service.js. Se descarta entero: no queda nada más que limitar.
  */
 const toSignal = (value) => (value == null || SIGNAL_TYPES.includes(value.type) ? value : { type: 'hold' });
+
+/** Lo que declara una estrategia: se vuelve a leer con las mismas reglas que en el motor. */
+function isDefinition(value) {
+  if (!value || typeof value !== 'object') return false;
+  const isV2 = value.contract === 'v2';
+  try {
+    const again = readDefinition({ ...value, hasOnBar: isV2, hasEvaluate: !isV2 });
+    return JSON.stringify(again) === JSON.stringify(value);
+  } catch {
+    return false;
+  }
+}
 
 const points = list(strict({ time: number, value: number }), MAX_CANDLES);
 
@@ -96,7 +94,14 @@ const resultSchemas = {
     // Una estrategia que no devuelve nada equivale a hold para quien la llama.
     signal: z.preprocess(toSignal, z.looseObject({ type: signalType }).refine(...freeform(5_000, 200_000)).nullish()),
     diagnostics: strict({ candles: z.number(), positionSide: text.nullish() }),
+    // Solo con el contrato v2. Las intenciones van sin validar: las lee el reductor.
+    contract: z.literal('v2').optional(),
+    intents: z.unknown().refine(fitsIntents, { error: 'ocupan demasiado' }).optional(),
+    // El motor ya lo limita a 16 KB. Holgura: aquí cuentan también los índices de las listas.
+    state: z.looseObject({}).refine(...freeform(10_000, 64_000)).optional(),
+    plots: z.record(z.string(), z.number()).optional(),
   }),
+  describe: z.custom(isDefinition, { error: 'definición no válida' }),
   indicator: strict({ sample: z.unknown() }),
   analyze: strict({ slugs: list(z.string(), MAX_TRADES).nullable() }),
   backtest: strict({
@@ -127,6 +132,10 @@ const resultSchemas = {
       meta,
       positionId: text.nullish(),
       riskHistory: riskHistory.nullish(),
+      funding: number.optional(),
+      fills: list(strict({
+        time: number, price: number, qty: number, reason: text.nullish(), fees: number, slippage: number, funding: number, pnl: number,
+      }), MAX_FILLS).optional(),
     }), MAX_TRADES),
     signals: list(strict({
       time: number, closeTime: number, type: signalType, meta, action: text.nullish(), price: number,
@@ -146,9 +155,17 @@ const resultSchemas = {
       error: z.string().max(500).nullish(),
     }), MAX_OVERLAYS),
     assumptions: strict({
-      entryMode: text.nullish(), stopTpMode: text.nullish(), sameCandleConflictPolicy: text.nullish(),
+      entryMode: text.nullish(), stopTpMode: text.nullish(), gapMode: text.nullish(), sameCandleConflictPolicy: text.nullish(),
     }),
+    // Un ejecutor anterior no lo manda.
+    funding: strict({ total: z.number(), complete: z.boolean() }).optional(),
     engineVersion: text.min(1).optional(),
+    contract: z.literal('v2').optional(),
+    plots: list(strict({ name: text, pane: text, color: text.optional(), points }), MAX_PLOTS).optional(),
+    warnings: list(strict({
+      code: text, message: text, checked: number, differing: number, window: number,
+    }), 5).optional(),
+    liveWindowChecked: z.literal(true).optional(),
   }),
 };
 

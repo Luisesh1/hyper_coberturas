@@ -44,7 +44,7 @@ async function setupLab(t, databaseUrl) {
   };
   const analyze = strategyEngine.analyzeIndicatorUsage;
   const patches = [
-    [config.bots, { liveActivationEnabled: true }],
+    [config.bots, { liveActivationEnabled: true, parityEnabled: true }],
     [marketDataService, { getCandles: async () => candles(), getCachedCandles: () => null }],
     [strategyEngine, {
       analyzeIndicatorUsage: async (source) => { ex.analyzed += 1; return analyze(source); },

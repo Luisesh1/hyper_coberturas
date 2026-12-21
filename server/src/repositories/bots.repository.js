@@ -12,7 +12,7 @@ const TIMEOUT_CODES = ['55P03', '57014']; // lock_not_available, query_canceled
 const NO_VERSION = 'El bot no tiene una versión de estrategia asignada. Pulsa «Actualizar bot» para guardar la actual y asignársela antes de activarlo.';
 const ASSET_TAKEN = 'Ya existe otro bot activo para esa cuenta y asset';
 /** Con qué opera un bot, además de su versión, cuenta y activo. */
-const SETTINGS = ['timeframe', 'params_json', 'leverage', 'margin_mode', 'size', 'stop_loss_pct', 'take_profit_pct'];
+const SETTINGS = ['timeframe', 'params_json', 'leverage', 'margin_mode', 'size', 'stop_loss_pct', 'take_profit_pct', 'sizing_mode', 'pct_equity', 'execution_profile'];
 /** Deshace la transacción en curso sin ser un fallo. */
 const SUPERSEDED = new Error('La activación ya no procede');
 
@@ -146,9 +146,9 @@ async function create(userId, payload) {
       `INSERT INTO bot_instances (
          user_id, strategy_id, hyperliquid_account_id, asset, timeframe, params_json, leverage,
          margin_mode, size, stop_loss_pct, take_profit_pct, status, last_error,
-         created_at, updated_at, strategy_version_id
+         created_at, updated_at, strategy_version_id, sizing_mode, pct_equity, execution_profile
        )
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, NULL, $13, $13, $14)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, NULL, $13, $13, $14, $15, $16, $17)
        RETURNING *`,
       [
         userId,
@@ -165,6 +165,9 @@ async function create(userId, payload) {
         payload.status,
         payload.now,
         payload.strategyVersionId ?? null,
+        payload.sizingMode ?? 'usd',
+        payload.pctEquity ?? null,
+        payload.executionProfile ?? 'legacy',
       ]
     );
   });
@@ -204,7 +207,11 @@ async function update(userId, botId, payload) {
               stop_loss_pct = $11,
               take_profit_pct = $12,
               strategy_version_id = $14,
+              sizing_mode = $16,
+              pct_equity = $17,
+              execution_profile = COALESCE($18, execution_profile),
               managed_position_json = CASE WHEN $15::boolean THEN NULL ELSE managed_position_json END,
+              strategy_state_json = CASE WHEN $15::boolean THEN NULL ELSE strategy_state_json END,
               last_error = CASE WHEN $15::boolean THEN NULL ELSE last_error END,
               runtime_context_json = CASE WHEN $15::boolean THEN (${STORED_CONTEXT} - 'pendingProtection' - 'unownedPosition')::text ELSE runtime_context_json END,
               system_pause_reason = CASE WHEN strategy_version_id IS NULL AND $14::int IS NOT NULL THEN NULL ELSE system_pause_reason END,
@@ -229,6 +236,10 @@ async function update(userId, botId, payload) {
         payload.now,
         payload.strategyVersionId ?? null,
         payload.withoutPosition === true,
+        payload.sizingMode ?? 'usd',
+        payload.pctEquity ?? null,
+        // Sin indicarlo se queda el que tenía: solo una persona lo cambia (bots.service.js).
+        payload.executionProfile ?? null,
       ]
     );
   }, { check });
@@ -390,6 +401,22 @@ async function updateManagedPosition(userId, botId, record, now, { onlyIfActive 
   return rows[0] || null;
 }
 
+/**
+ * Estado de un bot `parity` entre velas: el `state` de su estrategia y las órdenes
+ * del operador (live-operator.js). Solo con el bot activo, para que una edición, que
+ * lo borra, no lo reviva. No cambia `updated_at`: no es un cambio de ajustes.
+ */
+async function updateStrategyState(userId, botId, state, now) {
+  const { rows } = await db.query(
+    `UPDATE bot_instances
+        SET strategy_state_json = $3::jsonb
+      WHERE user_id = $1 AND id = $2 AND status = 'active' AND $4::bigint IS NOT NULL
+      RETURNING *`,
+    [userId, botId, state ? JSON.stringify(state) : null, now]
+  );
+  return rows[0] || null;
+}
+
 /** Deja constancia de un error sin tocar el estado del bot. */
 async function updateLastError(userId, botId, lastError, now, { onlyIfInactive = false } = {}) {
   const { rows } = await db.query(
@@ -456,4 +483,5 @@ module.exports = {
   updateManagedPosition,
   updatePendingProtection,
   updateRuntime,
+  updateStrategyState,
 };

@@ -41,6 +41,15 @@ describe('operationsFromResult', () => {
     });
   });
 
+  it('saca las salidas de fills cuando el trade es la posición entera', () => {
+    const fills = [{ time: 3000, price: 11, qty: 0.5, reason: 'mitad', pnl: 0.5, funding: -0.1 }, { time: 5000, price: 13, qty: 0.5, reason: 'stop_loss', pnl: 1.5, funding: -0.1 }];
+    const [operation] = operationsFromResult({ trades: [trade({ positionId: 'pos-1', funding: -0.2, fills })] });
+    expect(operation.exits).toEqual([
+      { time: 3000, price: 11, qty: 0.5, reason: 'mitad', pnl: 0.5 }, { time: 5000, price: 13, qty: 0.5, reason: 'stop_loss', pnl: 1.5 },
+    ]);
+    expect([operation.qty, operation.funding, operation.pnl]).toEqual([1, -0.2, 2]);
+  });
+
   it('prefiere las operaciones que ya traiga el resultado y tolera que no haya nada', () => {
     const operations = [{ id: 'x' }];
     expect(operationsFromResult({ ...result, operations })).toBe(operations);

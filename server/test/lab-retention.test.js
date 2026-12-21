@@ -72,8 +72,16 @@ test('conserva la evidencia de un bot hasta que se archiva', { skip }, async (t)
   await enqueue(1, { versionId: 1003, config: { ...CONFIG, asset: 'C' }, now: OLD });
   const run = await repository.claimNextRun({ now: OLD });
   const set = await saveCandles('C', OLD);
-  await repository.finishRun(run.id, run.leaseToken, { ...RESULT, status: 'completed', candleSetId: set.id, now: OLD });
+  const extra = await saveCandles('EXTRA', OLD);
+  await repository.finishRun(run.id, run.leaseToken, {
+    ...RESULT,
+    metrics: { ...RESULT.metrics, inputs: { extra: [{ candleSetId: extra.id }] } },
+    status: 'completed',
+    candleSetId: set.id,
+    now: OLD,
+  });
   const cited = { userId: 1, runId: run.id, setId: set.id };
+  const citedExtra = { setId: extra.id };
   await decisions.create({ userId: 1, versionId: 1001, decision: 'real', reason: 'evidencia', experimentIds: [run.experimentId] });
   await pool.query(`INSERT INTO hyperliquid_accounts(id,user_id,alias,address,private_key_encrypted,created_at,updated_at) VALUES (1,1,'A','0x1','x',1,1)`);
   await pool.query(`INSERT INTO bot_instances(user_id,strategy_id,strategy_version_id,hyperliquid_account_id,asset,timeframe,status,created_at,updated_at)
@@ -81,10 +89,12 @@ test('conserva la evidencia de un bot hasta que se archiva', { skip }, async (t)
 
   await retention().runOnce({ now: NOW });
   for (const item of [byVersion, cited]) assert.deepEqual([await hasDetail(item), await hasCandles(item)], [true, true]);
+  assert.equal(await hasCandles(citedExtra), true, 'las velas de otra temporalidad también son evidencia');
   assert.deepEqual([await hasDetail(foreign), await hasCandles(foreign)], [false, false]);
   await pool.query('UPDATE bot_instances SET archived_at = 1');
   await retention().runOnce({ now: NOW });
   for (const item of [byVersion, cited]) assert.deepEqual([await hasDetail(item), await hasCandles(item)], [false, false]);
+  assert.equal(await hasCandles(citedExtra), false);
 });
 
 test('trabaja en lotes acotados y un fallo no sale de aquí', async () => {

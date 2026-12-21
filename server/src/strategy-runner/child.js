@@ -1,34 +1,34 @@
 /**
- * Proceso de un solo trabajo. Corre código de usuario, así que todo lo que
- * salga de aquí es dato no fiable: el aislamiento lo dan los flags con que lo
- * lanza run-job.js y el contenedor, no este fichero.
+ * Proceso del motor: un solo trabajo. No ejecuta código de usuario: se lo pregunta
+ * al proceso de la estrategia (strategy-child.js) por el descriptor 3. Aun así,
+ * quien lo lanza trata su salida como dato no fiable.
  */
-const fs = require('node:fs/promises');
-const os = require('node:os');
-const v8 = require('node:v8');
-const { runBacktest, runIndicatorValidation, runValidation } = require('../services/strategy-engine.core');
+const { createChannel } = require('./channel');
+const { StrategyGoneError, createStrategyClient } = require('./strategy-client');
+const {
+  runBacktest, runDescription, runIndicatorValidation, runValidation,
+} = require('../services/strategy-engine.core');
+
+const STRATEGY_FD = 3;
 
 const JOBS = {
   validate: runValidation,
   backtest: runBacktest,
   indicator: runIndicatorValidation,
+  describe: runDescription,
   // Solo lee el código, no lo ejecuta. Se carga aquí: los demás no lo necesitan.
   analyze: ({ source }) => ({ slugs: require('../services/lab/indicator-usage').readUsedSlugs(source) }),
 };
 
-// --permission no cubre las señales ni las prioridades, y los demás hijos y el
-// ejecutor corren con el mismo usuario. Defensa adicional, no la frontera.
-for (const name of ['kill', '_kill', '_debugProcess', '_debugEnd']) delete process[name];
-delete os.setPriority;
-delete v8.setFlagsFromString;
-
 async function main() {
   const [type, timeoutMs] = process.argv.slice(2);
-  // libuv fija sus hilos en el primer uso: con uno, un script no puede pedir
-  // más después y agotar la CPU o los pids del contenedor.
-  process.env.UV_THREADPOOL_SIZE = '1';
-  await fs.stat(__filename);
-  delete process.env.UV_THREADPOOL_SIZE;
+  let ask = null;
+  if (type !== 'analyze') {
+    const channel = createChannel(STRATEGY_FD);
+    // Antes de que empiece a contar el plazo, los dos procesos están en marcha.
+    if (channel.read({ maxBytes: 16, tooLong: () => new StrategyGoneError() }) === null) process.exit(1);
+    ask = createStrategyClient((line, options) => (channel.write(line) ? channel.read(options) : null));
+  }
   process.stdout.write('ready\n');
 
   const chunks = [];
@@ -37,9 +37,11 @@ async function main() {
   let message;
   try {
     const payload = JSON.parse(Buffer.concat(chunks).toString('utf8'));
-    const result = await JOBS[type]({ ...payload, timeout: Number(timeoutMs) });
+    const result = await JOBS[type]({ ...payload, timeout: Number(timeoutMs) }, ask);
     message = JSON.stringify({ ok: true, result });
   } catch (error) {
+    // Por qué murió la estrategia solo lo sabe run-job.js.
+    if (error instanceof StrategyGoneError) process.exit(1);
     message = JSON.stringify({ ok: false, error: { message: String(error?.message || error) } });
   }
   process.stdout.write(`${message}\n`);

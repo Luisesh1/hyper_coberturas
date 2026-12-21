@@ -12,6 +12,7 @@ const api = vi.hoisted(() => {
     labApi: fns('listExperiments', 'getExperiment', 'createExperiment', 'cancelExperiment', 'getRun', 'compareRuns', 'listDecisions', 'recordDecision'),
     backtestingApi: fns('simulate'),
     marketApi: fns('getCandles'),
+    strategyGuideApi: fns('get', 'describe'),
   };
 });
 const trading = vi.hoisted(() => ({ listeners: new Set(), addNotification: vi.fn(), accounts: [] }));
@@ -90,8 +91,40 @@ describe('cargar una versión en una cuenta', () => {
     expect(within(screen.getByRole('dialog')).getByText(/de la v2 a la v1/)).toBeTruthy();
     expect(botsApi.updateVersion).not.toHaveBeenCalled();
     await click('Cambiar');
-    expect(botsApi.updateVersion).toHaveBeenCalledWith(12, 41);
+    expect(botsApi.updateVersion).toHaveBeenCalledWith(12, { strategyVersionId: 41 });
     await waitFor(() => expect(trading.addNotification).toHaveBeenCalledWith('success', 'Bot #12 actualizado a la v1'));
+  });
+
+  it('un bot con la ejecución anterior enseña lo que cambia y solo la acepta tras confirmarlo', async () => {
+    const bot = { id: 13, strategyId: 7, status: 'paused', asset: 'BTC', timeframe: '1h', leverage: 1, sizeUsd: 100, params: {}, account, accountId: 2, version: { id: 42, number: 2 }, executionProfile: 'legacy' };
+    botsApi.list.mockResolvedValue([bot]);
+    botsApi.updateVersion.mockResolvedValue({ ...bot, executionProfile: 'parity', version: { id: 41, number: 1 } });
+    renderLab('/laboratorio/7/despliegue?version=41');
+    await click('Cambiar el bot #13 a la v1');
+    const dialog = screen.getByRole('dialog');
+    expect(within(dialog).getByText(/usa la ejecución anterior/)).toBeTruthy();
+    expect(within(dialog).getByText(/precio medio al que se ejecuta la entrada/)).toBeTruthy();
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Cancelar' }));
+    expect(botsApi.updateVersion).not.toHaveBeenCalled();
+    await click('Cambiar el bot #13 a la v1');
+    await click('Cambiar y pasar a la nueva');
+    expect(botsApi.updateVersion).toHaveBeenCalledWith(13, { strategyVersionId: 41, acceptParity: true });
+    await waitFor(() => expect(trading.addNotification).toHaveBeenCalledWith('success', 'Bot #13 actualizado a la v1'));
+  });
+
+  it('si el servidor pide aceptar la ejecución nueva, lo pregunta con su lista y reintenta', async () => {
+    const bot = { id: 14, strategyId: 7, status: 'paused', asset: 'BTC', timeframe: '1h', leverage: 1, sizeUsd: 100, params: {}, account, accountId: 2, version: { id: 42, number: 2 } };
+    botsApi.list.mockResolvedValue([bot]);
+    botsApi.updateVersion
+      .mockRejectedValueOnce(Object.assign(new Error('Confirma'), { status: 409, code: 'PARITY_CONFIRMATION_REQUIRED', details: { changes: ['Cambio que dice el servidor.'] } }))
+      .mockResolvedValueOnce({ ...bot, version: { id: 41, number: 1 } });
+    renderLab('/laboratorio/7/despliegue?version=41');
+    await click('Cambiar el bot #14 a la v1');
+    await click('Cambiar');
+    expect(await within(screen.getByRole('dialog')).findByText('Cambio que dice el servidor.')).toBeTruthy();
+    await click('Cambiar y pasar a la nueva');
+    expect(botsApi.updateVersion).toHaveBeenLastCalledWith(14, { strategyVersionId: 41, acceptParity: true });
+    await waitFor(() => expect(trading.addNotification).toHaveBeenCalledWith('success', 'Bot #14 actualizado a la v1'));
   });
 });
 

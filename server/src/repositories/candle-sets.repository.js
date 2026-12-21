@@ -86,7 +86,9 @@ async function pruneCandles({ before, limit }) {
                  AND r.from_ms <= c.to_ms AND r.to_ms >= c.from_ms)))
           AND NOT EXISTS (
             SELECT 1 FROM experiment_runs r JOIN experiments e ON e.id = r.experiment_id
-             WHERE r.candle_set_id = c.id AND ${isEvidence('e')})
+             WHERE (r.candle_set_id = c.id
+                 OR r.metrics_json #> '{inputs,extra}' @> jsonb_build_array(jsonb_build_object('candleSetId', c.id)))
+               AND ${isEvidence('e')})
         ORDER BY c.id LIMIT $2
         FOR UPDATE OF c SKIP LOCKED
      )

@@ -12,6 +12,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 
 const { CATALOG } = require('../src/mcp/tools');
+const { agentGuide } = require('../src/mcp/guide');
 const experiments = require('../src/repositories/experiments.repository');
 const marketData = require('../src/services/market-data.service');
 const { DATABASE_URL, LONG, PERIOD, finish, start, toolCall } = require('./helpers/mcp-harness');
@@ -19,6 +20,7 @@ const { DATABASE_URL, LONG, PERIOD, finish, start, toolCall } = require('./helpe
 const skip = !DATABASE_URL && 'TEST_DATABASE_URL no definido';
 const SECRET = 'ANA-PRIVADO';
 const MISSING = 99_999;
+const SWEEP = { period: { values: [10, 20] } };
 
 /** Todo lo de Ana, en un texto: si cambia una fila suya, cambia. */
 async function snapshotOf(pool, userId) {
@@ -101,6 +103,9 @@ test('cada herramienta del registro, con lo de otra persona: como si no existier
     ],
     validate_strategy: [[{ strategyId: 1 }, { strategyId: MISSING }]],
     run_experiment: [[{ versionId: 1001, idempotencyKey: 'hecha', config: PERIOD }, { versionId: MISSING, idempotencyKey: 'hecha', config: PERIOD }]],
+    // Una llamada de más agotaría las 60 por minuto de la conexión: un caso de cada.
+    get_sweep_params: [[{ versionId: a.v2 }, { versionId: MISSING }]],
+    run_sweep: [[{ versionId: 1001, idempotencyKey: 'wf', kind: 'walk_forward', ranges: SWEEP, windows: 2, config: PERIOD }, { versionId: MISSING, idempotencyKey: 'wf', kind: 'walk_forward', ranges: SWEEP, windows: 2, config: PERIOD }]],
     cancel_experiment: [[{ experimentId: a.pending }, { experimentId: MISSING }]],
     record_decision: [
       [{ versionId: 1001, decision: 'descartar', reason: 'porque sí' }, { versionId: MISSING, decision: 'descartar', reason: 'porque sí' }],
@@ -108,7 +113,12 @@ test('cada herramienta del registro, con lo de otra persona: como si no existier
     ],
   };
   const own = {
-    get_strategy_guide: async () => stranger.call('get_strategy_guide'),
+    get_strategy_guide: async () => {
+      // La misma guía para todos: la del contrato, sin nada de nadie.
+      const result = await stranger.call('get_strategy_guide');
+      assert.deepEqual(result.data, agentGuide());
+      return result;
+    },
     list_strategies: async () => {
       const result = await stranger.call('list_strategies');
       assert.deepEqual(result.data.items.map(({ id }) => id), [2]);
@@ -189,6 +199,7 @@ test('con solo lectura, ninguna herramienta de escritura del registro hace nada;
     save_version: { strategyId: 1, code: LONG },
     validate_strategy: { strategyId: 1 },
     run_experiment: { versionId: 1001, idempotencyKey: 'solo-lectura', config: PERIOD },
+    run_sweep: { versionId: 1001, idempotencyKey: 'solo-lectura', kind: 'sweep', ranges: SWEEP, config: PERIOD },
     cancel_experiment: { experimentId: a.pending },
     record_decision: { versionId: 1001, decision: 'descartar', reason: 'porque sí' },
   };

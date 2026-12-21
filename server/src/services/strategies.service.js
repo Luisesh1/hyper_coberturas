@@ -6,10 +6,14 @@ const backtestsRepository = require('../repositories/strategy-backtests.reposito
 const strategyEngine = require('./strategy-engine.service');
 const { withBacktestBudget } = require('./backtest-budget');
 const marketDataService = require('./market-data.service');
+const { describeSource } = require('./lab/strategy-definition');
 const { currentAgent } = require('./agent-work');
 const { AppError, ValidationError, NotFoundError } = require('../errors/app-error');
 
 const ANY_ASSET = '*';
+// Capital que ve una estrategia v2 al validarla: no hay ninguna prueba ni bot detrás.
+const VALIDATION_EQUITY = 1_000;
+const MAX_EXTRA_LIMIT = 1_000; // velas de cada serie de data.extra al validar
 
 const DEFAULT_STRATEGY_SOURCE = `module.exports.evaluate = async function evaluate(ctx) {
   const closes = ctx.market.candles({ limit: 100 });
@@ -165,34 +169,42 @@ async function resolveRuntimeStrategy(userId, { strategyId, draftStrategy } = {}
 const AGENT_CANDLES_WAIT_MS = 30_000;
 const agentTurn = (userId) => currentAgent() && { lane: 'batch', userId, deadline: Date.now() + AGENT_CANDLES_WAIT_MS };
 
+/** Lo que decidió en la última vela: `signal` en legacy; en v2, `intents` y `plots`. */
+function describeValidation({ signal = null, diagnostics, contract, intents, plots }) {
+  return { signal, diagnostics, ...(contract && { contract, intents, plots }) };
+}
+
+/**
+ * Con qué se evalúa una vez el código. `indicators`: los que usará en vez de los del
+ * usuario. En v2 lleva `contract`, y `context` es el de runV2Validation (strategy-engine.core.js).
+ */
 async function buildValidationContext(userId, strategy, overrides = {}) {
   const asset = resolveStrategyAsset(strategy.assetUniverse, overrides.asset);
   const timeframe = marketDataService.normalizeTimeframe(overrides.timeframe || strategy.timeframe);
-  const candles = await marketDataService.getCandles(asset, timeframe, {
+  const customIndicators = overrides.indicators ?? (await indicatorsRepository.listByUser(userId)).map(mapIndicatorRow);
+  const { contract, data } = await describeSource(strategy.scriptSource, customIndicators);
+  const isV2 = contract === 'v2';
+  const load = (seriesAsset, seriesTimeframe, limit) => marketDataService.getCandles(seriesAsset, seriesTimeframe, {
     datasource: overrides.datasource,
-    limit: overrides.limit || 250,
+    limit,
     startTime: overrides.startTime || overrides.from,
     endTime: overrides.endTime || overrides.to,
     force: !!overrides.force,
     // Las de un agente esperan turno y cupo como un experimento: el de la gráfica es de la persona.
     turn: overrides.turn ?? agentTurn(userId),
   });
-  const indicators = await indicatorsRepository.listByUser(userId);
+  const candles = await load(asset, timeframe, overrides.limit || 250);
   const position = overrides.position && typeof overrides.position === 'object' ? overrides.position : null;
+  const params = { ...strategy.defaultParams, ...normalizeDefaultParams(overrides.params) };
+  const market = { candles };
+  if (!isV2) return { asset, timeframe, candles, customIndicators, context: { market, account: { position }, params } };
 
+  const extraSeries = [];
+  for (const series of data.extra) {
+    extraSeries.push({ ...series, candles: await load(series.asset ?? asset, series.timeframe, Math.min(data.warmup, MAX_EXTRA_LIMIT)) });
+  }
   return {
-    asset,
-    timeframe,
-    candles,
-    customIndicators: indicators.map(mapIndicatorRow),
-    context: {
-      market: { candles },
-      account: { position },
-      params: {
-        ...strategy.defaultParams,
-        ...(normalizeDefaultParams(overrides.params)),
-      },
-    },
+    asset, timeframe, candles, customIndicators, contract, context: { market, position, params, extraSeries, equity: VALIDATION_EQUITY },
   };
 }
 
@@ -233,6 +245,7 @@ async function createStrategy(userId, input, { grantId = null } = {}) {
     source: strategy.scriptSource,
     context: validationContext.context,
     customIndicators: validationContext.customIndicators,
+    contract: validationContext.contract,
   });
 
   const payload = {
@@ -270,6 +283,7 @@ async function updateStrategy(userId, strategyId, { expectedUpdatedAt = null, ..
     source: strategy.scriptSource,
     context: validationContext.context,
     customIndicators: validationContext.customIndicators,
+    contract: validationContext.contract,
   });
 
   const row = await strategiesRepository.update(userId, strategyId, {
@@ -310,12 +324,12 @@ async function validateStrategy(userId, strategyId, {
     source: strategy.scriptSource,
     context: validationContext.context,
     customIndicators: validationContext.customIndicators,
+    contract: validationContext.contract,
   });
   return {
     asset: validationContext.asset,
     timeframe: validationContext.timeframe,
-    signal: result.signal,
-    diagnostics: result.diagnostics,
+    ...describeValidation(result),
   };
 }
 
@@ -336,12 +350,12 @@ async function validateDraftStrategy(userId, input = {}) {
     source: strategy.scriptSource,
     context: validationContext.context,
     customIndicators: validationContext.customIndicators,
+    contract: validationContext.contract,
   });
   return {
     asset: validationContext.asset,
     timeframe: validationContext.timeframe,
-    signal: result.signal,
-    diagnostics: result.diagnostics,
+    ...describeValidation(result),
   };
 }
 

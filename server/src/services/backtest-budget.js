@@ -13,6 +13,8 @@ const MB = 1024 * 1024;
 const CAPACITY = 230 * MB;
 const BASE = 4 * MB;
 const PER_CANDLE = 10 * 1024;
+// De las que solo se leen: ni resultado, ni señales, ni curvas.
+const PER_EXTRA_CANDLE = 1024;
 const MAX_WAITING = 20;
 const MAX_USER_WAITING = 5;
 // En pantalla, un usuario tiene un backtest del tamaño que sea, o varios hasta aquí.
@@ -199,9 +201,8 @@ function assertCandles(evaluated) {
   throw new ValidationError(`El backtest admite ${MAX_CANDLES} velas como máximo y el periodo pedido tiene ${evaluated}`);
 }
 
-async function reserve(candles, { waitMs = DEFAULT_WAIT_MS, onScreen = false, userId, signal } = {}) {
+async function reserve(bytes, { waitMs = DEFAULT_WAIT_MS, onScreen = false, userId, signal } = {}) {
   if (signal?.aborted) throw new JobAbortedError();
-  const bytes = sizeOf(candles);
   const owner = onScreen ? userId : undefined;
   return new Promise((resolve, reject) => {
     const entry = { bytes, onScreen, userId: owner, since: Date.now() };
@@ -237,13 +238,16 @@ async function reserve(candles, { waitMs = DEFAULT_WAIT_MS, onScreen = false, us
  * terminar la libera, salvo que se pase `onLease`: entonces quien recibe el resultado
  * la libera al soltarlo. `onScreen`: pasa por delante de la cola; con `userId`,
  * repartiendo entre usuarios. `warmupBars`: cuántas de las velas son de calentamiento;
- * ocupan memoria, pero no cuentan para el máximo. `signal`: al abortarlo deja de
+ * ocupan memoria, pero no cuentan para el máximo. `extraCandles`: las de otras series,
+ * que se cargan con esta misma reserva. `signal`: al abortarlo deja de
  * esperar (JobAbortedError); a `task` no la para.
  */
-async function withBacktestBudget(candles, { waitMs, onLease, onScreen, userId, warmupBars = 0, signal } = {}, task) {
+async function withBacktestBudget(candles, { waitMs, onLease, onScreen, userId, warmupBars = 0, extraCandles = 0, signal } = {}, task) {
   const expected = Number.isInteger(candles) ? Math.min(candles, MAX_CANDLES) : candles?.length ?? 0;
   assertCandles(expected - warmupBars);
-  const lease = await reserve(expected, { waitMs, onScreen, userId, signal });
+  const extraBytes = extraCandles * PER_EXTRA_CANDLE;
+  const lease = await reserve(sizeOf(expected) + extraBytes, { waitMs, onScreen, userId, signal });
+  lease.spend(extraBytes); // no son para el resultado
   let handedOver = false;
   try {
     const result = await task(lease);

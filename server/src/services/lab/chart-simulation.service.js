@@ -4,6 +4,7 @@
  */
 const candleSets = require('./candle-sets.service');
 const simulation = require('./simulation.service');
+const { hasPartialSeries } = require('./run-inputs.service');
 const versionsService = require('./strategy-versions.service');
 const { assertListed } = require('./listed-assets');
 const { resolveRunConfig } = require('./run-config');
@@ -28,25 +29,27 @@ async function simulateForChart(userId, input, { signal, onLease } = {}) {
     const version = await versionsService.getVersion(userId, versionId);
     const ownParams = versionsService.normalizeParams(params ?? {}, 'params');
     const allParams = { ...version.params, ...ownParams };
-    const runConfig = resolveRunConfig(config, version.params, ownParams);
+    const runConfig = resolveRunConfig(config, version, ownParams);
     const { asset, timeframe, datasource, from, to } = runConfig;
     if (datasource === 'hyperliquid') assertListed(asset);
 
     if (signal?.aborted) throw new JobAbortedError();
     const candleSet = await candleSets.loadCandleSet({
-      asset, timeframe, datasource, from, to, lane: 'interactive', userId, save: false,
+      asset, timeframe, datasource, from, to, lane: 'interactive', userId, save: false, warmupBars: await simulation.getWarmupBars(version),
     });
     if (signal?.aborted) throw new JobAbortedError();
 
     // Sin comparativas: son dos ejecuciones más en el único hueco de pantalla, y la gráfica no las pinta.
-    const { metrics, operations, equitySeries, overlays: lines, engineVersion } = await simulation.simulate({
-      version: { ...version, params: allParams }, config: runConfig, candleSet, lane: 'interactive', overlayRequests: overlays, withBenchmarks: false, signal, onLease,
+    const {
+      metrics, operations, equitySeries, overlays: lines, plots, funding, inputs, engineVersion,
+    } = await simulation.simulate({
+      version: { ...version, params: allParams }, config: runConfig, candleSet, lane: 'interactive', userId, overlayRequests: overlays, withBenchmarks: false, signal, onLease,
     });
     const { id: _id, candles: _candles, fingerprint, actualFrom, actualTo, partial, ...coverage } = candleSet;
     return {
       strategyId: version.strategyId, versionId: version.id, params: ownParams, config: runConfig,
-      from, to, actualFrom, actualTo, partial, coverage, fingerprint, engineVersion,
-      metrics, operations, equitySeries, overlays: lines,
+      from, to, actualFrom, actualTo, partial: partial || hasPartialSeries(inputs), coverage, fingerprint, engineVersion,
+      metrics, funding, operations, equitySeries, overlays: lines, ...(plots && { plots }),
     };
   } finally {
     active.delete(userId);

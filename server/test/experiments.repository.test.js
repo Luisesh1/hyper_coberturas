@@ -92,7 +92,8 @@ test('las consultas de la cola usan sus índices aunque haya mucho historial', {
   const queries = {
     previa: [experiments.SQL.hasWork, [5000], ['experiment_runs_lease_idx', 'experiment_runs_pending_idx']],
     turnos: [experiments.SQL.usersByTurn, [5000], ['experiment_runs_pending_idx']],
-    siguiente: [experiments.SQL.nextRun, [1, 5000], ['experiment_runs_pending_idx']],
+    // Las en marcha (pocas, una por hueco) por su índice parcial: un barrido ocupa un hueco.
+    siguiente: [experiments.SQL.nextRun, [1, 5000], ['experiment_runs_lease_idx', 'experiment_runs_pending_idx']],
     vencidas: [experiments.SQL.recoverExpired, [5000, 3], ['experiment_runs_lease_idx', 'experiment_runs_pkey']],
   };
   for (const [name, [sql, params, indexes]] of Object.entries(queries)) {
@@ -220,7 +221,7 @@ test('reclamar devuelve lo necesario para ejecutar y marca el experimento en mar
 
 test('trabajadores simultáneos nunca reclaman lo mismo', { skip }, async (t) => {
   await setup(t);
-  await sweep(1, 6);
+  for (let i = 0; i < 6; i++) await create(1);
   const runs = await Promise.all(Array.from({ length: 8 }, () => claim(100)));
   const ids = runs.filter(Boolean).map((r) => r.id);
   assert.equal(ids.length, 6, 'ninguno se va de vacío habiendo trabajo');
@@ -233,7 +234,11 @@ test('va primero el usuario atendido hace más tiempo: A con 50 y B con 1, B ent
   await sweep(1, 50);
   await create(2);
   const order = [];
-  for (let i = 0; i < 4; i++) order.push((await claim(100)).userId); // misma hora: no depende del reloj
+  for (let i = 0; i < 4; i++) { // misma hora: no depende del reloj
+    const run = await claim(100);
+    order.push(run.userId);
+    await experiments.finishRun(run.id, run.leaseToken, OK); // un barrido no ocupa más de un hueco
+  }
   assert.deepEqual(order, [1, 2, 1, 1]);
 });
 
@@ -243,10 +248,16 @@ test('los turnos rotan entre todos, también con trabajadores simultáneos y con
   await sweep(2, 6);
   await sweep(3, 6);
   const order = [];
-  for (const now of [900, 500, 100, 800, 50, 10]) order.push((await claim(now)).userId);
+  for (const now of [900, 500, 100, 800, 50, 10]) {
+    const run = await claim(now);
+    order.push(run.userId);
+    await experiments.finishRun(run.id, run.leaseToken, OK);
+  }
   assert.deepEqual(order, [1, 2, 3, 1, 2, 3]);
   const together = await Promise.all([claim(5), claim(5), claim(5)]);
   assert.deepEqual(together.map((r) => r.userId).sort(), [1, 2, 3]);
+  // Cada barrido ya tiene una en marcha: ninguno ocupa un segundo hueco.
+  assert.equal(await claim(5), null);
 });
 
 /** Lo lanza un agente de `userId` con la aplicación `name`, como hace el MCP. */
@@ -269,7 +280,11 @@ test('lo de un agente espera a lo de la persona, aunque llegara antes', { skip }
   const own = await create(1, { now: 20 });
   await create(2, { now: 30 });
   const order = [];
-  for (let i = 0; i < 4; i++) { const run = await claim(100); order.push([run.userId, run.experimentId]); }
+  for (let i = 0; i < 4; i++) {
+    const run = await claim(100);
+    order.push([run.userId, run.experimentId]);
+    await experiments.finishRun(run.id, run.leaseToken, OK); // un barrido no ocupa más de un hueco
+  }
   assert.deepEqual(order, [[1, own.id], [2, 3], [1, agent.id], [1, agent.id]], 'la persona primero; el turno entre usuarios no cambia');
   assert.equal(await claim(101), null);
 });
@@ -287,13 +302,54 @@ test('lo de un agente que lleva más de 30 minutos esperando compite por orden d
   assert.equal((await claim(30 * MIN + 2)).experimentId, own.id);
 });
 
+/** Toma y termina de una en una; devuelve de qué experimento era cada una. */
+async function drain(now, step = 1) {
+  const order = [];
+  for (let at = now; ; at += step) {
+    const run = await claim(at);
+    if (!run) return order;
+    order.push(run.experimentId);
+    await experiments.finishRun(run.id, run.leaseToken, OK);
+  }
+}
+
+test('un barrido de una persona no deja esperando a la prueba que lanza después: se turnan', { skip }, async (t) => {
+  await setup(t);
+  const big = await sweep(1, 5);
+  const quick = await create(1, { now: 20 });
+  const names = { [big.id]: 'sweep', [quick.id]: 'single' };
+  assert.deepEqual((await drain(100)).map((id) => names[id]), ['sweep', 'single', 'sweep', 'sweep', 'sweep', 'sweep']);
+});
+
+test('dos barridos de la misma persona se turnan, y el reparto entre usuarios sigue igual', { skip }, async (t) => {
+  await setup(t);
+  const a = await sweep(1, 3);
+  const b = await sweep(1, 3, { versionId: 4, now: 11 });
+  const other = await sweep(2, 2, { now: 12 });
+  const names = { [a.id]: 'a', [b.id]: 'b', [other.id]: 'u2' };
+  assert.deepEqual((await drain(100)).map((id) => names[id]), ['a', 'u2', 'b', 'u2', 'a', 'b', 'a', 'b']);
+});
+
+test('un barrido de un agente que lleva rato esperando no se adelanta a lo que la persona lanza después', { skip }, async (t) => {
+  const pool = await setup(t);
+  const MIN = 60_000;
+  const agent = await byAgent(pool, 1, await sweep(1, 5, { now: 0 }));
+  const own = [await create(1, { now: 31 * MIN }), await create(1, { now: 31 * MIN + 1 })];
+  const names = { [agent.id]: 'agent', [own[0].id]: 'person', [own[1].id]: 'person' };
+  // Tras 30 minutos le toca una, y la paciencia vuelve a contar desde ahí: no las cinco seguidas.
+  const order = await drain(32 * MIN);
+  assert.deepEqual(order.map((id) => names[id]), ['agent', 'person', 'person', 'agent', 'agent', 'agent', 'agent']);
+});
+
 test('dos trabajadores a la vez: lo de la persona sale antes que lo del agente', { skip }, async (t) => {
   const pool = await setup(t);
   const agent = await byAgent(pool, 1, await sweep(1, 3));
-  const own = await sweep(1, 2, { now: 20 });
+  // Dos pruebas sueltas: de un barrido solo correría una a la vez.
+  const own = [await create(1, { now: 20 }), await create(1, { now: 21 })];
   const [a, b] = await Promise.all([claim(100), claim(100)]);
-  assert.deepEqual([a, b].map((run) => run.experimentId), [own.id, own.id]);
+  assert.deepEqual([a, b].map((run) => run.experimentId).sort(), own.map(({ id }) => id).sort());
   assert.equal((await claim(101)).experimentId, agent.id);
+  assert.equal(await claim(102), null, 'el barrido del agente tampoco ocupa dos huecos');
 });
 
 test('cada prueba dice qué aplicación la lanzó; las de la persona, ninguna', { skip }, async (t) => {
@@ -512,9 +568,11 @@ test('cancelar y terminar a la vez deja ejecución y experimento de acuerdo, sin
   await setup(t);
   for (let i = 0; i < 15; i++) {
     const e = await sweep(1, 3);
-    const runs = [await claim(i), await claim(i), await claim(i)];
+    const first = await claim(i);
+    await experiments.finishRun(first.id, first.leaseToken, OK);
+    const run = await claim(i); // una a la vez: el barrido ocupa un hueco
     await Promise.all([
-      ...runs.map((run) => experiments.finishRun(run.id, run.leaseToken, OK)),
+      experiments.finishRun(run.id, run.leaseToken, OK),
       experiments.cancelExperiment(1, e.id),
     ]);
     const statuses = (await experiments.listRuns(1, [e.id])).map((r) => r.status);
@@ -526,14 +584,18 @@ test('cancelar y terminar a la vez deja ejecución y experimento de acuerdo, sin
 
 // ── Varias ejecuciones por experimento ───────────────────────────────────────
 
-test('un barrido acaba cuando acaban todas, también si las últimas terminan a la vez', { skip }, async (t) => {
+test('un barrido acaba cuando acaban todas, una detrás de otra', { skip }, async (t) => {
   await setup(t);
   for (let i = 0; i < 10; i++) {
     const e = await sweep(1, 3);
-    const runs = [await claim(i), await claim(i), await claim(i)];
-    await experiments.finishRun(runs[0].id, runs[0].leaseToken, { status: 'failed', error: { code: 'SCRIPT', message: 'x' } });
+    const failed = await claim(i);
+    assert.equal(await claim(i), null, 'la segunda espera a que acabe la primera');
+    await experiments.finishRun(failed.id, failed.leaseToken, { status: 'failed', error: { code: 'SCRIPT', message: 'x' } });
     assert.equal(await statusOf(1, e.id), 'running');
-    await Promise.all(runs.slice(1).map((r) => experiments.finishRun(r.id, r.leaseToken, OK)));
+    for (let j = 0; j < 2; j++) {
+      const run = await claim(i);
+      await experiments.finishRun(run.id, run.leaseToken, OK);
+    }
     assert.equal(await statusOf(1, e.id), 'completed', 'con alguna completada hay resultado');
   }
   const bad = await sweep(1, 2);

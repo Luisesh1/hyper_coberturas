@@ -2,7 +2,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { spawnSync } = require('node:child_process');
 
-const { SERVER_DIR, backtestJob, forge, startRunnerProcess } = require('./helpers/strategy-runner');
+const { SERVER_DIR, evaluate, startRunnerProcess } = require('./helpers/strategy-runner');
 
 /**
  * Muchos backtests hostiles a la vez contra el servicio real y un ejecutor
@@ -11,9 +11,7 @@ const { SERVER_DIR, backtestJob, forge, startRunnerProcess } = require('./helper
 test('backtests hostiles simultáneos no agotan la memoria del servidor ni frenan live', async (t) => {
   const { socketPath } = await startRunnerProcess(t);
   // Forma válida y llena de objetos: 40 por vela en la meta de cada señal.
-  const sourceFor = (rows) => backtestJob(forge(`'{"ok":true,"result":{"metrics":{},"candles":[],"trades":[],"signals":['
-    + Array(${rows}).fill('{"type":"hold","time":1.5,"meta":{"a":[' + Array(40).fill('{"b":1.5}').join() + ']}}').join()
-    + '],"positionSegments":[],"equitySeries":[],"drawdownSeries":[],"overlays":[],"assumptions":{}}}\\n'`)).payload.source;
+  const source = evaluate("return { type: 'hold', time: 1.5, meta: { a: Array(40).fill({ b: 1.5 }) } };");
   const script = `
     const strategies = require('./src/services/strategies.service');
     const backtesting = require('./src/services/backtesting.service');
@@ -42,7 +40,7 @@ test('backtests hostiles simultáneos no agotan la memoria del servidor ni frena
     })();`;
   for (const candles of [1_000, 20_000]) {
     const child = spawnSync(process.execPath, ['--max-old-space-size=524', '-e', script], {
-      cwd: SERVER_DIR, encoding: 'utf8', input: sourceFor(candles), timeout: 180_000,
+      cwd: SERVER_DIR, encoding: 'utf8', input: source, timeout: 180_000,
       env: { STRATEGY_RUNNER_MODE: 'socket', STRATEGY_RUNNER_SOCKET: socketPath, STRATEGY_RUNNER_LIVE_SOCKET: socketPath, CANDLES: String(candles) },
     });
     assert.equal(child.status, 0, `${child.signal} ${child.stderr.slice(-400)}`);
