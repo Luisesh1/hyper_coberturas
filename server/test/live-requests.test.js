@@ -393,6 +393,8 @@ test('migración 072: los bots reales de antes quedan «pre_lab», sin tocar sus
   const botRegistry = require('../src/services/bot.registry');
   t.after(() => botRegistry.destroyAll());
   assert.equal((await botsService.getBot(1, old.id)).gateExemptReason, 'pre_lab');
+  // Exento de backtest y sombra, pero no de la cuenta: la 2 no es de bots, y se dice cómo arreglarlo.
+  await assert.rejects(botRegistry.activate(1, unpinned.id), (error) => error.status === 400 && /Asígnale el uso «Bots» en Cuentas/.test(error.message));
   await botRegistry.activate(1, old.id);
   assert.equal((await pool.query('SELECT status FROM bot_instances WHERE id = $1', [old.id])).rows[0].status, 'active');
   await botRegistry.pause(1, old.id);
