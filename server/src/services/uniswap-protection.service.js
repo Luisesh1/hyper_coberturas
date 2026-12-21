@@ -10,7 +10,7 @@ const protectedPoolRepository = require('../repositories/protected-uniswap-pool.
 const logger = require('./logger.service');
 const timeInRangeService = require('./time-in-range.service');
 const { formatPrice } = require('../utils/format');
-const { ValidationError, NotFoundError } = require('../errors/app-error');
+const { ValidationError, NotFoundError, ExternalServiceError } = require('../errors/app-error');
 const protectedPoolDeltaNeutralService = require('./protected-pool-delta-neutral.service');
 const { getTradingService } = require('./trading.factory');
 const { SUPPORTED_NETWORKS } = require('./uniswap/networks');
@@ -1532,9 +1532,20 @@ async function deactivateProtectedPool(userId, protectionId, deps = {}) {
   const hedgeSvc = await (deps.hedgeRegistry || hedgeRegistry).getOrCreate(userId, protection.accountId);
   const linkedHedges = [protection.hedges.downside, protection.hedges.upside].filter(Boolean);
 
+  const stillArmed = [];
   for (const hedge of linkedHedges) {
     if (!ACTIVE_HEDGE_STATUSES.has(hedge.status)) continue;
-    await hedgeSvc.cancelHedge(hedge.id);
+    const result = await hedgeSvc.cancelHedge(hedge.id);
+    if (ACTIVE_HEDGE_STATUSES.has(result?.status)) stillArmed.push(hedge.id);
+  }
+  // Sin confirmar que no queda orden ni posicion en Hyperliquid, la proteccion
+  // sigue activa y vinculada: cada cobertura queda en `cancel_pending`, que el
+  // monitor reintenta, y la desactivacion se repite (ver el refresco).
+  if (stillArmed.length) {
+    throw new ExternalServiceError(
+      `No se pudo confirmar la cancelación de las coberturas ${stillArmed.join(', ')} en Hyperliquid; la protección sigue activa y se reintenta.`,
+      { hedgeIds: stillArmed },
+    );
   }
 
   const deactivatedAt = Date.now();

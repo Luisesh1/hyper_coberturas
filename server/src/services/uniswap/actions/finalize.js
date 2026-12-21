@@ -11,6 +11,7 @@ const uniswapService = require('../../uniswap.service');
 const protectedPoolRepo = require('../../../repositories/protected-uniswap-pool.repository');
 const protectedPoolRefreshService = require('../../protected-pool-refresh.service');
 const protectedPoolDeltaNeutralService = require('../../protected-pool-delta-neutral.service');
+const uniswapProtectionService = require('../../uniswap-protection.service');
 const smartPoolCreatorService = require('../../smart-pool-creator.service');
 const logger = require('../../logger.service');
 const { SEGMENT_OPENING_ACTIONS } = require('../../lp-orchestrator/segments');
@@ -225,32 +226,28 @@ async function updateProtectionRecords({
         lastTxAt: now,
       });
 
-      // CRITICO: cerrar el hedge en Hyperliquid ANTES de marcar la
-      // proteccion como inactive en BD. Si solo marcamos inactive en BD
-      // (como haciamos antes), la posicion short queda huerfana en la
-      // cuenta del usuario -- el LP se cierra pero la cobertura sigue
-      // sangrando funding/PnL.
-      //
-      // `deactivateProtectedPool` delega en
-      // `protectedPoolDeltaNeutralService.requestDeactivate` para modo
-      // delta-neutral, que ejecuta `closePosition` y reconcilia los fills
-      // antes de persistir el `deactivatedAt` final.
-      if (protection.protectionMode === 'delta_neutral') {
-        try {
-          await protectedPoolDeltaNeutralService.requestDeactivate(protection);
-        } catch (err) {
-          logger.error('uniswap_position_action_hedge_close_failed', {
-            action,
-            userId,
-            protectionId: protection.id,
-            asset: protection.inferredAsset,
-            error: err.message,
-          });
-          // No re-lanzamos: el LP ya se cerro on-chain. Marcamos la
-          // proteccion con `lastError` y la dejamos `active` en
-          // `deactivation_pending`: el bucle delta-neutral solo lista filas
-          // activas y reintenta el cierre (`_continueDeactivation`), que es
-          // quien la desactiva cuando el short queda cerrado.
+      // CRITICO: cerrar las coberturas en Hyperliquid ANTES de marcar la
+      // proteccion inactive, por el mismo camino que el boton "desactivar":
+      // delta-neutral cierra el short; normal y dinamica cancelan sus stops de
+      // entrada. Marcar solo inactive en BD dejaba el short huerfano o los
+      // stops armados, sin LP detras.
+      try {
+        await uniswapProtectionService.deactivateProtectedPool(userId, protection.id);
+      } catch (err) {
+        logger.error('uniswap_position_action_hedge_close_failed', {
+          action,
+          userId,
+          protectionId: protection.id,
+          asset: protection.inferredAsset,
+          error: err.message,
+        });
+        // No re-lanzamos: el LP ya se cerro on-chain. La proteccion queda
+        // `active` y se reintenta:
+        // - delta-neutral: en `deactivation_pending`, que el bucle
+        //   delta-neutral lleva a `_continueDeactivation`;
+        // - normal y dinamica: `lastOnchainAction` (ya escrito arriba) marca el
+        //   LP cerrado y el refresco repite la desactivacion.
+        if (protection.protectionMode === 'delta_neutral') {
           await protectedPoolRepo.updateStrategyState(userId, protection.id, {
             strategyState: {
               ...(protection.strategyState || {}),
@@ -260,18 +257,6 @@ async function updateProtectionRecords({
             },
           }).catch((stateErr) => logger.warn('hedge_close_state_persist_failed', { protectionId: protection.id, error: stateErr.message }));
         }
-      }
-
-      // Delta-neutral se desactiva solo, al confirmar el short cerrado (arriba
-      // o en el reintento): marcarla inactive aqui con el cierre fallido
-      // dejaba el short abierto sin nadie que lo gestione. El resto se marca
-      // inactive aqui (legacy hedges no abren posiciones automaticamente).
-      if (protection.protectionMode !== 'delta_neutral') {
-        await protectedPoolRepo.deactivate(userId, protection.id, {
-          deactivatedAt: now,
-          poolSnapshot: refreshedSnapshot || protection.poolSnapshot || null,
-          rangeFrozenAt: now,
-        });
       }
     }
 

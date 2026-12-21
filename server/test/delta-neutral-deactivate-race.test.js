@@ -313,6 +313,7 @@ test('M1: si el cierre del short falla al cerrar el LP, la proteccion sigue gest
   const ex = fakeExchange(0.5);
   // Repo compartido por finalize (singleton) y por el motor (inyectado).
   t.mock.method(protectedPoolRepo, 'findByPositionIdentifier', async () => [{ ...row }]);
+  t.mock.method(protectedPoolRepo, 'getById', async () => ({ ...row }));
   t.mock.method(protectedPoolRepo, 'updateOnchainOperation', async () => row.id);
   t.mock.method(protectedPoolRepo, 'updateStrategyState', async (_u, _id, payload) => { row.strategyState = payload.strategyState; });
   t.mock.method(protectedPoolRepo, 'deactivate', async () => { row.status = 'inactive'; });
