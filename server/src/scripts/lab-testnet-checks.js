@@ -8,14 +8,21 @@
  *
  *   HL_API_URL=https://api.hyperliquid-testnet.xyz \
  *   HL_TESTNET_KEY_FILE=/ruta/fuera/del/repo/clave-testnet \
+ *   [HL_TESTNET_ADDRESS_FILE=/ruta/fuera/del/repo/cuenta] \
  *     node src/scripts/lab-testnet-checks.js [--asset BTC] [--only 1,2,3,12,sltp]
  *
  * Salvaguardas, cada una con su prueba (test/lab-testnet-checks.test.js):
  *   - HL_API_URL tiene que ser exactamente https://api.hyperliquid-testnet.xyz, y la
  *     firma sale con el origen de testnet; si no, no hace nada.
- *   - La clave solo se lee del archivo de HL_TESTNET_KEY_FILE: ruta absoluta, fuera de
- *     cualquier checkout de git, que no se llame .env*. Nunca de .env (dotenv queda
- *     anulado antes de cargar la configuración), nunca se escribe ni se registra.
+ *   - La clave solo se lee del archivo de HL_TESTNET_KEY_FILE: ruta absoluta, chmod 600,
+ *     fuera de cualquier checkout de git y de la propia aplicación, que no se llame
+ *     .env*. Nunca de .env (dotenv queda anulado antes de cargar la configuración),
+ *     nunca se escribe ni se registra.
+ *   - Antes de cualquier orden se pregunta al exchange el papel de la clave: si es una
+ *     wallet de API, todo se lee y se limpia en su cuenta principal. Si se da
+ *     HL_TESTNET_ADDRESS_FILE, tiene que ser esa cuenta. Si no se sabe, no se hace nada.
+ *   - Ctrl-C, SIGTERM o SIGHUP (las veces que sea) no cortan: se salta lo que queda y se
+ *     limpia. Un error que se escape también limpia antes de salir.
  *   - Si la cuenta ya tiene posición u órdenes en ese activo, no toca nada.
  *   - Tamaños mínimos que admite el exchange (10 USD y un poco de margen).
  *   - Al acabar cada comprobación, y al final aunque algo falle o se interrumpa,
@@ -33,7 +40,8 @@ const TESTNET_API_URL = 'https://api.hyperliquid-testnet.xyz';
 const TESTNET_WS_URL = 'wss://api.hyperliquid-testnet.xyz/ws';
 const MIN_ORDER_USD = 10;
 const SIZE_MARGIN = 1.1; // por encima del mínimo, para que un tick de precio no lo deje corto
-const SLIPPAGE = 0.05; // precio límite de una orden «a mercado» (IOC)
+const SLIPPAGE = 0.05;
+const POLL_MS = 200; // consultas de estado mientras se envía: sin rozar el límite de peticiones // precio límite de una orden «a mercado» (IOC)
 const KEY_PATTERN = /^(0x)?[0-9a-fA-F]{64}$/;
 const ASSET_PATTERN = /^[A-Z0-9]{2,12}$/;
 
@@ -80,12 +88,49 @@ function readKeyFile(keyFile, { repos = [] } = {}) {
     throw new RefusedError('La clave no se lee de un archivo .env');
   }
   const inside = [keyFile, real].map(repoContaining).find(Boolean)
-    || repos.map((repo) => path.resolve(repo)).find((repo) => real === repo || real.startsWith(`${repo}${path.sep}`));
-  if (inside) throw new RefusedError('El archivo de la clave está dentro de un repositorio: muévelo fuera');
-  if (!fs.statSync(real).isFile()) throw new RefusedError('HL_TESTNET_KEY_FILE no es un archivo');
+    || repos.map((repo) => path.resolve(repo)).filter((repo) => repo !== path.parse(repo).root)
+      .find((repo) => real === repo || real.startsWith(`${repo}${path.sep}`));
+  if (inside) throw new RefusedError('El archivo de la clave está dentro de un repositorio o de la aplicación: muévelo fuera');
+  const stat = fs.statSync(real);
+  if (!stat.isFile()) throw new RefusedError('HL_TESTNET_KEY_FILE no es un archivo');
+  // eslint-disable-next-line no-bitwise
+  if (stat.mode & 0o077) throw new RefusedError('El archivo de la clave lo pueden leer otros: chmod 600');
   const key = fs.readFileSync(real, 'utf8').trim();
   if (!KEY_PATTERN.test(key)) throw new RefusedError('El archivo de la clave no contiene una clave privada válida (64 hexadecimales)');
   return key.startsWith('0x') ? key : `0x${key}`;
+}
+
+const ADDRESS_PATTERN = /^0x[0-9a-fA-F]{40}$/;
+
+/** La cuenta del archivo de HL_TESTNET_ADDRESS_FILE (opcional): una dirección, nada más. */
+function readAddressFile(addressFile) {
+  if (!addressFile) return null;
+  if (!path.isAbsolute(addressFile)) throw new RefusedError('HL_TESTNET_ADDRESS_FILE tiene que ser una ruta absoluta');
+  let text;
+  try {
+    text = fs.readFileSync(addressFile, 'utf8').trim();
+  } catch {
+    throw new RefusedError('No se encuentra el archivo de HL_TESTNET_ADDRESS_FILE');
+  }
+  if (!ADDRESS_PATTERN.test(text)) throw new RefusedError('HL_TESTNET_ADDRESS_FILE no contiene una dirección (0x y 40 hexadecimales)');
+  return text;
+}
+
+/**
+ * La cuenta sobre la que actúan las órdenes que firma `signer`, según su papel en el
+ * exchange (`userRole`): la suya si es una cuenta, la principal si es una wallet de API.
+ * Si se dio una dirección, tiene que ser esa. Cualquier otra cosa: no se hace nada.
+ */
+function resolveAccount({ signer, role, given = null }) {
+  const same = (a, b) => a.toLowerCase() === b.toLowerCase();
+  let account;
+  if (role?.role === 'user') account = signer;
+  else if (role?.role === 'agent' && ADDRESS_PATTERN.test(role.data?.user ?? '')) account = role.data.user;
+  else throw new RefusedError(`No se sabe sobre qué cuenta actúa la clave (papel: ${role?.role ?? 'desconocido'}): no se hace nada`);
+  if (given && !same(given, account)) {
+    throw new RefusedError('HL_TESTNET_ADDRESS_FILE no es la cuenta sobre la que actúa la clave: no se hace nada');
+  }
+  return account;
 }
 
 /**
@@ -128,13 +173,23 @@ function wirePrice(price, szDecimals) {
 const newCloid = () => `0x${randomBytes(16).toString('hex')}`;
 const sleep = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });
 
-async function waitFor(check, { timeoutMs = 20_000, everyMs = 300 } = {}) {
+/**
+ * Repite `check` hasta que devuelva algo o pase el plazo. Un error (un 429, la red)
+ * no corta: se espera más, hasta 4 s, y se vuelve a mirar.
+ */
+async function waitFor(check, { timeoutMs = 20_000, everyMs = 500 } = {}) {
   const until = Date.now() + timeoutMs;
+  let pause = everyMs;
   for (;;) {
-    const value = await check();
-    if (value) return value;
+    try {
+      const value = await check();
+      if (value) return value;
+      pause = everyMs;
+    } catch {
+      pause = Math.min(pause * 2, 4_000);
+    }
     if (Date.now() > until) return null;
-    await sleep(everyMs);
+    await sleep(pause);
   }
 }
 
@@ -144,7 +199,11 @@ async function waitFor(check, { timeoutMs = 20_000, everyMs = 300 } = {}) {
  * Lo que usan las comprobaciones, sobre el cliente del servidor. `client`: un
  * HyperliquidService con la clave de testnet. Las pruebas usan uno de mentira.
  */
-async function createExchange(client, asset) {
+async function createExchange(client, asset, account = client.address) {
+  // Las lecturas y la limpieza son de la cuenta sobre la que actúan las órdenes.
+  if (!client.address || client.address.toLowerCase() !== account.toLowerCase()) {
+    throw new RefusedError('El cliente no lee la cuenta sobre la que actúan las órdenes');
+  }
   const meta = await client.getAssetMeta(asset);
   const send = async (order) => {
     const result = await client._sendAction({ type: 'order', orders: [order], grouping: 'na' });
@@ -159,12 +218,14 @@ async function createExchange(client, asset) {
       if (!(mid > 0)) throw new Error(`Sin precio de ${asset} en testnet`);
       return mid;
     },
+    account,
     async position() {
-      const pos = await client.getPosition(asset);
-      return pos ? Number(pos.szi) : 0;
+      const state = await client.getClearinghouseState(account);
+      const entry = (state?.assetPositions || []).find(({ position }) => position?.coin === asset);
+      return entry ? Number(entry.position.szi) : 0;
     },
     async openOrders() {
-      const orders = await client.getFrontendOpenOrders(client.address);
+      const orders = await client.getFrontendOpenOrders(account);
       return (orders || []).filter((order) => order.coin === asset);
     },
     order: ({ isBuy, size, price, tif = 'Ioc', reduceOnly = false, cloid = newCloid() }) => send(client._buildLimitOrder({
@@ -238,16 +299,16 @@ const describeStatus = (status) => (status.error ? `error «${status.error}»` :
 async function checkOversizedTrigger(ex) {
   const lines = [];
   let ok = true;
-  const fire = async (label, total, reduceFirst) => {
-    await openMarket(ex, true, total);
-    if (reduceFirst) await closeMarket(ex, reduceFirst);
+  const fire = async (label, { open, reduce = null, stop }) => {
+    await openMarket(ex, true, open);
+    if (reduce) await closeMarket(ex, reduce);
     const position = await ex.position();
     const mid = await ex.mid();
     // Ya cruzado (por encima del precio, para un largo): salta enseguida.
-    const status = await ex.trigger({ isBuy: false, size: total, triggerPx: mid * 1.002, tpsl: 'sl', cloid: newCloid() });
+    const status = await ex.trigger({ isBuy: false, size: stop, triggerPx: mid * 1.002, tpsl: 'sl', cloid: newCloid() });
     if (status.error) {
       ok = false;
-      lines.push(`${label}: SL de ${total} con posición ${position} rechazado: ${status.error}`);
+      lines.push(`${label}: SL de ${stop} con posición ${position} rechazado: ${status.error}`);
       return;
     }
     const flat = await waitFor(async () => (await ex.position()) === 0, { timeoutMs: 30_000 });
@@ -255,12 +316,13 @@ async function checkOversizedTrigger(ex) {
     const after = await ex.position();
     const fine = Boolean(flat) && after === 0;
     ok = ok && fine;
-    lines.push(`${label}: SL de ${total} con posición ${position} → posición ${after}${fine ? ', cerrada justo' : ' (NO cerrada justo)'}`);
+    lines.push(`${label}: SL de ${stop} con posición ${position} → posición ${after}${fine ? ', cerrada justo' : ' (NO cerrada justo)'}`);
   };
   const size = minOrderSize(await ex.mid(), ex.szDecimals);
-  await fire('doble del tamaño', size, null);
+  const double = Number((size * 2).toFixed(ex.szDecimals));
+  await fire('SL del doble de la posición', { open: size, stop: double });
   await cleanup(ex);
-  await fire('tras reducir a la mitad, SL viejo', Number((size * 2).toFixed(ex.szDecimals)), size);
+  await fire('tras reducir a la mitad, SL viejo', { open: double, reduce: size, stop: double });
   return { ok, detail: lines.join('; ') };
 }
 
@@ -298,21 +360,29 @@ async function checkUnknownOid(ex) {
   const cloid = newCloid();
   const before = [];
   let answered = false;
-  const polling = (async () => {
-    while (!answered) {
-      before.push(statusName(await ex.status(cloid)));
-      await sleep(50);
+  // Un error al consultar (un 429) se apunta y no rompe nada: nunca queda una promesa sin atender.
+  const ask = async (list) => {
+    try {
+      list.push(statusName(await ex.status(cloid)));
+      return POLL_MS;
+    } catch {
+      list.push('error');
+      return POLL_MS * 4;
     }
+  };
+  const polling = (async () => {
+    while (!answered) await sleep(await ask(before));
   })();
-  const sent = await ex.order({ isBuy: true, size, price: mid * 0.8, tif: 'Gtc', cloid });
-  answered = true;
-  await polling;
-  const after = [];
-  for (const end = Date.now() + 2_000; Date.now() < end;) {
-    after.push(statusName(await ex.status(cloid)));
-    await sleep(100);
+  let sent;
+  try {
+    sent = await ex.order({ isBuy: true, size, price: mid * 0.8, tif: 'Gtc', cloid });
+  } finally {
+    answered = true;
+    await polling;
   }
-  const ok = never === 'unknownOid' && !sent.error && !after.includes('unknownOid');
+  const after = [];
+  for (const end = Date.now() + 2_000; Date.now() < end;) await sleep(await ask(after));
+  const ok = never === 'unknownOid' && !sent.error && !after.includes('unknownOid') && after.some((name) => name !== 'error');
   const count = (list) => [...new Set(list)].map((name) => `${name}×${list.filter((each) => each === name).length}`).join(' ');
   return {
     ok,
@@ -340,7 +410,7 @@ async function checkTriggerLifecycle(ex) {
     if (seen.at(-1) !== step) seen.push(step);
     last = { name, oid: order?.oid };
     return name === 'filled' && (await ex.position()) === 0;
-  }, { timeoutMs: 30_000, everyMs: 250 });
+  }, { timeoutMs: 30_000, everyMs: 500 });
   const fills = await ex.fillsSince(start);
   const exits = fills.filter((fill) => fill.side === 'A');
   const carrier = exits.map((fill) => `oid ${fill.oid}${fill.oid === last?.oid ? ' (el del TP)' : ' (otro)'}${fill.cloid ? `, cloid ${fill.cloid === cloid ? 'el del TP' : 'otro'}` : ''}`);
@@ -436,12 +506,70 @@ function parseArgs(argv) {
 function prepare(env, argv) {
   assertTestnetUrl(env.HL_API_URL);
   const args = parseArgs(argv);
-  const repoRoot = path.resolve(__dirname, '../../..');
-  const privateKey = readKeyFile(env.HL_TESTNET_KEY_FILE, { repos: [repoRoot] });
+  // El checkout y la propia aplicación (server/): en la imagen, /app no tiene .git.
+  const roots = [path.resolve(__dirname, '../..'), path.resolve(__dirname, '../../..')];
+  const privateKey = readKeyFile(env.HL_TESTNET_KEY_FILE, { repos: roots });
+  const given = readAddressFile(env.HL_TESTNET_ADDRESS_FILE);
   blockDotenv();
   // Que la configuración firme y lea solo en testnet, aunque venga otra cosa en el entorno.
   Object.assign(env, { HL_API_URL: TESTNET_API_URL, HL_WS_URL: TESTNET_WS_URL, HL_NETWORK: 'testnet' });
-  return { ...args, privateKey };
+  return { ...args, privateKey, given };
+}
+
+/**
+ * El cliente que firma con la clave y lee la cuenta sobre la que actúan sus órdenes.
+ * `makeClient({ privateKey, address })` crea un cliente con `signerAddress` y
+ * `userRole(dirección)`. Antes de cualquier orden: si no se sabe la cuenta, se niega.
+ */
+async function connect({ privateKey, given = null, makeClient }) {
+  const probe = makeClient({ privateKey });
+  if (!probe.signerAddress) throw new RefusedError('La clave no es válida');
+  let role;
+  try {
+    role = await probe.userRole(probe.signerAddress);
+  } catch (error) {
+    throw new RefusedError(`No se pudo saber el papel de la clave en el exchange (${error.message}): no se hace nada`);
+  }
+  const account = resolveAccount({ signer: probe.signerAddress, role, given });
+  return { client: makeClient({ privateKey, address: account }), account, signer: probe.signerAddress, role: role.role };
+}
+
+/**
+ * runChecks con salvaguardas del proceso: Ctrl-C, SIGTERM o SIGHUP (las veces que
+ * sea) solo marcan la interrupción, y lo que queda se salta; un error que se escape
+ * (promesa sin atender, excepción) limpia antes de salir con 1.
+ */
+async function runGuarded(ex, checks, { say = () => {}, proc = process } = {}) {
+  let interrupted = false;
+  let crashing = false;
+  const onSignal = () => {
+    say(interrupted ? 'Ya se está limpiando: espera…' : 'Interrumpido: se limpia antes de salir…');
+    interrupted = true;
+  };
+  const onFatal = (error) => {
+    if (crashing) return;
+    crashing = true;
+    say(`Error inesperado (${error?.message ?? error}): se limpia antes de salir…`);
+    cleanup(ex).then(
+      (clean) => say(`Limpieza: ${clean.ok ? 'OK' : 'FALLO'}, ${clean.detail}`),
+      (cleanupError) => say(`Limpieza: FALLO, ${cleanupError.message}. Revísalo a mano en testnet`),
+    ).finally(() => proc.exit(1));
+  };
+  const signals = ['SIGINT', 'SIGTERM', 'SIGHUP'];
+  signals.forEach((name) => proc.on(name, onSignal));
+  proc.on('unhandledRejection', onFatal);
+  proc.on('uncaughtException', onFatal);
+  try {
+    const running = checks.map((check) => ({
+      ...check,
+      run: (exchange) => (interrupted ? Promise.resolve({ ok: false, detail: 'no se hizo: interrumpido' }) : check.run(exchange)),
+    }));
+    return await runChecks(ex, running, { say });
+  } finally {
+    signals.forEach((name) => proc.removeListener(name, onSignal));
+    proc.removeListener('unhandledRejection', onFatal);
+    proc.removeListener('uncaughtException', onFatal);
+  }
 }
 
 async function main({ env = process.env, argv = process.argv.slice(2), out = process.stdout } = {}) {
@@ -454,7 +582,7 @@ async function main({ env = process.env, argv = process.argv.slice(2), out = pro
     say(`No se hace nada: ${error instanceof RefusedError ? error.message : 'error al prepararse'}`);
     return 2;
   }
-  const { asset, checks, privateKey } = prepared;
+  const { asset, checks, privateKey, given } = prepared;
   secrets = [privateKey];
 
   const config = require('../config');
@@ -468,38 +596,28 @@ async function main({ env = process.env, argv = process.argv.slice(2), out = pro
   // Sin base de datos: el permiso por propósito de la wallet es del servidor, no de testnet.
   class TestnetClient extends HyperliquidService {
     async _assertAllowed() {}
+
+    userRole(user) {
+      return this._post(`${TESTNET_API_URL}/info`, { type: 'userRole', user }, { endpoint: 'userRole' });
+    }
   }
-  const client = new TestnetClient({ privateKey });
-  if (!client.wallet) {
-    say('No se hace nada: la clave no es válida');
-    return 2;
-  }
-  say(`Testnet ${TESTNET_API_URL} · cuenta ${client.address} · activo ${asset}`);
 
   let ex;
   try {
-    ex = await createExchange(client, asset);
+    const { client, account, signer, role } = await connect({ privateKey, given, makeClient: (options) => new TestnetClient(options) });
+    say(`Testnet ${TESTNET_API_URL} · firma ${signer} (${role}) · cuenta ${account} · activo ${asset}`);
+    ex = await createExchange(client, asset, account);
     const busy = (await ex.position()) !== 0 || (await ex.openOrders()).length > 0;
     if (busy) {
       say(`No se hace nada: la cuenta ya tiene posición u órdenes en ${asset}`);
       return 2;
     }
   } catch (error) {
-    say(`No se hace nada: no se pudo leer la cuenta (${error.message})`);
+    say(`No se hace nada: ${error instanceof RefusedError ? error.message : `no se pudo leer la cuenta (${error.message})`}`);
     return 2;
   }
 
-  let interrupted = false;
-  const onSignal = () => { interrupted = true; say('Interrumpido: se limpia antes de salir…'); };
-  process.once('SIGINT', onSignal);
-  process.once('SIGTERM', onSignal);
-  const running = checks.map((check) => ({
-    ...check,
-    run: (exchange) => (interrupted ? Promise.resolve({ ok: false, detail: 'no se hizo: interrumpido' }) : check.run(exchange)),
-  }));
-  const rows = await runChecks(ex, running, { say });
-  process.removeListener('SIGINT', onSignal);
-  process.removeListener('SIGTERM', onSignal);
+  const rows = await runGuarded(ex, checks, { say });
   say('');
   say(formatTable(rows));
   return rows.every((row) => row.ok) ? 0 : 1;
@@ -507,8 +625,8 @@ async function main({ env = process.env, argv = process.argv.slice(2), out = pro
 
 module.exports = {
   CHECKS, MIN_ORDER_USD, RefusedError, TESTNET_API_URL,
-  assertSigningTestnet, assertTestnetUrl, blockDotenv, cleanup, createExchange, formatTable, main, minOrderSize,
-  prepare, readKeyFile, redact, repoContaining, runChecks, wirePrice,
+  assertSigningTestnet, assertTestnetUrl, blockDotenv, cleanup, connect, createExchange, formatTable, main, minOrderSize,
+  prepare, readAddressFile, readKeyFile, redact, repoContaining, resolveAccount, runChecks, runGuarded, wirePrice,
 };
 
 if (require.main === module) {
