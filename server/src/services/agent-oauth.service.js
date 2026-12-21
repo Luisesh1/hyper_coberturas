@@ -14,8 +14,9 @@ const { isAllowedRedirect, isLoopback, isRegisteredRedirect } = require('../util
  */
 
 const SCOPES = ['read', 'research', 'propose'];
-// `propose` no se anuncia ni se concede hasta la fase 5.
-const OFFERED_SCOPES = ['read', 'research'];
+// `propose`: pedir que una sombra pase a real (propose_live). Solo deja la solicitud: la
+// aprueba la persona en la web. Ninguno deja crear ni activar un bot real.
+const OFFERED_SCOPES = ['read', 'research', 'propose'];
 const DEFAULT_SCOPES = ['read'];
 // No es un permiso: pide renovar sin volver a preguntar, y aquí siempre se puede. ChatGPT
 // y Claude solo lo piden, y solo renuevan sin volver a pedir permiso, si se anuncia.

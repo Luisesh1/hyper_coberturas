@@ -3,8 +3,10 @@
  * que la web con el usuario de la concesión, y acota lo que devuelve.
  *
  * Los textos de la persona y de sus scripts (nombres, notas, código, errores) salen solo
- * como valores de un JSON. Aquí no entra nada que active un bot, mueva dinero, cambie
- * límites o lea claves.
+ * como valores de un JSON. Aquí no entra nada que cree o active un bot real, mueva
+ * dinero, cambie límites o lea claves. Una sombra opera con precios en vivo y dinero
+ * simulado, sin cuenta; propose_live solo deja una solicitud que la persona aprueba o
+ * rechaza en la web, con su sesión.
  */
 const { z } = require('zod');
 const config = require('../config');
@@ -15,6 +17,8 @@ const logger = require('../services/logger.service');
 const strategiesService = require('../services/strategies.service');
 const decisionsService = require('../services/lab/decisions.service');
 const experimentsService = require('../services/lab/experiments.service');
+const liveRequests = require('../services/lab/live-requests.service');
+const shadowRuntime = require('../services/lab/shadow-runtime');
 const versionsService = require('../services/lab/strategy-versions.service');
 const { publicMessage } = require('../middleware/errorHandler');
 const { chargeNewExperiment } = require('../middleware/new-experiments-limit');
@@ -161,6 +165,44 @@ const presentBot = (bot) => ({
   hasError: bot.lastError !== null,
   hasPosition: bot.managedPosition != null,
   lastEvaluatedAt: iso(bot.lastEvaluatedAt),
+});
+
+/** Donde la persona ve la sombra y aprueba o rechaza el paso a real. */
+const deployUrl = ({ strategyId, strategyVersionId, versionId, asset }) => `${config.agentOauth.issuer}/laboratorio/${strategyId}/despliegue`
+  + `?version=${strategyVersionId ?? versionId}&activo=${encodeURIComponent(asset)}`;
+
+/** Una sombra: sin cuenta (no tiene) y con lo que cuenta como evidencia para pasar a real. */
+function presentShadowFor(bot) {
+  const { evidence } = shadowRuntime.presentShadow(bot);
+  return {
+    shadowId: bot.id,
+    strategyId: bot.strategyId,
+    versionId: bot.strategyVersionId,
+    versionNumber: bot.version.number,
+    asset: bot.asset,
+    timeframe: bot.timeframe,
+    status: bot.status,
+    equityUsd: bot.shadow.equityUsd,
+    realizedPnl: bot.shadow.realizedPnl,
+    hasPosition: bot.shadow.position != null,
+    closedTrades: bot.shadow.closedTrades,
+    evidence: {
+      activeDays: Math.round((evidence.activeMs / 86_400_000) * 100) / 100,
+      gapHours: Math.round((evidence.gapMs / 3_600_000) * 100) / 100,
+      closedOperations: evidence.closedOperations,
+      fundingComplete: evidence.fundingComplete,
+    },
+    hasError: bot.lastError !== null,
+    startedAt: iso(bot.shadow.startedAt),
+    stoppedAt: iso(bot.shadow.stoppedAt),
+    lastCandleAt: iso(bot.lastCandleAt),
+    labUrl: deployUrl(bot),
+  };
+}
+
+/** De la cuenta solo si vale: su detalle habla de la cuenta de la persona. */
+const presentGate = ({ id: gateId, passed, waivable, detail }) => ({
+  id: gateId, passed, waivable, ...(gateId !== 'account' && { detail: clip(detail, 500) }),
 });
 
 const presentIndicator = (indicator) => ({
@@ -398,6 +440,36 @@ async function recordDecision({ userId, grantId }, input) {
   return { decisionId: decision.id, ...presentDecision(decision) };
 }
 
+async function startShadow({ userId, grantId }, { idempotencyKey, ...input }) {
+  return presentShadowFor(await shadowRuntime.startShadow(userId, input, { agent: { grantId, idempotencyKey } }));
+}
+
+async function stopShadow({ userId }, { shadowId }) {
+  return presentShadowFor(await shadowRuntime.stopShadow(userId, shadowId));
+}
+
+async function proposeLive({ userId, grantId }, { shadowId, sizeUsd, leverage, maxDailyLossUsd, note }) {
+  const config = { ...(sizeUsd !== undefined && { sizeUsd }), ...(leverage !== undefined && { leverage }), ...(maxDailyLossUsd !== undefined && { maxDailyLossUsd }) };
+  const { request, existing, ready, gates } = await liveRequests.proposeLive(userId, { shadowId, config, note }, { agent: { grantId } });
+  return {
+    requestId: request.id,
+    status: request.status,
+    existing,
+    shadowId: request.shadowId,
+    strategyId: request.strategyId,
+    versionId: request.versionId,
+    asset: request.asset,
+    timeframe: request.timeframe,
+    proposed: fit({ sizeUsd: request.config.sizeUsd, leverage: request.config.leverage, maxDailyLossUsd: request.config.maxDailyLossUsd }, KB),
+    note: clip(request.note, 2_000),
+    createdByThisApp: request.createdByGrantId === grantId,
+    expiresAt: iso(request.expiresAt),
+    ready,
+    gates: gates.map(presentGate),
+    labUrl: deployUrl(request),
+  };
+}
+
 // ── Catálogo ─────────────────────────────────────────────────────────────────
 
 const READ = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false };
@@ -545,6 +617,47 @@ const TOOLS = {
     }),
     run: recordDecision,
   },
+  start_shadow: {
+    title: 'Iniciar una sombra', scope: 'research', hints: { ...WRITE, idempotentHint: true }, audited: true,
+    description: 'Pone una versión a operar en sombra: con las velas en vivo de Hyperliquid y dinero simulado, sin cuenta ni órdenes. Sirve de evidencia para pasar a real. La persona tiene 5 sombras activas como máximo, contando las suyas. Repetir la misma petición con la misma idempotencyKey devuelve la misma sombra.',
+    input: z.strictObject({
+      versionId: id('La versión que opera en sombra.'),
+      idempotencyKey: idempotencyKey.describe('Una distinta por sombra. Repetir la misma petición con la misma clave devuelve la sombra ya creada.'),
+      config: z.strictObject({
+        asset: z.string().max(40).describe('Como en Hyperliquid, por ejemplo BTC.'),
+        timeframe: z.string().max(10).describe('Por ejemplo 15m, 1h o 4h.'),
+        sizingMode: z.enum(['usd', 'pct_equity']).optional(),
+        sizeUsd: z.number().optional().describe('Con sizingMode usd (por defecto).'),
+        pctEquity: z.number().optional().describe('Con sizingMode pct_equity: qué % del capital simulado.'),
+        leverage: z.int().optional(),
+        marginMode: z.enum(['cross', 'isolated']).optional(),
+        stopLossPct: z.number().optional(),
+        takeProfitPct: z.number().optional(),
+        feeBps: z.number().optional().describe('Comisión por operación, en puntos básicos. Por defecto, la del Laboratorio.'),
+        slippageBps: z.number().optional().describe('Deslizamiento por operación, en puntos básicos. Por defecto, el del Laboratorio.'),
+      }),
+      equityUsd: z.number().describe('Capital simulado, en USD.'),
+    }),
+    run: startShadow,
+  },
+  stop_shadow: {
+    title: 'Detener una sombra', scope: 'research', hints: { ...WRITE, destructiveHint: true, idempotentHint: true }, audited: true,
+    description: 'Detiene una sombra, también si la inició la persona. Lo que hizo se conserva como evidencia. Una ya detenida no cambia. Solo sombras: un bot real no se toca desde aquí.',
+    input: z.strictObject({ shadowId: id('Id de la sombra.') }),
+    run: stopShadow,
+  },
+  propose_live: {
+    title: 'Proponer pasar a real', scope: 'propose', hints: { ...WRITE, idempotentHint: true }, audited: true,
+    description: 'Pide a la persona que una sombra pase a operar con dinero real. Solo deja una solicitud pendiente, que caduca a los 7 días: la persona la revisa, elige la cuenta y los valores, y la aprueba o la rechaza en la web, con su sesión. Desde aquí no se aprueba ni se crea o activa ningún bot. Si la sombra ya tiene una pendiente, devuelve esa. gates: qué requisitos cumple ahora; se vuelven a comprobar al aprobar.',
+    input: z.strictObject({
+      shadowId: id('La sombra que pasaría a real.'),
+      sizeUsd: z.number().optional().describe('Tamaño que propones, en USD. Lo decide la persona.'),
+      leverage: z.int().optional().describe('Apalancamiento que propones. Lo decide la persona.'),
+      maxDailyLossUsd: z.number().optional().describe('Pérdida diaria máxima que propones, en USD. Lo decide la persona.'),
+      note: z.string().max(2_000).optional().describe('Por qué crees que está lista, con qué pruebas.'),
+    }),
+    run: proposeLive,
+  },
 };
 
 const findTool = (name) => (Object.hasOwn(TOOLS, name) ? TOOLS[name] : null);
@@ -568,7 +681,7 @@ function describeError(error) {
   return { code: 'INTERNAL_ERROR', message: publicMessage(error) };
 }
 
-const AUDITED_IDS = ['strategyId', 'versionId', 'parentVersionId', 'experimentId', 'decisionId'];
+const AUDITED_IDS = ['strategyId', 'versionId', 'parentVersionId', 'experimentId', 'decisionId', 'shadowId', 'requestId'];
 
 /** Los ids de lo tocado, y nada más: ni código ni textos. */
 function auditDetails(...sources) {

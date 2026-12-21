@@ -7,7 +7,8 @@ const db = require('../db');
 const { SELECT_BASE } = require('./bots.repository');
 const { assertUsable } = require('./strategies.repository');
 const { assertAssignable } = require('./strategy-versions.repository');
-const { ValidationError } = require('../errors/app-error');
+const agentActivity = require('./agent-activity.repository');
+const { AppError, ValidationError } = require('../errors/app-error');
 
 const SHADOW = "b.mode = 'shadow' AND b.archived_at IS NULL";
 
@@ -95,10 +96,25 @@ async function listActive() {
 /**
  * Crea la sombra activa si la persona tiene menos de `maxActive`. Bloquea su fila de
  * usuario: dos altas a la vez se turnan y no pasan las dos del límite.
+ *
+ * `agent`: { grantId, idempotencyKey, requestHash } si la inicia una aplicación (MCP).
+ * Su concesión tiene que seguir viva; la misma clave da la sombra que ya creó (con
+ * otra petición, 409) y no cuenta otra vez en el límite, que es el de la persona.
+ * Devuelve { id, existing }.
  */
-async function create(userId, payload, { maxActive }) {
+async function create(userId, payload, { maxActive, agent = null }) {
   return db.transaction(async (client) => {
     await client.query('SELECT id FROM users WHERE id = $1 FOR UPDATE', [userId]);
+    if (agent) {
+      await agentActivity.lockLiveGrant(client, agent.grantId);
+      const previous = await agentActivity.findShadow(agent.grantId, agent.idempotencyKey, client);
+      if (previous) {
+        if (previous.requestHash !== agent.requestHash) {
+          throw new AppError('Esa idempotencyKey ya se usó con otra petición: usa una nueva', { status: 409, code: 'IDEMPOTENCY_CONFLICT' });
+        }
+        return { id: previous.botId, existing: true };
+      }
+    }
     const { rows: [{ count }] } = await client.query(
       `SELECT COUNT(*)::int AS count FROM bot_instances b WHERE b.user_id = $1 AND ${SHADOW} AND b.status = 'active'`,
       [userId]
@@ -122,10 +138,12 @@ async function create(userId, payload, { maxActive }) {
         userId, payload.strategyId, payload.strategyVersionId, payload.asset, payload.timeframe,
         payload.leverage, payload.marginMode, payload.sizeUsd, payload.sizingMode, payload.pctEquity,
         payload.stopLossPct, payload.takeProfitPct, payload.equityUsd, JSON.stringify(payload.state),
-        payload.grantId, payload.now,
+        agent?.grantId ?? null, payload.now,
       ]
     );
-    return rows[0].id;
+    const { id } = rows[0];
+    if (agent) await agentActivity.linkShadow(client, { ...agent, botId: id, userId });
+    return { id, existing: false };
   });
 }
 

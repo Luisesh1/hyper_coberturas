@@ -21,6 +21,7 @@ const skip = !DATABASE_URL && 'TEST_DATABASE_URL no definido';
 const SECRET = 'ANA-PRIVADO';
 const MISSING = 99_999;
 const SWEEP = { period: { values: [10, 20] } };
+const SHADOW = { config: { asset: 'BTC', timeframe: '1h', sizeUsd: 100 }, equityUsd: 1_000 };
 
 /** Todo lo de Ana, en un texto: si cambia una fila suya, cambia. */
 async function snapshotOf(pool, userId) {
@@ -31,6 +32,7 @@ async function snapshotOf(pool, userId) {
     experiment_runs: 'user_id = $1',
     strategy_decisions: 'strategy_id IN (SELECT id FROM strategies WHERE user_id = $1)',
     bot_instances: 'user_id = $1',
+    live_requests: 'user_id = $1',
     strategy_indicators: 'user_id = $1',
     agent_grants: 'user_id = $1',
   };
@@ -56,12 +58,12 @@ const usesIndicator = (slug) => `module.exports.evaluate = async function evalua
   return Array.isArray(values) ? signal.hold() : signal.long();
 };`;
 
-/** Ana con estrategia, dos versiones, una prueba terminada, otra en cola, una decisión, un indicador y un bot. */
+/** Ana con estrategia, dos versiones, una prueba terminada, otra en cola, una decisión, un indicador, un bot, una sombra y su solicitud. */
 async function anaWithEverything({ pool, ana, connect }) {
   await indicatorOf(pool, ana, 'ana-ind', SECRET);
   await pool.query('UPDATE strategies SET name = $2, description = $3, script_source = $4 WHERE user_id = $1',
     [ana, `${SECRET} estrategia`, `${SECRET} descripción`, `// ${SECRET} código\nmodule.exports.evaluate = async () => signal.hold();`]);
-  const owner = await connect(ana, ['read', 'research']);
+  const owner = await connect(ana, ['read', 'research', 'propose']);
   const second = await owner.ok('save_version', { strategyId: 1, code: `// ${SECRET} v2\n${usesIndicator('ana-ind')}`, changeNote: `${SECRET} v2`, parentVersionId: 1001 });
   const done = await owner.ok('run_experiment', { versionId: 1001, idempotencyKey: 'hecha', hypothesis: `${SECRET} hipótesis`, config: PERIOD });
   const runId = await finish(done.experimentId);
@@ -71,14 +73,23 @@ async function anaWithEverything({ pool, ana, connect }) {
     VALUES (1,$1,$2,'0x${'1'.repeat(40)}','x',1,1)`, [ana, `${SECRET} cuenta`]);
   await pool.query(`INSERT INTO bot_instances(id,user_id,strategy_id,strategy_version_id,hyperliquid_account_id,asset,timeframe,leverage,size,status,last_error,created_at,updated_at)
     VALUES (1,$1,1,1001,1,'BTC','1h',3,123.45,'paused',$2,1,1)`, [ana, `${SECRET} error`]);
-  return { owner, v2: second.versionId, done: done.experimentId, runId, pending: pending.experimentId, decision: decision.decisionId };
+  await pool.query("SELECT setval('bot_instances_id_seq', 100)");
+  const shadow = await owner.ok('start_shadow', { versionId: 1001, idempotencyKey: 'sombra', ...SHADOW });
+  const request = await owner.ok('propose_live', { shadowId: shadow.shadowId, note: `${SECRET} nota` });
+  return {
+    owner, v2: second.versionId, done: done.experimentId, runId, pending: pending.experimentId, decision: decision.decisionId,
+    shadow: shadow.shadowId, request: request.requestId,
+  };
 }
 
 test('cada herramienta del registro, con lo de otra persona: como si no existiera, sin filtrar ni escribir nada', { skip }, async (t) => {
   const ctx = await start(t);
   const { pool, ana, beto, connect } = ctx;
   const a = await anaWithEverything(ctx);
-  const stranger = await connect(beto, ['read', 'research']);
+  const stranger = await connect(beto, ['read', 'research', 'propose']);
+  // Otra conexión de Beto para las sombras y el paso a real: con una sola se pasaría de las 60 por minuto.
+  const second = await connect(beto, ['read', 'research', 'propose']);
+  const LATER = ['start_shadow', 'stop_shadow', 'propose_live'];
   const run = await stranger.ok('run_experiment', { versionId: 1002, idempotencyKey: 'de-beto', config: PERIOD });
   const betoRun = await finish(run.experimentId);
 
@@ -107,6 +118,10 @@ test('cada herramienta del registro, con lo de otra persona: como si no existier
     get_sweep_params: [[{ versionId: a.v2 }, { versionId: MISSING }]],
     run_sweep: [[{ versionId: 1001, idempotencyKey: 'wf', kind: 'walk_forward', ranges: SWEEP, windows: 2, config: PERIOD }, { versionId: MISSING, idempotencyKey: 'wf', kind: 'walk_forward', ranges: SWEEP, windows: 2, config: PERIOD }]],
     cancel_experiment: [[{ experimentId: a.pending }, { experimentId: MISSING }]],
+    // Una versión, una sombra o un bot real de Ana: igual que lo que no existe.
+    start_shadow: [[{ versionId: 1001, idempotencyKey: 'sombra', ...SHADOW }, { versionId: MISSING, idempotencyKey: 'sombra', ...SHADOW }]],
+    stop_shadow: [[{ shadowId: a.shadow }, { shadowId: MISSING }], [{ shadowId: 1 }, { shadowId: MISSING }]],
+    propose_live: [[{ shadowId: a.shadow }, { shadowId: MISSING }], [{ shadowId: 1 }, { shadowId: MISSING }]],
     record_decision: [
       [{ versionId: 1001, decision: 'descartar', reason: 'porque sí' }, { versionId: MISSING, decision: 'descartar', reason: 'porque sí' }],
       [{ versionId: 1002, decision: 'descartar', reason: 'porque sí', experimentIds: [a.done] }, { versionId: 1002, decision: 'descartar', reason: 'porque sí', experimentIds: [MISSING] }],
@@ -148,11 +163,12 @@ test('cada herramienta del registro, con lo de otra persona: como si no existier
   const before = await snapshotOf(pool, ana);
   const answers = [];
   for (const [name, pairs] of Object.entries(foreign)) {
+    const who = LATER.includes(name) ? second : stranger;
     for (const [theirs, missing] of pairs) {
-      const got = await stranger.call(name, theirs);
+      const got = await who.call(name, theirs);
       assert.equal(got.isError, true, `${name} ${JSON.stringify(theirs)}: ${JSON.stringify(got.data)}`);
       assert.equal(got.data.error.code, 'NOT_FOUND', name);
-      assert.deepEqual(got.data, (await stranger.call(name, missing)).data, `${name}: igual que lo que no existe`);
+      assert.deepEqual(got.data, (await who.call(name, missing)).data, `${name}: igual que lo que no existe`);
       answers.push(got);
     }
   }
@@ -162,7 +178,7 @@ test('cada herramienta del registro, con lo de otra persona: como si no existier
   assert.deepEqual(leaked, [], 'nada de Ana en ninguna respuesta');
   assert.equal(await snapshotOf(pool, ana), before, 'nada de Ana ha cambiado');
   assert.equal((await experiments.getExperiment(ana, a.pending)).status, 'pending');
-  const { rows: audit } = await pool.query('SELECT DISTINCT user_id FROM mcp_audit_log WHERE grant_id = $1', [stranger.grantId]);
+  const { rows: audit } = await pool.query('SELECT DISTINCT user_id FROM mcp_audit_log WHERE grant_id = ANY($1)', [[stranger.grantId, second.grantId]]);
   assert.deepEqual(audit, [{ user_id: beto }], 'el registro de Beto es suyo');
 });
 
@@ -188,12 +204,13 @@ test('los cupos y el turno de velas son de cada persona: agotar los suyos no toc
   assert.deepEqual(turns.map((turn) => [turn?.lane, turn?.userId]), [['batch', beto], ['batch', ana]], 'cada carga, en el turno de quien la pide');
 });
 
-test('con solo lectura, ninguna herramienta de escritura del registro hace nada; propose no existe aún', { skip }, async (t) => {
+test('con solo lectura, ninguna herramienta de escritura del registro hace nada', { skip }, async (t) => {
   const ctx = await start(t);
   const { pool, ana, grant, raw } = ctx;
   const a = await anaWithEverything(ctx);
   const writes = CATALOG.filter((tool) => tool._meta.securitySchemes[0].scopes[0] !== 'read');
-  assert.deepEqual([...new Set(writes.map((tool) => tool._meta.securitySchemes[0].scopes[0]))], ['research'], 'nada pide propose todavía');
+  const scopeOf = (tool) => tool._meta.securitySchemes[0].scopes[0];
+  assert.deepEqual([...new Set(writes.map(scopeOf))].sort(), ['propose', 'research']);
   const args = {
     create_strategy: { name: 'x', code: LONG },
     save_version: { strategyId: 1, code: LONG },
@@ -202,8 +219,11 @@ test('con solo lectura, ninguna herramienta de escritura del registro hace nada;
     run_sweep: { versionId: 1001, idempotencyKey: 'solo-lectura', kind: 'sweep', ranges: SWEEP, config: PERIOD },
     cancel_experiment: { experimentId: a.pending },
     record_decision: { versionId: 1001, decision: 'descartar', reason: 'porque sí' },
+    start_shadow: { versionId: 1001, idempotencyKey: 'solo-lectura', ...SHADOW },
+    stop_shadow: { shadowId: a.shadow },
+    propose_live: { shadowId: a.shadow },
   };
-  assert.deepEqual(writes.map(({ name }) => name).sort(), Object.keys(args).sort(), 'cada herramienta que pide research necesita su caso aquí');
+  assert.deepEqual(writes.map(({ name }) => name).sort(), Object.keys(args).sort(), 'cada herramienta que escribe necesita su caso aquí');
 
   const { token } = await grant(ana, ['read']);
   const before = await snapshotOf(pool, ana);
@@ -212,7 +232,7 @@ test('con solo lectura, ninguna herramienta de escritura del registro hace nada;
     assert.equal(response.status, 403, name);
     const challenge = response.headers.get('www-authenticate');
     assert.match(challenge, /error="insufficient_scope"/, name);
-    assert.match(challenge, /research/, name);
+    assert.match(challenge, new RegExp(scopeOf(writes.find((tool) => tool.name === name))), name);
     const { result } = await response.json();
     assert.equal(JSON.parse(result.content[0].text).error.code, 'INSUFFICIENT_SCOPE', name);
   }

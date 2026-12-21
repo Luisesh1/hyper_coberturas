@@ -294,13 +294,11 @@ test('confirmar con `confirm: true` literal y límites dentro de rango', { skip 
 
 test('rutas: con una clave de aplicación aprobar da 401; con la sesión web, el bot; lo ajeno, 404', { skip }, async (t) => {
   const { pool, shadowId } = await setup(t);
-  // La concesión 7 existe: created_by_grant_id es una clave foránea (075).
-  await pool.query("INSERT INTO oauth_clients VALUES ('c1','Agente','{http://localhost/callback}',1)");
-  await pool.query("INSERT INTO agent_grants(id,user_id,client_id,client_name,redirect_uri,scopes,resource,created_at) VALUES (7,1,'c1','Agente','http://localhost/callback','{read}','r',1)");
   const authService = require('../src/services/auth.service');
   const { errorHandler } = require('../src/middleware/errorHandler');
   const labRoutes = require('../src/routes/lab.routes');
-  // «t<n>»: la clave de una aplicación del usuario n (fase 3 la dará con tokenId).
+  // «t<n>»: una sesión que dijera venir de una aplicación (tokenId). Las de verdad solo
+  // entran por /mcp (mcp-shadow-live.test.js); esto es la segunda barrera.
   t.mock.method(authService, 'validateSessionToken', async (token) => (
     token.startsWith('t') ? { userId: Number(token.slice(1)), role: 'user', active: true, tokenId: 7 } : { userId: Number(token), role: 'user', active: true }
   ));
@@ -317,11 +315,13 @@ test('rutas: con una clave de aplicación aprobar da 401; con la sesión web, el
     });
     return { status: response.status, body: await response.json() };
   };
-  // La aplicación puede pedirlo (queda quién) pero no aprobarlo.
-  const proposed = await api('t1', 'POST', '/live-requests', { shadowId, tokenId: 99 });
+  // Quién lo pide no lo dice el cuerpo; por la web, nunca queda una aplicación.
+  assert.equal((await api(1, 'POST', '/live-requests', { shadowId, tokenId: 99 })).status, 400);
+  assert.equal((await api(1, 'POST', '/shadows', { versionId: VERSION, config: { asset: 'BTC', timeframe: '1h', sizeUsd: 10 }, equityUsd: 100, tokenId: 99 })).status, 400);
+  const proposed = await api('t1', 'POST', '/live-requests', { shadowId });
   assert.equal(proposed.status, 201);
   const { id } = proposed.body.data.request;
-  assert.equal(proposed.body.data.request.createdByGrantId, 7, 'el de la sesión, no el que dice el cuerpo');
+  assert.equal(proposed.body.data.request.createdByGrantId, null);
   const byToken = await api('t1', 'POST', `/live-requests/${id}/approve`, APPROVAL);
   assert.equal(byToken.status, 401);
   assert.match(byToken.body.error, /sesión en la web/);

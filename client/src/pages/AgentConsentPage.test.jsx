@@ -80,6 +80,16 @@ describe('AgentConsentPage', () => {
     expect(warning.textContent).toMatch(/Permítelo solo si acabas de iniciar tú esta conexión/);
   });
 
+  it('proponer pasar a real dice que solo deja una solicitud que aprueba la persona', async () => {
+    preview.mockResolvedValue({ ...SHOWN, scopes: ['read', 'propose'] });
+    open({ ...REQUEST, scope: 'read propose' });
+    await approve();
+    expect(screen.getByText(/Proponer que una estrategia pase a real/)).toBeTruthy();
+    expect(screen.getByText(/Solo deja una solicitud: tú eliges la cuenta y los valores/)).toBeTruthy();
+    expect(screen.getByText(/No puede crear ni activar un bot real/)).toBeTruthy();
+    expect(screen.queryByText(/Crear estrategias y versiones/)).toBeNull();
+  });
+
   it('dice que investigar incluye cancelar pruebas, también las tuyas', async () => {
     open();
     expect(await screen.findByText(/cancelar pruebas, también las tuyas/)).toBeTruthy();

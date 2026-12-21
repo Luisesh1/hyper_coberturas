@@ -2,8 +2,8 @@
  * Paso a real (fase 5, tarea 3): la única puerta por la que una estrategia llega a
  * una cuenta con dinero de verdad desde el Laboratorio.
  *
- * - proposeLive: se pide que una sombra pase a real (la persona o, con fase 3, una
- *   aplicación). Vigente VALID_MS; una pendiente por sombra.
+ * - proposeLive: se pide que una sombra pase a real (la persona o una aplicación,
+ *   con propose_live del MCP). Vigente VALID_MS; una pendiente por sombra.
  * - approveLive: solo la persona con su sesión web (session-actor.js), confirmando
  *   cuenta, tamaño, apalancamiento y pérdida diaria máxima. En una transacción:
  *   bloquea la solicitud, vuelve a comprobar los requisitos con los datos de ahora
@@ -14,6 +14,7 @@
  * - rejectLive: la rechaza con motivo.
  */
 const db = require('../../db');
+const agentActivity = require('../../repositories/agent-activity.repository');
 const botsRepository = require('../../repositories/bots.repository');
 const decisionsRepository = require('../../repositories/strategy-decisions.repository');
 const repository = require('../../repositories/live-requests.repository');
@@ -63,21 +64,24 @@ const expiredError = () => new ValidationError('La solicitud caducó: pide de nu
 
 /**
  * Pide que la sombra `shadowId` pase a real. Si ya tiene una pendiente, devuelve esa.
- * `tokenId`: la aplicación que la pide (fase 3). Devuelve { request, gates, existing }:
+ * `agent`: { grantId } si la pide una aplicación (MCP propose_live), que solo deja la
+ * solicitud: aprobarla es de la persona en la web. Devuelve { request, gates, existing }:
  * los requisitos son solo orientativos; se vuelven a comprobar al aprobar.
  */
-async function proposeLive(userId, input, { now = Date.now() } = {}) {
-  const { shadowId, config, note, tokenId } = parse(proposeLiveSchema, input);
+async function proposeLive(userId, input, { now = Date.now(), agent = null } = {}) {
+  const { shadowId, config, note } = parse(proposeLiveSchema, input);
   const shadow = await repository.getShadow(userId, shadowId);
   if (!shadow) throw new NotFoundError('Sombra no encontrada');
   if (shadow.strategy_version_id == null) throw new ValidationError('Esta sombra no tiene una versión fijada');
   const create = () => db.transaction(async (client) => {
+    // Una revocación en curso se espera: lo que empezó antes no se guarda después.
+    if (agent) await agentActivity.lockLiveGrant(client, agent.grantId);
     const pending = await repository.getPendingForShadow(client, userId, shadow.id);
     if (pending && !isExpired(pending, now)) return { row: pending, existing: true };
     if (pending) await repository.decide(client, userId, pending.id, { status: 'expired', now });
     const row = await repository.insert(client, userId, {
       shadowId: shadow.id, strategyId: shadow.strategy_id, versionId: shadow.strategy_version_id,
-      asset: shadow.asset, timeframe: shadow.timeframe, config, note, grantId: tokenId ?? null,
+      asset: shadow.asset, timeframe: shadow.timeframe, config, note, grantId: agent?.grantId ?? null,
       now, expiresAt: now + VALID_MS,
     });
     return { row, existing: false };

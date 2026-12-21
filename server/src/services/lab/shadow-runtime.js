@@ -61,6 +61,7 @@
  * (`lastError`) y se reintenta cada vez más tarde, hasta RETRY_MAX_MS. Esperar turno
  * (cupo, ejecutor ocupado, una tasa aún sin publicar) no es un fallo.
  */
+const { createHash } = require('node:crypto');
 const { EventEmitter } = require('node:events');
 const config = require('../../config');
 const logger = require('../logger.service');
@@ -342,16 +343,22 @@ async function listShadows(userId) {
 /**
  * Inicia una sombra de la versión `versionId` con `config` (activo, temporalidad,
  * tamaño, apalancamiento, margen, SL/TP y costes) y `equityUsd` de capital simulado.
- * `tokenId`: la aplicación (MCP) que la inicia. Una versión ajena es un 404; con
- * las sombras activas que admite lab_policy (5), 400. Sin costes, los del Laboratorio.
+ * Una versión ajena es un 404; con las sombras activas que admite lab_policy (5), 400.
+ * Sin costes, los del Laboratorio.
+ *
+ * `agent`: { grantId, idempotencyKey } si la inicia una aplicación (MCP start_shadow):
+ * queda como suya, y repetir la clave devuelve la misma sombra. Va aparte de lo que se
+ * pide: quién la inicia no lo dice el cuerpo de una petición.
  */
-async function startShadow(userId, input = {}) {
-  const { versionId, config: shadow, equityUsd, tokenId } = parse(startShadowSchema, input);
+async function startShadow(userId, input = {}, { agent = null } = {}) {
+  const { versionId, config: shadow, equityUsd } = parse(startShadowSchema, input);
+  const requestHash = agent && createHash('sha256')
+    .update(versionsService.canonicalJson({ versionId, shadow, equityUsd })).digest('hex');
   const version = await versionsService.getVersion(userId, versionId);
   assertListed(shadow.asset);
   const sizingMode = shadow.sizingMode ?? 'usd';
   const now = Date.now();
-  const id = await shadowRepository.create(userId, {
+  const { id, existing } = await shadowRepository.create(userId, {
     strategyId: version.strategyId,
     strategyVersionId: version.id,
     asset: shadow.asset,
@@ -365,7 +372,6 @@ async function startShadow(userId, input = {}) {
     stopLossPct: shadow.stopLossPct ?? null,
     takeProfitPct: shadow.takeProfitPct ?? null,
     equityUsd,
-    grantId: tokenId ?? null,
     now,
     state: {
       version: STATE_VERSION,
@@ -382,9 +388,12 @@ async function startShadow(userId, input = {}) {
       failures: null,
       lastStep: null,
     },
-  }, { maxActive: (await policyService.getPolicy()).maxActiveShadows });
+  }, {
+    maxActive: (await policyService.getPolicy()).maxActiveShadows,
+    agent: agent && { grantId: agent.grantId, idempotencyKey: agent.idempotencyKey, requestHash },
+  });
   const bot = await getShadow(userId, id);
-  publish('started', bot);
+  if (!existing) publish('started', bot);
   return bot;
 }
 

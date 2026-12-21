@@ -4,9 +4,10 @@
  * lo comprueba con isWebPerson y rechaza cualquier otra cosa, también un objeto con
  * los mismos campos.
  *
- * TODO(merge fase 3): un token de MCP/OAuth nunca llega aquí. Su middleware pone
- * `req.user.tokenId` (o `req.auth.kind = 'token'`) y requireWebSession responde 401;
- * añadir la prueba con un token real en live-requests.test.js.
+ * Un token de aplicación (MCP/OAuth) nunca llega aquí: no es una sesión y authenticate
+ * responde 401 en todas las rutas de /api (mcp-shadow-live.test.js lo prueba con un
+ * token real y todos los permisos). Si alguna vez lo fuera, requireWebSession y esta
+ * comprobación son la segunda y la tercera barrera.
  */
 const minted = new WeakSet();
 

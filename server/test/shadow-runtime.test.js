@@ -161,7 +161,7 @@ test('una sombra opera sin llamar nunca a getTradingService ni firmar nada', { s
     4: [{ kind: 'reverse', side: 'short', reason: 'giro' }],
     6: [{ kind: 'close', reason: 'salida' }],
   };
-  const bot = await startOne(shadows, { tokenId: 7 });
+  const bot = await shadows.startShadow(1, { versionId: 1, config: CONFIG, equityUsd: 1_000 }, { agent: { grantId: 7, idempotencyKey: 'sombra-1' } });
   assert.equal(bot.mode, 'shadow');
   assert.equal(bot.account, null);
   assert.equal(bot.executionProfile, 'parity');

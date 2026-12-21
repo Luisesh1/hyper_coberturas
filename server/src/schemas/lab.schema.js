@@ -207,8 +207,8 @@ const simulateSchema = z.strictObject({
 
 /**
  * Una sombra (lab/shadow-runtime.js): la configuración de un bot, sin cuenta, y el
- * capital simulado. `tokenId`: la aplicación (MCP) que la inicia. Sin 1M: un mes no
- * dura siempre lo mismo y no se sabría qué vela falta.
+ * capital simulado. Sin 1M: un mes no dura siempre lo mismo y no se sabría qué vela
+ * falta. Quién la inicia no va aquí: lo dice la sesión o la aplicación (MCP), no el cuerpo.
  */
 const startShadowSchema = z.strictObject({
   versionId: id,
@@ -227,7 +227,6 @@ const startShadowSchema = z.strictObject({
     slippageBps: between(0, 1_000),
   }),
   equityUsd: z.number({ error: 'debe ser un número mayor que 0 y de 1000000000 como máximo' }).positive().max(1e9),
-  tokenId: z.number().int().positive().max(MAX_ROW_ID).nullish(),
 }).superRefine(({ config: shadow }, ctx) => {
   const fail = (field, message) => ctx.addIssue({ code: 'custom', path: ['config', field], message });
   if ((shadow.sizingMode ?? 'usd') === 'usd' && shadow.sizeUsd == null) fail('sizeUsd', 'es obligatorio con sizingMode usd');
@@ -242,7 +241,7 @@ const leverageField = z.number({ error: 'debe ser un entero entre 1 y 100' }).in
 
 /**
  * Pedir que una sombra pase a real (lab/live-requests.service.js). `config`: lo que
- * propone quien la pide; quien aprueba decide los valores. `tokenId`: la aplicación (MCP).
+ * propone quien la pide; quien aprueba decide los valores. Quién la pide no va aquí.
  */
 const proposeLiveSchema = z.strictObject({
   shadowId: id,
@@ -253,7 +252,6 @@ const proposeLiveSchema = z.strictObject({
     maxDailyLossUsd: upTo(1e9),
   }).default({}),
   note: text().nullish(),
-  tokenId: z.number().int().positive().max(MAX_ROW_ID).nullish(),
 });
 
 /**

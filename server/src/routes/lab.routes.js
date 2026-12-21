@@ -122,7 +122,7 @@ router.get('/shadows', asyncHandler(async (req, res) => {
 }));
 
 router.post('/shadows', asyncHandler(async (req, res) => {
-  const data = await shadowRuntime.startShadow(req.user.userId, { ...req.body, tokenId: req.user.tokenId ?? null });
+  const data = await shadowRuntime.startShadow(req.user.userId, req.body);
   res.status(201).json({ success: true, data: presentShadow(data) });
 }));
 
@@ -136,7 +136,7 @@ router.post('/shadows/:id/stop', asyncHandler(async (req, res) => {
 
 // Paso a real: pedirlo, verlo y rechazarlo; aprobarlo, solo con la sesión web.
 router.post('/live-requests', asyncHandler(async (req, res) => {
-  const data = await liveRequests.proposeLive(req.user.userId, { ...req.body, tokenId: req.user.tokenId ?? null });
+  const data = await liveRequests.proposeLive(req.user.userId, req.body);
   res.status(data.existing ? 200 : 201).json({ success: true, data });
 }));
 
