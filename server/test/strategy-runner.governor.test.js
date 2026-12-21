@@ -320,6 +320,18 @@ test('configuración por entorno: valores por defecto, propios y no válidos', (
 // ── Con procesos de verdad ────────────────────────────────────────────
 
 /** Regulador manual: el test decide los huecos. */
+/**
+ * Si la regla de salida congelada falla, el trabajo se queda congelado para siempre y
+ * el archivo de pruebas no acaba. Pasado `ms`, se le deja seguir para que la prueba
+ * falle en vez de colgarse: `rescued()` dice si hizo falta.
+ */
+function rescueFrozen(t, governor, ms = 45_000) {
+  let rescued = false;
+  const timer = setTimeout(() => { rescued = true; governor.set(1); }, ms);
+  t.after(() => clearTimeout(timer));
+  return () => rescued;
+}
+
 function manualGovernor(slots) {
   let change = () => {};
   let shed = () => {};
@@ -655,8 +667,9 @@ test('el kernel pone un tope de CPU a cada hijo, por si el ejecutor desaparece',
   assert.equal(limits, '90'); // el límite duro
 });
 
-test('un script que se cae solo no se confunde con uno que mató el kernel congelado', async () => {
+test('un script que se cae solo no se confunde con uno que mató el kernel congelado', { timeout: 90_000 }, async (t) => {
   const governor = manualGovernor(1);
+  const rescued = rescueFrozen(t, governor);
   const runner = createRunner({ withoutFilter: true, governor });
   const pending = assert.rejects(runner.run(batch(spin(1_500, `${PROCESS} P.exit(3);`))), { code: 'VALIDATION_ERROR' });
   await running(runner);
@@ -669,6 +682,7 @@ test('un script que se cae solo no se confunde con uno que mató el kernel conge
   for (const end = Date.now() + 10_000; Date.now() < end && !['Z', 'muerto'].includes(processState(pid)););
   governor.set(0);
   await pending;
+  assert.equal(rescued(), false, 'se quedó congelado: la regla no se aplicó');
 });
 
 test('sabe si un proceso está parado de verdad: ni en marcha, ni terminado, ni inexistente', async (t) => {
@@ -697,7 +711,25 @@ test('un nombre de proceso con paréntesis no engaña a la lectura del estado', 
   await waitFor(() => isProcessStopped(child.pid), 'parado, aunque el nombre diga «) R»');
 });
 
-test('congelado, si el motor no está parado de verdad, decide el motor y no la regla', async () => {
+test('congelado, si el motor aún no está parado al irse la estrategia, se vuelve a mirar un rato', { timeout: 90_000 }, async (t) => {
+  const governor = manualGovernor(1);
+  const rescued = rescueFrozen(t, governor);
+  // El SIGSTOP tarda en surtir efecto bajo carga: las primeras lecturas dicen «en marcha».
+  let reads = 0;
+  const runner = createRunner({ withoutFilter: true, governor, isStopped: () => { reads += 1; return reads > 3; } });
+  const pending = assert.rejects(runner.run(batch(spin(1_500, `${PROCESS} P.exit(3);`))), { code: 'VALIDATION_ERROR' });
+  await running(runner);
+  const [pid] = runner.batchPids().filter((each) => fs.readFileSync(`/proc/${each}/cmdline`, 'utf8').includes('strategy-child.js'));
+  const cpuTicks = () => { try { return Number(fs.readFileSync(`/proc/${pid}/stat`, 'utf8').split(') ')[1].split(' ')[11]); } catch { return Infinity; } };
+  await waitFor(() => cpuTicks() >= 20, 'el script en marcha', 30_000);
+  for (const end = Date.now() + 10_000; Date.now() < end && !['Z', 'muerto'].includes(processState(pid)););
+  governor.set(0);
+  await pending; // sin seguir: la regla se aplica en cuanto el motor está parado
+  assert.equal(rescued(), false, 'se quedó congelado: no se volvió a mirar');
+  assert.ok(reads >= 4, `${reads} lecturas`);
+});
+
+test('congelado, si el motor no está parado de verdad, decide el motor y no la regla', { timeout: 90_000 }, async () => {
   const governor = manualGovernor(1);
   // Como si el motor ya hubiera salido con su resultado aún sin leer: la regla no lo juzga.
   const runner = createRunner({ withoutFilter: true, governor, isStopped: () => false });

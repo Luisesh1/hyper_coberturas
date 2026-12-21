@@ -265,6 +265,10 @@ function createDeadline() {
 
 // Cuánto se espera a que acabe una estrategia que cerró su canal, para saber por qué.
 const STRATEGY_EXIT_GRACE_MS = 1_000;
+// Congelado, el SIGSTOP puede tardar en surtir efecto bajo carga: si la estrategia se va
+// antes, se vuelve a mirar si el motor está parado cada 20 ms durante 1 s como mucho.
+const FROZEN_RECHECK_MS = 20;
+const FROZEN_RECHECK_MAX_MS = 1_000;
 
 /**
  * Corre un trabajo y resuelve con la línea que escribe el motor, sin interpretarla,
@@ -294,6 +298,7 @@ function runProcesses({
     let frozenMs = 0;
     let frozenSince = 0;
     let frozenTimer = null;
+    let recheckTimer = null;
 
     // Un SIGKILL antes de la primera salida del motor ocurre antes de que corra
     // código del usuario (arranque), así que no se achaca al script: 'unreachable'.
@@ -308,6 +313,7 @@ function runProcesses({
       if (!outcome || alive.size) return;
       deadline.clear();
       clearTimeout(frozenTimer);
+      clearTimeout(recheckTimer);
       try {
         // «Máquina muy ocupada» aparte de las demás devoluciones a la cola.
         const { error } = outcome;
@@ -348,11 +354,21 @@ function runProcesses({
         // Congelado, el motor no puede decidir. Si está parado de verdad no ha
         // terminado: la estrategia se fue sola antes de que la parasen. Si no lo está,
         // ya salió y quizá con su resultado sin leer: lo decide él, como siempre.
-        else if (frozen && engine.exitCode === null && engine.signalCode === null && isStopped(engine.pid)) {
-          settle({ error: scriptDied() });
-        }
+        else if (frozen) recheckFrozenExit(performance.now() + FROZEN_RECHECK_MAX_MS);
       }
       finish();
+    };
+    /** La regla de arriba, mientras siga congelado y el motor vivo; hasta `until`. */
+    const recheckFrozenExit = (until) => {
+      clearTimeout(recheckTimer);
+      recheckTimer = null;
+      if (outcome || !frozen || engine.exitCode !== null || engine.signalCode !== null) return;
+      if (isStopped(engine.pid)) {
+        settle({ error: scriptDied() });
+        finish();
+      } else if (performance.now() < until) {
+        recheckTimer = setTimeout(() => recheckFrozenExit(until), FROZEN_RECHECK_MS);
+      }
     };
 
     const timeOut = () => settle({ error: new ValidationError('La ejecución del script excedió el timeout permitido') });
