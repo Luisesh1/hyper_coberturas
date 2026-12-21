@@ -11,9 +11,42 @@ const { ValidationError } = require('../errors/app-error');
 
 const SHADOW = "b.mode = 'shadow' AND b.archived_at IS NULL";
 
+// Lo que necesita una vela: todo menos las operaciones cerradas, que no se leen ni
+// se escriben con cada una.
+const SELECT_STEP = `
+  SELECT b.id, b.user_id, b.strategy_id, b.strategy_version_id, b.mode, b.execution_profile, b.asset,
+         b.timeframe, b.params_json, b.leverage, b.margin_mode, b.size, b.sizing_mode, b.pct_equity,
+         b.stop_loss_pct, b.take_profit_pct, b.status, b.runtime_state, b.system_pause_reason,
+         b.consecutive_failures, b.next_retry_at, b.last_error, b.last_candle_at, b.last_evaluated_at,
+         b.shadow_equity_usd, b.shadow_state_json, b.source_shadow_id, b.gate_exempt_reason,
+         b.created_by_grant_id, b.created_at, b.updated_at,
+         v.number AS strategy_version_number, s.name AS strategy_name, s.timeframe AS strategy_timeframe,
+         s.archived_at AS strategy_archived_at
+    FROM bot_instances b
+    JOIN strategies s ON s.id = b.strategy_id
+    LEFT JOIN strategy_versions v ON v.id = b.strategy_version_id
+`;
+
 async function getById(userId, botId) {
   const { rows } = await db.query(`${SELECT_BASE} WHERE b.user_id = $1 AND b.id = $2 AND ${SHADOW}`, [userId, botId]);
   return rows[0] || null;
+}
+
+/** La sombra sin sus operaciones cerradas: para avanzarla vela a vela. */
+async function getForStep(userId, botId) {
+  const { rows } = await db.query(`${SELECT_STEP} WHERE b.user_id = $1 AND b.id = $2 AND ${SHADOW}`, [userId, botId]);
+  return rows[0] || null;
+}
+
+/** Sus operaciones cerradas: { trades, dropped }. */
+async function getTrades(userId, botId) {
+  const { rows } = await db.query(
+    `SELECT b.shadow_trades_json FROM bot_instances b WHERE b.user_id = $1 AND b.id = $2 AND ${SHADOW}`,
+    [userId, botId]
+  );
+  const raw = rows[0]?.shadow_trades_json;
+  const value = typeof raw === 'string' ? JSON.parse(raw) : raw;
+  return { trades: value?.trades ?? [], dropped: value?.dropped ?? 0 };
 }
 
 async function listByUser(userId) {
@@ -26,18 +59,29 @@ async function listByUser(userId) {
 
 /**
  * Las sombras activas de todos, para el repaso: solo lo que hace falta para saber si
- * toca leer velas. `cursor`: apertura de la última vela ya contada.
+ * toca leer velas. `cursor`: apertura de la última vela ya contada; `startedAt`, cuándo
+ * empezó; `nextRetryAt`, antes de cuándo no se reintenta tras un fallo.
  */
 async function listActive() {
   const { rows } = await db.query(
-    `SELECT b.user_id, b.id, b.timeframe, b.created_at,
-            (b.shadow_state_json ->> 'cursor')::bigint AS cursor
+    `SELECT b.user_id, b.id, b.timeframe, b.created_at, b.next_retry_at,
+            (b.shadow_state_json ->> 'cursor')::bigint AS cursor,
+            (b.shadow_state_json ->> 'startedAt')::bigint AS started_at,
+            (b.shadow_state_json -> 'market') IS NOT NULL AND (b.shadow_state_json -> 'market') <> 'null'::jsonb AS has_market
        FROM bot_instances b
       WHERE ${SHADOW} AND b.status = 'active'
       ORDER BY b.id`
   );
+  const toNumber = (value) => (value == null ? null : Number(value));
   return rows.map((row) => ({
-    userId: row.user_id, id: row.id, timeframe: row.timeframe, createdAt: Number(row.created_at), cursor: row.cursor == null ? null : Number(row.cursor),
+    userId: row.user_id,
+    id: row.id,
+    timeframe: row.timeframe,
+    createdAt: Number(row.created_at),
+    startedAt: toNumber(row.started_at) ?? Number(row.created_at),
+    cursor: toNumber(row.cursor),
+    nextRetryAt: toNumber(row.next_retry_at),
+    hasMarket: row.has_market === true,
   }));
 }
 
@@ -62,10 +106,10 @@ async function create(userId, payload, { maxActive }) {
          user_id, strategy_id, strategy_version_id, hyperliquid_account_id, mode, execution_profile,
          asset, timeframe, params_json, leverage, margin_mode, size, sizing_mode, pct_equity,
          stop_loss_pct, take_profit_pct, status, shadow_equity_usd, shadow_state_json,
-         created_by_grant_id, created_at, updated_at
+         shadow_trades_json, created_by_grant_id, created_at, updated_at
        )
        VALUES ($1, $2, $3, NULL, 'shadow', 'parity', $4, $5, '{}', $6, $7, $8, $9, $10, $11, $12,
-               'active', $13, $14::jsonb, $15, $16, $16)
+               'active', $13, $14::jsonb, '{"trades":[],"dropped":0}'::jsonb, $15, $16, $16)
        RETURNING id`,
       [
         userId, payload.strategyId, payload.strategyVersionId, payload.asset, payload.timeframe,
@@ -81,20 +125,57 @@ async function create(userId, payload, { maxActive }) {
 /**
  * Guarda lo hecho con una vela (o un hueco): solo si sigue activa y nadie ha
  * avanzado desde `expectedCursor`. Así una vela no se cuenta dos veces, tampoco con
- * dos servidores a la vez, y una sombra detenida no revive. null si no se guardó.
+ * dos servidores a la vez, y una sombra detenida no revive. `trades` ({ trades,
+ * dropped }) solo cuando cierra alguna operación. null si no se guardó.
  */
-async function saveStep(userId, botId, { expectedCursor, state, lastCandleAt, now }) {
+async function saveStep(userId, botId, { expectedCursor, state, trades = null, lastCandleAt, now }) {
   const { rows } = await db.query(
     `UPDATE bot_instances b
         SET shadow_state_json = $3::jsonb,
+            shadow_trades_json = COALESCE($7::jsonb, b.shadow_trades_json),
             last_candle_at = COALESCE($4::bigint, last_candle_at),
             last_evaluated_at = $5,
             last_error = NULL,
+            consecutive_failures = 0,
+            next_retry_at = NULL,
             runtime_state = 'healthy'
       WHERE b.user_id = $1 AND b.id = $2 AND ${SHADOW} AND b.status = 'active'
         AND (b.shadow_state_json ->> 'cursor')::bigint IS NOT DISTINCT FROM $6::bigint
       RETURNING b.id`,
-    [userId, botId, JSON.stringify(state), lastCandleAt, now, expectedCursor]
+    [userId, botId, JSON.stringify(state), lastCandleAt, now, expectedCursor, trades && JSON.stringify(trades)]
+  );
+  return rows[0] || null;
+}
+
+/**
+ * Un fallo ajeno a la estrategia (datos, red, estado ilegible): no avanza, lo enseña
+ * al dueño y no se reintenta hasta `next_retry_at`, cada vez más tarde. Devuelve
+ * { nextRetryAt, failures } o null si ya no está activa.
+ */
+async function recordRetry(userId, botId, { error, now, baseMs, maxMs }) {
+  const { rows } = await db.query(
+    `UPDATE bot_instances b
+        SET consecutive_failures = b.consecutive_failures + 1,
+            next_retry_at = $4::bigint + LEAST($6::bigint, $5::bigint * (2 ^ LEAST(b.consecutive_failures, 20))::bigint),
+            last_error = $3,
+            last_evaluated_at = $4,
+            runtime_state = 'retrying'
+      WHERE b.user_id = $1 AND b.id = $2 AND ${SHADOW} AND b.status = 'active'
+      RETURNING b.next_retry_at, b.consecutive_failures`,
+    [userId, botId, error, now, baseMs, maxMs]
+  );
+  return rows[0] ? { nextRetryAt: Number(rows[0].next_retry_at), failures: rows[0].consecutive_failures } : null;
+}
+
+/** La para en 'error' sin tocar su estado: no puede seguir sin que la mire una persona. */
+async function halt(userId, botId, { error, now }) {
+  const { rows } = await db.query(
+    `UPDATE bot_instances b
+        SET status = 'error', runtime_state = 'paused_by_system', last_error = $3, system_pause_reason = $3,
+            last_evaluated_at = $4, updated_at = GREATEST($4::bigint, b.updated_at + 1)
+      WHERE b.user_id = $1 AND b.id = $2 AND ${SHADOW} AND b.status = 'active'
+      RETURNING b.id`,
+    [userId, botId, error, now]
   );
   return rows[0] || null;
 }
@@ -135,4 +216,6 @@ async function stop(userId, botId, now) {
   return getById(userId, botId);
 }
 
-module.exports = { create, getById, listActive, listByUser, recordFailure, saveStep, stop };
+module.exports = {
+  create, getById, getForStep, getTrades, halt, listActive, listByUser, recordFailure, recordRetry, saveStep, stop,
+};

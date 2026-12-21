@@ -282,11 +282,13 @@ function overlapsGap(operation, gaps) {
  * durante un hueco que no se pudo recuperar: ese periodo no cuenta para pasar a real.
  */
 function operationsFromShadow(bot) {
-  const raw = bot?.shadowState ?? bot?.shadow_state_json ?? null;
-  const state = typeof raw === 'string' ? JSON.parse(raw) : raw;
+  const parse = (raw) => (typeof raw === 'string' ? JSON.parse(raw) : raw);
+  const state = parse(bot?.shadowState ?? bot?.shadow_state_json ?? null);
   if (!state) return [];
   const gaps = Array.isArray(state.gaps) ? state.gaps : [];
-  const operations = operationsFromBacktest({ trades: state.trades });
+  // De la fila, las cerradas van en su propia columna.
+  const trades = state.trades ?? parse(bot?.shadow_trades_json ?? null)?.trades ?? [];
+  const operations = operationsFromBacktest({ trades });
   const open = openOperation(state.simulator);
   if (open) operations.push(open);
   return operations.map((operation) => ({ ...operation, evidence: !overlapsGap(operation, gaps) }));

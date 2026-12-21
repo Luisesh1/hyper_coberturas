@@ -11,9 +11,12 @@
 SET LOCAL lock_timeout = '10s';
 
 ALTER TABLE bot_instances ADD COLUMN IF NOT EXISTS mode VARCHAR(10) NOT NULL DEFAULT 'live';
--- De la sombra: simulador, `state` de la estrategia, operaciones cerradas y huecos
--- (shadow-runtime.js). NULL en los 'live'.
+-- De la sombra: simulador, `state` de la estrategia y huecos (shadow-runtime.js), con
+-- tope de tamaño: se escribe con cada vela. NULL en los 'live'.
 ALTER TABLE bot_instances ADD COLUMN IF NOT EXISTS shadow_state_json JSONB;
+-- Sus operaciones cerradas, aparte: solo se escribe cuando cierra una, y la vela de
+-- siempre no reescribe todo el historial.
+ALTER TABLE bot_instances ADD COLUMN IF NOT EXISTS shadow_trades_json JSONB;
 -- Capital simulado con el que empezó la sombra.
 ALTER TABLE bot_instances ADD COLUMN IF NOT EXISTS shadow_equity_usd NUMERIC;
 -- El bot 'live' que salió de esta sombra (tarea 3).

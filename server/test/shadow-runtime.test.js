@@ -18,19 +18,20 @@ const HOUR = 3_600_000;
 const BASE = Date.UTC(2026, 11, 1);
 const V2_SOURCE = 'module.exports.onBar = function onBar() { return []; };';
 
-/** Velas de 1h que empiezan en BASE. `price(i)` es su cierre. */
-function series(count, price = () => 100) {
+/** Velas de `interval` (1h) que empiezan en BASE. `price(i)` es su cierre. */
+function series(count, price = () => 100, interval = HOUR) {
   return Array.from({ length: count }, (_, i) => {
-    const time = BASE + (i * HOUR);
+    const time = BASE + (i * interval);
     const close = price(i);
-    return { time, closeTime: time + HOUR - 1, open: close, high: close + 1, low: close - 1, close, volume: 1 };
+    return { time, closeTime: time + interval - 1, open: close, high: close + 1, low: close - 1, close, volume: 1, trades: 1 };
   });
 }
 
 /**
  * Esquema, datos y todo lo externo simulado. `world.candles`: lo que Hyperliquid
- * conserva; `world.now`: el reloj. `world.plan[i]`: intenciones de la estrategia en
- * la vela i (v2). `world.trading` cuenta cualquier intento de llegar al exchange.
+ * conserva (`world.markets[activo]` si es otro); `world.now`: el reloj. `world.plan[i]`:
+ * intenciones de la estrategia en la vela i (v2). `world.trading` cuenta cualquier
+ * intento de llegar al exchange; `world.fetches`, cada lectura de velas con su carril.
  */
 async function setup(t) {
   const pool = await createSchema(t, DATABASE_URL);
@@ -39,7 +40,8 @@ async function setup(t) {
   await pool.query(`INSERT INTO strategies(id,user_id,name,script_source,default_params_json,created_at,updated_at)
     VALUES (1,1,'Principal',$1,'{}',1,1),(2,2,'Ajena',$1,'{}',1,1)`, [V2_SOURCE]);
   await pool.query(`INSERT INTO strategy_versions(id,strategy_id,number,script_source,params_json,contract,content_hash,created_by_user_id,created_at)
-    VALUES (1,1,1,$1,'{"rapida":3}','v2','h1',1,1),(2,2,1,$1,'{}','v2','h2',2,1)`, [V2_SOURCE]);
+    VALUES (1,1,1,$1,'{"rapida":3}','v2','h1',1,1),(2,2,1,$1,'{}','v2','h2',2,1),
+           (3,1,2,$1,'{}','v2','h3',1,1),(4,1,3,'module.exports.evaluate = () => ({ type: "hold" });','{}','legacy','h4',1,1)`, [V2_SOURCE]);
 
   const marketDataService = require('../src/services/market-data.service');
   const strategyEngine = require('../src/services/strategy-engine.service');
@@ -51,35 +53,63 @@ async function setup(t) {
 
   const world = {
     candles: series(10),
+    markets: {},
     now: BASE + (2 * HOUR),
     plan: {},
     evaluated: [],
     trading: [],
     lanes: new Set(),
+    fetches: [],
+    warmup: 3,
+    // Como Hyperliquid: como mucho 500 por respuesta, aquí las más antiguas.
+    pageLimit: 500,
+    funding: [],
+    fundingRate: 0,
+    fundingFails: 0,
+    hold: null, // promesa que retiene describeStrategy en el carril batch
   };
-  const indexOf = (candle) => Math.round((candle.time - BASE) / HOUR);
+  const intervalOf = (timeframe) => marketDataService.TIMEFRAME_TO_MS[timeframe];
+  const indexOf = (candle, timeframe = '1h') => Math.round((candle.time - BASE) / intervalOf(timeframe));
   t.mock.method(Date, 'now', () => world.now);
-  t.mock.method(marketDataService, 'getCandles', async (_asset, timeframe, { startTime, endTime, limit } = {}) => {
-    assert.equal(timeframe, '1h');
+  t.mock.method(marketDataService, 'getCandles', async (asset, timeframe, { startTime, endTime, limit, turn } = {}) => {
+    const interval = intervalOf(timeframe);
     const end = endTime ?? world.now;
-    const start = startTime ?? (end - ((limit ?? 200) * HOUR));
+    const start = startTime ?? (end - ((limit ?? 200) * interval));
+    world.fetches.push({ asset, lane: turn?.lane ?? null, startTime: start, endTime: end });
     // Como Hyperliquid: también la vela en curso.
-    return world.candles.filter((c) => c.time >= start && c.time <= end && c.time <= world.now);
+    return (world.markets[asset] ?? world.candles)
+      .filter((c) => c.time >= start && c.time <= end && c.time <= world.now)
+      .slice(0, world.pageLimit);
   });
   t.mock.method(strategyEngine, 'describeStrategy', async ({ lane }) => {
     world.lanes.add(lane);
-    return { contract: 'v2', data: { extra: [], warmup: 3 }, params: {}, plots: {} };
+    if (lane === 'batch' && world.hold) await world.hold;
+    return { contract: 'v2', data: { extra: [], warmup: world.warmup }, params: {}, plots: {} };
   });
   t.mock.method(strategyEngine, 'validateStrategy', async ({ lane, context, contract }) => {
     world.lanes.add(lane);
-    assert.equal(contract, 'v2');
     const last = context.market.candles.at(-1);
     assert.ok(context.market.candles.every((c) => c.closeTime < world.now), 'solo velas cerradas');
-    const index = indexOf(last);
-    world.evaluated.push({ index, position: context.position, state: context.state, equity: context.equity });
-    return { intents: world.plan[index] ?? [], state: { seen: (context.state?.seen ?? 0) + 1 } };
+    const index = indexOf(last, world.timeframe);
+    if (contract !== 'v2') {
+      world.evaluated.push({ index, lane, legacy: true, position: context.account.position, visible: context.market.candles.length });
+      return { signal: world.plan[index] ?? { type: 'hold' } };
+    }
+    world.evaluated.push({ index, lane, position: context.position, state: context.state, equity: context.equity, visible: context.market.candles.length });
+    const planned = world.plan[index];
+    const intents = typeof planned === 'function' ? planned(context) : planned;
+    return { intents: intents ?? [], state: world.bigState ?? { seen: (context.state?.seen ?? 0) + 1 } };
   });
-  t.mock.method(fundingService, 'loadFunding', async () => ({ rates: [], complete: true }));
+  t.mock.method(fundingService, 'loadFunding', async ({ from, to }) => {
+    world.funding.push({ from, to });
+    if (world.fundingFails > 0) {
+      world.fundingFails -= 1;
+      throw new Error('Hyperliquid no responde');
+    }
+    const rates = [];
+    for (let time = Math.ceil(from / HOUR) * HOUR; time <= to; time += HOUR) rates.push({ time, rate: world.fundingRate });
+    return { rates, complete: true };
+  });
   t.mock.method(runInputs, 'loadMarketLimits', async () => ({ szDecimals: 5, minOrderUsd: 10 }));
   const refuse = (name) => async () => { world.trading.push(name); throw new Error(`${name} no debe llamarse`); };
   t.mock.method(tradingFactory, 'getTradingService', refuse('getTradingService'));
@@ -92,7 +122,12 @@ async function setup(t) {
   shadows._forget();
   t.after(() => shadows._forget());
   const row = async (id) => (await pool.query('SELECT * FROM bot_instances WHERE id = $1', [id])).rows[0];
-  return { pool, world, shadows, row };
+  // Un repaso entero: el de las sombras al día y el de las atrasadas.
+  const pass = async () => {
+    await shadows.runOnce();
+    await shadows.idle();
+  };
+  return { pool, world, shadows, row, pass };
 }
 
 const CONFIG = { asset: 'BTC', timeframe: '1h', sizingMode: 'usd', sizeUsd: 100, leverage: 2, marginMode: 'cross', feeBps: 0, slippageBps: 0 };
@@ -103,10 +138,20 @@ test('el código de la sombra no puede llegar al exchange: ni lo importa', () =>
   const required = [...source.matchAll(/require\(['"]([^'"]+)['"]\)/g)].map((match) => match[1]);
   const forbidden = ['trading.factory', 'trading.service', 'hyperliquid.service', 'hyperliquid.registry', 'balance-cache', 'live-operator', 'bot.service', 'bot.registry', 'settings.crypto'];
   for (const name of forbidden) assert.ok(!required.some((item) => item.includes(name)), `shadow-runtime.js no debe importar ${name}`);
+  // Ni a través de otro: todo lo que se carga con él, en un proceso limpio.
+  const { execFileSync } = require('node:child_process');
+  const loaded = JSON.parse(execFileSync(process.execPath, ['-e', `
+    require('./src/services/lab/shadow-runtime');
+    process.stdout.write(JSON.stringify(Object.keys(require.cache)));
+  `], { cwd: path.join(__dirname, '..'), env: { ...process.env, LOG_LEVEL: 'silent' }, stdio: ['ignore', 'pipe', 'ignore'] }).toString());
+  const files = loaded.map((file) => path.relative(path.join(__dirname, '../src'), file)).filter((file) => !file.startsWith('..'));
+  assert.ok(files.includes(path.join('services', 'lab', 'shadow-runtime.js')));
+  const closure = ['trading.factory', 'trading.service', 'hyperliquid.registry', 'balance-cache', 'live-operator', 'bot.service', 'bot.registry', 'settings.crypto'];
+  assert.deepEqual(files.filter((file) => closure.some((name) => path.basename(file).startsWith(name))), []);
 });
 
 test('una sombra opera sin llamar nunca a getTradingService ni firmar nada', { skip }, async (t) => {
-  const { world, shadows, row } = await setup(t);
+  const { world, shadows, row, pass } = await setup(t);
   world.plan = {
     2: [{ kind: 'open', side: 'long', reason: 'entrada' }],
     4: [{ kind: 'reverse', side: 'short', reason: 'giro' }],
@@ -120,7 +165,7 @@ test('una sombra opera sin llamar nunca a getTradingService ni firmar nada', { s
   assert.equal((await row(bot.id)).created_by_grant_id, 7);
 
   world.now = BASE + (8 * HOUR) + 60_000;
-  await shadows.runOnce();
+  await pass();
   assert.deepEqual(world.evaluated.map(({ index }) => index), [2, 3, 4, 5, 6, 7]);
   assert.deepEqual(world.trading, []);
   // Los bots de siempre no ven la sombra: no se puede activar, pausar ni editar por ahí.
@@ -131,8 +176,9 @@ test('una sombra opera sin llamar nunca a getTradingService ni firmar nada', { s
   await assert.rejects(botsService.updateBot(1, bot.id, { sizeUsd: 5 }), { status: 404 });
   assert.equal((await botsService.listBots(1)).length, 0);
   assert.deepEqual(world.trading, []);
-  // Solo el carril de los bots, nunca el de la pantalla.
-  assert.deepEqual([...world.lanes], ['live']);
+  // Las atrasadas ceden la máquina; la recién cerrada va con los bots. Nunca el de la pantalla.
+  assert.deepEqual(world.evaluated.map(({ lane }) => lane), ['batch', 'batch', 'batch', 'batch', 'batch', 'live']);
+  assert.equal(world.lanes.has('interactive'), false);
 
   const operations = shadows.operationsFromShadow(await shadows.getShadow(1, bot.id));
   assert.deepEqual(operations.map(({ side, status }) => [side, status]), [['long', 'closed'], ['short', 'closed']]);
@@ -161,21 +207,21 @@ test('la sexta sombra activa de una persona se rechaza con 400', { skip }, async
 });
 
 test('tras reiniciar, la sombra sigue con su posición y su estado', { skip }, async (t) => {
-  const { world, shadows } = await setup(t);
+  const { world, shadows, pass } = await setup(t);
   world.plan = { 2: [{ kind: 'open', side: 'long', stop: 50, reason: 'entrada' }] };
   const bot = await startOne(shadows);
   world.now = BASE + (4 * HOUR) + 60_000;
-  await shadows.runOnce();
+  await pass();
   assert.deepEqual(world.evaluated.map(({ index }) => index), [2, 3]);
   const before = await shadows.getShadow(1, bot.id);
   assert.equal(before.shadow.position.side, 'long');
 
   // Reinicio: nada en memoria, todo sale de la base.
   shadows._forget();
-  await shadows.runOnce(); // sin vela nueva no evalúa ni repite ninguna
+  await pass(); // sin vela nueva no evalúa ni repite ninguna
   assert.equal(world.evaluated.length, 2);
   world.now = BASE + (5 * HOUR) + 60_000;
-  await shadows.runOnce();
+  await pass();
   const last = world.evaluated.at(-1);
   assert.equal(last.index, 4);
   assert.deepEqual(last.state, { seen: 2 });
@@ -189,22 +235,22 @@ test('tras reiniciar, la sombra sigue con su posición y su estado', { skip }, a
   // Detenida no avanza, ni con velas nuevas.
   await shadows.stopShadow(1, bot.id);
   world.now = BASE + (7 * HOUR) + 60_000;
-  await shadows.runOnce();
+  await pass();
   assert.equal(world.evaluated.length, 3);
 });
 
 test('seis velas perdidas mientras el servidor estaba parado se procesan en orden', { skip }, async (t) => {
-  const { world, shadows } = await setup(t);
+  const { world, shadows, pass } = await setup(t);
   world.candles = series(20, (i) => 100 + i);
   world.plan = { 3: [{ kind: 'open', side: 'long', reason: 'entrada' }], 7: [{ kind: 'close', reason: 'salida' }] };
   const bot = await startOne(shadows);
   world.now = BASE + (3 * HOUR) + 60_000;
-  await shadows.runOnce();
+  await pass();
   assert.deepEqual(world.evaluated.map(({ index }) => index), [2]);
 
   shadows._forget();
   world.now = BASE + (9 * HOUR) + 60_000; // seis velas cerradas sin servidor
-  await shadows.runOnce();
+  await pass();
   assert.deepEqual(world.evaluated.map(({ index }) => index), [2, 3, 4, 5, 6, 7, 8]);
   // Cada una ve solo lo que había al cerrarse, con la posición de entonces.
   assert.equal(world.evaluated[1].position, null);
@@ -220,7 +266,7 @@ test('seis velas perdidas mientras el servidor estaba parado se procesan en orde
 });
 
 test('un hueco que Hyperliquid ya no tiene queda marcado y no cuenta como evidencia', { skip }, async (t) => {
-  const { world, shadows } = await setup(t);
+  const { world, shadows, pass } = await setup(t);
   world.candles = series(20, (i) => 100 + i);
   world.plan = {
     2: [{ kind: 'open', side: 'long', reason: 'antes' }],
@@ -230,12 +276,12 @@ test('un hueco que Hyperliquid ya no tiene queda marcado y no cuenta como eviden
   };
   const bot = await startOne(shadows);
   world.now = BASE + (4 * HOUR) + 60_000;
-  await shadows.runOnce();
+  await pass();
   // Velas 4, 5 y 6 no llegan nunca.
   world.candles = world.candles.filter((_, i) => i < 4 || i > 6);
   shadows._forget();
   world.now = BASE + (11 * HOUR) + 60_000;
-  await shadows.runOnce();
+  await pass();
   assert.deepEqual(world.evaluated.map(({ index }) => index), [2, 3, 7, 8, 9, 10]);
 
   const shadow = await shadows.getShadow(1, bot.id);
@@ -252,12 +298,12 @@ test('un hueco que Hyperliquid ya no tiene queda marcado y no cuenta como eviden
 });
 
 test('las novedades de una sombra llegan solo a su dueño', { skip }, async (t) => {
-  const { world, shadows } = await setup(t);
+  const { world, shadows, pass } = await setup(t);
   const received = [];
   t.after(shadows.subscribe((userId, payload) => received.push({ userId, payload })));
   const bot = await startOne(shadows);
   world.now = BASE + (3 * HOUR) + 60_000;
-  await shadows.runOnce();
+  await pass();
   assert.ok(received.length >= 2);
   assert.ok(received.every(({ userId }) => userId === 1));
   const { payload } = received.at(-1);
@@ -340,4 +386,232 @@ test('el WebSocket entrega las sombras solo a su dueño', async (t) => {
   const received = clients.map(({ messages }) => messages.filter(({ type }) => type === 'shadow_event'));
   assert.deepEqual(received.map((list) => list.length), [1, 0]);
   assert.equal(received[0][0].shadow.id, 9);
+});
+
+// ── Ronda 1 de la revisión ───────────────────────────────────────────────────
+
+const MINUTE = 60_000;
+const QUARTER = 15 * MINUTE;
+
+test('el funding se pide al cruzar una hora que no tiene, no con cada vela', { skip }, async (t) => {
+  const { world, shadows, pass } = await setup(t);
+  world.timeframe = '15m';
+  world.candles = series(40, () => 100, QUARTER);
+  world.now = BASE + 1;
+  await startOne(shadows, { config: { ...CONFIG, timeframe: '15m' } });
+  await startOne(shadows, { config: { ...CONFIG, timeframe: '15m' } }); // mismo activo: comparte las tasas
+  // Ocho velas de 15m, una a una: dos horas.
+  for (let i = 0; i < 8; i += 1) {
+    world.now = BASE + ((i + 1) * QUARTER) + MINUTE;
+    await pass();
+  }
+  assert.equal(world.evaluated.length, 16);
+  assert.deepEqual(world.funding.map(({ from }) => from), [BASE, BASE + HOUR]);
+});
+
+test('si el funding falla, la vela espera al siguiente intento y el funding sigue completo', { skip }, async (t) => {
+  const { world, shadows, pass } = await setup(t);
+  world.plan = { 2: [{ kind: 'open', side: 'long', reason: 'entrada' }] };
+  world.fundingRate = 0.0001;
+  const bot = await startOne(shadows);
+  world.now = BASE + (3 * HOUR) + MINUTE;
+  await pass(); // vela 2: abre
+  assert.deepEqual(world.evaluated.map(({ index }) => index), [2]);
+
+  world.fundingFails = 1;
+  world.now = BASE + (4 * HOUR) + MINUTE;
+  await pass(); // vela 3: Hyperliquid no responde
+  assert.deepEqual(world.evaluated.map(({ index }) => index), [2]);
+  let shadow = await shadows.getShadow(1, bot.id);
+  assert.match(shadow.lastError, /No se pudo avanzar la sombra: Hyperliquid no responde/);
+  assert.equal(shadow.runtime.state, 'retrying');
+  assert.equal(shadow.runtime.nextRetryAt, world.now + 15_000);
+  const calls = world.funding.length;
+  await pass(); // antes de su hora no se reintenta
+  assert.equal(world.funding.length, calls);
+
+  world.now += 15_000;
+  await pass();
+  assert.deepEqual(world.evaluated.map(({ index }) => index), [2, 3]);
+  shadow = await shadows.getShadow(1, bot.id);
+  assert.equal(shadow.lastError, null);
+  assert.equal(shadow.runtime.state, 'healthy');
+  assert.deepEqual(shadow.shadow.funding, { complete: true, incompleteFrom: null });
+  assert.ok(shadow.shadowState.simulator.positionFunding < 0, 'la hora de la vela 3 se cobró');
+});
+
+test('las velas atrasadas van por el carril batch y la cola del historial, con tope por repaso', { skip }, async (t) => {
+  const { world, shadows, pass } = await setup(t);
+  world.candles = series(200);
+  world.now = BASE + 1;
+  await startOne(shadows);
+  await startOne(shadows);
+  world.now = BASE + (80 * HOUR) + MINUTE; // 80 velas cada una
+  await pass();
+  assert.equal(world.evaluated.length, shadows.MAX_BACKLOG_CANDLES_PER_PASS);
+  assert.ok(world.evaluated.every(({ lane }) => lane === 'batch'));
+  assert.ok(world.fetches.length > 0);
+  assert.ok(world.fetches.every(({ lane }) => lane === 'batch'), 'las lecturas de las atrasadas esperan su turno');
+  await pass();
+  assert.equal(world.evaluated.length, 160);
+  // La última de cada una, la recién cerrada, ya va con los bots.
+  assert.deepEqual(world.evaluated.filter(({ lane }) => lane === 'live').map(({ index }) => index), [79, 79]);
+
+  // Ya al día: la siguiente vela, por el carril live y sin cola, pidiendo solo lo nuevo.
+  world.fetches = [];
+  world.now += HOUR;
+  await pass();
+  assert.deepEqual(world.evaluated.slice(160).map(({ index, lane }) => [index, lane]), [[80, 'live'], [80, 'live']]);
+  assert.ok(world.fetches.every(({ lane, startTime }) => lane === null && startTime >= BASE + (80 * HOUR)));
+});
+
+test('una sombra que se pone al día no retrasa a las que están al día', { skip }, async (t) => {
+  const { world, shadows, pass } = await setup(t);
+  world.candles = series(20);
+  const upToDate = await startOne(shadows);
+  world.now = BASE + (3 * HOUR) + MINUTE;
+  await pass();
+  // Otra versión, que aún hay que describir: se queda esperando en el carril batch.
+  const behind = await startOne(shadows, { versionId: 3 });
+  let release;
+  world.hold = new Promise((resolve) => { release = resolve; });
+  world.now = BASE + (4 * HOUR) + MINUTE;
+  await shadows.runOnce();
+  assert.equal(world.evaluated.at(-1).index, 3, 'la que estaba al día ya contó su vela');
+  assert.equal((await shadows.getShadow(1, upToDate.id)).lastCandleAt, world.candles[3].closeTime);
+  assert.equal((await shadows.getShadow(1, behind.id)).lastCandleAt, null);
+  release();
+  await shadows.idle();
+  assert.deepEqual(world.evaluated.map(({ index }) => index), [2, 3, 3]);
+  assert.equal((await shadows.getShadow(1, behind.id)).lastCandleAt, world.candles[3].closeTime);
+});
+
+test('el estado que se escribe con cada vela no lleva las operaciones cerradas y tiene tope', { skip }, async (t) => {
+  const { pool, world, shadows, pass } = await setup(t);
+  const shadowRepository = require('../src/repositories/shadow-bots.repository');
+  world.candles = series(60, (i) => 100 + i);
+  // Stop que sube con cada vela, y una operación cada tres.
+  world.plan = Object.fromEntries(Array.from({ length: 60 }, (_, i) => [i, (context) => {
+    if (i % 3 === 0) return [{ kind: 'open', side: 'long', stop: 50, reason: 'entrada' }];
+    if (i % 3 === 1) return [{ kind: 'protect', stop: 60 + i, reason: 'sube' }];
+    return context.position ? [{ kind: 'close', reason: 'salida' }] : [];
+  }]));
+  const writes = [];
+  const saveStep = shadowRepository.saveStep;
+  t.mock.method(shadowRepository, 'saveStep', async (...args) => {
+    writes.push({ state: Buffer.byteLength(JSON.stringify(args[2].state)), trades: args[2].trades });
+    return saveStep(...args);
+  });
+  world.now = BASE + 1;
+  const bot = await startOne(shadows);
+  world.now = BASE + (60 * HOUR) + MINUTE;
+  await pass();
+  await pass();
+  const withTrades = writes.filter(({ trades }) => trades);
+  assert.equal(withTrades.length, 20, 'solo se escriben al cerrar una');
+  assert.equal(withTrades.at(-1).trades.trades.length, 20);
+  // El estado no crece con las operaciones.
+  const sizes = writes.map(({ state }) => state);
+  assert.ok(Math.max(...sizes) < 8_000, `estado de ${Math.max(...sizes)} bytes`);
+  const { rows: [{ state, trades }] } = await pool.query(
+    'SELECT pg_column_size(shadow_state_json) AS state, jsonb_array_length(shadow_trades_json -> \'trades\') AS trades FROM bot_instances WHERE id = $1',
+    [bot.id],
+  );
+  assert.ok(state < 8_000);
+  assert.equal(trades, 20);
+  assert.equal(shadows.operationsFromShadow(await shadows.getShadow(1, bot.id)).length, 20);
+
+  // Un `state` que no cabe: la sombra se para y dice por qué.
+  world.bigState = { blob: 'x'.repeat(shadows.MAX_STATE_BYTES) };
+  world.candles = series(70, (i) => 100 + i);
+  world.now = BASE + (61 * HOUR) + MINUTE;
+  await pass();
+  const halted = await shadows.getShadow(1, bot.id);
+  assert.equal(halted.status, 'error');
+  assert.match(halted.lastError, /El estado de la sombra ocupa \d+ KB y el máximo es 768 KB/);
+});
+
+test('un mercado sin operaciones no deja huecos: cuenta la vela plana que publicará Hyperliquid', { skip }, async (t) => {
+  const { world, shadows, pass } = await setup(t);
+  const eth = series(10, (i) => 50 + i);
+  world.markets = { ETH: eth.slice(0, 6), BTC: series(10) };
+  world.now = BASE + (2 * HOUR);
+  const bot = await shadows.startShadow(1, { versionId: 1, config: { ...CONFIG, asset: 'ETH' }, equityUsd: 1_000 });
+  // Sin operaciones desde la vela 5, y Hyperliquid tampoco tiene BTC: no se sabe si está al día. Espera.
+  world.markets.BTC = series(6);
+  world.now = BASE + (8 * HOUR) + (2 * MINUTE);
+  await pass();
+  assert.deepEqual(world.evaluated.map(({ index }) => index), [2, 3, 4, 5]);
+  // BTC sí tiene sus velas: las de ETH que faltan son planas.
+  world.markets.BTC = series(10);
+  shadows._forget();
+  await pass();
+  assert.deepEqual(world.evaluated.map(({ index }) => index), [2, 3, 4, 5, 6, 7]);
+  let shadow = await shadows.getShadow(1, bot.id);
+  assert.deepEqual(shadow.shadow.gaps, []);
+  // Vuelve a operar: Hyperliquid publica la 8 y rellena la 6 y la 7.
+  world.markets.ETH = [...eth.slice(0, 6), ...[6, 7].map((i) => ({ ...eth[i], open: 55, high: 55, low: 55, close: 55, volume: 0, trades: 0 })), eth[8]];
+  world.now = BASE + (9 * HOUR) + MINUTE;
+  await pass();
+  assert.deepEqual(world.evaluated.map(({ index }) => index), [2, 3, 4, 5, 6, 7, 8]);
+  shadow = await shadows.getShadow(1, bot.id);
+  assert.deepEqual(shadow.shadow.gaps, []);
+});
+
+test('una ventana de más de una respuesta de Hyperliquid llega entera, sin huecos falsos', { skip }, async (t) => {
+  const { world, shadows, pass } = await setup(t);
+  world.warmup = 1_200;
+  world.candles = series(1_300);
+  world.now = BASE + (1_250 * HOUR) + 1;
+  const bot = await startOne(shadows);
+  world.now = BASE + (1_252 * HOUR) + MINUTE;
+  await pass();
+  assert.deepEqual(world.evaluated.map(({ index, visible }) => [index, visible]), [[1_250, 1_200], [1_251, 1_200]]);
+  assert.deepEqual((await shadows.getShadow(1, bot.id)).shadow.gaps, []);
+});
+
+test('una versión con el contrato anterior también corre en sombra', { skip }, async (t) => {
+  const { world, shadows, pass } = await setup(t);
+  world.plan = { 2: { type: 'long' }, 5: { type: 'close' } };
+  const bot = await startOne(shadows, { versionId: 4 });
+  world.now = BASE + (7 * HOUR) + MINUTE;
+  await pass();
+  assert.deepEqual(world.evaluated.map(({ index, legacy }) => [index, legacy]), [[2, true], [3, true], [4, true], [5, true], [6, true]]);
+  // La posición le llega como a un bot, con las velas desde la entrada.
+  assert.equal(world.evaluated[1].position.side, 'long');
+  assert.equal(world.evaluated[2].position.entryBarsAgo, 2);
+  const [operation] = shadows.operationsFromShadow(await shadows.getShadow(1, bot.id));
+  assert.equal(operation.side, 'long');
+  assert.equal(operation.status, 'closed');
+  assert.equal(operation.exits.at(-1).time, world.candles[5].closeTime);
+});
+
+test('un fallo que no es de la estrategia se enseña al dueño y se reintenta cada vez más tarde', { skip }, async (t) => {
+  const { world, shadows, pass } = await setup(t);
+  const runInputs = require('../src/services/lab/run-inputs.service');
+  let fails = 2;
+  t.mock.method(runInputs, 'loadMarketLimits', async () => {
+    if (fails > 0) {
+      fails -= 1;
+      throw new Error('Hyperliquid no da los decimales de BTC');
+    }
+    return { szDecimals: 5, minOrderUsd: 10 };
+  });
+  const bot = await startOne(shadows);
+  world.now = BASE + (3 * HOUR) + MINUTE;
+  await pass();
+  let shadow = await shadows.getShadow(1, bot.id);
+  assert.equal(shadow.runtime.nextRetryAt, world.now + 15_000);
+  world.now += 15_000;
+  await pass();
+  shadow = await shadows.getShadow(1, bot.id);
+  assert.equal(shadow.runtime.consecutiveFailures, 2);
+  assert.equal(shadow.runtime.nextRetryAt, world.now + 30_000);
+  assert.match(shadow.lastError, /decimales/);
+  world.now += 30_000;
+  await pass();
+  shadow = await shadows.getShadow(1, bot.id);
+  assert.equal(shadow.status, 'active');
+  assert.equal(shadow.lastError, null);
+  assert.deepEqual(world.evaluated.map(({ index }) => index), [2]);
 });

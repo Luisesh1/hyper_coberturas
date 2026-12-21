@@ -106,9 +106,14 @@ async function bootstrapInfra(httpServer) {
   try {
     experimentWorker.start();
     labRetentionService.start();
-    shadowRuntime.start();
   } catch (err) {
     logger.error('lab_worker_start_failed', { error: err.message });
+  }
+  // Aparte: que no arranque uno no deja sin el otro.
+  try {
+    shadowRuntime.start();
+  } catch (err) {
+    logger.error('shadow_runtime_start_failed', { error: err.message });
   }
 
   let experimentsReturned = null;
