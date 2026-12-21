@@ -981,7 +981,7 @@ async function forceClose(t, { status, purpose }) {
   const closes = [];
   let szi = '-0.5';
   const service = new ProtectedPoolDeltaNeutralService({
-    protectedPoolRepository: { updateStrategyState: async () => {}, deactivate: async () => {}, requestDeactivation: async () => null },
+    protectedPoolRepository: { updateStrategyState: async () => {}, deactivate: async () => {}, requestDeactivation: async () => null, getById: async () => null },
     hlRegistry: { getOrCreate: async () => ({ address, getPosition: async () => ({ szi }), getUserFills: async () => [] }) },
     getTradingService: async () => ({ closePosition: async (args) => { closes.push(args); szi = '0'; return { closePrice: 2500 }; } }),
     logger: { info: () => {}, warn: () => {}, error: () => {} },

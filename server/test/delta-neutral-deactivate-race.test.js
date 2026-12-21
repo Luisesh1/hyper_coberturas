@@ -589,3 +589,19 @@ test('m-1: una segunda desactivacion con la fila vieja no cierra un short que ya
   assert.deepEqual(ex.orders.map((o) => o.kind), ['close'], JSON.stringify(ex.orders));
   assert.equal(ex.szi, -0.3, 'el short de la otra proteccion sigue');
 });
+
+test('m-2: forceCloseHedge escribe sobre la fila releida, no sobre la que leyo la ruta', async (t) => {
+  t.mock.method(timeInRangeService, 'computeIncrementalRangeMetrics', async () => null);
+  const row = pool({ status: 'healthy', hedgeRealizedPnlUsd: 1, lastReconciledFillsAt: 10 });
+  const ex = fakeExchange(0.5);
+  const svc = service(row, ex);
+  const readByRoute = { ...row, strategyState: { ...row.strategyState } };
+  // Mientras la ruta esperaba, la evaluacion contabilizo un fill.
+  row.strategyState = { ...row.strategyState, hedgeRealizedPnlUsd: 7, lastReconciledFillsAt: 20 };
+
+  await svc.forceCloseHedge(readByRoute);
+
+  assert.equal(row.strategyState.hedgeRealizedPnlUsd, 7, 'no se pierde lo contabilizado por la evaluacion');
+  assert.equal(row.strategyState.status, 'inactive');
+  assert.equal(ex.szi, 0);
+});

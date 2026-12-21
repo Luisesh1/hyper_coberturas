@@ -1390,7 +1390,11 @@ class ProtectedPoolDeltaNeutralService {
     const requestedAt = await this.repo.requestDeactivation(protection.userId, protection.id, Date.now());
     let finished = false;
     try {
-      const result = await this._runExclusive(protection, () => this._forceCloseHedgeUnlocked(protection));
+      // Releida con el candado: la evaluacion por la que se espero pudo
+      // contabilizar fills que la copia de la ruta no tiene.
+      const result = await this._runExclusive(protection, async () => this._forceCloseHedgeUnlocked(
+        (await this.repo.getById(protection.userId, protection.id)) || protection,
+      ));
       finished = true;
       return result;
     } catch (err) {
