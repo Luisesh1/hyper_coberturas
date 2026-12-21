@@ -235,11 +235,9 @@ async function updateProtectionRecords({
       // `protectedPoolDeltaNeutralService.requestDeactivate` para modo
       // delta-neutral, que ejecuta `closePosition` y reconcilia los fills
       // antes de persistir el `deactivatedAt` final.
-      let closedHedgeOk = false;
       if (protection.protectionMode === 'delta_neutral') {
         try {
           await protectedPoolDeltaNeutralService.requestDeactivate(protection);
-          closedHedgeOk = true;
         } catch (err) {
           logger.error('uniswap_position_action_hedge_close_failed', {
             action,
@@ -249,8 +247,10 @@ async function updateProtectionRecords({
             error: err.message,
           });
           // No re-lanzamos: el LP ya se cerro on-chain. Marcamos la
-          // proteccion con `lastError` y la dejamos en `deactivation_pending`
-          // para que el monitor reintente cerrar el hedge.
+          // proteccion con `lastError` y la dejamos `active` en
+          // `deactivation_pending`: el bucle delta-neutral solo lista filas
+          // activas y reintenta el cierre (`_continueDeactivation`), que es
+          // quien la desactiva cuando el short queda cerrado.
           await protectedPoolRepo.updateStrategyState(userId, protection.id, {
             strategyState: {
               ...(protection.strategyState || {}),
@@ -262,12 +262,11 @@ async function updateProtectionRecords({
         }
       }
 
-      // Si el hedge ya se cerro arriba (delta-neutral path lo hizo
-      // dentro de `_continueDeactivation`), evitamos doble-deactivate.
-      // Si no es delta-neutral, o si delta-neutral fallo, marcamos
-      // inactive aqui para mantener compatibilidad con el comportamiento
-      // legacy (legacy hedges no abren posiciones automaticamente).
-      if (!closedHedgeOk || protection.protectionMode !== 'delta_neutral') {
+      // Delta-neutral se desactiva solo, al confirmar el short cerrado (arriba
+      // o en el reintento): marcarla inactive aqui con el cierre fallido
+      // dejaba el short abierto sin nadie que lo gestione. El resto se marca
+      // inactive aqui (legacy hedges no abren posiciones automaticamente).
+      if (protection.protectionMode !== 'delta_neutral') {
         await protectedPoolRepo.deactivate(userId, protection.id, {
           deactivatedAt: now,
           poolSnapshot: refreshedSnapshot || protection.poolSnapshot || null,

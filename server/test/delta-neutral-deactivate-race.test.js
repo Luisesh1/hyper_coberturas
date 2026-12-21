@@ -12,6 +12,10 @@ const assert = require('node:assert/strict');
 
 const { ProtectedPoolDeltaNeutralService } = require('../src/services/protected-pool-delta-neutral.service');
 const timeInRangeService = require('../src/services/time-in-range.service');
+const protectedPoolDeltaNeutralService = require('../src/services/protected-pool-delta-neutral.service');
+const protectedPoolRepo = require('../src/repositories/protected-uniswap-pool.repository');
+const protectedPoolRefreshService = require('../src/services/protected-pool-refresh.service');
+const { updateProtectionRecords } = require('../src/services/uniswap/actions/finalize');
 
 const PRICE = 2500;
 const addr = (n) => `0x${String(n).padStart(40, '0')}`;
@@ -299,4 +303,38 @@ test('H2: un tramo que falla con la proteccion activa sigue mandando la IOC de e
   assert.deepEqual(ex.orders.map((o) => o.kind), ['open', 'open']);
   assert.ok(Math.abs(ex.orders[1].size - 0.8) < 1e-9, `la emergencia completa el resto: ${ex.orders[1].size}`);
   assert.equal(result.partial, false);
+});
+
+// --- M1: cerrar el LP cuando el cierre del short falla ---------------------------
+
+test('M1: si el cierre del short falla al cerrar el LP, la proteccion sigue gestionada y el siguiente tick lo cierra', async (t) => {
+  t.mock.method(timeInRangeService, 'computeIncrementalRangeMetrics', async () => null);
+  const row = pool({ status: 'healthy' });
+  const ex = fakeExchange(0.5);
+  // Repo compartido por finalize (singleton) y por el motor (inyectado).
+  t.mock.method(protectedPoolRepo, 'findByPositionIdentifier', async () => [{ ...row }]);
+  t.mock.method(protectedPoolRepo, 'updateOnchainOperation', async () => row.id);
+  t.mock.method(protectedPoolRepo, 'updateStrategyState', async (_u, _id, payload) => { row.strategyState = payload.strategyState; });
+  t.mock.method(protectedPoolRepo, 'deactivate', async () => { row.status = 'inactive'; });
+  t.mock.method(protectedPoolRefreshService, 'refreshUser', async () => {});
+  // Falla antes de tocar el exchange (p. ej. no se pueden descifrar las credenciales).
+  t.mock.method(protectedPoolDeltaNeutralService, 'requestDeactivate', async () => {
+    throw new Error('credentials decrypt failed');
+  });
+
+  await updateProtectionRecords({
+    userId: 1, network: 'arbitrum', version: 'v3', walletAddress: addr(1), action: 'close-keep-assets',
+    oldPositionIdentifier: '999', newPositionIdentifier: null, txHashes: ['0x1'], refreshedSnapshot: null,
+  });
+
+  assert.equal(row.status, 'active', 'no queda inactive con el short abierto');
+  assert.equal(row.strategyState.status, 'deactivation_pending');
+  assert.match(row.strategyState.lastError, /credentials decrypt failed/);
+  assert.equal(ex.szi, -0.5, 'el short sigue abierto: nadie lo ha cerrado aun');
+
+  // El bucle delta-neutral solo lista filas `active`: el siguiente tick lo cierra.
+  await service(row, ex).evaluateProtection(row);
+  assert.deepEqual(ex.orders.map((o) => o.kind), ['close']);
+  assert.equal(ex.szi, 0);
+  assert.equal(row.status, 'inactive');
 });
