@@ -28,7 +28,7 @@ const STORED_CONTEXT = String.raw`regexp_replace(
 // este archivo es solo de los bots `live`: una sombra aquí no existe (404).
 const SELECT_BASE = `
   SELECT b.*,
-         v.number AS strategy_version_number,
+         v.number AS strategy_version_number, v.contract AS strategy_version_contract,
          s.name AS strategy_name,
          s.timeframe AS strategy_timeframe,
          s.archived_at AS strategy_archived_at,

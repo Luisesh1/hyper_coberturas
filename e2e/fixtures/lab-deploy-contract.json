@@ -136,6 +136,7 @@
       "account.alias",
       "version.id",
       "version.number",
+      "version.contract",
       "maxSizeUsd",
       "maxLeverage",
       "maxDailyLossUsd",

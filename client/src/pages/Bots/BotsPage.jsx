@@ -40,8 +40,10 @@ const usesDraft = (bot, strategyId) => !bot?.version || !sameId(bot.strategyId, 
 
 function describeActivation(bot) {
   const amount = bot.sizingMode === 'pct_equity' ? `el ${bot.pctEquity} % del capital` : formatUsd(bot.sizeUsd);
-  // Con la ejecución nueva, ese importe es el tope: la estrategia puede pedir menos, nunca más.
-  const cap = bot.executionProfile === 'parity' ? ` La estrategia puede operar hasta ${amount} por operación, nunca más.` : '';
+  // Con la ejecución nueva y una estrategia v2, ese importe es el tope: puede pedir menos,
+  // nunca más. Una del formato anterior multiplica el importe (sizeMultiplier) sin tope, como siempre.
+  const capped = bot.executionProfile === 'parity' && bot.version?.contract === 'v2';
+  const cap = capped ? ` La estrategia puede operar hasta ${amount} por operación, nunca más.` : '';
   return {
     title: `${START_LABEL[bot.status] || 'Activar'} bot #${bot.id}`,
     message: `Operará ${bot.asset} con dinero real: ${amount} por operación a ${bot.leverage}x en la cuenta «${bot.account.alias}», con «${bot.strategyName}» ${versionLabel(bot)}.${cap}`,

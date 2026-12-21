@@ -384,14 +384,29 @@ describe('BotsPage', () => {
     });
   });
 
-  it('con la ejecución nueva, el diálogo dice que el importe es el tope de la estrategia', async () => {
-    botsApi.list.mockResolvedValue([paused({ executionProfile: 'parity' })]);
-    botsApi.getById.mockResolvedValue(paused({ executionProfile: 'parity', sizeUsd: 1200 }));
+  it('con la ejecución nueva y una estrategia v2, el diálogo dice que el importe es el tope de la estrategia', async () => {
+    const v2 = { id: 9, number: 2, contract: 'v2' };
+    botsApi.list.mockResolvedValue([paused({ executionProfile: 'parity', version: v2 })]);
+    botsApi.getById.mockResolvedValue(paused({ executionProfile: 'parity', sizeUsd: 1200, version: v2 }));
     renderPage();
     await openBot();
     await userEvent.click(screen.getByRole('button', { name: 'Reanudar' }));
     const dialog = await screen.findByRole('dialog', { name: /Reanudar bot #21/ });
     expect(dialog.textContent).toContain('La estrategia puede operar hasta $1,200.00 por operación, nunca más.');
+  });
+
+  it('con una estrategia del formato anterior no promete el tope: su multiplicador puede pasarlo', async () => {
+    for (const version of [{ id: 9, number: 2, contract: 'legacy' }, { id: 9, number: 2 }]) {
+      botsApi.list.mockResolvedValue([paused({ executionProfile: 'parity', version })]);
+      botsApi.getById.mockResolvedValue(paused({ executionProfile: 'parity', sizeUsd: 1200, version }));
+      renderPage();
+      await openBot();
+      await userEvent.click(screen.getByRole('button', { name: 'Reanudar' }));
+      const dialog = await screen.findByRole('dialog', { name: /Reanudar bot #21/ });
+      expect(dialog.textContent).toContain('$1,200.00 por operación');
+      expect(dialog.textContent).not.toContain('nunca más');
+      cleanup();
+    }
   });
 
   it('reanudar confirma con lo que hay guardado ahora en el servidor', async () => {

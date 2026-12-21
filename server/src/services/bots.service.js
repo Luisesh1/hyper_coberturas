@@ -111,7 +111,10 @@ function mapBot(row, hasPendingChanges = null) {
       systemPauseReason: row.system_pause_reason || null,
       context: parseJson(row.runtime_context_json, {}),
     },
-    version: row.strategy_version_id == null ? null : { id: row.strategy_version_id, number: row.strategy_version_number },
+    // `contract`: 'v2' o 'legacy'. El tope de tamaño solo vale con v2 (reducer capSize).
+    version: row.strategy_version_id == null ? null : {
+      id: row.strategy_version_id, number: row.strategy_version_number, contract: row.strategy_version_contract ?? null,
+    },
     hasPendingChanges,
     managedPosition: publicManagedPosition(parseJson(row.managed_position_json, null)),
     createdAt: Number(row.created_at),

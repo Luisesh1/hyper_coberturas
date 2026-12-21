@@ -165,7 +165,7 @@ test('crear con una versión elegida fija esa, aunque otra pestaña cambie el bo
     await pool.query("UPDATE strategy_indicators SET script_source = 'roto('");
   };
   const bot = await botsService.createBot(1, { ...INPUT, params: {}, strategyVersionId: v1.id });
-  assert.deepEqual([bot.version, bot.status, bot.hasPendingChanges], [{ id: v1.id, number: 1 }, 'draft', true]);
+  assert.deepEqual([bot.version, bot.status, bot.hasPendingChanges], [{ id: v1.id, number: 1, contract: 'legacy' }, 'draft', true]);
   assert.deepEqual(await draft(), before);
   assert.equal((await versions.listVersions(1, 1)).length, 1, 'el borrador no se guarda como versión');
 
@@ -228,7 +228,7 @@ test('cambiar un bot a una versión elegida no usa el borrador y exige estar par
   await rejects(change(), 400, /posición/);
   ex.positions = [];
   const changed = await change();
-  assert.deepEqual([changed.version, changed.status], [{ id: v1.id, number: 1 }, 'paused']);
+  assert.deepEqual([changed.version, changed.status], [{ id: v1.id, number: 1, contract: 'legacy' }, 'paused']);
   assert.equal((await pool.query('SELECT script_source FROM strategies WHERE id = 1')).rows[0].script_source, EDITED);
   assert.equal((await versions.listVersions(1, 1)).length, 2);
 });

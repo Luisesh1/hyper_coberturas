@@ -621,7 +621,7 @@ test('un bot anterior al Laboratorio sin versión conserva la excepción solo pa
 const { contractPaths } = require('../../e2e/fixtures/contract-paths');
 const CONTRACT_FILE = path.join(__dirname, '../../e2e/fixtures/lab-deploy-contract.json');
 /** Lo que el cliente lee de un bot real en Despliegue y en Bots (BotCard, limitsText, preLabText). */
-const BOT_READS = ['id', 'status', 'asset', 'timeframe', 'sizeUsd', 'leverage', 'accountId', 'account.alias', 'version.id', 'version.number',
+const BOT_READS = ['id', 'status', 'asset', 'timeframe', 'sizeUsd', 'leverage', 'accountId', 'account.alias', 'version.id', 'version.number', 'version.contract',
   'maxSizeUsd', 'maxLeverage', 'maxDailyLossUsd', 'gateExemptReason', 'strategyId', 'mode'];
 // Lo de dentro de las listas depende de los datos: se compara la lista, no sus elementos.
 const shallow = (value) => contractPaths(value).filter((item) => !item.includes('[].'));
