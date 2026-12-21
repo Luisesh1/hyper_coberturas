@@ -55,9 +55,10 @@ function botRow(overrides = {}) {
  * devuelve el ejecutor de estrategias en cada evaluación. `version`: la versión fijada.
  * `recentCandles`: velas en punto que acaban justo antes de ahora (las de hoy
  * incluidas); sin ello, de hace 2000 h. `closeAt(time)`: el cierre de la vela que
- * empieza en `time`; sin ello, el precio medio de ahora.
+ * empieza en `time`; sin ello, el precio medio de ahora. `accountValue`: el valor de la
+ * cuenta que da el saldo (10 000; null, como si no llegara).
  */
-function createBotHarness(t, { exchange, row = {}, decide, version = {}, recentCandles = false, closeAt = null }) {
+function createBotHarness(t, { exchange, row = {}, decide, version = {}, recentCandles = false, closeAt = null, accountValue = 10_000 }) {
   let current = botRow(row);
   const runs = [];
   const mock = (object, name, fn) => t.mock.method(object, name, fn);
@@ -146,7 +147,7 @@ function createBotHarness(t, { exchange, row = {}, decide, version = {}, recentC
   const snapshot = () => {
     const held = exchange.position();
     return {
-      accountValue: 10_000,
+      accountValue: accountValue ?? undefined,
       positions: held ? [{
         asset: 'ETH', side: held.side, size: String((held.side === 'long' ? 1 : -1) * held.qty), entryPrice: String(held.entryPrice),
       }] : [],

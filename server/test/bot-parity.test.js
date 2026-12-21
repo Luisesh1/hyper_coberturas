@@ -137,6 +137,24 @@ test('parity con una estrategia v2: recibe su state de la vela anterior y lo gua
   assert.deepEqual(exchange.triggers(), [{ kind: 'sl', size: 0.25, triggerPx: 2100 }]);
 });
 
+test('parity: sin el valor de la cuenta, un bot en % del capital no abre lo que pida la estrategia y lo anota', async (t) => {
+  for (const accountValue of [null, 'NaN', '0']) {
+    const exchange = createFakeExchange({ mid: 2000 });
+    const harness = createBotHarness(t, {
+      exchange,
+      accountValue,
+      row: { ...PARITY, sizing_mode: 'pct_equity', pct_equity: 10 },
+      version: { contract: 'v2' },
+      decide: () => ({ contract: 'v2', intents: [{ kind: 'open', side: 'long', size: { usd: 50_000 }, reason: 'a' }], state: {}, plots: {} }),
+    });
+    await harness.next();
+    assert.deepEqual(exchange.sent(), [], `${accountValue}: ninguna orden`);
+    const [run] = runsOf(harness);
+    assert.equal(run.action, 'rejected', String(accountValue));
+    assert.deepEqual(run.details.rejected.map(({ code }) => code), ['no_equity'], String(accountValue));
+  }
+});
+
 test('parity: entre velas, ejecutada la parcial, el stop pasa a la entrada sin esperar a la vela', async (t) => {
   const exchange = createFakeExchange({ mid: 2000 });
   const harness = createBotHarness(t, {
