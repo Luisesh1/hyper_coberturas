@@ -404,6 +404,18 @@ test('barridos y walk-forward desde un agente: su carril, el cupo de la persona 
   assert.deepEqual(report.runs.map((run) => [run.runId, run.metrics.netPnl]), report.windows.map(({ testRunId }) => [testRunId, -5]), 'ninguna de entrenamiento');
   assert.equal(report.totalRuns, 2);
   assert.doesNotMatch(JSON.stringify(report), /"netPnl":(10|20)\b/);
+  // Tampoco por otras vías: la lista de experimentos de la estrategia ni comparar.
+  const listed = await ok('get_strategy', { strategyId: 1, section: 'experiments' });
+  const listedWf = listed.items.find(({ id }) => id === wf.experimentId);
+  assert.deepEqual(listedWf.runs.map(({ runId }) => runId), report.windows.map(({ testRunId }) => testRunId));
+  assert.doesNotMatch(JSON.stringify(listedWf), /"netPnl":(10|20)\b/);
+  const { rows: training } = await pool.query(
+    'SELECT id FROM experiment_runs WHERE experiment_id = $1 AND NOT id = ANY($2::int[]) ORDER BY id', [wf.experimentId, report.windows.map(({ testRunId }) => testRunId)]);
+  assert.equal(training.length, 4);
+  const refused = await fails('compare_runs', { runIds: [report.windows[0].testRunId, training[0].id] });
+  assert.equal(refused.code, 'VALIDATION_ERROR');
+  assert.doesNotMatch(JSON.stringify(refused), /netPnl/);
+  assert.equal((await ok('compare_runs', { runIds: report.windows.map(({ testRunId }) => testRunId) })).runs.length, 2);
 
   // Cada barrido es una prueba nueva del cupo de la persona: el mismo que la web.
   const cuota = await connect(ana, ['read', 'research']);

@@ -23,6 +23,7 @@ const { presentComparedRun, presentExperiment } = require('../services/lab/run-v
 const { createExperimentSchema, parse } = require('../schemas/lab.schema');
 const KeyedLimiter = require('../utils/keyed-limiter');
 const { AppError, ValidationError } = require('../errors/app-error');
+const { placeOf } = require('../services/lab/walk-forward');
 const { MAX_RESULT_BYTES, clip, fit, pageById, pageItems, pageText } = require('./bounds');
 const { agentGuide } = require('./guide');
 const { runAsAgent } = require('../services/agent-work');
@@ -224,7 +225,9 @@ const STRATEGY_SECTIONS = {
   experiments: async (userId, strategy, from) => pageById(
     await experimentsService.listExperiments(userId, { strategyId: strategy.id, cursor: from || null }),
     (experiment) => {
-      const { runs, ...data } = presentExperiment(experiment);
+      const { runs: all, walkForward, ...data } = presentExperiment(experiment);
+      // De un walk-forward, solo sus pruebas: el entrenamiento no se informa.
+      const runs = data.kind === 'walk_forward' ? walkForwardView({ walkForward }, all).runs : all;
       return {
         ...presentExperimentData(data),
         hypothesis: clip(data.hypothesis, 300),
@@ -293,10 +296,16 @@ async function getExperiment({ userId }, { experimentId, cursor: from }) {
   };
 }
 
+/** Una de entrenamiento de un walk-forward: su periodo no es el de ninguna prueba. */
+const isTrainingRun = (run) => run.kind === 'walk_forward' && placeOf(run.config?.windows ?? [], run)?.phase !== 'test';
+
 async function compareRuns({ userId, signal }, { runIds }) {
   // Lee las curvas, que pesan hasta 16 MB cada una: pasa por los mismos turnos que la web.
   return readInTurn({ userId, signal }, async () => {
     const { runs, differences } = await experimentsService.compareRuns(userId, runIds);
+    if (runs.some(isTrainingRun)) {
+      throw new ValidationError('Las pruebas de entrenamiento de un walk-forward no se comparan: solo sirven para elegir. Compara sus pruebas (get_experiment, windows[].testRunId)');
+    }
     return {
       runs: runs.map((run) => ({ ...presentRun(presentComparedRun(run)), versionId: run.versionId, config: presentConfig(run.config) })),
       differences,
