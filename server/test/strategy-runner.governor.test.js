@@ -686,6 +686,17 @@ test('sabe si un proceso está parado de verdad: ni en marcha, ni terminado, ni 
   assert.equal(isProcessStopped(2 ** 30), false);
 });
 
+test('un nombre de proceso con paréntesis no engaña a la lectura del estado', async (t) => {
+  const tricky = path.join(tempDir(t), 'x) R (y');
+  fs.copyFileSync(spawnSync('sh', ['-c', 'command -v sleep']).stdout.toString().trim(), tricky);
+  fs.chmodSync(tricky, 0o700);
+  const child = spawn(tricky, ['30'], { stdio: 'ignore' });
+  t.after(() => child.kill('SIGKILL'));
+  await waitFor(() => fs.readFileSync(`/proc/${child.pid}/stat`, 'latin1').includes('(x) R (y)'), 'en marcha');
+  child.kill('SIGSTOP');
+  await waitFor(() => isProcessStopped(child.pid), 'parado, aunque el nombre diga «) R»');
+});
+
 test('congelado, si el motor no está parado de verdad, decide el motor y no la regla', async () => {
   const governor = manualGovernor(1);
   // Como si el motor ya hubiera salido con su resultado aún sin leer: la regla no lo juzga.

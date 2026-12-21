@@ -208,7 +208,9 @@ function readProcessUsage(pid) {
  */
 function isProcessStopped(pid) {
   try {
-    return /^[Tt]$/.test(fs.readFileSync(`/proc/${pid}/stat`, 'latin1').match(/\) (\S)/)[1]);
+    // El nombre del proceso va entre paréntesis y puede llevarlos: el estado sigue al último.
+    const stat = fs.readFileSync(`/proc/${pid}/stat`, 'latin1');
+    return /^[Tt]$/.test(stat.slice(stat.lastIndexOf(')') + 2, stat.lastIndexOf(')') + 3));
   } catch {
     return false;
   }
