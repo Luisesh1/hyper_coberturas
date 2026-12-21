@@ -1,4 +1,5 @@
 const { ethers } = require('ethers');
+const config = require('../config');
 const db = require('../db');
 const hedgeRegistry = require('./hedge.registry');
 const marketService = require('./market.service');
@@ -12,6 +13,7 @@ const { formatPrice } = require('../utils/format');
 const { ValidationError, NotFoundError } = require('../errors/app-error');
 const protectedPoolDeltaNeutralService = require('./protected-pool-delta-neutral.service');
 const { getTradingService } = require('./trading.factory');
+const { SUPPORTED_NETWORKS } = require('./uniswap/networks');
 const {
   computeInitialTerminalQty,
 } = require('./protected-pool-delta-neutral/terminal-range');
@@ -1204,6 +1206,13 @@ async function createProtectedPool({
   creationOperationId,
 }, deps = {}) {
   const snapshot = normalizePoolSnapshot(pool);
+  // Un LP de testnet se valora con precios de testnet: nunca puede mover dinero
+  // real en Hyperliquid. Al reves (LP real, Hyperliquid testnet) no arriesga nada.
+  const lpOnTestnet = SUPPORTED_NETWORKS[String(snapshot.network || '').toLowerCase()]?.isTestnet === true;
+  const hyperliquidIsTestnet = deps.hyperliquidIsTestnet ?? config.hyperliquid.isTestnet;
+  if (lpOnTestnet && !hyperliquidIsTestnet) {
+    throw new ValidationError('Este LP está en una testnet y Hyperliquid opera en la red principal: no se puede proteger con dinero real.');
+  }
   const candidate = await buildProtectionCandidate(snapshot, deps);
 
   if (!candidate.eligible || !candidate.inferredAsset || !candidate.maxLeverage) {
