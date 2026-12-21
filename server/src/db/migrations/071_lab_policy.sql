@@ -17,20 +17,30 @@ CREATE TABLE IF NOT EXISTS lab_policy (
   shadow_min_closed_trades    INTEGER NOT NULL DEFAULT 10 CHECK (shadow_min_closed_trades BETWEEN 1 AND 10000),
   max_active_shadows          INTEGER NOT NULL DEFAULT 5 CHECK (max_active_shadows BETWEEN 1 AND 50),
   updated_at                  BIGINT,
-  updated_by_user_id          INTEGER REFERENCES users(id) ON DELETE RESTRICT
+  -- NULL si ese usuario se borró: quién fue queda en lab_policy_changes.
+  updated_by_user_id          INTEGER REFERENCES users(id) ON DELETE SET NULL
 );
 INSERT INTO lab_policy (id) VALUES (1) ON CONFLICT (id) DO NOTHING;
 
+-- Quién lo cambió va copiado (actor_user_id, actor_username): borrar a ese
+-- superuser solo deja user_id a NULL, y es la única modificación que se admite.
 CREATE TABLE IF NOT EXISTS lab_policy_changes (
-  id          SERIAL PRIMARY KEY,
-  user_id     INTEGER NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
-  before_json JSONB NOT NULL,
-  after_json  JSONB NOT NULL,
-  created_at  BIGINT NOT NULL
+  id             SERIAL PRIMARY KEY,
+  user_id        INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  actor_user_id  INTEGER NOT NULL,
+  actor_username TEXT NOT NULL,
+  before_json    JSONB NOT NULL,
+  after_json     JSONB NOT NULL,
+  created_at     BIGINT NOT NULL
 );
 
 CREATE OR REPLACE FUNCTION lab_policy_changes_append_only() RETURNS trigger AS $fn$
 BEGIN
+  IF TG_OP = 'UPDATE' AND OLD.user_id IS NOT NULL AND NEW.user_id IS NULL
+     AND (NEW.id, NEW.actor_user_id, NEW.actor_username, NEW.before_json, NEW.after_json, NEW.created_at)
+         IS NOT DISTINCT FROM (OLD.id, OLD.actor_user_id, OLD.actor_username, OLD.before_json, OLD.after_json, OLD.created_at) THEN
+    RETURN NEW; -- ON DELETE SET NULL del usuario
+  END IF;
   RAISE EXCEPTION 'Los cambios de los requisitos solo se añaden (% no permitido)', TG_OP
     USING ERRCODE = 'restrict_violation';
 END;

@@ -3,18 +3,23 @@
  * Valores en lab_policy (lab-policy.service.js). Para la pantalla: `current` y
  * `required` llevan números; `detail`, qué falta en español llano.
  *
- * - backtest (admite excepción): una prueba `single` de ESTA versión, activo y
- *   temporalidad, en Hyperliquid, sin parámetros cambiados, con datos completos, con
- *   comisión y deslizamiento mayores que 0 y funding completo. Al menos N operaciones,
- *   y las que empiezan en el último P % de su periodo (reservePeriod, como los
- *   barridos) suman un neto mayor que 0.
+ * Costes: solo cuenta lo probado con al menos los del Laboratorio (comisión 4,5 bps y
+ * deslizamiento 2 bps, los de una sombra por defecto).
+ *
+ * - backtest (admite excepción): la ÚLTIMA prueba válida de ESTA versión, activo y
+ *   temporalidad (`single`, en Hyperliquid, sin parámetros cambiados, con datos y
+ *   funding completos y esos costes); no la mejor, para que no se pueda elegir. Su
+ *   periodo dura al menos 60 días y acaba en los últimos 30. Al menos N operaciones,
+ *   y las que empiezan en el último P % de su periodo (reservedSplit) suman un neto
+ *   mayor que 0. El cierre forzado al final del periodo no cuenta para ninguna de las dos.
  *   TODO(merge fase 4, tarea 6): si el periodo reservado se guarda en el experimento
  *   (`config.reserved`) y se prueba aparte, contar esa prueba y no este corte.
  * - shadow (admite excepción): una sombra de esa versión, activo y temporalidad,
- *   con costes mayores que 0 y funding completo, con N días activa y M operaciones
- *   cerradas sin contar los huecos de velas (shadowEvidence).
+ *   con esos costes y funding completo, con N días hasta su última vela contada y M
+ *   operaciones cerradas, sin contar los huecos de velas (shadowEvidence).
  * - account (nunca admite excepción): cuenta propia, reservada para bots, sin
- *   coberturas ni protecciones en su wallet y sin otro bot real activo en el activo.
+ *   coberturas ni protecciones en su wallet, sin otro bot real activo en el activo y
+ *   sin otro bot de esa wallet y activo que, parado, aún tenga posición u órdenes.
  */
 const db = require('../../db');
 const marketDataService = require('../market-data.service');
@@ -24,16 +29,22 @@ const shadowRepository = require('../../repositories/shadow-bots.repository');
 const botsRepository = require('../../repositories/bots.repository');
 const walletPurposes = require('../../repositories/wallet-purposes.repository');
 const { loadWalletUsage } = require('../wallet-purpose/usage');
-const { mapShadow, shadowEvidence } = require('./shadow-runtime');
+const { DEFAULT_FEE_BPS, DEFAULT_SLIPPAGE_BPS, mapShadow, shadowEvidence } = require('./shadow-runtime');
 const { reservePeriod } = require('./sweeps');
 const { ValidationError } = require('../../errors/app-error');
 
 const HOUR = 3_600_000;
 const DAY = 24 * HOUR;
 const MAX_CANDIDATES = 50;
+const MIN_PERIOD_DAYS = 60;
+const MAX_AGE_DAYS = 30;
+const WALLET_USAGE_TTL_MS = 5_000;
 
 const round = (value, digits = 2) => Number(value.toFixed(digits));
-const hasCosts = (costs) => Number(costs?.feeBps) > 0 && Number(costs?.slippageBps) > 0;
+const hasCosts = (costs) => Number(costs?.feeBps) >= DEFAULT_FEE_BPS && Number(costs?.slippageBps) >= DEFAULT_SLIPPAGE_BPS;
+const COSTS_TEXT = `${String(DEFAULT_FEE_BPS).replace('.', ',')} bps de comisión y ${DEFAULT_SLIPPAGE_BPS} de deslizamiento`;
+/** El cierre que hace el backtest al acabar su periodo: no lo decidió la estrategia. */
+const isForcedClose = (operation) => operation?.exits?.at(-1)?.reason === 'end_of_range';
 const plural = (count, one, many) => `${count} ${count === 1 ? one : many}`;
 
 function describeDuration(ms) {
@@ -72,13 +83,22 @@ const FLAWS = {
   datasource: ['con velas que no son de Hyperliquid', 'con velas que no son de Hyperliquid'],
   params: ['con otros parámetros', 'con otros parámetros'],
   partial: ['con datos incompletos', 'con datos incompletos'],
-  costs: ['sin comisión o sin deslizamiento', 'sin comisión o sin deslizamiento'],
+  costs: [`con costes por debajo de los del Laboratorio (${COSTS_TEXT})`, `con costes por debajo de los del Laboratorio (${COSTS_TEXT})`],
   funding: ['con el funding incompleto', 'con el funding incompleto'],
   pruned: ['sin operaciones guardadas', 'sin operaciones guardadas'],
   short: ['con un periodo demasiado corto para reservar', 'con un periodo demasiado corto para reservar'],
 };
 
-/** { trades, reservedNetPnl, reserved } de una prueba, o { flaw }. */
+/**
+ * El tramo reservado de una prueba: el último P % de su propio periodo, como los
+ * barridos (reservePeriod). El único sitio que lo decide.
+ * TODO(merge fase 4, tarea 6): usar el reservado marcado en el experimento.
+ */
+function reservedSplit(run, { interval, reservedPct }) {
+  return reservePeriod({ from: Number(run.actual_from_ms), to: Number(run.actual_to_ms), interval, pct: reservedPct }).reserved;
+}
+
+/** { trades, reservedNetPnl, reserved } de una prueba, sin el cierre forzado del final, o { flaw }. */
 async function measureRun(run, { interval, reservedPct }) {
   const { rows: [{ operations }] } = await db.query(
     'SELECT operations_json AS operations FROM experiment_runs WHERE user_id = $1 AND id = $2',
@@ -87,18 +107,24 @@ async function measureRun(run, { interval, reservedPct }) {
   if (!Array.isArray(operations)) return { flaw: 'pruned' };
   let reserved;
   try {
-    ({ reserved } = reservePeriod({ from: Number(run.actual_from_ms), to: Number(run.actual_to_ms), interval, pct: reservedPct }));
+    reserved = reservedSplit(run, { interval, reservedPct });
   } catch {
     return { flaw: 'short' };
   }
-  const closed = operations.filter((operation) => operation?.status === 'closed');
+  const closed = operations.filter((operation) => operation?.status === 'closed' && !isForcedClose(operation));
   const inReserve = closed.filter((operation) => Number(operation.entry?.time) >= reserved.from);
   const reservedNetPnl = round(inReserve.reduce((total, operation) => total + Number(operation.pnl || 0), 0), 4);
   return { trades: closed.length, reservedNetPnl, reserved };
 }
 
-async function backtestGate(userId, { versionId, asset, timeframe }, policy) {
-  const required = { trades: policy.backtestMinTrades, reservedPct: policy.backtestReservedPct, reservedNetPnlAbove: 0 };
+async function backtestGate(userId, { versionId, asset, timeframe }, policy, now) {
+  const required = {
+    trades: policy.backtestMinTrades,
+    reservedPct: policy.backtestReservedPct,
+    reservedNetPnlAbove: 0,
+    minPeriodDays: MIN_PERIOD_DAYS,
+    maxAgeDays: MAX_AGE_DAYS,
+  };
   const { rows } = await db.query(
     `SELECT r.id, r.user_id, r.params_json, r.actual_from_ms, r.actual_to_ms, r.partial, r.metrics_json, e.kind, e.config_json
        FROM experiment_runs r
@@ -111,7 +137,8 @@ async function backtestGate(userId, { versionId, asset, timeframe }, policy) {
   );
   const interval = marketDataService.TIMEFRAME_TO_MS[timeframe];
   const flaws = {};
-  let best = null;
+  let latest = null;
+  // La última válida, y solo esa.
   for (const run of rows) {
     let flaw = backtestFlaw(run);
     const measured = flaw ? null : await measureRun(run, { interval, reservedPct: required.reservedPct });
@@ -120,28 +147,40 @@ async function backtestGate(userId, { versionId, asset, timeframe }, policy) {
       flaws[flaw] = (flaws[flaw] ?? 0) + 1;
       continue;
     }
-    const passed = measured.trades >= required.trades && measured.reservedNetPnl > 0;
-    const candidate = { runId: run.id, ...measured, passed };
-    // La que cumple; si ninguna, la que más se acerca.
-    if (!best || (passed && !best.passed) || (passed === best.passed && candidate.trades > best.trades)) best = candidate;
-    if (passed) break;
+    const from = Number(run.actual_from_ms);
+    const to = Number(run.actual_to_ms);
+    latest = { runId: run.id, ...measured, periodDays: round((to - from) / DAY), ageDays: round(Math.max(0, now - to) / DAY) };
+    break;
   }
-  const current = { trades: best?.trades ?? 0, reservedNetPnl: best?.reservedNetPnl ?? null, runId: best?.runId ?? null };
+  const missing = [];
+  if (latest) {
+    if (latest.periodDays < required.minPeriodDays) missing.push(`su periodo dura ${latest.periodDays} días y tiene que durar al menos ${required.minPeriodDays}`);
+    if (latest.ageDays > required.maxAgeDays) missing.push(`acaba hace ${latest.ageDays} días y tiene que acabar en los últimos ${required.maxAgeDays}`);
+    if (latest.trades < required.trades) missing.push(`tiene ${latest.trades} de ${required.trades} operaciones`);
+    if (!(latest.reservedNetPnl > 0)) missing.push(`en su último ${required.reservedPct} % reservado el neto es ${latest.reservedNetPnl} USD y tiene que ser mayor que 0`);
+  }
+  const passed = Boolean(latest) && !missing.length;
+  const current = {
+    trades: latest?.trades ?? 0,
+    reservedNetPnl: latest?.reservedNetPnl ?? null,
+    runId: latest?.runId ?? null,
+    periodDays: latest?.periodDays ?? null,
+    ageDays: latest?.ageDays ?? null,
+  };
   const where = `${asset} ${timeframe}`;
   let detail;
-  if (best?.passed) {
-    detail = `La prueba #${best.runId} en ${where} tiene ${best.trades} operaciones y gana ${best.reservedNetPnl} USD en su último ${required.reservedPct} % reservado.`;
-  } else if (best) {
-    const missing = [];
-    if (best.trades < required.trades) missing.push(`tiene ${best.trades} de ${required.trades} operaciones`);
-    if (!(best.reservedNetPnl > 0)) missing.push(`en su último ${required.reservedPct} % reservado el neto es ${best.reservedNetPnl} USD y tiene que ser mayor que 0`);
-    detail = `La mejor prueba en ${where} (#${best.runId}) ${missing.join(' y ')}.`;
+  if (passed) {
+    detail = `La última prueba válida en ${where} (#${latest.runId}) dura ${latest.periodDays} días, tiene ${latest.trades} operaciones y gana ${latest.reservedNetPnl} USD en su último ${required.reservedPct} % reservado.`;
+  } else if (latest) {
+    detail = `Cuenta solo la última prueba válida en ${where} (#${latest.runId}), y ${missing.join('; ')}.`;
   } else {
     detail = `No hay ninguna prueba válida de esta versión en ${where}.`;
   }
+  detail += ' El cierre forzado al final del periodo no cuenta.';
   const excluded = Object.entries(flaws).map(([flaw, count]) => plural(count, FLAWS[flaw][0], FLAWS[flaw][1]));
-  if (!best?.passed && excluded.length) detail += ` No cuentan: ${excluded.join(', ')}.`;
-  return { id: 'backtest', passed: Boolean(best?.passed), waivable: true, current, required, detail };
+  if (excluded.length) detail += ` Más recientes que no valen: ${excluded.join(', ')}.`;
+  if (!latest && rows.length === MAX_CANDIDATES) detail += ` Solo se miran las ${MAX_CANDIDATES} más recientes.`;
+  return { id: 'backtest', passed, waivable: true, current, required, detail };
 }
 
 // ── Sombra ───────────────────────────────────────────────────────────────────
@@ -182,7 +221,7 @@ async function shadowGate(userId, { versionId, asset, timeframe }, policy, now) 
     detail = `No hay ninguna sombra válida de esta versión en ${where}.`;
   }
   if (!best?.passed) {
-    if (flaws.costs) detail += ` No cuentan ${plural(flaws.costs, 'sombra sin costes', 'sombras sin costes')} (comisión y deslizamiento a 0).`;
+    if (flaws.costs) detail += ` No cuentan ${plural(flaws.costs, 'sombra con costes', 'sombras con costes')} por debajo de los del Laboratorio (${COSTS_TEXT}).`;
     if (flaws.funding) detail += ` No cuentan ${plural(flaws.funding, 'sombra con el funding incompleto', 'sombras con el funding incompleto')}.`;
   }
   return { id: 'shadow', passed: Boolean(best?.passed), waivable: true, current, required, detail };
@@ -190,10 +229,44 @@ async function shadowGate(userId, { versionId, asset, timeframe }, policy, now) 
 
 // ── Cuenta ───────────────────────────────────────────────────────────────────
 
-async function accountGate(userId, { asset, accountId }) {
-  const required = { purpose: 'bots', hedgeUses: 0, otherLiveBots: 0 };
+let walletUsage = null; // { at, groups }
+
+/** El uso de las wallets, recién leído si `fresh` (aprobar, activar) o de hace unos segundos. */
+async function readWalletUsage({ fresh, now }) {
+  if (fresh || !walletUsage || now - walletUsage.at >= WALLET_USAGE_TTL_MS || now < walletUsage.at) {
+    walletUsage = { at: now, groups: await loadWalletUsage(db) };
+  }
+  return walletUsage.groups;
+}
+
+/**
+ * Bots reales de esa wallet y activo que no están activos pero aún tienen una
+ * posición registrada o una entrada sin cerrar. `botId`: el que se comprueba, que no cuenta.
+ */
+async function countHeldElsewhere(address, asset, botId) {
+  const { rows: [{ count }] } = await db.query(
+    `SELECT COUNT(*)::int AS count
+       FROM bot_instances b
+       JOIN hyperliquid_accounts a ON a.id = b.hyperliquid_account_id
+      WHERE lower(a.address) = $1 AND b.asset = $2 AND b.mode = 'live' AND b.archived_at IS NULL
+        AND b.status <> 'active' AND ($3::int IS NULL OR b.id <> $3)
+        AND (b.managed_position_json IS NOT NULL OR EXISTS (
+              SELECT 1 FROM bot_orders o
+               WHERE o.bot_instance_id = b.id AND o.hyperliquid_account_id = b.hyperliquid_account_id
+                 AND o.asset = b.asset AND o.role = 'entry' AND NOT o.settled))`,
+    [address, asset, botId ?? null]
+  );
+  return count;
+}
+
+/**
+ * El requisito de cuenta, que nunca admite excepción. `botId`: el bot que se va a
+ * activar, que no cuenta como otro. `fresh`: sin lo leído hace unos segundos.
+ */
+async function accountGate(userId, { asset, accountId, botId = null }, { fresh = false, now = Date.now() } = {}) {
+  const required = { purpose: 'bots', hedgeUses: 0, otherLiveBots: 0, heldElsewhere: 0 };
   const gate = (passed, current, detail) => ({ id: 'account', passed, waivable: false, current, required, detail });
-  const empty = { purpose: null, hedgeUses: 0, otherLiveBots: 0 };
+  const empty = { purpose: null, hedgeUses: 0, otherLiveBots: 0, heldElsewhere: 0 };
   if (accountId == null) return gate(false, empty, 'Elige la cuenta de Hyperliquid con la que operará el bot.');
   const { rows: [account] } = await db.query(
     'SELECT id, address FROM hyperliquid_accounts WHERE user_id = $1 AND id = $2', [userId, accountId]
@@ -201,14 +274,16 @@ async function accountGate(userId, { asset, accountId }) {
   if (!account) return gate(false, empty, 'Esa cuenta no existe o no es tuya.');
   const address = String(account.address).trim().toLowerCase();
   const purpose = await walletPurposes.get(address);
-  const wallet = (await loadWalletUsage(db)).find((group) => group.group === 'wallet' && group.address === address);
+  const wallet = (await readWalletUsage({ fresh, now })).find((group) => group.group === 'wallet' && group.address === address);
   const hedgeUses = wallet ? wallet.hedges + wallet.protections + wallet.orchestrators + wallet.creations : 0;
-  const otherLiveBots = await botsRepository.countOtherActiveByAsset(userId, accountId, asset);
-  const current = { purpose, hedgeUses, otherLiveBots };
+  const otherLiveBots = await botsRepository.countOtherActiveByAsset(userId, accountId, asset, botId);
+  const heldElsewhere = await countHeldElsewhere(address, asset, botId);
+  const current = { purpose, hedgeUses, otherLiveBots, heldElsewhere };
   if (purpose === 'hedge') return gate(false, current, 'Esta cuenta está reservada para coberturas: un bot no puede usarla. Elige una cuenta de bots.');
   if (purpose !== 'bots') return gate(false, current, 'Esta cuenta no está asignada a bots. Asígnale el uso «Bots» en Cuentas, sin posiciones ni órdenes abiertas.');
   if (hedgeUses) return gate(false, current, 'La wallet de esta cuenta tiene coberturas o protecciones vivas: no se puede compartir con un bot.');
   if (otherLiveBots) return gate(false, current, `Ya hay otro bot real activo en ${asset} con esta cuenta.`);
+  if (heldElsewhere) return gate(false, current, `Otro bot de esta wallet, aunque esté parado, aún tiene una posición u órdenes en ${asset}. Ciérralas antes.`);
   return gate(true, current, `Cuenta de bots, sin coberturas y sin otro bot activo en ${asset}.`);
 }
 
@@ -216,18 +291,19 @@ async function accountGate(userId, { asset, accountId }) {
  * { ready, gates } para pasar `versionId` a real en `asset` y `timeframe` con la cuenta
  * `accountId` (opcional: sin ella, el requisito de cuenta no se cumple). Una versión
  * ajena o inexistente es un 404. `now`: el instante con que se cuentan los días.
+ * `fresh`: el uso de las wallets recién leído. `botId`: el bot que se va a activar.
  */
-async function evaluateGates(userId, input, { now = Date.now() } = {}) {
+async function evaluateGates(userId, input, { now = Date.now(), fresh = false, botId = null } = {}) {
   const parsed = parseInput(input);
   const version = await versionsService.getVersion(userId, parsed.versionId);
-  const query = { ...parsed, versionId: version.id };
+  const query = { ...parsed, versionId: version.id, botId };
   const policy = await policyService.getPolicy();
   const gates = [
-    await backtestGate(userId, query, policy),
+    await backtestGate(userId, query, policy, now),
     await shadowGate(userId, query, policy, now),
-    await accountGate(userId, query),
+    await accountGate(userId, query, { fresh, now }),
   ];
   return { ready: gates.every(({ passed }) => passed), gates };
 }
 
-module.exports = { evaluateGates };
+module.exports = { accountGate, evaluateGates };

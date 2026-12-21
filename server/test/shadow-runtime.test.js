@@ -293,7 +293,8 @@ test('un hueco que Hyperliquid ya no tiene queda marcado y no cuenta como eviden
   const evidence = shadows.shadowEvidence(shadow, { now: world.now });
   assert.equal(evidence.closedOperations, 1);
   assert.equal(evidence.gapMs, 3 * HOUR);
-  assert.equal(evidence.activeMs, (world.now - shadow.createdAt) - (3 * HOUR));
+  // Hasta el cierre de la última vela contada (la 10), sin el hueco.
+  assert.equal(evidence.activeMs, (BASE + (11 * HOUR)) - shadow.createdAt - (3 * HOUR));
   assert.equal(evidence.hasGaps, true);
 });
 

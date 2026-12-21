@@ -384,14 +384,17 @@ async function stopShadow(userId, botId) {
 // ── Evidencia ────────────────────────────────────────────────────────────────
 
 /**
- * Lo que la sombra aporta para pasar a real (tarea 2): tiempo activo y operaciones
- * cerradas, sin lo que toca un hueco. `fundingComplete: false`: alguna vela con
+ * Lo que la sombra aporta para pasar a real (tarea 2): tiempo activo hasta la última
+ * vela contada y operaciones cerradas, sin lo que toca un hueco. `fundingComplete: false`: alguna vela con
  * posición abierta se simuló sin el funding de una hora que Hyperliquid no dio.
  */
 function shadowEvidence(bot, { now = Date.now() } = {}) {
   const state = bot.shadowState ?? parseState(bot.shadow_state_json) ?? {};
   const startedAt = state.startedAt ?? Number(bot.createdAt ?? bot.created_at);
-  const end = state.stoppedAt ?? now;
+  const interval = marketDataService.TIMEFRAME_TO_MS[bot.timeframe] ?? 0;
+  // Solo hasta la última vela contada: parada, en espera o atrasada no suma días.
+  const covered = state.cursor == null ? startedAt : Number(state.cursor) + interval;
+  const end = Math.max(startedAt, Math.min(state.stoppedAt ?? now, covered));
   const gaps = state.gaps ?? [];
   const gapMs = gaps.reduce((total, gap) => total + Math.max(0, Math.min(gap.to, end) - Math.max(gap.from, startedAt)), 0);
   const operations = operationsFromShadow(bot.shadowState ? bot : { shadowState: state, shadow_trades_json: bot.shadow_trades_json });

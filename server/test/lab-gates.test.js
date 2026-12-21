@@ -15,12 +15,13 @@ const skip = !DATABASE_URL && 'BOTS_TEST_DATABASE_URL no definido';
 
 const HOUR = 3_600_000;
 const DAY = 24 * HOUR;
-const BASE = Date.UTC(2026, 9, 1);
 const NOW = Date.UTC(2026, 11, 20);
-// Periodo del backtest: 1.000 velas de 1h. El 30 % reservado empieza en la 700.
+const BASE = NOW - (80 * DAY);
+// Periodo del backtest: 1.800 velas de 1h (75 días) que acaban 5 días antes de NOW.
+// El 30 % reservado empieza en la 1.260.
 const FROM = BASE;
-const TO = BASE + (1_000 * HOUR);
-const RESERVED_FROM = BASE + (700 * HOUR);
+const TO = BASE + (1_800 * HOUR);
+const RESERVED_FROM = BASE + (1_260 * HOUR);
 const WALLET = (n) => `0x${String(n).repeat(40)}`;
 const COSTS = { feeBps: 4.5, slippageBps: 2 };
 
@@ -57,30 +58,32 @@ function operations(count, { reserved = 5, reservedPnl = 1, pnl = -1 } = {}) {
 let nextExperiment = 1;
 async function backtest(pool, {
   userId = 1, versionId = 1, strategyId = 1, asset = 'BTC', timeframe = '1h', costs = COSTS, fundingComplete = true,
-  ops = operations(30), kind = 'single', params = {}, partial = false,
+  ops = operations(30), kind = 'single', params = {}, partial = false, from = FROM, to = TO,
 } = {}) {
   const id = nextExperiment++;
-  const config = { asset, timeframe, datasource: 'hyperliquid', from: FROM, to: TO, sizingMode: 'usd', sizeUsd: 100, leverage: 1, marginMode: 'cross', ...costs };
+  const config = { asset, timeframe, datasource: 'hyperliquid', from, to, sizingMode: 'usd', sizeUsd: 100, leverage: 1, marginMode: 'cross', ...costs };
   await pool.query(`INSERT INTO experiments(id,user_id,strategy_id,strategy_version_id,kind,config_json,status,created_at)
     VALUES ($1,$2,$3,$4,$5,$6,'completed',1)`, [id, userId, strategyId, versionId, kind, config]);
   const metrics = { trades: ops.length, netPnl: ops.reduce((total, op) => total + op.pnl, 0), funding: { total: 0, complete: fundingComplete } };
   await pool.query(`INSERT INTO experiment_runs(experiment_id,user_id,ordinal,params_json,from_ms,to_ms,actual_from_ms,actual_to_ms,partial,status,metrics_json,operations_json,created_at,finished_at)
-    VALUES ($1,$2,1,$3,$4,$5,$4,$5,$6,'completed',$7,$8,1,1)`, [id, userId, params, FROM, TO, partial, metrics, JSON.stringify(ops)]);
+    VALUES ($1,$2,1,$3,$4,$5,$4,$5,$6,'completed',$7,$8,1,1)`, [id, userId, params, from, to, partial, metrics, JSON.stringify(ops)]);
   return id;
 }
 
 /** Una sombra guardada que empezó `ageMs` antes de NOW, con `closed` operaciones cerradas. */
 async function shadow(pool, {
   userId = 1, versionId = 1, strategyId = 1, asset = 'BTC', timeframe = '1h', ageMs = 14 * DAY, closed = 10,
-  costs = COSTS, fundingComplete = true, gaps = [], stoppedAt = null, status = 'active',
+  costs = COSTS, fundingComplete = true, gaps = [], stoppedAt = null, status = 'active', lastCandleAt = stoppedAt ?? NOW,
 } = {}) {
   const startedAt = NOW - ageMs;
+  // La última vela contada acaba en `lastCandleAt`.
+  const cursor = Math.floor((lastCandleAt - HOUR) / HOUR) * HOUR;
   const trades = Array.from({ length: closed }, (_, i) => ({
     side: 'long', entryPrice: 100, exitPrice: 101, entryTime: startedAt + ((i + 1) * HOUR), exitTime: startedAt + ((i + 1) * HOUR) + 1_000,
     qty: 1, fees: 0, funding: 0, pnl: 1, positionId: `pos-${i + 1}`, riskHistory: [],
   }));
   const state = {
-    version: 1, startedAt, stoppedAt, cursor: null, costs, funding: { complete: fundingComplete, incompleteFrom: fundingComplete ? null : startedAt },
+    version: 1, startedAt, stoppedAt, cursor, costs, funding: { complete: fundingComplete, incompleteFrom: fundingComplete ? null : startedAt },
     simulator: null, trades, droppedTrades: 0, gaps,
   };
   const { rows: [row] } = await pool.query(`INSERT INTO bot_instances
@@ -104,7 +107,7 @@ test('cumpliendo los tres requisitos está listo; cada uno dice lo conseguido y 
     ['backtest', true, true], ['shadow', true, true], ['account', true, false],
   ]);
   const backtestGate = gateOf(result, 'backtest');
-  assert.deepEqual(backtestGate.required, { trades: 30, reservedPct: 30, reservedNetPnlAbove: 0 });
+  assert.deepEqual(backtestGate.required, { trades: 30, reservedPct: 30, reservedNetPnlAbove: 0, minPeriodDays: 60, maxAgeDays: 30 });
   assert.equal(backtestGate.current.trades, 30);
   assert.equal(backtestGate.current.reservedNetPnl, 5);
   assert.equal(typeof backtestGate.detail, 'string');
@@ -151,10 +154,13 @@ test('backtest: otro activo, temporalidad o versión, sin costes, funding incomp
   assert.match(gate.detail, /funding/);
   await backtest(pool, { costs: { feeBps: 0, slippageBps: 2 } });
   await backtest(pool, { costs: { feeBps: 4.5, slippageBps: 0 } });
+  // Mayores que 0, pero por debajo de los del Laboratorio: tampoco.
+  await backtest(pool, { costs: { feeBps: 4.4, slippageBps: 2 } });
+  await backtest(pool, { costs: { feeBps: 4.5, slippageBps: 1.9 } });
   gate = gateOf(await evaluate(gates), 'backtest');
   assert.equal(gate.passed, false);
   assert.equal(gate.current.trades, 0);
-  assert.match(gate.detail, /sin comisión o sin deslizamiento/);
+  assert.match(gate.detail, /costes por debajo de los del Laboratorio \(4,5 bps de comisión y 2 de deslizamiento\)/);
   // La de otro activo sí vale para ese activo.
   assert.equal(gateOf(await evaluate(gates, { asset: 'ETH' }), 'backtest').passed, true);
 });
@@ -190,9 +196,10 @@ test('sombra: los huecos no cuentan, ni otro activo, versión o temporalidad, ni
   let gate = gateOf(await evaluate(gates), 'shadow');
   assert.equal(gate.passed, false);
   await shadow(pool, { costs: { feeBps: 0, slippageBps: 0 } });
+  await shadow(pool, { costs: { feeBps: 1, slippageBps: 1 } });
   gate = gateOf(await evaluate(gates), 'shadow');
   assert.equal(gate.passed, false);
-  assert.match(gate.detail, /sin costes/);
+  assert.match(gate.detail, /2 sombras con costes por debajo de los del Laboratorio/);
 });
 
 test('cuenta: solo una de bots, propia y sin otro bot activo en el activo; nunca admite excepción', { skip }, async (t) => {
@@ -292,4 +299,97 @@ test('la sombra toma los costes del laboratorio si no se indican, y el límite d
   await pool.query("UPDATE bot_instances SET status = 'stopped'");
   const free = await runtime.startShadow(1, { versionId: 1, config: { ...config, feeBps: 0, slippageBps: 0 }, equityUsd: 1_000 });
   assert.deepEqual(free.shadow.costs, { feeBps: 0, slippageBps: 0 });
+});
+
+// ── Revisión 1 ───────────────────────────────────────────────────────────────
+
+test('backtest: cuenta solo la última prueba válida, de 60 días o más y acabada en los últimos 30', { skip }, async (t) => {
+  const { pool, gates } = await setup(t);
+  await backtest(pool);
+  assert.equal(gateOf(await evaluate(gates), 'backtest').passed, true);
+  // Una posterior que pierde en su tramo reservado: manda la última, no la mejor.
+  await backtest(pool, { ops: operations(40, { reservedPnl: -1 }) });
+  let gate = gateOf(await evaluate(gates), 'backtest');
+  assert.equal(gate.passed, false);
+  assert.match(gate.detail, /Cuenta solo la última prueba válida/);
+  // Una más corta que 60 días.
+  await backtest(pool, { from: TO - (59 * DAY) });
+  gate = gateOf(await evaluate(gates), 'backtest');
+  assert.equal(gate.passed, false);
+  assert.equal(gate.current.periodDays, 59);
+  assert.match(gate.detail, /dura 59 días y tiene que durar al menos 60/);
+  // Una que acabó hace más de 30 días.
+  await backtest(pool, { from: FROM - (30 * DAY), to: TO - (30 * DAY) });
+  gate = gateOf(await evaluate(gates), 'backtest');
+  assert.equal(gate.passed, false);
+  assert.equal(gate.current.ageDays, 35);
+  assert.match(gate.detail, /acaba hace 35 días/);
+  // Una inválida después no cambia cuál es la última válida.
+  await backtest(pool);
+  await backtest(pool, { partial: true });
+  assert.equal(gateOf(await evaluate(gates), 'backtest').passed, true);
+});
+
+test('backtest: el cierre forzado al final del periodo no cuenta', { skip }, async (t) => {
+  const { pool, gates } = await setup(t);
+  const ops = operations(30);
+  ops.at(-1).exits[0].reason = 'end_of_range';
+  await backtest(pool, { ops });
+  const gate = gateOf(await evaluate(gates), 'backtest');
+  assert.equal(gate.passed, false);
+  assert.equal(gate.current.trades, 29);
+  assert.equal(gate.current.reservedNetPnl, 4);
+});
+
+test('sombra: solo cuenta hasta su última vela; parada por error no sigue sumando días', { skip }, async (t) => {
+  const { pool, gates } = await setup(t);
+  const shadowRepository = require('../src/repositories/shadow-bots.repository');
+  // Activa 14 días, pero la última vela que contó fue hace 3 (en espera o atrasada).
+  await shadow(pool, { ageMs: 14 * DAY, lastCandleAt: NOW - (3 * DAY) });
+  let gate = gateOf(await evaluate(gates), 'shadow');
+  assert.equal(gate.passed, false);
+  assert.equal(gate.current.days, 11);
+  // Cumplió las operaciones el primer día y luego la estrategia la paró.
+  const halted = await shadow(pool, { ageMs: 20 * DAY, lastCandleAt: NOW - (19 * DAY) });
+  await shadowRepository.halt(1, halted, { error: 'falla', now: NOW - (19 * DAY) });
+  const { rows: [row] } = await pool.query('SELECT status, shadow_state_json FROM bot_instances WHERE id = $1', [halted]);
+  assert.equal(row.status, 'error');
+  assert.equal(Number(row.shadow_state_json.stoppedAt), NOW - (19 * DAY));
+  gate = gateOf(await evaluate(gates), 'shadow');
+  assert.equal(gate.passed, false);
+  assert.equal(gate.current.days, 11, 'la mejor sigue siendo la de 11 días');
+});
+
+test('cuenta: no vale si otro bot de esa wallet, parado, aún tiene posición en el activo', { skip }, async (t) => {
+  const { pool, gates } = await setup(t);
+  // La misma wallet, dada de alta por otra persona, con un bot pausado y su posición.
+  await pool.query(`INSERT INTO strategies(id,user_id,name,script_source,default_params_json,created_at,updated_at)
+    VALUES (5,2,'Otra','x','{}',1,1)`);
+  await pool.query(`INSERT INTO hyperliquid_accounts(id,user_id,alias,address,private_key_encrypted,created_at,updated_at)
+    VALUES (5,2,'Misma wallet','${WALLET(1)}','x',1,1)`);
+  await pool.query(`INSERT INTO bot_instances (user_id,strategy_id,hyperliquid_account_id,asset,status,managed_position_json,created_at,updated_at)
+    VALUES (2,5,5,'BTC','paused','{"side":"long"}',1,1)`);
+  let gate = gateOf(await evaluate(gates), 'account');
+  assert.equal(gate.passed, false);
+  assert.equal(gate.current.heldElsewhere, 1);
+  assert.match(gate.detail, /aunque esté parado, aún tiene una posición/);
+  assert.equal(gateOf(await evaluate(gates, { asset: 'ETH' }), 'account').passed, true);
+  // El propio bot que se va a activar no cuenta como otro.
+  await pool.query("UPDATE bot_instances SET managed_position_json = NULL WHERE user_id = 2");
+  const { rows: [own] } = await pool.query(`INSERT INTO bot_instances (user_id,strategy_id,strategy_version_id,hyperliquid_account_id,asset,status,managed_position_json,created_at,updated_at)
+    VALUES (1,1,1,1,'BTC','paused','{"side":"long"}',1,1) RETURNING id`);
+  assert.equal(gateOf(await evaluate(gates), 'account').passed, false);
+  gate = gateOf(await gates.evaluateGates(1, INPUT, { now: NOW, botId: own.id }), 'account');
+  assert.equal(gate.passed, true);
+});
+
+test('borrar al superuser que cambió los requisitos no se impide y deja quién fue', { skip }, async (t) => {
+  const { pool } = await setup(t);
+  const policy = require('../src/services/lab/lab-policy.service');
+  await policy.updatePolicy({ userId: 3, role: 'superuser' }, { shadowMinDays: 20 }, { now: NOW });
+  await pool.query('DELETE FROM users WHERE id = 3');
+  const { rows: [change] } = await pool.query('SELECT user_id, actor_user_id, actor_username FROM lab_policy_changes');
+  assert.deepEqual(change, { user_id: null, actor_user_id: 3, actor_username: 'admin' });
+  assert.equal((await policy.getPolicy()).updatedByUserId, null);
+  await assert.rejects(pool.query('UPDATE lab_policy_changes SET actor_username = $1', ['otro']), /solo se añaden/);
 });

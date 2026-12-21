@@ -52,10 +52,13 @@ async function updatePolicy(actor, changes, { now = Date.now() } = {}) {
       [now, actor.userId, ...names.map((name) => values[name])]
     );
     const after = mapPolicy(row);
-    await client.query(
-      'INSERT INTO lab_policy_changes (user_id, before_json, after_json, created_at) VALUES ($1, $2, $3, $4)',
+    const { rowCount } = await client.query(
+      `INSERT INTO lab_policy_changes (user_id, actor_user_id, actor_username, before_json, after_json, created_at)
+       SELECT u.id, u.id, u.username, $2, $3, $4 FROM users u WHERE u.id = $1`,
       [actor.userId, before, after, now]
     );
+    // Sin constancia de quién, no se cambia (se deshace la transacción).
+    if (rowCount !== 1) throw new ForbiddenError('Solo un superusuario puede cambiar los requisitos para operar en real');
     return after;
   });
 }

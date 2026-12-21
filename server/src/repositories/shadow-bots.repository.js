@@ -167,12 +167,13 @@ async function recordRetry(userId, botId, { error, now, baseMs, maxMs }) {
   return rows[0] ? { nextRetryAt: Number(rows[0].next_retry_at), failures: rows[0].consecutive_failures } : null;
 }
 
-/** La para en 'error' sin tocar su estado: no puede seguir sin que la mire una persona. */
+/** La para en 'error' (con `stoppedAt`): no puede seguir sin que la mire una persona. */
 async function halt(userId, botId, { error, now }) {
   const { rows } = await db.query(
     `UPDATE bot_instances b
         SET status = 'error', runtime_state = 'paused_by_system', last_error = $3, system_pause_reason = $3,
-            last_evaluated_at = $4, updated_at = GREATEST($4::bigint, b.updated_at + 1)
+            last_evaluated_at = $4, updated_at = GREATEST($4::bigint, b.updated_at + 1),
+            shadow_state_json = jsonb_set(COALESCE(b.shadow_state_json, '{}'::jsonb), '{stoppedAt}', to_jsonb($4::bigint))
       WHERE b.user_id = $1 AND b.id = $2 AND ${SHADOW} AND b.status = 'active'
       RETURNING b.id`,
     [userId, botId, error, now]
@@ -187,7 +188,7 @@ async function halt(userId, botId, { error, now }) {
 async function recordFailure(userId, botId, { expectedCursor, state, error, halt, now }) {
   const { rows } = await db.query(
     `UPDATE bot_instances b
-        SET shadow_state_json = $3::jsonb,
+        SET shadow_state_json = CASE WHEN $6::boolean THEN jsonb_set($3::jsonb, '{stoppedAt}', to_jsonb($5::bigint)) ELSE $3::jsonb END,
             last_error = $4,
             last_evaluated_at = $5,
             runtime_state = CASE WHEN $6::boolean THEN 'paused_by_system' ELSE 'retrying' END,
