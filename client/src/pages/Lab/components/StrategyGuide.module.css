@@ -1,0 +1,7 @@
+.body { display: flex; flex-direction: column; gap: 14px; padding: 4px 12px 12px; min-width: 0; }
+.section { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.section h3 { font-size: 0.86rem; font-weight: 700; color: var(--text-primary); }
+.section p { font-size: 0.82rem; line-height: 1.5; color: var(--text-secondary); overflow-wrap: anywhere; }
+/* El código no se parte: se desliza dentro de su caja, nunca la página. */
+.example { max-width: 100%; margin: 0; padding: 10px 12px; overflow-x: auto; background: var(--bg-input); border: 1px solid var(--border-subtle); border-radius: var(--radius-md); font-family: var(--font-mono); font-size: 0.76rem; line-height: 1.45; color: var(--text-primary); white-space: pre; }
+.version { font-size: 0.76rem; color: var(--text-secondary); }

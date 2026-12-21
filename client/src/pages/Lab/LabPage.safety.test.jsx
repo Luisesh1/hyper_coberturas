@@ -12,6 +12,7 @@ const api = vi.hoisted(() => {
     labApi: fns('listExperiments', 'getExperiment', 'createExperiment', 'cancelExperiment', 'getRun', 'compareRuns', 'listDecisions', 'recordDecision'),
     backtestingApi: fns('simulate'),
     marketApi: fns('getCandles'),
+    strategyGuideApi: fns('get', 'describe'),
   };
 });
 const trading = vi.hoisted(() => ({ listeners: new Set(), addNotification: vi.fn(), accounts: [] }));
