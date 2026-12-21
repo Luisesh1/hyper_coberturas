@@ -209,6 +209,7 @@ La migración `030_cross_chain_funding.sql` crea `cross_chain_plans`, `cross_cha
 | Variable | Por defecto | Valores |
 |---|---|---|
 | `BOTS_LIVE_ACTIVATION_ENABLED` | `false` | Solo `true` permite activar bots en mainnet. Cualquier otro valor los deja apagados. |
+| `BOTS_PARITY_ENABLED` | `false` | Solo `true` deja pasar bots a la ejecución nueva y activarlos. Encenderlo solo tras las comprobaciones de testnet (`docs/runbooks/bots-parity-rollback.md`). |
 
 - Apagado, «Activar» y «Reanudar» aparecen desactivados con su motivo, y la API responde 403
   `BOT_LIVE_ACTIVATION_DISABLED`. En testnet (`HL_NETWORK`, o los hosts de testnet) no se aplica.
