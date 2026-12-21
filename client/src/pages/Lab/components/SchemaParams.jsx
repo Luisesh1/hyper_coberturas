@@ -4,6 +4,8 @@ import styles from './ParamsPanel.module.css';
 import ui from '../Lab.module.css';
 
 const format = (value) => (typeof value === 'number' ? value.toLocaleString('es-ES', { maximumFractionDigits: 8 }) : String(value));
+// Lo que se escribe en un campo no agrupa miles: «10.000» se volvería a leer como 10.
+const toText = (value) => (typeof value === 'number' ? value.toLocaleString('es-ES', { maximumFractionDigits: 8, useGrouping: false }) : String(value));
 
 /** El mismo motivo que da el motor (contract/params.js checkParam), o null. */
 export function checkParam({ type, min, max, options }, value) {
@@ -56,7 +58,7 @@ function SchemaParam({ name, definition, value, onSet }) {
   const noteId = useId();
   const [note, setNote] = useState(null); // lo que se escribió y no valía
   const saved = checkParam(definition, value);
-  const message = note || (saved && `El valor guardado (${format(value)}) no vale: ${saved.charAt(0).toLowerCase()}${saved.slice(1)}`);
+  const message = note || (saved && `El valor guardado (${toText(value)}) no vale: ${saved.charAt(0).toLowerCase()}${saved.slice(1)}`);
   const label = (
     <span className={styles.name}>
       <b>{name}</b>
@@ -90,12 +92,12 @@ function SchemaParam({ name, definition, value, onSet }) {
 
 /** Un número a medio escribir no se guarda; al salir del campo vuelve al último que valía. */
 function NumberInput({ definition, value, describedBy, isInvalid, onSet, onNote }) {
-  const [text, setText] = useState(format(value));
+  const [text, setText] = useState(toText(value));
   const problem = useRef(null);
   // El valor cambió por fuera (se abrió una versión, se editó el JSON).
   const last = useRef(value);
   useEffect(() => {
-    if (last.current !== value) setText(format(value));
+    if (last.current !== value) setText(toText(value));
     last.current = value;
   }, [value]);
   const handleChange = ({ target }) => {
@@ -111,9 +113,9 @@ function NumberInput({ definition, value, describedBy, isInvalid, onSet, onNote 
   };
   const handleBlur = () => {
     if (!problem.current) return;
-    onNote(`${problem.current}: se queda en ${format(value)}`);
+    onNote(`${problem.current}: se queda en ${toText(value)}`);
     problem.current = null;
-    setText(format(value));
+    setText(toText(value));
   };
   return (
     <input

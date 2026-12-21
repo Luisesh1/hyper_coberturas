@@ -59,6 +59,31 @@ describe('ParamsPanel con lo que declara el código', () => {
     expect(seen).toHaveBeenLastCalledWith({ stopPct: 1.8, breakEven: false, lados: 'solo largos' });
   });
 
+  it('lo escrito no agrupa miles: un 10 000 se lee y se cambia sin errores de un punto', () => {
+    const seen = vi.fn();
+    const schema = { nivel: { type: 'number', default: 10_000, min: -50_000, max: 100_000 }, velas: { type: 'integer', default: 12_000, min: 1, max: 20_000 } };
+    render(<Panel schema={schema} seen={seen} />);
+    const nivel = within(row('nivel')).getByRole('textbox');
+    expect(nivel.value).toBe('10000');
+    expect(within(row('velas')).getByRole('textbox').value).toBe('12000');
+    // La pista sí puede agrupar: no se escribe en ella.
+    expect(within(row('nivel')).getByText('De -50.000 a 100.000 · inicial 10.000')).toBeTruthy();
+    fireEvent.change(nivel, { target: { value: '99005' } });
+    expect(seen).toHaveBeenLastCalledWith({ nivel: 99_005 });
+    for (const [text, value] of [['12345,5', 12_345.5], ['12345.25', 12_345.25], ['-2500', -2_500], ['0,75', 0.75]]) {
+      fireEvent.change(nivel, { target: { value: text } });
+      expect(seen).toHaveBeenLastCalledWith({ nivel: value });
+    }
+    seen.mockClear();
+    for (const text of ['', '-', '1.000,5', '10.000.000', 'abc']) {
+      fireEvent.change(nivel, { target: { value: text } });
+      expect(within(row('nivel')).getByText('Debe ser un número')).toBeTruthy();
+    }
+    expect(seen).not.toHaveBeenCalled();
+    fireEvent.blur(nivel);
+    expect(nivel.value).toBe('0,75');
+  });
+
   it('una opción numérica vuelve a ser un número', () => {
     const seen = vi.fn();
     render(<Panel schema={{ riesgo: { type: 'choice', default: 1, options: [1, 2.5] } }} seen={seen} />);
