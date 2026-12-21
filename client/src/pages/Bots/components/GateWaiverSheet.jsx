@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { useSessionDraft } from '../../../hooks/useSessionDraft';
 import { Link } from 'react-router-dom';
 import ModalShell from '../../../components/shared/ModalShell/ModalShell';
 import { Notice } from '../../../components/shared/Notice';
@@ -16,7 +17,11 @@ const ACCOUNTS = '/config?section=accounts';
  * `onSubmit(reason)` devuelve si se hizo.
  */
 export function GateWaiverSheet({ block, asset, onSubmit, onClose }) {
-  const [reason, setReason] = useState('');
+  // El motivo sobrevive a que caduque la sesión a mitad (un 401 la cierra).
+  const [draft, setDraft, clearDraft] = useSessionDraft(`waiver:${block.kind}:${asset}`, { reason: '' });
+  const { reason } = draft;
+  const setReason = (text) => setDraft({ reason: text });
+  const close = () => { clearDraft(); onClose(); };
   const [problem, setProblem] = useState(null);
   const [isSending, setIsSending] = useState(false);
   const account = failedAccount(block.gates);
@@ -31,18 +36,19 @@ export function GateWaiverSheet({ block, asset, onSubmit, onClose }) {
     if (issue) return;
     setIsSending(true);
     const done = await onSubmit(reason.trim());
-    if (!done) setIsSending(false);
+    if (done) clearDraft();
+    else setIsSending(false);
   };
 
   return (
     <ModalShell
-      size="sm" variant="sheet" title={`${verb} sin cumplir los requisitos`} onClose={onClose} closeDisabled={isSending}
+      size="sm" variant="sheet" title={`${verb} sin cumplir los requisitos`} onClose={close} closeDisabled={isSending}
       footer={canWaive ? (
         <>
-          <button type="button" className="btn btn-ghost" onClick={onClose} disabled={isSending}>Cancelar</button>
+          <button type="button" className="btn btn-ghost" onClick={close} disabled={isSending}>Cancelar</button>
           <button type="submit" form="gate-waiver" className="btn btn-primary" disabled={isSending}>{isSending ? 'Enviando…' : `${verb} con excepción`}</button>
         </>
-      ) : <button type="button" className="btn btn-secondary" onClick={onClose}>Cerrar</button>}
+      ) : <button type="button" className="btn btn-secondary" onClick={close}>Cerrar</button>}
     >
       <form id="gate-waiver" className={styles.stack} onSubmit={submit} noValidate>
         <p>Este bot operaría con dinero real. Antes tiene que haberse probado esta misma versión, en {asset}, con precios pasados y en sombra.</p>
@@ -56,6 +62,10 @@ export function GateWaiverSheet({ block, asset, onSubmit, onClose }) {
         {canWaive && (
           <>
             <Notice tone="warn">Vas a saltarte requisitos que protegen tu dinero. Queda anotado con tu nombre y el motivo, para esta versión, activo y temporalidad.</Notice>
+            <Notice tone="warn">
+              Desde aquí no se fijan máximos: el bot podrá cambiar de tamaño y apalancamiento y no se parará por pérdidas del día.
+              Para tener máximos, pásalo a real desde el Laboratorio, en Despliegue.
+            </Notice>
             <label className={styles.field}>
               <span>Motivo (obligatorio)</span>
               <textarea rows={3} value={reason} onChange={(event) => { setReason(event.target.value); setProblem(null); }} aria-describedby="gate-waiver-count" />

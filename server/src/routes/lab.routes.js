@@ -120,14 +120,8 @@ router.get('/gates', asyncHandler(async (req, res) => {
   res.json({ success: true, data });
 }));
 
-// Sombras: precios en vivo y dinero simulado, sin cuenta. Con lo que cuenta como
-// evidencia (días y operaciones cerradas, sin los huecos) y sin `shadowState` (el
-// estado entero, con sus operaciones), que no hace falta para enseñarlas.
-const presentShadow = (bot) => {
-  const { shadowState: _state, ...shadow } = bot;
-  const { activeMs, gapMs, closedOperations, fundingComplete } = shadowRuntime.shadowEvidence(bot);
-  return { ...shadow, evidence: { activeMs, gapMs, closedOperations, fundingComplete } };
-};
+// Sombras: precios en vivo y dinero simulado, sin cuenta (shadow-runtime presentShadow).
+const { presentShadow } = shadowRuntime;
 
 router.get('/shadows', asyncHandler(async (req, res) => {
   res.json({ success: true, data: (await shadowRuntime.listShadows(req.user.userId)).map(presentShadow) });

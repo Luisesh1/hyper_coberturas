@@ -3,10 +3,11 @@ import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { approvalProblems, describeDuration, gapsSummary, shadowStatus, waiverProblem } from '../lib/deploy';
-import { BotCard } from './BotCard';
+import { BotCard, NO_LIMITS } from './BotCard';
 import { GateList } from './GateList';
 import { LIMITS_NOTE, LiveRequestSheet, RejectRequestSheet } from './LiveRequestSheet';
 import { ShadowCard } from './ShadowPanel';
+import CONTRACT from '../../../../../e2e/fixtures/lab-deploy-contract.json';
 
 const { labApi } = vi.hoisted(() => ({
   labApi: { getGates: vi.fn(), proposeLive: vi.fn(), approveLive: vi.fn(), rejectLive: vi.fn() },
@@ -126,6 +127,12 @@ describe('sombra y real se distinguen por el texto', () => {
     expect(screen.getByText(/Máximos aprobados: .*100.* por operación, x2, pérdida de .*20.* al día\. Para subirlos hace falta otra aprobación/)).toBeTruthy();
   });
 
+  it('un bot real con excepción dada desde Bots dice que no tiene máximos', () => {
+    inRouter(<BotCard bot={{ id: 14, status: 'paused', asset: 'BTC', timeframe: '1h', sizeUsd: 50, leverage: 3, account: { alias: 'Robots' }, version: { id: 42, number: 2 }, gateExemptReason: 'excepcion' }} />);
+    expect(screen.getByText(NO_LIMITS)).toBeTruthy();
+    expect(NO_LIMITS).toMatch(/^Sin máximos aprobados/);
+  });
+
   it('un bot anterior al Laboratorio sin versión no se presenta como listo', () => {
     inRouter(<BotCard bot={{ id: 13, status: 'paused', asset: 'ETH', timeframe: '1h', sizeUsd: 50, leverage: 1, account: { alias: 'Robots' }, version: null, gateExemptReason: 'pre_lab' }} />);
     expect(screen.getByText(/no tiene versión: no se puede activar así/)).toBeTruthy();
@@ -190,6 +197,30 @@ describe('pasar a real', () => {
     expect(screen.getByText(/Con excepción: «Lo he seguido a mano y lo acepto»/)).toBeTruthy();
   });
 
+  it('si la sesión caduca a mitad, al volver sigue lo escrito, motivo incluido; al cancelar se olvida', async () => {
+    localStorage.setItem('hl_user', JSON.stringify({ id: 1 }));
+    try {
+      labApi.getGates.mockResolvedValue({ ready: false, gates: [backtest(), shadowGate(), accountGate()] });
+      const first = open();
+      await screen.findByText('Prueba con precios pasados');
+      await userEvent.type(screen.getByLabelText(/^Pérdida máxima al día, USD/), '20');
+      await userEvent.type(screen.getByLabelText(/Motivo \(obligatorio\)/), 'Lo he seguido a mano y lo acepto');
+      first.unmount(); // el 401 cierra la sesión y la hoja desaparece
+      const onClose = vi.fn();
+      const second = open({ onClose });
+      expect((await screen.findByLabelText(/Motivo \(obligatorio\)/)).value).toBe('Lo he seguido a mano y lo acepto');
+      expect(screen.getByLabelText(/^Pérdida máxima al día, USD/).value).toBe('20');
+      await userEvent.click(screen.getByRole('button', { name: 'Cancelar' }));
+      expect(onClose).toHaveBeenCalled();
+      second.unmount();
+      open();
+      expect(screen.getByLabelText(/^Pérdida máxima al día, USD/).value).toBe('');
+    } finally {
+      localStorage.removeItem('hl_user');
+      sessionStorage.clear();
+    }
+  });
+
   it('si falla el de cuenta no hay excepción ni se puede seguir', async () => {
     labApi.getGates.mockResolvedValue({ ready: false, gates: [backtest(), shadowGate(), unassigned] });
     open();
@@ -227,6 +258,8 @@ describe('pasar a real', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Crear el bot real' }));
     expect(await screen.findByText('La sombra #5 se paró.')).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Revisar' })).toBeTruthy();
+    // Las cifras de antes no se quedan junto al texto nuevo.
+    expect(screen.queryByText('15 días (mínimo 14)')).toBeNull();
   });
 
   it('rechazar pide un motivo', async () => {
@@ -240,5 +273,24 @@ describe('pasar a real', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Rechazar' }));
     await waitFor(() => expect(labApi.rejectLive).toHaveBeenCalledWith(70, 'Aún no'));
     expect(onDone).toHaveBeenCalled();
+  });
+});
+
+describe('contrato con el servidor (e2e/fixtures/lab-deploy-contract.json, lo genera una prueba del servidor)', () => {
+  it('lo que se lee de los requisitos, la sombra y el bot existe en lo que manda', () => {
+    const reads = {
+      backtest: ['current.trades', 'current.runId', 'current.periodDays', 'current.ageDays', 'current.reservedNetPnl', 'current.validRuns', 'current.validRunsLast7Days',
+        'required.trades', 'required.minPeriodDays', 'required.maxAgeDays', 'required.reservedPct', 'passed', 'waivable', 'detail'],
+      shadow: ['current.days', 'current.closedOperations', 'required.days', 'required.closedOperations', 'passed', 'waivable', 'detail'],
+      account: ['current.purpose', 'passed', 'waivable', 'detail'],
+    };
+    for (const [id, paths] of Object.entries(reads)) expect(CONTRACT.gates[id]).toEqual(expect.arrayContaining(paths));
+    expect(CONTRACT.shadow).toEqual(expect.arrayContaining([
+      'id', 'status', 'asset', 'timeframe', 'sizeUsd', 'leverage', 'lastError', 'lastCandleAt', 'createdAt', 'runtime.nextRetryAt', 'version.id', 'version.number',
+      'shadow.equityUsd', 'shadow.realizedPnl', 'shadow.position', 'shadow.startedAt', 'shadow.gaps', 'shadow.warning',
+      'evidence.activeMs', 'evidence.gapMs', 'evidence.closedOperations', 'evidence.fundingComplete',
+    ]));
+    expect(CONTRACT.bot.keys).toEqual(expect.arrayContaining(['maxSizeUsd', 'maxLeverage', 'maxDailyLossUsd', 'gateExemptReason']));
+    expect(CONTRACT.policy).toContain('maxActiveShadows');
   });
 });

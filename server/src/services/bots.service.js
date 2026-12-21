@@ -321,6 +321,15 @@ function resolveProfile(current, bot, { person, acceptParity }) {
   return 'parity';
 }
 
+/**
+ * Con pérdida diaria máxima aprobada, una temporalidad de más de un día no se puede medir
+ * y dejaría al bot sin abrir nunca: se rechaza al crearlo, cambiarlo o duplicarlo.
+ */
+function assertDailyLossFits(maxDailyLossUsd, timeframe) {
+  const problem = maxDailyLossUsd != null && riskLimits.dailyLossTimeframeProblem(marketDataService.TIMEFRAME_TO_MS[timeframe]);
+  if (problem) throw new ValidationError(problem, { fields: [{ field: 'timeframe', message: problem }] });
+}
+
 const toRow = (bot, extra) => ({
   ...bot, paramsJson: JSON.stringify(bot.params || {}), now: Date.now(), ...extra,
 });
@@ -360,6 +369,7 @@ async function createBot(userId, input, { actor = null } = {}) {
     throw new AuthError('El motivo de una excepción solo lo puede escribir una persona con su sesión en la web');
   }
   if (person) liveGates.readWaiver(input.waiverReason);
+  assertDailyLossFits(bot.maxDailyLossUsd, bot.timeframe);
   const chosen = input.strategyVersionId == null ? null : await getChosenVersion(userId, strategy.id, input.strategyVersionId);
   const emptyWallet = await checkWallet(userId, bot.accountId);
   // Si algo falla después, queda una versión sin bot, nunca un bot a medias.
@@ -401,10 +411,7 @@ async function updateBot(userId, botId, { expectedUpdatedAt = null, ...input }, 
     throw new ValidationError('No se puede editar un bot activo. Paúsalo primero.');
   }
   const { strategy, ...bot } = await normalizeInput(userId, input, current);
-  // Con pérdida diaria máxima aprobada, una temporalidad en la que no se puede medir la dejaría sin abrir nunca.
-  const timeframeProblem = current.maxDailyLossUsd != null
-    && riskLimits.dailyLossTimeframeProblem(marketDataService.TIMEFRAME_TO_MS[bot.timeframe]);
-  if (timeframeProblem) throw new ValidationError(timeframeProblem, { fields: [{ field: 'timeframe', message: timeframeProblem }] });
+  assertDailyLossFits(current.maxDailyLossUsd, bot.timeframe);
   const executionProfile = resolveProfile(current, bot, { person: isWebPerson(actor, userId), acceptParity: input.acceptParity });
   const usesDraft = !current.version || bot.strategyId !== current.strategyId;
   const changesParams = !isDeepStrictEqual(bot.params, current.params);
@@ -476,6 +483,8 @@ async function deleteBot(userId, botId) {
 /** La copia ejecuta lo mismo que el original: su misma versión. */
 async function duplicateBot(userId, botId) {
   const current = mapBot(await getBotRow(userId, botId));
+  // Copia los máximos aprobados: con ellos, la misma regla que al cambiarlo.
+  assertDailyLossFits(current.maxDailyLossUsd, current.timeframe);
   const strategy = await ensureStrategy(userId, current.strategyId);
   const emptyWallet = await checkWallet(userId, current.accountId);
   const strategyVersionId = current.version?.id ?? (await pinDraft(userId, strategy, current)).id;

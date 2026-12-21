@@ -21,8 +21,6 @@ import { LoadError } from '../components/LoadError';
 import { ShadowCard, StartShadowSheet } from '../components/ShadowPanel';
 import styles from './DeployView.module.css';
 
-const MAX_SHADOWS = 5;
-
 /** Los activos que se pueden elegir: los de la estrategia, sin el comodín «*». */
 const assetsOf = (strategy) => (strategy.assetUniverse || []).filter((asset) => asset && asset !== '*');
 
@@ -51,6 +49,10 @@ export function DeployView({ strategy, versions, bots, allBots, decisions }) {
   const gates = useRequest(useMemo(() => (version ? () => labApi.getGates({ versionId: version.id, asset, timeframe }) : null), [version, asset, timeframe]));
   const shadows = useRequest(useCallback(() => labApi.listShadows(), []));
   const requests = useRequest(useCallback(() => labApi.listLiveRequests(), []));
+  // El máximo de sombras a la vez lo pone el servidor; sin saberlo no se bloquea aquí (lo comprueba él).
+  const policy = useRequest(useCallback(() => labApi.getPolicy(), []));
+  const maxShadows = policy.data?.maxActiveShadows ?? null;
+  const hasBotsAccount = accounts.some(({ purpose }) => purpose === 'bots');
   const mine = (shadows.data || []).filter(({ strategyId }) => Number(strategyId) === Number(strategy.id));
   const activeShadows = (shadows.data || []).filter(({ status }) => status !== 'stopped').length;
   // La sombra de la que sale el paso a real: la más reciente de esta versión, activo y temporalidad.
@@ -136,7 +138,7 @@ export function DeployView({ strategy, versions, bots, allBots, decisions }) {
   const liveReason = !version ? null
     : !source ? `Inicia antes una sombra de la v${version.number} en ${asset} ${timeframe}: el paso a real sale de ella.`
       : null;
-  const shadowReason = activeShadows >= MAX_SHADOWS ? `Ya tienes ${MAX_SHADOWS} sombras en uso: detén una para iniciar otra.` : null;
+  const shadowReason = maxShadows != null && activeShadows >= maxShadows ? `Ya tienes ${maxShadows} ${maxShadows === 1 ? 'sombra' : 'sombras'} en uso: detén una para iniciar otra.` : null;
 
   return (
     <div className={styles.grid}>
@@ -163,6 +165,12 @@ export function DeployView({ strategy, versions, bots, allBots, decisions }) {
               {gates.isLoading && <SkeletonCardList count={1} height={90} />}
               {gates.error && <LoadError what="No se han podido comprobar los requisitos" error={gates.error} onRetry={gates.retry} />}
               {gates.data && <GateList gates={shadowGates} asset={asset} />}
+              {/* El de la cuenta se comprueba al aprobar, con la elegida; aquí solo si no hay ninguna posible. */}
+              {!hasBotsAccount && (
+                <Notice tone="warn">
+                  Para pasar a real hace falta una cuenta marcada «Bots», y no tienes ninguna. Márcala en <Link to="/config?section=accounts">Cuentas</Link>: sin coberturas ni posiciones abiertas.
+                </Notice>
+              )}
               <DecisionFact strategyId={strategy.id} version={version} decisions={decisions} />
               {pending.map((request) => (
                 <Notice key={request.id} tone="warn" actions={(
@@ -210,7 +218,7 @@ export function DeployView({ strategy, versions, bots, allBots, decisions }) {
           <div className={ui.stack}>
             <div className={ui.spread}>
               <h2 className={ui.cardTitle}>En sombra</h2>
-              <span className={ui.muted}>{shadows.data ? `${activeShadows} de ${MAX_SHADOWS} en uso · ` : ''}dinero simulado</span>
+              <span className={ui.muted}>{shadows.data ? `${activeShadows}${maxShadows != null ? ` de ${maxShadows}` : ''} en uso · ` : ''}dinero simulado</span>
             </div>
             {shadows.isLoading && <SkeletonCardList count={1} height={120} />}
             {shadows.error && <LoadError what="No se han podido cargar las sombras" error={shadows.error} onRetry={shadows.retry} />}

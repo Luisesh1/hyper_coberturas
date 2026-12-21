@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import ModalShell from '../../../components/shared/ModalShell/ModalShell';
 import { Notice } from '../../../components/shared/Notice';
+import { useSessionDraft } from '../../../hooks/useSessionDraft';
 import { labApi } from '../../../services/api';
 import { formatUsd } from '../../../utils/hyperliquidAccounts';
 import ui from '../Lab.module.css';
@@ -30,13 +31,14 @@ export function LiveRequestSheet({ version, asset, timeframe, shadow, request = 
   const hedges = accounts.filter((account) => account.purpose === 'hedge').length;
   const proposed = request?.config || {};
   const [step, setStep] = useState(1);
-  const [form, setForm] = useState(() => ({
+  // Lo escrito sobrevive a que caduque la sesión a mitad (un 401 la cierra): ver useSessionDraft.
+  const [form, setForm, clearDraft] = useSessionDraft(`live:${version.id}:${asset}:${timeframe}:${request?.id ?? 'nueva'}`, {
     accountId: String(proposed.accountId ?? usable[0]?.id ?? ''),
     sizeUsd: String(proposed.sizeUsd ?? shadow?.sizeUsd ?? ''),
     leverage: String(proposed.leverage ?? shadow?.leverage ?? 1),
     maxDailyLossUsd: String(proposed.maxDailyLossUsd ?? ''),
     waiverReason: '',
-  }));
+  });
   const [gates, setGates] = useState(null);
   const [gatesError, setGatesError] = useState(null);
   const [errors, setErrors] = useState({});
@@ -85,10 +87,12 @@ export function LiveRequestSheet({ version, asset, timeframe, shadow, request = 
     try {
       const target = request || (await labApi.proposeLive({ shadowId: shadow.id, config: values })).request;
       const bot = await labApi.approveLive(target.id, { ...values, ...(missing.length && { waiverReason: form.waiverReason.trim() }) });
+      clearDraft();
       onDone(bot);
     } catch (err) {
-      // Los requisitos cambiaron desde que se cargaron: se enseñan los de ahora.
-      if (Array.isArray(err?.details?.gates)) setGates(err.details.gates.map((gate) => ({ ...(gates || []).find(({ id }) => id === gate.id), ...gate })));
+      // Los requisitos cambiaron desde que se cargaron: se enseñan los de ahora, tal cual. Sin
+      // mezclar con los de antes, o sus cifras contradirían el texto nuevo.
+      if (Array.isArray(err?.details?.gates)) setGates(err.details.gates);
       setErrors(fieldErrors(err));
       setError(err);
       setStep(1);
@@ -96,9 +100,11 @@ export function LiveRequestSheet({ version, asset, timeframe, shadow, request = 
     }
   };
 
+  const close = () => { clearDraft(); onClose(); };
+
   const footer = step === 1 ? (
     <>
-      <button type="button" className="btn btn-ghost" onClick={onClose}>Cancelar</button>
+      <button type="button" className="btn btn-ghost" onClick={close}>Cancelar</button>
       <button type="submit" form="live-request" className="btn btn-primary" disabled={!gates || Boolean(account)}>Revisar</button>
     </>
   ) : (
@@ -111,7 +117,7 @@ export function LiveRequestSheet({ version, asset, timeframe, shadow, request = 
   return (
     <ModalShell
       size="sm" variant="sheet" title={step === 1 ? `Pasar la v${version.number} a real` : 'Confirmar paso a real'}
-      onClose={onClose} closeDisabled={isSending} footer={footer}
+      onClose={close} closeDisabled={isSending} footer={footer}
     >
       {step === 1 ? (
         <form id="live-request" className={ui.stack} onSubmit={review} noValidate>

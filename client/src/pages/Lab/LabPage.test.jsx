@@ -9,7 +9,7 @@ const api = vi.hoisted(() => {
     strategiesApi: fns('list', 'getById', 'create', 'update', 'remove', 'validateDraft', 'listVersions', 'saveVersion', 'getVersion', 'diffVersions'),
     indicatorsApi: fns('list', 'create', 'update', 'remove'),
     botsApi: fns('list', 'getById', 'getRuns'),
-    labApi: fns('listExperiments', 'getExperiment', 'createExperiment', 'cancelExperiment', 'getRun', 'compareRuns', 'listDecisions', 'recordDecision', 'getGates', 'listShadows', 'startShadow', 'stopShadow', 'listLiveRequests', 'proposeLive', 'approveLive', 'rejectLive'),
+    labApi: fns('listExperiments', 'getExperiment', 'createExperiment', 'cancelExperiment', 'getRun', 'compareRuns', 'listDecisions', 'recordDecision', 'getGates', 'getPolicy', 'listShadows', 'startShadow', 'stopShadow', 'listLiveRequests', 'proposeLive', 'approveLive', 'rejectLive'),
     backtestingApi: fns('simulate'),
     marketApi: fns('getCandles'),
   };
@@ -377,6 +377,26 @@ describe('despliegue', () => {
     // La sombra es de la v2: con la v1 elegida no hay de dónde pasar a real.
     expect(screen.getByRole('button', { name: 'Pasar a real…' }).disabled).toBe(true);
     expect(screen.getByText(/Inicia antes una sombra de la v1 en BTC 1h/)).toBeTruthy();
+  });
+
+  it('el máximo de sombras lo da el servidor, y sin cuenta para bots lo dice antes de empezar', async () => {
+    labApi.getPolicy.mockResolvedValue({ maxActiveShadows: 1 });
+    labApi.listShadows.mockResolvedValue([liveShadow()]);
+    labApi.getGates.mockResolvedValue({ ready: false, gates: [] });
+    renderLab('/laboratorio/7/despliegue?version=42');
+    const shadows = await screen.findByRole('region', { name: 'Sombras de esta estrategia' });
+    expect(await within(shadows).findByText(/1 de 1 en uso · dinero simulado/)).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Iniciar sombra' }).disabled).toBe(true);
+    expect(screen.getByText(/Ya tienes 1 sombra en uso/)).toBeTruthy();
+    expect(screen.getByText(/hace falta una cuenta marcada «Bots», y no tienes ninguna/)).toBeTruthy();
+  });
+
+  it('con una cuenta para bots no avisa', async () => {
+    trading.accounts = [{ id: 2, alias: 'Robots', purpose: 'bots' }];
+    labApi.getGates.mockResolvedValue({ ready: false, gates: [] });
+    renderLab('/laboratorio/7/despliegue?version=42');
+    await screen.findByRole('region', { name: 'Sombras de esta estrategia' });
+    expect(screen.queryByText(/no tienes ninguna/)).toBeNull();
   });
 
   it('lo que pide una aplicación queda pendiente: solo se aprueba revisándolo y confirmándolo', async () => {

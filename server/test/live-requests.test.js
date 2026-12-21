@@ -433,6 +433,11 @@ test('con velas de más de un día no se aprueba una pérdida diaria máxima, ni
     (error) => error.status === 400 && /más de 1 día/.test(error.message),
   );
   assert.equal((await pool.query('SELECT timeframe FROM bot_instances WHERE id = $1', [bot.id])).rows[0].timeframe, '1h');
+  // Duplicar copia los máximos: con unas velas así (de antes de la regla), tampoco.
+  await pool.query("UPDATE bot_instances SET timeframe = '1w' WHERE id = $1", [bot.id]);
+  const before = (await liveBots(pool)).length;
+  await assert.rejects(botsService.duplicateBot(1, bot.id), (error) => error.status === 400 && /más de 1 día/.test(error.message));
+  assert.equal((await liveBots(pool)).length, before);
 });
 
 test('rutas de Bots: con una clave de aplicación, crear, cambiar, duplicar y activar dan 401; pausar no', { skip }, async (t) => {
@@ -585,4 +590,36 @@ test('un bot anterior al Laboratorio sin versión conserva la excepción solo pa
     { bot_id: moved, version_id: null, asset: 'SOL', timeframe: '1h', reason: 'pre_lab' },
     { bot_id: kept, version_id: pinned.version.id, asset: 'BTC', timeframe: '1h', reason: 'pre_lab' },
   ]);
+});
+
+// ── Contrato con el cliente ──────────────────────────────────────────────────
+
+const { contractPaths } = require('../../e2e/fixtures/contract-paths');
+const CONTRACT_FILE = path.join(__dirname, '../../e2e/fixtures/lab-deploy-contract.json');
+/** Lo que el cliente lee de un bot real en Despliegue y en Bots (BotCard, limitsText, preLabText). */
+const BOT_READS = ['id', 'status', 'asset', 'timeframe', 'sizeUsd', 'leverage', 'accountId', 'account.alias', 'version.id', 'version.number',
+  'maxSizeUsd', 'maxLeverage', 'maxDailyLossUsd', 'gateExemptReason', 'strategyId', 'mode'];
+// Lo de dentro de las listas depende de los datos: se compara la lista, no sus elementos.
+const shallow = (value) => contractPaths(value).filter((item) => !item.includes('[].'));
+
+test('contrato: la forma de los requisitos, la sombra y el bot aprobado es la del fichero que usan las pruebas del cliente', { skip }, async (t) => {
+  const { service, shadowId, person } = await setup(t);
+  const gates = require('../src/services/lab/gates.service');
+  const runtime = require('../src/services/lab/shadow-runtime');
+  const policy = require('../src/services/lab/lab-policy.service');
+  const evaluated = await gates.evaluateGates(1, { versionId: VERSION, asset: 'BTC', timeframe: '1h', accountId: 1 }, { now: NOW });
+  const shadowView = runtime.presentShadow(await runtime.getShadow(1, shadowId));
+  const { request } = await service.proposeLive(1, { shadowId }, { now: NOW });
+  const bot = await service.approveLive(1, request.id, APPROVAL, { actor: person, now: NOW });
+  const actual = {
+    gates: Object.fromEntries(evaluated.gates.map((gate) => [gate.id, shallow(gate)])),
+    shadow: shallow(shadowView),
+    bot: { reads: BOT_READS, keys: Object.keys(bot).sort() },
+    policy: Object.keys(await policy.getPolicy()).sort(),
+    figures: (({ required }) => ({ minPeriodDays: required.minPeriodDays, reservedPct: required.reservedPct, maxAgeDays: required.maxAgeDays, trades: required.trades }))(evaluated.gates[0]),
+  };
+  for (const read of BOT_READS) assert.ok(contractPaths(bot).includes(read), `el bot aprobado no trae ${read}`);
+  if (process.env.UPDATE_CONTRACTS) fs.writeFileSync(CONTRACT_FILE, `${JSON.stringify(actual, null, 2)}\n`);
+  // Si cambia, hay que regenerarlo (UPDATE_CONTRACTS=1) y ajustar lo que finge e2e/strategy-lab-deploy.spec.js.
+  assert.deepEqual(actual, JSON.parse(fs.readFileSync(CONTRACT_FILE, 'utf8')));
 });

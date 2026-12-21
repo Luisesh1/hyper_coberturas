@@ -560,6 +560,9 @@ describe('BotsPage', () => {
       expect(within(sheet).getByText(/No hay ninguna sombra/)).toBeTruthy();
       expect(within(sheet).getAllByText('Falta')).toHaveLength(2);
       expect(within(sheet).getByText('Cumplido')).toBeTruthy();
+      // Avisa de que desde aquí no se fijan máximos.
+      expect(within(sheet).getByText(/Desde aquí no se fijan máximos/)).toBeTruthy();
+      expect(within(sheet).getByText(/pásalo a real desde el Laboratorio/)).toBeTruthy();
       // Sin motivo, o corto, no se envía.
       await userEvent.click(within(sheet).getByRole('button', { name: 'Activar con excepción' }));
       expect(within(sheet).getByText(/Explica por qué, en 20 caracteres/)).toBeTruthy();

@@ -469,9 +469,13 @@ test('backtest: dice cuántas pruebas válidas hay de la versión en ese activo 
   assert.doesNotMatch(gate.detail, /pruebas válidas de esta versión/);
   await backtest(pool, { createdAt: NOW - DAY });
   await backtest(pool, { createdAt: NOW - (2 * DAY) });
-  // Las que no valen no cuentan: otro activo, parcial.
+  // Las que no valen no cuentan: otro activo, parcial, sin operaciones guardadas o
+  // demasiado corta para reservar el último tramo.
   await backtest(pool, { createdAt: NOW - DAY, asset: 'ETH' });
   await backtest(pool, { createdAt: NOW - DAY, partial: true });
+  const pruned = await backtest(pool, { createdAt: NOW - DAY });
+  await pool.query('UPDATE experiment_runs SET operations_json = NULL WHERE experiment_id = $1', [pruned]);
+  await backtest(pool, { createdAt: NOW - DAY, from: TO - HOUR });
   gate = gateOf(await evaluate(gates), 'backtest');
   assert.deepEqual([gate.current.validRuns, gate.current.validRunsLast7Days], [3, 2]);
   assert.match(gate.detail, /Hay 3 pruebas válidas de esta versión en BTC 1h, 2 de ellas en los últimos 7 días: cuenta solo la última/);

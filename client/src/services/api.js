@@ -517,6 +517,8 @@ export const labApi = {
     request('GET', `/lab/gates${buildQueryString({ versionId, asset, timeframe, accountId })}`),
   // Sombras: precios en vivo y dinero simulado, sin cuenta.
   listShadows: () => request('GET', '/lab/shadows'),
+  // Los requisitos para pasar a real y el máximo de sombras a la vez: los lee cualquiera.
+  getPolicy: () => request('GET', '/lab/policy'),
   startShadow: ({ versionId, config, equityUsd }) => request('POST', '/lab/shadows', { versionId, config, equityUsd }),
   stopShadow: (id) => request('POST', `/lab/shadows/${id}/stop`, {}),
   // Paso a real: pedirlo (de una sombra) y que la persona lo apruebe o lo rechace.

@@ -126,7 +126,8 @@ async function backtestGate(userId, { versionId, asset, timeframe }, policy, now
     maxAgeDays: MAX_AGE_DAYS,
   };
   const { rows } = await db.query(
-    `SELECT r.id, r.user_id, r.params_json, r.actual_from_ms, r.actual_to_ms, r.partial, r.metrics_json, r.created_at, e.kind, e.config_json
+    `SELECT r.id, r.user_id, r.params_json, r.actual_from_ms, r.actual_to_ms, r.partial, r.metrics_json, r.created_at, e.kind, e.config_json,
+            jsonb_typeof(r.operations_json) = 'array' AS has_operations
        FROM experiment_runs r
        JOIN experiments e ON e.user_id = r.user_id AND e.id = r.experiment_id
       WHERE r.user_id = $1 AND e.strategy_version_id = $2 AND r.status = 'completed'
@@ -153,9 +154,18 @@ async function backtestGate(userId, { versionId, asset, timeframe }, policy, now
     latest = { runId: run.id, ...measured, periodMs: to - from, ageMs: Math.max(0, now - to), periodDays: round((to - from) / DAY), ageDays: round(Math.max(0, now - to) / DAY) };
     break;
   }
-  // Cuántas pruebas válidas hay (sin mirar sus operaciones): quien aprueba ve si se
-  // ha repetido la prueba hasta que una salga bien.
-  const valid = rows.filter((run) => !backtestFlaw(run));
+  // Cuántas pruebas válidas hay, con lo mismo que mira measureRun pero sin leer sus
+  // operaciones: quien aprueba ve si se ha repetido la prueba hasta que una salga bien.
+  const isMeasurable = (run) => {
+    if (!run.has_operations) return false;
+    try {
+      reservedSplit(run, { interval, reservedPct: required.reservedPct });
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  const valid = rows.filter((run) => !backtestFlaw(run) && isMeasurable(run));
   const validRuns = valid.length;
   const validRunsLast7Days = valid.filter((run) => now - Number(run.created_at) <= 7 * DAY).length;
   const missing = [];

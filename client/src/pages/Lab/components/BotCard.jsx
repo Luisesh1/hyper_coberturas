@@ -16,8 +16,12 @@ export function limitsText(bot) {
     bot.maxLeverage != null && `x${bot.maxLeverage}`,
     bot.maxDailyLossUsd != null && `pérdida de ${formatUsd(bot.maxDailyLossUsd)} al día`,
   ].filter(Boolean);
-  return parts.length ? `Máximos aprobados: ${parts.join(', ')}. Para subirlos hace falta otra aprobación.` : null;
+  if (parts.length) return `Máximos aprobados: ${parts.join(', ')}. Para subirlos hace falta otra aprobación.`;
+  // Con una excepción dada desde Bots no se fija ninguno: que no pase en silencio.
+  return bot.gateExemptReason === 'excepcion' ? NO_LIMITS : null;
 }
+
+export const NO_LIMITS = 'Sin máximos aprobados: puede cambiar de tamaño y apalancamiento y no se para por pérdidas del día. Para tenerlos, pásalo a real desde el Laboratorio.';
 
 /**
  * Un bot de antes del Laboratorio no necesita pruebas ni sombra con su versión, activo y

@@ -288,6 +288,17 @@ function summary(bot) {
   };
 }
 
+/**
+ * La sombra para la API: con lo que cuenta como evidencia (días y operaciones cerradas,
+ * sin los huecos) y sin `shadowState` (el estado entero, con sus operaciones), que no
+ * hace falta para enseñarla. Lo que lee el cliente está en e2e/fixtures/lab-deploy-contract.json.
+ */
+function presentShadow(bot) {
+  const { shadowState: _state, ...shadow } = bot;
+  const { activeMs, gapMs, closedOperations, fundingComplete } = shadowEvidence(bot);
+  return { ...shadow, evidence: { activeMs, gapMs, closedOperations, fundingComplete } };
+}
+
 /** `listener(userId, payload)`. Devuelve la función que lo quita. */
 function subscribe(listener) {
   emitter.on('event', listener);
@@ -1083,6 +1094,7 @@ function forget() {
 }
 
 module.exports = {
+  presentShadow,
   DEFAULT_FEE_BPS,
   DEFAULT_SLIPPAGE_BPS,
   MAX_BACKLOG_CANDLES_PER_PASS,
