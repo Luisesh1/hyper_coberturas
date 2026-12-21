@@ -84,12 +84,14 @@ const SQL = {
    */
   nextRun: `
     SELECT r.id, r.experiment_id FROM experiment_runs r
+      JOIN experiments x ON x.id = r.experiment_id
      WHERE r.user_id = $1 AND r.status = 'pending' AND r.retry_after <= $2
        AND NOT EXISTS (
          SELECT 1 FROM experiment_runs o JOIN experiments e ON e.id = o.experiment_id
           WHERE o.experiment_id = r.experiment_id AND o.status = 'running' AND e.kind <> 'single')
-     ORDER BY (r.created_at >= $2::bigint - ${AGENT_PATIENCE_MS}
-               AND EXISTS (SELECT 1 FROM agent_experiments a WHERE a.experiment_id = r.experiment_id)), r.id
+     ORDER BY (GREATEST(r.created_at, x.last_claimed_at) >= $2::bigint - ${AGENT_PATIENCE_MS}
+               AND EXISTS (SELECT 1 FROM agent_experiments a WHERE a.experiment_id = r.experiment_id)),
+              x.last_turn, r.id
      LIMIT 1
      FOR UPDATE OF r SKIP LOCKED`,
 
@@ -365,6 +367,11 @@ async function claimFromUser(client, userId, now, leaseMs) {
   await client.query('SELECT 1 FROM experiments WHERE id = $1 FOR NO KEY UPDATE', [next.experiment_id]);
   // Con todo ya tomado: la espera no se descuenta de la reserva.
   const startedAt = now ?? Date.now();
+  // Su turno dentro del usuario pasa al final, y la paciencia con un agente vuelve a contar.
+  await client.query(
+    "UPDATE experiments SET last_turn = nextval('experiment_queue_turn_seq'), last_claimed_at = $2 WHERE id = $1",
+    [next.experiment_id, startedAt]
+  );
   const leaseToken = randomUUID();
   const leaseUntil = startedAt + leaseMs;
   const { rows: [{ requeues }] } = await client.query(
@@ -384,7 +391,8 @@ async function claimFromUser(client, userId, now, leaseMs) {
 
 /**
  * Reserva la siguiente ejecución, o null si no hay. Va primero el usuario
- * atendido hace más tiempo y, dentro de cada uno, la más antigua. Cuenta un
+ * atendido hace más tiempo y, dentro de cada uno, el experimento atendido hace más
+ * tiempo (un barrido da una ejecución por turno) y de él la más antigua. Cuenta un
  * intento, y `requeues` dice cuántas veces se ha devuelto sin gastarlo. Se salta
  * las que aún esperan (`retryAfter` de releaseRun). Los trabajadores se turnan (SQL.queueLock) para que dos a la vez no
  * atiendan al mismo usuario. Si lo de un usuario está bloqueado, pasa al

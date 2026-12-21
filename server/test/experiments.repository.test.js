@@ -302,6 +302,45 @@ test('lo de un agente que lleva más de 30 minutos esperando compite por orden d
   assert.equal((await claim(30 * MIN + 2)).experimentId, own.id);
 });
 
+/** Toma y termina de una en una; devuelve de qué experimento era cada una. */
+async function drain(now, step = 1) {
+  const order = [];
+  for (let at = now; ; at += step) {
+    const run = await claim(at);
+    if (!run) return order;
+    order.push(run.experimentId);
+    await experiments.finishRun(run.id, run.leaseToken, OK);
+  }
+}
+
+test('un barrido de una persona no deja esperando a la prueba que lanza después: se turnan', { skip }, async (t) => {
+  await setup(t);
+  const big = await sweep(1, 5);
+  const quick = await create(1, { now: 20 });
+  const names = { [big.id]: 'sweep', [quick.id]: 'single' };
+  assert.deepEqual((await drain(100)).map((id) => names[id]), ['sweep', 'single', 'sweep', 'sweep', 'sweep', 'sweep']);
+});
+
+test('dos barridos de la misma persona se turnan, y el reparto entre usuarios sigue igual', { skip }, async (t) => {
+  await setup(t);
+  const a = await sweep(1, 3);
+  const b = await sweep(1, 3, { versionId: 4, now: 11 });
+  const other = await sweep(2, 2, { now: 12 });
+  const names = { [a.id]: 'a', [b.id]: 'b', [other.id]: 'u2' };
+  assert.deepEqual((await drain(100)).map((id) => names[id]), ['a', 'u2', 'b', 'u2', 'a', 'b', 'a', 'b']);
+});
+
+test('un barrido de un agente que lleva rato esperando no se adelanta a lo que la persona lanza después', { skip }, async (t) => {
+  const pool = await setup(t);
+  const MIN = 60_000;
+  const agent = await byAgent(pool, 1, await sweep(1, 5, { now: 0 }));
+  const own = [await create(1, { now: 31 * MIN }), await create(1, { now: 31 * MIN + 1 })];
+  const names = { [agent.id]: 'agent', [own[0].id]: 'person', [own[1].id]: 'person' };
+  // Tras 30 minutos le toca una, y la paciencia vuelve a contar desde ahí: no las cinco seguidas.
+  const order = await drain(32 * MIN);
+  assert.deepEqual(order.map((id) => names[id]), ['agent', 'person', 'person', 'agent', 'agent', 'agent', 'agent']);
+});
+
 test('dos trabajadores a la vez: lo de la persona sale antes que lo del agente', { skip }, async (t) => {
   const pool = await setup(t);
   const agent = await byAgent(pool, 1, await sweep(1, 3));
