@@ -3,6 +3,7 @@ import { SkeletonCardList } from '../../../components/shared/Skeleton';
 import { strategyPath } from '../labRoutes';
 import { formatMoment } from '../lib/labFormat';
 import ui from '../Lab.module.css';
+import { ByApp } from './ByApp';
 import { LoadError } from './LoadError';
 import { Tag } from './Tag';
 
@@ -16,12 +17,13 @@ export function DecisionList({ decisions, strategyId, version, onDecide }) {
       {decisions.isLoaded && !own.length && (
         <p className={ui.muted}>{decisions.nextCursor ? `Ninguna entre las últimas ${decisions.items.length} de la estrategia.` : `Aún no has decidido nada sobre la v${version.number}.`}</p>
       )}
-      {own.map(({ id, decision, reason, createdAt, experimentIds = [] }) => (
+      {own.map(({ id, decision, reason, createdAt, createdByApp, experimentIds = [] }) => (
         <article key={id} className={ui.stack} style={{ gap: 4, paddingBottom: 12, borderBottom: '1px solid var(--border-subtle)' }}>
           <div className={ui.row}>
             <Tag tone={decision === 'descartar' ? 'bad' : 'ok'}>{decision === 'descartar' ? 'Descartada' : 'Seguir'}</Tag>
             <span className={ui.muted}>{formatMoment(createdAt)}</span>
           </div>
+          {createdByApp && <p className={ui.muted}><ByApp verb="Anotada" name={createdByApp} /></p>}
           <p style={{ overflowWrap: 'anywhere' }}>{reason}</p>
           {experimentIds.length > 0 && (
             <p className={ui.muted}>Según {experimentIds.map((experimentId, i) => <span key={experimentId}>{i > 0 && ', '}<Link to={strategyPath(strategyId, 'experimentos', { prueba: experimentId })}>la prueba {experimentId}</Link></span>)}</p>

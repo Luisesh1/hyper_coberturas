@@ -74,7 +74,7 @@ async function getOrCreateActiveForUser(userId) {
 async function activate(userId, botId, { updatedAt = null, waiverReason = null, actor = null } = {}) {
   const row = await botsRepository.getById(userId, botId);
   if (!row) throw new NotFoundError('Bot no encontrado');
-  assertActivationAllowed();
+  assertActivationAllowed({ executionProfile: row.execution_profile ?? 'legacy' });
   if (waiverReason != null && waiverReason !== '' && !isWebPerson(actor, userId)) {
     throw new AuthError('El motivo de una excepción solo lo puede escribir una persona con su sesión en la web');
   }

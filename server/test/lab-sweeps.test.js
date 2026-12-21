@@ -10,6 +10,9 @@ const db = require('../src/db');
 const repository = require('../src/repositories/experiments.repository');
 const service = require('../src/services/lab/experiments.service');
 const versions = require('../src/services/lab/strategy-versions.service');
+const { ValidationError } = require('../src/errors/app-error');
+const simulation = require('../src/services/lab/simulation.service');
+const { MAX_WARMUP } = require('../src/strategy-runner/contract/params');
 const worker = require('../src/services/lab/experiment-worker.service');
 const {
   expandSweep, reservePeriod, sweepSchema,
@@ -212,11 +215,12 @@ test('ninguna vela del tramo reservado llega al ejecutor, ni en un barrido ni en
   });
   original.start();
   await untilStatus(1, sweep.id, 'completed');
-  await until(async () => (await service.getExperiment(1, forward.id)).runs.every(({ status }) => status === 'completed'));
-  // Lo hará el trabajador al terminar cada ejecución (integración pendiente).
-  assert.equal((await service.advanceWalkForward(forward.id)).length, 2);
+  // El trabajador pone cada prueba al acabar el entrenamiento de su ventana.
+  await until(async () => {
+    const { status, runs } = await service.getExperiment(1, forward.id);
+    return status === 'completed' && runs.length === 8;
+  }, 'el walk-forward no llegó a sus pruebas');
   assert.deepEqual(await service.advanceWalkForward(forward.id), [], 'repetirlo no añade nada');
-  await untilStatus(1, forward.id, 'completed');
 
   assert.equal(loads.length, 3 + 6 + 2);
   for (const [, actualTo] of loads) assert.ok(actualTo < CUT, `${actualTo} es del tramo reservado`);
@@ -263,4 +267,145 @@ test('«Crear versión» congela la combinación elegida, y solo una terminada d
   const [own] = (await service.getExperiment(1, single.id)).runs;
   await assert.rejects(service.createVersionFromRun(1, own.id), { status: 400 });
   assert.equal(derive.mock.callCount(), 1);
+});
+
+test('walk-forward: «Crear versión» solo con lo que eligió el entrenamiento de la última ventana', { skip }, async (t) => {
+  await setup(t, DATABASE_URL);
+  const { worker: running, sim } = fakeWorker(t);
+  const derive = t.mock.method(versions, 'deriveVersion', async (userId, versionId, params) => ({ id: 78, versionId, params }));
+  const forward = await service.createExperiment(1, {
+    ...SWEEP, kind: 'walk_forward', ranges: { period: { values: [5, 9] } }, windows: 2,
+  });
+  const [, second] = forward.config.windows;
+  // La primera ventana elige 9 en entrenamiento; la segunda, 5.
+  sim.run = async (input) => {
+    const { period } = input.version.params;
+    const net = input.candleSet.actualFrom >= second.train.from ? -period : period;
+    return { ...RESULT, metrics: { netPnl: net, trades: 1 } };
+  };
+  running.start();
+  await until(async () => {
+    const { status, runs } = await service.getExperiment(1, forward.id);
+    return status === 'completed' && runs.length === 6;
+  });
+  const { runs, walkForward } = await service.getExperiment(1, forward.id);
+  assert.deepEqual(walkForward.map(({ params }) => params), [{ period: 9 }, { period: 5 }]);
+  const training = runs.find((run) => run.from === second.train.from);
+  await assert.rejects(service.createVersionFromRun(1, training.id), { status: 400 });
+  await assert.rejects(service.createVersionFromRun(1, walkForward[0].run.id), /última ventana/);
+  assert.deepEqual(await service.createVersionFromRun(1, walkForward[1].run.id), { id: 78, versionId: versionOf(1), params: { period: 5 } });
+  assert.equal(derive.mock.callCount(), 1);
+});
+
+test('walk-forward: si la prueba de la última ventana falla, el error dice que se repita el experimento', { skip }, async (t) => {
+  await setup(t, DATABASE_URL);
+  const { worker: running, sim } = fakeWorker(t);
+  const forward = await service.createExperiment(1, {
+    ...SWEEP, kind: 'walk_forward', ranges: { period: { values: [5, 9] } }, windows: 2,
+  });
+  const [, second] = forward.config.windows;
+  sim.run = async (input) => {
+    if (input.candleSet.actualFrom >= second.test.from) throw new ValidationError('el script falló');
+    return { ...RESULT, metrics: { netPnl: input.version.params.period, trades: 1 } };
+  };
+  running.start();
+  await until(async () => {
+    const { status, runs } = await service.getExperiment(1, forward.id);
+    return ['completed', 'failed'].includes(status) && runs.length === 6;
+  });
+  const { walkForward } = await service.getExperiment(1, forward.id);
+  assert.equal(walkForward[1].run.status, 'failed');
+  await assert.rejects(service.createVersionFromRun(1, walkForward[1].run.id), /repite el experimento/);
+  await assert.rejects(service.createVersionFromRun(1, walkForward[0].run.id), /repite el experimento/);
+});
+
+test('qué parámetros se pueden barrer: los de la versión, con sus límites si es v2', { skip }, async (t) => {
+  await setup(t, DATABASE_URL);
+  assert.deepEqual(await service.getSweepParams(1, 1001), {
+    contract: 'legacy', params: { period: { type: 'number', default: 14 } }, maxCombinations: 200, reservedPct: 30,
+  });
+  await assert.rejects(service.getSweepParams(2, 1001), { status: 404 });
+});
+
+test('un barrido nunca ocupa más de un hueco del ejecutor, aunque la cola tenga más', { skip }, async (t) => {
+  await setup(t, DATABASE_URL);
+  const { worker: running, sim } = fakeWorker(t, { config: { concurrency: 3 } });
+  sim.run = async () => {
+    await new Promise((resolve) => { setTimeout(resolve, 30); });
+    return RESULT;
+  };
+  const sweep = await service.createExperiment(1, { ...SWEEP, ranges: { period: { values: [3, 4, 5, 6, 7, 8] } } });
+  const forward = await service.createExperiment(1, {
+    ...SWEEP, kind: 'walk_forward', ranges: { period: { values: [5, 9, 7] } }, windows: 2,
+  });
+  // De otro usuario, a la vez: los huecos libres sí se usan.
+  await db.query(`INSERT INTO strategy_versions(id,strategy_id,number,script_source,params_json,content_hash,created_by_user_id,created_at)
+    SELECT 1003, 2, 2, script_source, '{"period":14}', 'h2', 2, 1 FROM strategy_versions WHERE id = 1002`);
+  const other = await service.createExperiment(2, { ...SWEEP, versionId: 1003, ranges: { period: { values: [1, 2, 3] } } });
+  running.start();
+  await untilStatus(1, sweep.id, 'completed');
+  await untilStatus(2, other.id, 'completed');
+  await until(async () => (await service.getExperiment(1, forward.id)).runs.length === 8 && (await service.getExperiment(1, forward.id)).status === 'completed');
+  // Cada barrido, de uno en uno, según la base.
+  const { rows } = await db.query('SELECT experiment_id, started_at, finished_at FROM experiment_runs ORDER BY experiment_id, started_at');
+  const spans = (id) => rows.filter((row) => row.experiment_id === id).map((row) => [Number(row.started_at), Number(row.finished_at)]);
+  for (const id of [sweep.id, forward.id, other.id]) {
+    const own = spans(id);
+    for (let i = 1; i < own.length; i += 1) assert.ok(own[i][0] >= own[i - 1][1], `experimento ${id}: dos pruebas a la vez`);
+  }
+  const overlaps = (a, b) => a.some(([from, to]) => b.some(([otherFrom, otherTo]) => from < otherTo && otherFrom < to));
+  const together = overlaps(spans(sweep.id), spans(other.id)) || overlaps(spans(sweep.id), spans(forward.id));
+  assert.ok(together, 'otros experimentos sí corren a la vez');
+});
+
+test('las velas de un barrido se cargan una vez, no una por combinación', { skip }, async (t) => {
+  await setup(t, DATABASE_URL);
+  const { worker: running, sim } = fakeWorker(t);
+  const sweep = await service.createExperiment(1, { ...SWEEP, ranges: { period: { values: [3, 4, 5, 6, 7] } } });
+  running.start();
+  await untilStatus(1, sweep.id, 'completed');
+  assert.equal(sim.calls.length, 5);
+  assert.equal(sim.loads, 1);
+  // Walk-forward: una carga por tramo (dos de entrenamiento y dos de prueba).
+  const forward = await service.createExperiment(1, {
+    ...SWEEP, kind: 'walk_forward', ranges: { period: { values: [5, 9, 7] } }, windows: 2,
+  });
+  await until(async () => {
+    const { status, runs } = await service.getExperiment(1, forward.id);
+    return status === 'completed' && runs.length === 8;
+  });
+  assert.equal(sim.loads, 1 + 4);
+});
+
+// Un v2 que declara su calentamiento; `warmup` puede pasarse del tope solo si se escribe
+// directamente en la base (guardarlo ya lo rechaza).
+const warmupSource = (warmup) => `module.exports.data = { warmup: ${warmup} };
+module.exports.params = { period: { type: 'integer', default: 14, min: 2, max: 400, step: 1 } };
+module.exports.onBar = () => ({ intents: [] });`;
+
+test('un barrido y un walk-forward respetan el tope de calentamiento en cada combinación', { skip }, async (t) => {
+  await setup(t, DATABASE_URL);
+  await db.query(`INSERT INTO strategy_versions(id,strategy_id,number,script_source,params_json,contract,content_hash,created_by_user_id,created_at)
+    VALUES (1010,1,2,$1,'{}','v2','w1',1,1),(1011,1,3,$2,'{}','v2','w2',1,1)`, [warmupSource(MAX_WARMUP), warmupSource(MAX_WARMUP + 1)]);
+  t.mock.method(worker, 'wake', () => {});
+
+  // Por encima del tope no se puede ni preguntar qué barrer ni lanzar nada.
+  await assert.rejects(service.getSweepParams(1, 1011), (error) => error.status === 400 && /data\.warmup/.test(error.message));
+  await assert.rejects(service.createExperiment(1, { ...SWEEP, versionId: 1011, ranges: { period: { values: [5, 6] } } }), { status: 400 });
+
+  // En el tope, todas las cargas piden exactamente ese calentamiento.
+  const { worker: running, sim } = fakeWorker(t);
+  sim.getWarmupBars = simulation.getWarmupBars;
+  const sweep = await service.createExperiment(1, { ...SWEEP, versionId: 1010, ranges: { period: { values: [5, 6, 7] } } });
+  const forward = await service.createExperiment(1, {
+    ...SWEEP, versionId: 1010, kind: 'walk_forward', ranges: { period: { values: [5, 9] } }, windows: 2,
+  });
+  running.start();
+  await untilStatus(1, sweep.id, 'completed');
+  await until(async () => {
+    const { status, runs } = await service.getExperiment(1, forward.id);
+    return status === 'completed' && runs.length === 6;
+  });
+  assert.ok(sim.warmups.length >= 5, `${sim.warmups.length} cargas`);
+  assert.ok(sim.warmups.every((bars) => bars === MAX_WARMUP), JSON.stringify(sim.warmups));
 });

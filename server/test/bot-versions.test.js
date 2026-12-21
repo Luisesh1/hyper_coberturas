@@ -21,6 +21,7 @@ const { assertOwnPosition, matchManagedPosition } = require('../src/services/bot
 const { loadWalletUsage } = require('../src/services/wallet-purpose/usage');
 const { RunnerUnavailableError } = require('../src/errors/app-error');
 const { COMPUTE, SOURCE, evaluate, position, setupLab } = require('./helpers/bot-lab');
+const { mintWebPerson } = require('../src/services/session-actor');
 
 const DATABASE_URL = process.env.BOTS_TEST_DATABASE_URL;
 const skip = !DATABASE_URL && 'BOTS_TEST_DATABASE_URL no definido';
@@ -176,6 +177,24 @@ test('crear con una versión elegida fija esa, aunque otra pestaña cambie el bo
   assert.deepEqual(derived.indicators, v1.indicators);
   const same = await botsService.createBot(1, { ...INPUT, params: { period: 14 }, strategyVersionId: v1.id });
   assert.equal(same.version.id, v1.id, 'los mismos parámetros no crean otra');
+});
+
+test('el borrador de una estrategia que creó una aplicación se fija a su nombre, aunque ya no esté conectada', { skip }, async (t) => {
+  const { pool } = await setupLab(t, DATABASE_URL);
+  await pool.query("INSERT INTO oauth_clients VALUES ('c1','Agente','{http://localhost/callback}',1)");
+  await pool.query(`INSERT INTO agent_grants(id,user_id,client_id,client_name,redirect_uri,scopes,resource,created_at,revoked_at,revoked_reason)
+    VALUES (7,1,'c1','Agente','http://localhost/callback','{read,research}','http://localhost/mcp',1,2,'user')`);
+  await pool.query('UPDATE strategies SET created_by_grant_id = 7 WHERE id = 1');
+  assert.equal((await strategiesService.getStrategy(1, 1)).createdByApp, 'Agente');
+  const bot = await botsService.createBot(1, { ...INPUT, params: {} });
+  assert.equal((await versions.getVersion(1, bot.version.id)).createdByApp, 'Agente', 'el código es de la aplicación, no de quien crea el bot');
+  const derived = await botsService.createBot(1, { ...INPUT, params: { period: 40 }, strategyVersionId: bot.version.id });
+  assert.notEqual(derived.version.id, bot.version.id);
+  assert.equal((await versions.getVersion(1, derived.version.id)).createdByApp, 'Agente', 'otros ajustes no cambian de quién es el código');
+  // Lo que guarda la persona desde el Laboratorio sigue siendo suyo.
+  await pool.query('UPDATE strategies SET created_by_grant_id = NULL WHERE id = 1');
+  const own = await botsService.createBot(1, { ...INPUT, params: { period: 30 } });
+  assert.equal((await versions.getVersion(1, own.version.id)).createdByApp, null);
 });
 
 test('una versión ajena, de otra estrategia o que no existe no crea ni cambia un bot', { skip }, async (t) => {
@@ -787,4 +806,25 @@ test('solo una persona pasa un bot a la ejecución nueva, y tras aceptar los cam
   const created = await botsService.createBot(1, { ...INPUT, asset: 'ETH' }, { actor: person });
   assert.equal(created.executionProfile, 'parity');
   await rejects(botsService.createBot(1, { ...INPUT, sizingMode: 'pct_equity', pctEquity: 101 }, { actor: person }), 400, /pctEquity/);
+});
+
+test('con posición no se pasa a la ejecución nueva ni cambia el modo de tamaño', { skip }, async (t) => {
+  const { ex } = await setupLab(t, DATABASE_URL);
+  const bot = await botsService.createBot(1, INPUT);
+  assert.equal(bot.executionProfile, 'legacy');
+  ex.positions = [position('long', 1)];
+  // Una persona que solo cambia el importe y acepta la ejecución nueva: con posición, no.
+  await rejects(botsService.updateBot(1, bot.id, { ...INPUT, sizeUsd: 90, acceptParity: true }, { actor: mintWebPerson(1) }), 400, /posición abierta/);
+  const kept = await botsService.getBot(1, bot.id);
+  assert.deepEqual([kept.executionProfile, kept.sizeUsd], ['legacy', 100]);
+  // Sin aceptar ni cambiar de ejecución, el importe sí se puede cambiar con posición.
+  assert.equal((await botsService.updateBot(1, bot.id, { ...INPUT, sizeUsd: 90 })).sizeUsd, 90);
+
+  ex.positions = [];
+  const moved = await botsService.updateBot(1, bot.id, { ...INPUT, sizeUsd: 90, acceptParity: true }, { actor: mintWebPerson(1) });
+  assert.equal(moved.executionProfile, 'parity');
+  ex.positions = [position('long', 1)];
+  await rejects(botsService.updateBot(1, bot.id, { ...INPUT, sizingMode: 'pct_equity', pctEquity: 5 }, { actor: mintWebPerson(1) }), 400, /posición abierta/);
+  assert.equal((await botsService.getBot(1, bot.id)).sizingMode, 'usd');
+  assert.equal((await botsService.updateBot(1, bot.id, { ...INPUT, sizeUsd: 70 }, { actor: mintWebPerson(1) })).sizeUsd, 70, 'en parity, el importe sí');
 });

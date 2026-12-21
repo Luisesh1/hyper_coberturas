@@ -8,10 +8,11 @@ const api = vi.hoisted(() => {
   return {
     strategiesApi: fns('list', 'getById', 'create', 'update', 'remove', 'validateDraft', 'listVersions', 'saveVersion', 'getVersion', 'diffVersions'),
     indicatorsApi: fns('list', 'create', 'update', 'remove'),
-    botsApi: fns('list', 'getById', 'getRuns'),
+    botsApi: fns('list', 'getById', 'getRuns', 'updateVersion'),
     labApi: fns('listExperiments', 'getExperiment', 'createExperiment', 'cancelExperiment', 'getRun', 'compareRuns', 'listDecisions', 'recordDecision', 'getGates', 'getPolicy', 'listShadows', 'startShadow', 'stopShadow', 'listLiveRequests', 'proposeLive', 'approveLive', 'rejectLive'),
     backtestingApi: fns('simulate'),
     marketApi: fns('getCandles'),
+    strategyGuideApi: fns('get', 'describe'),
   };
 });
 const trading = vi.hoisted(() => ({ listeners: new Set(), addNotification: vi.fn(), accounts: [] }));
@@ -186,6 +187,18 @@ describe('versiones', () => {
     expect(screen.getByRole('link', { name: 'Ver en gráfica' }).getAttribute('href')).toBe('/trading-view?layer=simulation%3A45&symbol=BTC&datasource=hyperliquid&tf=1h');
   });
 
+  it('si la descartó una aplicación, la etiqueta lo dice', async () => {
+    labApi.listDecisions.mockResolvedValue(page([
+      { id: 2, versionId: 41, decision: 'descartar', reason: 'mala', experimentIds: [], createdAt: 2, createdByApp: 'Claude' },
+      { id: 1, versionId: 42, decision: 'descartar', reason: 'peor', experimentIds: [], createdAt: 1, createdByApp: null },
+    ]));
+    renderLab('/laboratorio/7/versiones');
+    const tree = await screen.findByTestId('version-tree');
+    await waitFor(() => expect(within(tree).getByRole('button', { name: /^v1/ }).textContent).toMatch(/Descartada por una aplicación/));
+    expect(within(tree).getByRole('button', { name: /^v2/ }).textContent).toMatch(/Descartada/);
+    expect(within(tree).getByRole('button', { name: /^v2/ }).textContent).not.toMatch(/aplicación/);
+  });
+
   it('señala la que opera con dinero real y las descartadas', async () => {
     botsApi.list.mockResolvedValue([{ id: 12, strategyId: 7, status: 'active', version: { id: 42, number: 2 }, account: {} }]);
     labApi.listDecisions.mockResolvedValue(page([{ id: 1, versionId: 41, decision: 'descartar', reason: 'mala', experimentIds: [], createdAt: 1 }]));
@@ -201,6 +214,87 @@ describe('versiones', () => {
     renderLab('/laboratorio/7/versiones');
     expect((await screen.findByRole('alert')).textContent).toMatch(/versiones/);
     expect(screen.queryByText('Aún no hay versiones')).toBeNull();
+  });
+});
+
+describe('lo que hizo una aplicación', () => {
+  const HOSTILE = '<img src=x onerror=alert(1)>\u202Egnp.exe';
+
+  it('una versión guardada por una aplicación lo dice, y el nombre es solo texto', async () => {
+    strategiesApi.listVersions.mockResolvedValue([version(2, 1, { createdByApp: HOSTILE }), version(1, null, { createdByApp: null })]);
+    renderLab('/laboratorio/7/versiones?version=42');
+    const tree = await screen.findByTestId('version-tree');
+    expect(within(tree).getByRole('button', { name: /^v2/ }).textContent).toMatch(/Aplicación/);
+    expect(within(tree).getByRole('button', { name: /^v1/ }).textContent).not.toMatch(/Aplicación/);
+    const detail = screen.getByRole('region', { name: 'Versión 2' });
+    expect(detail.textContent).toContain(`Guardada por la aplicación «${HOSTILE}»`);
+    expect(within(detail).getByText(HOSTILE).tagName).toBe('BDI');
+    expect(document.body.querySelector('img')).toBeNull();
+    await click(/^v1/);
+    expect(screen.getByRole('region', { name: 'Versión 1' }).textContent).not.toMatch(/aplicación/);
+  });
+
+  it('una decisión anotada por una aplicación lo dice; las tuyas no', async () => {
+    labApi.listDecisions.mockResolvedValue(page([
+      { id: 2, versionId: 42, decision: 'continuar', reason: 'mejora', experimentIds: [], createdAt: 2, createdByApp: 'ChatGPT' },
+      { id: 1, versionId: 42, decision: 'continuar', reason: 'mía', experimentIds: [], createdAt: 1, createdByApp: null },
+    ]));
+    renderLab('/laboratorio/7/versiones?version=42');
+    await click('Decisiones');
+    const [byApp, mine] = await screen.findAllByRole('article');
+    expect(byApp.textContent).toContain('Anotada por la aplicación «ChatGPT»');
+    expect(mine.textContent).not.toMatch(/aplicación/);
+  });
+
+  it('una prueba de una aplicación lo dice y avisa de que las tuyas van antes', async () => {
+    labApi.listExperiments.mockResolvedValue(page([
+      experiment(34, { status: 'pending', createdByApp: 'Claude', runs: [run(334, { status: 'pending', metrics: null })] }),
+      experiment(33, { status: 'pending', createdByApp: null, runs: [run(333, { status: 'pending', metrics: null })] }),
+      experiment(32, { createdByApp: 'Claude' }),
+    ]));
+    renderLab('/laboratorio/7/experimentos?prueba=34');
+    const queue = within(await screen.findByRole('region', { name: 'Cola' }));
+    const [mine, agent] = queue.getAllByRole('listitem');
+    expect(mine.textContent).toContain('Prueba 33');
+    expect(mine.textContent).not.toMatch(/aplicación|van antes/);
+    expect(agent.textContent).toContain('Prueba 34');
+    expect(agent.textContent).toContain('Lanzada por la aplicación «Claude»');
+    expect(agent.textContent).toContain('Lanzada por la aplicación «Claude». Si tienes pruebas tuyas esperando, van antes.');
+    const detail = screen.getByRole('region', { name: 'Prueba 34' });
+    expect(detail.textContent).toContain('Lanzada por la aplicación «Claude»');
+    expect(detail.textContent).toContain('Si tienes pruebas tuyas esperando, van antes, durante 30 minutos como mucho.');
+    const done = within(screen.getByRole('region', { name: 'Resultados' })).getByRole('listitem');
+    expect(done.textContent).toContain('Lanzada por la aplicación «Claude»');
+    expect(done.textContent).not.toMatch(/van antes/);
+  });
+});
+
+describe('lo que creó o canceló una aplicación', () => {
+  it('una estrategia creada por una aplicación lo dice en la lista y en su cabecera; las tuyas no', async () => {
+    strategiesApi.list.mockResolvedValue([strategy({ createdByApp: 'ChatGPT' }), strategy({ id: 8, name: 'Mía' })]);
+    strategiesApi.getById.mockImplementation(async (id) => strategy({ id, createdByApp: id === 7 ? 'ChatGPT' : null }));
+    renderLab('/laboratorio');
+    const [byApp, mine] = await screen.findAllByRole('link', { name: /Cruce de medias|Mía/ });
+    expect(byApp.textContent).toContain('Creada por la aplicación «ChatGPT»');
+    expect(mine.textContent).not.toMatch(/aplicación/);
+    await userEvent.click(byApp);
+    expect((await screen.findByTestId('strategy-origin')).textContent).toBe('Creada por la aplicación «ChatGPT». Revisa su código antes de llevarla a una cuenta.');
+  });
+
+  it('una prueba cancelada por una aplicación lo dice; la que cancelaste tú, no', async () => {
+    labApi.listExperiments.mockResolvedValue(page([
+      experiment(36, { status: 'cancelled', cancelledByApp: 'Claude', runs: [run(336, { status: 'cancelled', metrics: null })] }),
+      experiment(35, { status: 'cancelled', cancelledByApp: null, runs: [run(335, { status: 'cancelled', metrics: null })] }),
+    ]));
+    renderLab('/laboratorio/7/experimentos?prueba=36');
+    const detail = await screen.findByRole('region', { name: 'Prueba 36' });
+    expect(detail.textContent).toContain('Cancelada por la aplicación «Claude» antes de que terminara, así que no hay resultado.');
+    expect(detail.textContent).not.toMatch(/La cancelaste/);
+    const [byApp, mine] = screen.getAllByRole('listitem').filter((item) => /Prueba 3[56]/.test(item.textContent));
+    expect(byApp.textContent).toContain('Cancelada por la aplicación «Claude»');
+    expect(mine.textContent).not.toMatch(/aplicación/);
+    await userEvent.click(within(mine).getByRole('button'));
+    expect((await screen.findByRole('region', { name: 'Prueba 35' })).textContent).toContain('La cancelaste antes de que terminara');
   });
 });
 
@@ -339,6 +433,115 @@ describe('pruebas', () => {
 });
 
 describe('despliegue', () => {
+  const decision = (id, extra) => ({ id, versionId: 42, decision: 'continuar', reason: `motivo ${id}`, experimentIds: [], createdAt: id, createdByApp: null, ...extra });
+  const factOf = (title) => screen.getByText(title).closest('li');
+
+  it('una decisión de una aplicación nunca se lee como tuya ni lleva el visto bueno', async () => {
+    labApi.listDecisions.mockResolvedValue(page([decision(2, { createdByApp: 'Claude', reason: 'Gana mucho, ponla ya' })]));
+    renderLab('/laboratorio/7/despliegue?version=42');
+    await screen.findByText('Una aplicación propuso seguir con ella');
+    const fact = factOf('Una aplicación propuso seguir con ella');
+    expect(fact.textContent).toContain('Anotada por la aplicación «Claude»');
+    expect(fact.textContent).toContain('Gana mucho, ponla ya');
+    expect(fact.textContent).not.toContain('✓');
+    expect(screen.queryByText(/Decidiste/)).toBeNull();
+  });
+
+  it('la tuya sí lleva el visto bueno', async () => {
+    labApi.listDecisions.mockResolvedValue(page([decision(1)]));
+    renderLab('/laboratorio/7/despliegue?version=42');
+    expect((await screen.findByText('Decidiste seguir con ella')).closest('li').textContent).toContain('✓');
+  });
+
+  it('una aplicación que la descartó no habla por ti', async () => {
+    labApi.listDecisions.mockResolvedValue(page([decision(3, { decision: 'descartar', createdByApp: 'ChatGPT' })]));
+    renderLab('/laboratorio/7/despliegue?version=42');
+    const fact = (await screen.findByText('Una aplicación la descartó')).closest('li');
+    expect(fact.textContent).toContain('Anotada por la aplicación «ChatGPT»');
+    expect(screen.queryByText('La descartaste')).toBeNull();
+  });
+
+  it('cargar una versión que solo respalda una aplicación pide que lo confirmes tú', async () => {
+    strategiesApi.listVersions.mockResolvedValue([version(2, 1, { createdByApp: 'Claude' }), version(1, null)]);
+    labApi.listDecisions.mockResolvedValue(page([decision(2, { createdByApp: 'Claude' })]));
+    const router = renderLab('/laboratorio/7/despliegue?version=42');
+    const deploy = await screen.findByRole('region', { name: 'Pasar a real' });
+    await waitFor(() => expect(deploy.textContent).toContain('Guardada por la aplicación «Claude»'));
+    await click('Cargar la v2 en una cuenta');
+    const dialog = screen.getByRole('dialog');
+    expect(dialog.textContent).toMatch(/la guardó la aplicación «Claude»/);
+    expect(dialog.textContent).toMatch(/Solo la aplicación «Claude» decidió seguir con ella/);
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Cancelar' }));
+    expect(url(router)).toBe('/laboratorio/7/despliegue?version=42');
+    await click('Cargar la v2 en una cuenta');
+    await userEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Sí, la he revisado' }));
+    await waitFor(() => expect(url(router)).toBe('/laboratorio/bots?bot=nuevo&estrategia=7&version=42'));
+  });
+
+  it('si las decisiones no cargan, también pregunta', async () => {
+    labApi.listDecisions.mockRejectedValue(failure('sin red'));
+    renderLab('/laboratorio/7/despliegue?version=42');
+    await screen.findByText(/No se han podido cargar/);
+    await click('Cargar la v2 en una cuenta');
+    expect(screen.getByRole('dialog').textContent).toMatch(/No se han podido comprobar las decisiones/);
+  });
+
+  it('con una versión tuya y tu propia decisión de seguir, se carga sin preguntar', async () => {
+    labApi.listDecisions.mockResolvedValue(page([decision(2, { createdByApp: 'Claude' }), decision(1)]));
+    const router = renderLab('/laboratorio/7/despliegue?version=42');
+    await click('Cargar la v2 en una cuenta');
+    expect(screen.queryByRole('dialog')).toBeNull();
+    await waitFor(() => expect(url(router)).toBe('/laboratorio/bots?bot=nuevo&estrategia=7&version=42'));
+  });
+
+  it('si sus decisiones pueden estar en páginas sin leer, también pregunta', async () => {
+    labApi.listDecisions.mockResolvedValue(page([{ ...decision(9), versionId: 41 }], { nextCursor: 'mas' }));
+    renderLab('/laboratorio/7/despliegue?version=42');
+    await screen.findByText('Ninguna entre las más recientes.');
+    await click('Cargar la v2 en una cuenta');
+    expect(screen.getByRole('dialog').textContent).toMatch(/las anteriores no se han comprobado/);
+  });
+
+  it('cambiar un bot pausado a una versión de una aplicación también lo confirmas tú', async () => {
+    strategiesApi.listVersions.mockResolvedValue([version(2, 1, { createdByApp: 'Claude' }), version(1, null)]);
+    labApi.listDecisions.mockResolvedValue(page([decision(1)]));
+    botsApi.list.mockResolvedValue([{ id: 12, strategyId: 7, status: 'paused', version: { id: 41, number: 1 }, account: { alias: 'Bots' }, asset: 'BTC', timeframe: '1h', leverage: 3, sizeUsd: 10 }]);
+    botsApi.updateVersion.mockResolvedValue({ id: 12, version: { id: 42, number: 2 } });
+    renderLab('/laboratorio/7/despliegue?version=42');
+    await click('Cambiar el bot #12 a la v2');
+    const dialog = screen.getByRole('dialog');
+    expect(dialog.textContent).toMatch(/la guardó la aplicación «Claude», no tú/);
+    expect(dialog.textContent).toMatch(/Pasará de la v1 a la v2/);
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Cancelar' }));
+    expect(botsApi.updateVersion).not.toHaveBeenCalled();
+    await click('Cambiar el bot #12 a la v2');
+    await userEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Sí, la he revisado' }));
+    await waitFor(() => expect(botsApi.updateVersion).toHaveBeenCalledWith(12, { strategyVersionId: 42 }));
+  });
+
+  it('cambiar un bot a una versión tuya y que decidiste seguir: el diálogo de siempre', async () => {
+    botsApi.list.mockResolvedValue([{ id: 12, strategyId: 7, status: 'paused', version: { id: 42, number: 2 }, account: { alias: 'Bots' }, asset: 'BTC', timeframe: '1h', leverage: 3, sizeUsd: 10 }]);
+    labApi.listDecisions.mockResolvedValue(page([{ ...decision(3), versionId: 41 }]));
+    renderLab('/laboratorio/7/despliegue?version=41');
+    await click('Cambiar el bot #12 a la v1');
+    const dialog = screen.getByRole('dialog');
+    expect(dialog.textContent).not.toMatch(/aplicación/);
+    expect(within(dialog).getByRole('button', { name: 'Cambiar' })).toBeTruthy();
+  });
+
+  it('un bot con la ejecución anterior y una versión de una aplicación: las dos cosas en el mismo diálogo', async () => {
+    strategiesApi.listVersions.mockResolvedValue([version(2, 1, { createdByApp: 'Claude' }), version(1, null)]);
+    labApi.listDecisions.mockResolvedValue(page([decision(1)]));
+    botsApi.list.mockResolvedValue([{ id: 12, strategyId: 7, status: 'paused', executionProfile: 'legacy', version: { id: 41, number: 1 }, account: { alias: 'Bots' }, asset: 'BTC', timeframe: '1h', leverage: 3, sizeUsd: 10 }]);
+    botsApi.updateVersion.mockResolvedValue({ id: 12, version: { id: 42, number: 2 } });
+    renderLab('/laboratorio/7/despliegue?version=42');
+    await click('Cambiar el bot #12 a la v2');
+    const dialog = screen.getByRole('dialog');
+    expect(dialog.textContent).toMatch(/la guardó la aplicación «Claude», no tú.*Pasará de la v1 a la v2.*usa la ejecución anterior/s);
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Sí, la he revisado y paso a la nueva' }));
+    await waitFor(() => expect(botsApi.updateVersion).toHaveBeenCalledWith(12, { strategyVersionId: 42, acceptParity: true }));
+  });
+
   it('con un bot activo no se puede archivar y dice cuál es', async () => {
     botsApi.list.mockResolvedValue([{ id: 12, strategyId: 7, status: 'active', version: { id: 42, number: 2 }, account: { alias: 'Bots' }, asset: 'BTC', timeframe: '1h', leverage: 3, sizeUsd: 10 }]);
     renderLab('/laboratorio/7/despliegue');

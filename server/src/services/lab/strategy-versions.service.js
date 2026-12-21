@@ -6,6 +6,7 @@ const versionsRepository = require('../../repositories/strategy-versions.reposit
 const indicatorsRepository = require('../../repositories/strategy-indicators.repository');
 const strategiesService = require('../strategies.service');
 const strategyEngine = require('../strategy-engine.service');
+const agentActivity = require('../../repositories/agent-activity.repository');
 const { collectIndicators, findUsedSlugs, selectIndicators } = require('./collect-indicators');
 const { describeSource } = require('./strategy-definition');
 const { createDiffBudget, diffKeys, diffLines } = require('./version-diff');
@@ -181,10 +182,10 @@ async function validateContent(userId, strategy, content) {
  * Congela un contenido. Si la estrategia ya tiene una versión igual, devuelve
  * esa, sin volver a validarla ni cambiar su nota ni su padre. Un contenido nuevo
  * se valida siempre, también el borrador: sus indicadores pueden haber cambiado
- * desde que se guardó.
+ * desde que se guardó. `grantId`: la guarda un agente.
  */
 async function saveVersion(userId, strategyId, options) {
-  const { content: input, paramOverrides, parentVersionId: parentInput, changeNote: noteInput } = options || {};
+  const { content: input, paramOverrides, parentVersionId: parentInput, changeNote: noteInput, grantId } = options || {};
   const strategy = await strategiesService.getStrategy(userId, strategyId);
   const changeNote = normalizeNote(noteInput);
   const parentVersionId = await resolveParent(userId, strategy.id, parentInput);
@@ -198,17 +199,29 @@ async function saveVersion(userId, strategyId, options) {
   const usedIndicators = used === undefined ? await findUsedSlugs(content.scriptSource) : used;
   await assertIndicators(userId, content, usedIndicators);
   await validateContent(userId, strategy, content);
-  return freeze(userId, strategy, { ...content, contentHash, usedIndicators, parentVersionId, changeNote });
+  const author = input == null ? { draft: true } : {};
+  return freeze(userId, strategy, { ...content, contentHash, usedIndicators, parentVersionId, changeNote, grantId }, author);
 }
 
-function freeze(userId, strategy, version) {
+/**
+ * `version.grantId`: la guarda un agente, que debe seguir conectado. Sin él, el código
+ * lo pudo escribir una aplicación: el borrador de una estrategia que creó (`author.draft`)
+ * o la versión de la que se deriva (`author.versionId`). Entonces la versión es de esa
+ * aplicación, siga o no conectada, para que nadie la lleve a una cuenta como propia.
+ */
+function freeze(userId, strategy, version, author = {}) {
   return db.transaction(async (client) => {
+    if (version.grantId) await agentActivity.lockLiveGrant(client, version.grantId);
     // Desde aquí la estrategia está bloqueada: otro guardado o un archivado esperan.
     const number = await versionsRepository.nextNumber(client, strategy.id);
-    await strategiesRepository.assertUsable(client, userId, strategy.id);
+    const usable = await strategiesRepository.assertUsable(client, userId, strategy.id);
     const saved = await versionsRepository.findByHash(client, strategy.id, version.contentHash);
-    return saved || versionsRepository.create(client, {
-      ...version, strategyId: strategy.id, number, createdByUserId: userId,
+    if (saved) return saved;
+    let grantId = version.grantId ?? null;
+    if (!grantId && author.draft) grantId = usable.created_by_grant_id ?? null;
+    if (!grantId && author.versionId) grantId = await versionsRepository.getAuthorGrant(client, strategy.id, author.versionId);
+    return versionsRepository.create(client, {
+      ...version, grantId, strategyId: strategy.id, number, createdByUserId: userId,
     });
   });
 }
@@ -225,7 +238,7 @@ async function deriveVersion(userId, versionId, params) {
   if (existing) return existing;
   await validateContent(userId, strategy, content);
   const usedIndicators = await versionsRepository.getUsedIndicators(base.id);
-  return freeze(userId, strategy, { ...content, contentHash, usedIndicators, parentVersionId: base.id, changeNote: null });
+  return freeze(userId, strategy, { ...content, contentHash, usedIndicators, parentVersionId: base.id, changeNote: null }, { versionId: base.id });
 }
 
 async function getVersion(userId, versionId) {
@@ -258,6 +271,7 @@ async function diffVersions(userId, aId, bId) {
 
 module.exports = {
   buildContent,
+  canonicalJson,
   collectIndicators,
   deriveVersion,
   diffVersions,

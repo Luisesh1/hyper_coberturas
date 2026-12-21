@@ -24,6 +24,7 @@ const riskLimits = require('./risk-limits');
 const marketDataService = require('../market-data.service');
 const { evaluateGates } = require('./gates.service');
 const { isWebPerson } = require('../session-actor');
+const { getActivationBlock } = require('../bot-activation');
 const { approveLiveSchema, pageSchema, parse, proposeLiveSchema, rejectLiveSchema } = require('../../schemas/lab.schema');
 const { AppError, AuthError, NotFoundError, ValidationError } = require('../../errors/app-error');
 
@@ -140,6 +141,8 @@ function approvalReason(request, bot, input) {
  * los de cuando se pidió. Sin cumplirlos, `waiverReason` (al menos 20 caracteres)
  * exceptúa los de backtest y sombra; el de cuenta, nunca.
  */
+const PARITY_OFF = 'Este servidor aún no tiene activada la ejecución nueva, la de las sombras, así que no puede crear el bot real. La solicitud sigue pendiente: apruébala cuando esté activada.';
+
 async function approveLive(userId, requestId, input, { actor = null, now = Date.now() } = {}) {
   if (!isWebPerson(actor, userId)) throw new AuthError(WEB_ONLY);
   const values = parse(approveLiveSchema, input);
@@ -147,6 +150,13 @@ async function approveLive(userId, requestId, input, { actor = null, now = Date.
   const seen = await repository.getById(userId, id);
   if (!seen) throw new NotFoundError(NOT_FOUND);
   if (seen.status === 'approved') return sameApproval(userId, seen, values);
+  // El bot nace con la ejecución nueva (la que probó la sombra). Si este servidor aún no
+  // la deja activar, no se crea: quedaría un bot real que no se puede poner en marcha.
+  // La solicitud sigue pendiente; las sombras y las solicitudes funcionan igual.
+  const parityBlock = getActivationBlock({ executionProfile: 'parity' });
+  if (parityBlock?.code === 'BOT_PARITY_DISABLED') {
+    throw new AppError(PARITY_OFF, { status: 409, code: 'BOT_PARITY_DISABLED' });
+  }
   liveGates.readWaiver(values.waiverReason);
   const timeframeProblem = riskLimits.dailyLossTimeframeProblem(marketDataService.TIMEFRAME_TO_MS[seen.timeframe]);
   if (timeframeProblem) throw new ValidationError(timeframeProblem, { fields: [{ field: 'maxDailyLossUsd', message: timeframeProblem }] });
@@ -210,8 +220,8 @@ async function approveLive(userId, requestId, input, { actor = null, now = Date.
         waiverReason: checked.waiverReason, gates: checked.gates, now, client,
       })
       : await decisionsRepository.create({
-        userId, versionId: row.strategy_version_id, decision: 'real', reason: approvalReason(row, bot, values), now, client,
-      });
+        userId, versionId: row.strategy_version_id, decision: 'real', reason: approvalReason(row, bot, values), now,
+      }, client);
     const decided = await repository.decide(client, userId, id, {
       status: 'approved', now, decidedBy: userId, reason: checked.waiverReason ?? null, botId: bot.id, decisionId: decision.id,
     });

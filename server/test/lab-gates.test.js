@@ -128,6 +128,30 @@ test('backtest: 29 operaciones no bastan y 30 sí', { skip }, async (t) => {
   assert.equal(gate.current.trades, 30);
 });
 
+test('backtest: el tramo reservado es el que marcó un barrido de esa versión (fase 4), si cabe en la prueba', { skip }, async (t) => {
+  const { pool, gates } = await setup(t);
+  // Las 5 del corte propio (desde la vela 1.260) ganan; después de la 1.400 no hay ninguna.
+  await backtest(pool, { ops: operations(40, { reservedPnl: 1, pnl: -1 }) });
+  let gate = gateOf(await evaluate(gates), 'backtest');
+  assert.deepEqual([gate.passed, gate.current.reservedNetPnl, gate.current.reservedMarked], [true, 5, false]);
+  const sweep = async ({ asset = 'BTC', versionId = 1, reserved }) => pool.query(
+    `INSERT INTO experiments(id,user_id,strategy_id,strategy_version_id,kind,config_json,status,created_at)
+     VALUES ($1,1,1,$2,'sweep',$3,'completed',1)`,
+    [nextExperiment++, versionId, { asset, timeframe: '1h', datasource: 'hyperliquid', from: FROM, to: TO, reserved }],
+  );
+  // De otro activo, de otra versión o fuera del periodo: no cuentan.
+  await sweep({ asset: 'ETH', reserved: { from: BASE + (1_400 * HOUR), to: TO } });
+  await sweep({ versionId: 2, reserved: { from: BASE + (1_400 * HOUR), to: TO } });
+  await sweep({ reserved: { from: TO + HOUR, to: TO + (100 * HOUR) } });
+  gate = gateOf(await evaluate(gates), 'backtest');
+  assert.deepEqual([gate.passed, gate.current.reservedMarked], [true, false]);
+  // El que marcó el barrido de esta versión y activo: ahí no hay ninguna ganadora.
+  await sweep({ reserved: { from: BASE + (1_400 * HOUR), to: TO } });
+  gate = gateOf(await evaluate(gates), 'backtest');
+  assert.deepEqual([gate.passed, gate.current.reservedNetPnl, gate.current.reservedMarked], [false, 0, true]);
+  assert.match(gate.detail, /en el tramo que reservó el barrido el neto es 0 USD/);
+});
+
 test('backtest: el neto del 30 % reservado tiene que ser positivo, no cero', { skip }, async (t) => {
   const { pool, gates } = await setup(t);
   // Neto total positivo, pero el reservado pierde: no vale.

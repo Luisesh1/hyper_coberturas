@@ -10,10 +10,13 @@
  *   temporalidad (`single`, en Hyperliquid, sin parámetros cambiados, con datos y
  *   funding completos y esos costes); no la mejor, para que no se pueda elegir. Su
  *   periodo dura al menos 60 días y acaba en los últimos 30. Al menos N operaciones,
- *   y las que empiezan en el último P % de su periodo (reservedSplit) suman un neto
- *   mayor que 0. El cierre forzado al final del periodo no cuenta para ninguna de las dos.
- *   TODO(merge fase 4, tarea 6): si el periodo reservado se guarda en el experimento
- *   (`config.reserved`) y se prueba aparte, contar esa prueba y no este corte.
+ *   y las que empiezan en su tramo reservado (reservedOf) suman un neto mayor que 0.
+ *   El tramo reservado es el que marcó un barrido o walk-forward de esa versión, activo y
+ *   temporalidad (`config.reserved`, el último 30 % que no usaron) si cae dentro del
+ *   periodo de la prueba: es donde se prueba la combinación elegida con precios que el
+ *   barrido no vio. Si no hay ninguno, el último P % de su propio periodo, cortado igual
+ *   que lo marca un barrido (reservePeriod). El cierre forzado al final del periodo no
+ *   cuenta para ninguna de las dos.
  * - shadow (admite excepción): una sombra de esa versión, activo y temporalidad,
  *   con esos costes y funding completo, con N días hasta su última vela contada y M
  *   operaciones cerradas, sin contar los huecos de velas (shadowEvidence).
@@ -90,16 +93,36 @@ const FLAWS = {
 };
 
 /**
- * El tramo reservado de una prueba: el último P % de su propio periodo, como los
- * barridos (reservePeriod). El único sitio que lo decide.
- * TODO(merge fase 4, tarea 6): usar el reservado marcado en el experimento.
+ * El tramo reservado de una prueba, `{ from, to, marked }`. El único sitio que lo decide:
+ * el último que marcó un barrido o walk-forward (`marked`, de más reciente a más antiguo)
+ * y cabe en su periodo; si no, el último P % de su periodo, como lo marcaría un barrido
+ * (reservePeriod). Lanza si el periodo es demasiado corto para reservar.
  */
-function reservedSplit(run, { interval, reservedPct }) {
-  return reservePeriod({ from: Number(run.actual_from_ms), to: Number(run.actual_to_ms), interval, pct: reservedPct }).reserved;
+function reservedOf(run, { interval, reservedPct, marked = [] }) {
+  const from = Number(run.actual_from_ms);
+  const to = Number(run.actual_to_ms);
+  const fits = marked.find((reserved) => reserved.from >= from && reserved.from < to && reserved.to <= to + interval);
+  if (fits) return { from: fits.from, to: fits.to, marked: true };
+  return { ...reservePeriod({ from, to, interval, pct: reservedPct }).reserved, marked: false };
+}
+
+/** Los tramos reservados que marcaron los barridos y walk-forward, del más reciente al más antiguo. */
+async function markedReserves(userId, { versionId, asset, timeframe }) {
+  const { rows } = await db.query(
+    `SELECT (e.config_json -> 'reserved' ->> 'from')::bigint AS from_ms, (e.config_json -> 'reserved' ->> 'to')::bigint AS to_ms
+       FROM experiments e
+      WHERE e.user_id = $1 AND e.strategy_version_id = $2 AND e.kind IN ('sweep', 'walk_forward')
+        AND e.config_json ->> 'asset' = $3 AND e.config_json ->> 'timeframe' = $4
+        AND jsonb_typeof(e.config_json -> 'reserved') = 'object'
+      ORDER BY e.id DESC
+      LIMIT $5`,
+    [userId, versionId, asset, timeframe, MAX_CANDIDATES]
+  );
+  return rows.filter((row) => row.from_ms != null && row.to_ms != null).map((row) => ({ from: Number(row.from_ms), to: Number(row.to_ms) }));
 }
 
 /** { trades, reservedNetPnl, reserved } de una prueba, sin el cierre forzado del final, o { flaw }. */
-async function measureRun(run, { interval, reservedPct }) {
+async function measureRun(run, { interval, reservedPct, marked }) {
   const { rows: [{ operations }] } = await db.query(
     'SELECT operations_json AS operations FROM experiment_runs WHERE user_id = $1 AND id = $2',
     [run.user_id, run.id]
@@ -107,12 +130,12 @@ async function measureRun(run, { interval, reservedPct }) {
   if (!Array.isArray(operations)) return { flaw: 'pruned' };
   let reserved;
   try {
-    reserved = reservedSplit(run, { interval, reservedPct });
+    reserved = reservedOf(run, { interval, reservedPct, marked });
   } catch {
     return { flaw: 'short' };
   }
   const closed = operations.filter((operation) => operation?.status === 'closed' && !isForcedClose(operation));
-  const inReserve = closed.filter((operation) => Number(operation.entry?.time) >= reserved.from);
+  const inReserve = closed.filter((operation) => Number(operation.entry?.time) >= reserved.from && Number(operation.entry?.time) < reserved.to);
   const reservedNetPnl = round(inReserve.reduce((total, operation) => total + Number(operation.pnl || 0), 0), 4);
   return { trades: closed.length, reservedNetPnl, reserved };
 }
@@ -137,12 +160,13 @@ async function backtestGate(userId, { versionId, asset, timeframe }, policy, now
     [userId, versionId, asset, timeframe, MAX_CANDIDATES]
   );
   const interval = marketDataService.TIMEFRAME_TO_MS[timeframe];
+  const marked = await markedReserves(userId, { versionId, asset, timeframe });
   const flaws = {};
   let latest = null;
   // La última válida, y solo esa.
   for (const run of rows) {
     let flaw = backtestFlaw(run);
-    const measured = flaw ? null : await measureRun(run, { interval, reservedPct: required.reservedPct });
+    const measured = flaw ? null : await measureRun(run, { interval, reservedPct: required.reservedPct, marked });
     flaw ??= measured.flaw ?? null;
     if (flaw) {
       flaws[flaw] = (flaws[flaw] ?? 0) + 1;
@@ -159,7 +183,7 @@ async function backtestGate(userId, { versionId, asset, timeframe }, policy, now
   const isMeasurable = (run) => {
     if (!run.has_operations) return false;
     try {
-      reservedSplit(run, { interval, reservedPct: required.reservedPct });
+      reservedOf(run, { interval, reservedPct: required.reservedPct, marked });
       return true;
     } catch {
       return false;
@@ -168,17 +192,20 @@ async function backtestGate(userId, { versionId, asset, timeframe }, policy, now
   const valid = rows.filter((run) => !backtestFlaw(run) && isMeasurable(run));
   const validRuns = valid.length;
   const validRunsLast7Days = valid.filter((run) => now - Number(run.created_at) <= 7 * DAY).length;
+  const reserveText = ({ reserved }) => (reserved.marked ? 'en el tramo que reservó el barrido' : `en su último ${required.reservedPct} % reservado`);
   const missing = [];
   if (latest) {
     if (latest.periodMs < required.minPeriodDays * DAY) missing.push(`su periodo dura ${latest.periodDays} días y tiene que durar al menos ${required.minPeriodDays}`);
     if (latest.ageMs > required.maxAgeDays * DAY) missing.push(`acaba hace ${latest.ageDays} días y tiene que acabar en los últimos ${required.maxAgeDays}`);
     if (latest.trades < required.trades) missing.push(`tiene ${latest.trades} de ${required.trades} operaciones`);
-    if (!(latest.reservedNetPnl > 0)) missing.push(`en su último ${required.reservedPct} % reservado el neto es ${latest.reservedNetPnl} USD y tiene que ser mayor que 0`);
+    if (!(latest.reservedNetPnl > 0)) missing.push(`${reserveText(latest)} el neto es ${latest.reservedNetPnl} USD y tiene que ser mayor que 0`);
   }
   const passed = Boolean(latest) && !missing.length;
   const current = {
     trades: latest?.trades ?? 0,
     reservedNetPnl: latest?.reservedNetPnl ?? null,
+    // El tramo reservado lo marcó un barrido o walk-forward (y no el último P % de la prueba).
+    reservedMarked: latest?.reserved.marked ?? false,
     runId: latest?.runId ?? null,
     periodDays: latest?.periodDays ?? null,
     ageDays: latest?.ageDays ?? null,
@@ -188,7 +215,7 @@ async function backtestGate(userId, { versionId, asset, timeframe }, policy, now
   const where = `${asset} ${timeframe}`;
   let detail;
   if (passed) {
-    detail = `La última prueba válida en ${where} (#${latest.runId}) dura ${latest.periodDays} días, tiene ${latest.trades} operaciones y gana ${latest.reservedNetPnl} USD en su último ${required.reservedPct} % reservado.`;
+    detail = `La última prueba válida en ${where} (#${latest.runId}) dura ${latest.periodDays} días, tiene ${latest.trades} operaciones y gana ${latest.reservedNetPnl} USD ${reserveText(latest)}.`;
   } else if (latest) {
     detail = `Cuenta solo la última prueba válida en ${where} (#${latest.runId}), y ${missing.join('; ')}.`;
   } else {

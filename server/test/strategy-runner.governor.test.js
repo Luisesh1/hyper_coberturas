@@ -320,6 +320,18 @@ test('configuración por entorno: valores por defecto, propios y no válidos', (
 // ── Con procesos de verdad ────────────────────────────────────────────
 
 /** Regulador manual: el test decide los huecos. */
+/**
+ * Si la regla de salida congelada falla, el trabajo se queda congelado para siempre y
+ * el archivo de pruebas no acaba. Pasado `ms`, se le deja seguir para que la prueba
+ * falle en vez de colgarse: `rescued()` dice si hizo falta.
+ */
+function rescueFrozen(t, governor, ms = 45_000) {
+  let rescued = false;
+  const timer = setTimeout(() => { rescued = true; governor.set(1); }, ms);
+  t.after(() => clearTimeout(timer));
+  return () => rescued;
+}
+
 function manualGovernor(slots) {
   let change = () => {};
   let shed = () => {};
@@ -474,6 +486,53 @@ test('soltar un batch: muere el más reciente con un código propio y libera el 
   governor.shed(); // sin nadie en marcha no hace nada
 });
 
+test('las validaciones de los agentes también se regulan; si se sueltan, «máquina ocupada»', async () => {
+  const governor = manualGovernor(1);
+  const runner = createRunner({ withoutFilter: true, governor });
+  const first = runner.run(batch(spin(1_500)));
+  await running(runner);
+  // Con un solo hueco, la del agente arranca congelada detrás del backtest: sus dos procesos.
+  const agent = assert.rejects(runner.run(raw(job(spin(300), { lane: 'agent' }))), { code: 'RUNNER_UNAVAILABLE', reason: 'busy', message: /ocupada/ });
+  const newest = (await frozen(runner, 1).then(() => running(runner, 2))).slice(2);
+  await waitFor(() => newest.every((pid) => processState(pid) === 'T'), 'la del agente congelada');
+  // La de la persona no espera a nada de eso.
+  assert.match(String(await runner.run(raw(job(HOLD, { lane: 'interactive' })))), /hold/);
+  governor.shed();
+  await agent;
+  assert.deepEqual(newest.map(processState), ['muerto', 'muerto']);
+  assert.match(String(await first), /hold/);
+});
+
+test('una validación de agente congelada 30 s acaba en «máquina ocupada» y deja el hueco al siguiente; un batch congelado sigue', async () => {
+  const { LANES } = require('../src/strategy-runner/run-job');
+  assert.equal(LANES.agent.maxFrozenMs, 30_000);
+  assert.equal(LANES.batch.maxFrozenMs, undefined, 'la cola espera lo que haga falta');
+  const governor = manualGovernor(1);
+  const runner = createRunner({ withoutFilter: true, governor });
+  const backtest = runner.run(batch(spin(300), { timeoutMs: 5_000 }));
+  await running(runner);
+  // Arranca congelada detrás del backtest; después se congela todo.
+  const started = Date.now();
+  const first = runner.run(raw(job(HOLD, { lane: 'agent', timeoutMs: 1_500 }))).then(() => null, (error) => error);
+  // Dos procesos por trabajo: los dos de la del agente, parados.
+  await waitFor(() => runner.batchPids().length === 4 && runner.batchPids().slice(2).every((pid) => processState(pid) === 'T'), 'la del agente congelada', 15_000);
+  const agentPids = runner.batchPids().slice(2);
+  governor.set(0);
+  await sleep(5_000);
+  const second = runner.run(raw(job(HOLD, { lane: 'agent', timeoutMs: 1_500 })));
+  const error = await first;
+  const waited = Date.now() - started;
+  assert.equal(error?.code, 'RUNNER_UNAVAILABLE');
+  assert.equal(error.reason, 'busy');
+  assert.match(error.message, /ocupada/);
+  assert.ok(waited >= 29_000 && waited < 34_000, `esperó ${waited} ms`);
+  assert.deepEqual(agentPids.map(processState), ['muerto', 'muerto'], 'el motor y la estrategia');
+  // El hueco del agente queda libre: la siguiente entra en cuanto el regulador deja.
+  governor.set(2);
+  assert.match(String(await second), /hold/);
+  assert.match(String(await backtest), /hold/, 'el backtest, congelado más de 30 s, sigue');
+});
+
 test('si el cliente aborta con el hijo congelado, muere y libera el hueco', async () => {
   const governor = manualGovernor(1);
   const runner = createRunner({ withoutFilter: true, governor });
@@ -608,8 +667,9 @@ test('el kernel pone un tope de CPU a cada hijo, por si el ejecutor desaparece',
   assert.equal(limits, '90'); // el límite duro
 });
 
-test('un script que se cae solo no se confunde con uno que mató el kernel congelado', async () => {
+test('un script que se cae solo no se confunde con uno que mató el kernel congelado', { timeout: 90_000 }, async (t) => {
   const governor = manualGovernor(1);
+  const rescued = rescueFrozen(t, governor);
   const runner = createRunner({ withoutFilter: true, governor });
   const pending = assert.rejects(runner.run(batch(spin(1_500, `${PROCESS} P.exit(3);`))), { code: 'VALIDATION_ERROR' });
   await running(runner);
@@ -622,6 +682,7 @@ test('un script que se cae solo no se confunde con uno que mató el kernel conge
   for (const end = Date.now() + 10_000; Date.now() < end && !['Z', 'muerto'].includes(processState(pid)););
   governor.set(0);
   await pending;
+  assert.equal(rescued(), false, 'se quedó congelado: la regla no se aplicó');
 });
 
 test('sabe si un proceso está parado de verdad: ni en marcha, ni terminado, ni inexistente', async (t) => {
@@ -639,7 +700,36 @@ test('sabe si un proceso está parado de verdad: ni en marcha, ni terminado, ni 
   assert.equal(isProcessStopped(2 ** 30), false);
 });
 
-test('congelado, si el motor no está parado de verdad, decide el motor y no la regla', async () => {
+test('un nombre de proceso con paréntesis no engaña a la lectura del estado', async (t) => {
+  // Node se pone ese nombre él mismo (/proc/self/comm). No una copia de `sleep`: en
+  // alpine es busybox, que con otro nombre no sabe qué hacer y se va.
+  const script = "require('node:fs').writeFileSync('/proc/self/comm', 'x) R (y'); setTimeout(() => {}, 30_000);";
+  const child = spawn(process.execPath, ['-e', script], { stdio: 'ignore' });
+  t.after(() => child.kill('SIGKILL'));
+  await waitFor(() => fs.readFileSync(`/proc/${child.pid}/stat`, 'latin1').includes('(x) R (y)'), 'en marcha');
+  child.kill('SIGSTOP');
+  await waitFor(() => isProcessStopped(child.pid), 'parado, aunque el nombre diga «) R»');
+});
+
+test('congelado, si el motor aún no está parado al irse la estrategia, se vuelve a mirar un rato', { timeout: 90_000 }, async (t) => {
+  const governor = manualGovernor(1);
+  const rescued = rescueFrozen(t, governor);
+  // El SIGSTOP tarda en surtir efecto bajo carga: las primeras lecturas dicen «en marcha».
+  let reads = 0;
+  const runner = createRunner({ withoutFilter: true, governor, isStopped: () => { reads += 1; return reads > 3; } });
+  const pending = assert.rejects(runner.run(batch(spin(1_500, `${PROCESS} P.exit(3);`))), { code: 'VALIDATION_ERROR' });
+  await running(runner);
+  const [pid] = runner.batchPids().filter((each) => fs.readFileSync(`/proc/${each}/cmdline`, 'utf8').includes('strategy-child.js'));
+  const cpuTicks = () => { try { return Number(fs.readFileSync(`/proc/${pid}/stat`, 'utf8').split(') ')[1].split(' ')[11]); } catch { return Infinity; } };
+  await waitFor(() => cpuTicks() >= 20, 'el script en marcha', 30_000);
+  for (const end = Date.now() + 10_000; Date.now() < end && !['Z', 'muerto'].includes(processState(pid)););
+  governor.set(0);
+  await pending; // sin seguir: la regla se aplica en cuanto el motor está parado
+  assert.equal(rescued(), false, 'se quedó congelado: no se volvió a mirar');
+  assert.ok(reads >= 4, `${reads} lecturas`);
+});
+
+test('congelado, si el motor no está parado de verdad, decide el motor y no la regla', { timeout: 90_000 }, async () => {
   const governor = manualGovernor(1);
   // Como si el motor ya hubiera salido con su resultado aún sin leer: la regla no lo juzga.
   const runner = createRunner({ withoutFilter: true, governor, isStopped: () => false });

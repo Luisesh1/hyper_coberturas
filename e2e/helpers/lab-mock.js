@@ -5,6 +5,9 @@
 const path = require('path');
 const { expect } = require('@playwright/test');
 const { answerLab, createLabState } = require('./lab-experiments');
+const { getStrategyGuide } = require('../../server/src/strategy-runner/contract/guide');
+const { LEGACY_DEFINITION, readDefinition } = require('../../server/src/strategy-runner/contract/params');
+const { describeModule } = require('../../server/src/strategy-runner/contract/runtime-v2');
 
 const SHOTS = process.env.E2E_SHOTS;
 const HEDGE_REASON = 'Una cuenta de coberturas no puede usarla un bot: Hyperliquid mantiene una sola posición por activo y se mezclarían.';
@@ -73,6 +76,14 @@ function createState() {
     contents: {}, // el código de las versiones que se guardan durante la prueba
     ...createLabState(),
   };
+}
+
+/** Lo que respondería el ejecutor al describir un código. Aquí solo llegan las plantillas y lo que escribe la prueba. */
+function describeDraft(source) {
+  if (!/\bonBar\b/.test(source)) return LEGACY_DEFINITION;
+  const module = { exports: {} };
+  new Function('module', source)(module); // eslint-disable-line no-new-func
+  return readDefinition(describeModule(module.exports));
 }
 
 async function mockApi(page, state, theme = 'dark') {
@@ -160,6 +171,10 @@ async function mockApi(page, state, theme = 'dark') {
     if ((m = at.match(/^\/strategies\/versions\/(\d+)\/diff\/(\d+)$/))) return send(state.diffs[`${m[1]}/${m[2]}`] || { source: [], params: [], indicators: [] });
     if ((m = at.match(/^\/strategies\/versions\/(\d+)$/))) {
       return send({ ...state.versions.find((v) => v.id === Number(m[1])), scriptSource: SOURCE, params: { fastPeriod: 9 }, indicators: [], contract: 'legacy', ...state.contents[m[1]] });
+    }
+    if (at === '/strategy-guide' && method === 'GET') return send(getStrategyGuide());
+    if (at === '/strategy-guide/describe') {
+      try { return send(describeDraft(body.scriptSource)); } catch (error) { return fail(400, error.message, 'VALIDATION_ERROR'); }
     }
     return answerLab(state, { at, method, body, url: new URL(request.url()), send, fail });
   });

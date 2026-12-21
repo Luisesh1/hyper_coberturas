@@ -5,9 +5,12 @@ import { UnsavedOffer } from '../../../components/shared/UnsavedOffer';
 import { CodePanel } from '../components/CodePanel';
 import { ParamsPanel } from '../components/ParamsPanel';
 import { StrategyData } from '../components/StrategyData';
+import { StrategyGuide } from '../components/StrategyGuide';
 import { Tag } from '../components/Tag';
 import { TrialPanel } from '../components/TrialPanel';
 import { ValidationResult } from '../components/ValidationResult';
+import { useStrategyDefinition } from '../hooks/useStrategyDefinition';
+import { describeExtraSeriesProblem } from '../lib/extraSeries';
 import { describeLabError } from '../lib/labErrors';
 import { strategyPath } from '../labRoutes';
 import ui from '../Lab.module.css';
@@ -23,6 +26,8 @@ function DraftState({ isDirty, base }) {
 
 export function CodeView({ strategy, draft, trial, savedTrials, base, indicators, bots, onSaveVersion, onTry }) {
   const { form, errors, saveError, isSaving, isDirty } = draft;
+  const declared = useStrategyDefinition(form.scriptSource);
+  const seriesProblem = describeExtraSeriesProblem(declared.definition, form.timeframe, form.assetUniverse.split(','));
   return (
     <>
       <UnsavedOffer copy={draft.copy} />
@@ -55,10 +60,16 @@ export function CodeView({ strategy, draft, trial, savedTrials, base, indicators
         <aside className={ui.stack}>
           <div className={ui.card}>
             <div className={ui.stack}>
-              <ParamsPanel value={form.defaultParams} onChange={(value) => draft.update('defaultParams', value)} error={errors.defaultParams} />
+              <ParamsPanel
+                value={form.defaultParams} onChange={(value) => draft.update('defaultParams', value)} error={errors.defaultParams} schema={declared.definition?.params}
+                hint={declared.definition ? 'Los que declara el código en params. Aquí cambias su valor, no el código.' : undefined}
+              />
+              {declared.error && <p className={ui.error} role="alert">No se pueden leer los parámetros del código: {describeLabError(declared.error)}</p>}
+              {seriesProblem && <Notice tone="warn">{seriesProblem}</Notice>}
               <StrategyData form={form} errors={errors} onUpdate={draft.update} />
             </div>
           </div>
+          <div className={ui.card}><StrategyGuide /></div>
           {bots.length > 0 && (
             <Notice tone="info" actions={<Link className="btn btn-secondary" to={strategyPath(strategy.id, 'despliegue')}>Ver los bots</Link>}>
               Los bots siguen con su versión aunque cambies el código. Actualízalos cuando quieras aplicar los cambios.

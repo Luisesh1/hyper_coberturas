@@ -160,6 +160,13 @@ const createExperimentSchema = z.strictObject({
   if ((input.versionId == null) === (input.strategyId == null)) {
     ctx.addIssue({ code: 'custom', path: ['versionId'], message: 'indica versionId o strategyId, y solo uno de los dos' });
   }
+  const isMulti = input.kind === 'sweep' || input.kind === 'walk_forward';
+  if (isMulti && (input.ranges == null || !Object.keys(input.ranges).length)) {
+    ctx.addIssue({ code: 'custom', path: ['ranges'], message: 'indica al menos un parámetro que variar' });
+  }
+  if (input.kind === 'walk_forward' && input.windows == null) {
+    ctx.addIssue({ code: 'custom', path: ['windows'], message: 'indica cuántas ventanas, de 1 a 12' });
+  }
   checkPeriod(input.config, config.lab.maxCandles, ctx);
 });
 

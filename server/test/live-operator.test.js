@@ -77,7 +77,7 @@ test('abrir: tamaño al paso del activo, el SL justo después del llenado y ante
 
 test('parcial real: reduce-only, al paso del activo, y el SL pasa al nuevo tamaño antes de quitar el anterior', async (t) => {
   const { exchange, run } = setup(t);
-  await run([{ kind: 'open', side: 'long', size: { usd: 2_469 }, reason: 'a' }], { sizing: { stopLossPct: 2 } });
+  await run([{ kind: 'open', side: 'long', size: { usd: 2_469 }, reason: 'a' }], { sizing: { stopLossPct: 2, sizeUsd: 5_000 } });
   assert.equal(exchange.position().qty, 1.2345);
   const before = exchange.sent().length;
 
@@ -623,3 +623,12 @@ test('un SL nuevo sin confirmar no se manda otra vez al cambiar de vela; al sabe
   assert.deepEqual(exchange.triggers(), [{ kind: 'sl', size: 0.25, triggerPx: 1960 }]);
   assert.equal(store.state.resize, null);
 });
+
+test('la estrategia no abre más que el tamaño del bot: se recorta', async (t) => {
+  const { exchange, run } = setup(t);
+  const result = await run([{ kind: 'open', side: 'long', size: { usd: 50_000 }, reason: 'a' }]);
+  assert.deepEqual(result.failed, []);
+  // 1000 USD configurados a 2000: 0.5, no 25.
+  assert.equal(exchange.position().qty, 0.5);
+});
+

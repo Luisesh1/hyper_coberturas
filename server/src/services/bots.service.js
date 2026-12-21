@@ -10,6 +10,7 @@ const marketDataService = require('./market-data.service');
 const versionsService = require('./lab/strategy-versions.service');
 const botFills = require('./lab/bot-fills.service');
 const botOperations = require('./lab/bot-operations.service');
+const config = require('../config');
 const { getActivationBlock } = require('./bot-activation');
 const botRegistry = require('./bot.registry');
 const { readPendingChanges } = require('./lab/pending-changes');
@@ -93,7 +94,8 @@ function mapBot(row, hasPendingChanges = null) {
     stopLossPct: row.stop_loss_pct != null ? Number(row.stop_loss_pct) : null,
     takeProfitPct: row.take_profit_pct != null ? Number(row.take_profit_pct) : null,
     status: row.status,
-    activationBlock: getActivationBlock(),
+    activationBlock: getActivationBlock({ executionProfile: row.execution_profile ?? 'legacy' }),
+    parityEnabled: config.bots.parityEnabled,
     pendingStop: botRegistry.getPendingStop(row.user_id, row.id),
     lastCandleAt: row.last_candle_at ? Number(row.last_candle_at) : null,
     lastSignalHash: row.last_signal_hash || null,
@@ -301,7 +303,8 @@ async function assertNoPosition(userId, row, action) {
 
 /**
  * Con qué ejecución queda el bot. Solo una persona lo pasa a `parity` (`person`: con
- * su sesión web, ver session-actor.js); un agente no lo cambia y nunca vuelve a `legacy`.
+ * su sesión web, ver session-actor.js), y solo con BOTS_PARITY_ENABLED; un agente no lo
+ * cambia y nunca vuelve a `legacy`.
  * Lanza si una persona va a cambiar un bot `legacy` sin haber aceptado los cambios.
  */
 function resolveProfile(current, bot, { person, acceptParity }) {
@@ -310,10 +313,13 @@ function resolveProfile(current, bot, { person, acceptParity }) {
   if (!KNOWN_EXECUTION_PROFILES.includes(profile)) {
     throw new AppError(`Este bot usa una ejecución que esta versión del servidor no conoce (${profile}): no se puede cambiar aquí`, { status: 409, code: 'EXECUTION_PROFILE_UNKNOWN' });
   }
-  if (!person) {
+  if (!person || !config.bots.parityEnabled) {
     if (bot.sizingMode === 'pct_equity' && profile !== 'parity') {
-      throw new ValidationError('El tamaño en % del capital solo funciona con la ejecución nueva');
+      throw new ValidationError(config.bots.parityEnabled
+        ? 'El tamaño en % del capital solo funciona con la ejecución nueva'
+        : 'El tamaño en % del capital necesita la ejecución nueva, que aún no está activada en este servidor');
     }
+    // Sin el interruptor, como antes: nada pasa a la ejecución nueva.
     return current ? null : 'legacy';
   }
   if (profile === 'legacy' && current && acceptParity !== true) {
@@ -418,9 +424,14 @@ async function updateBot(userId, botId, { expectedUpdatedAt = null, ...input }, 
   const changesParams = !isDeepStrictEqual(bot.params, current.params);
   // Las órdenes de SL/TP de una posición abierta ya están puestas: cambiarlo aquí no las tocaría.
   const changesProtection = bot.stopLossPct !== current.stopLossPct || bot.takeProfitPct !== current.takeProfitPct;
-  const withoutPosition = usesDraft || changesParams || changesProtection || bot.accountId !== current.accountId || bot.asset !== current.asset;
+  // Pasar a la ejecución nueva, o cambiar cómo se calcula el tamaño, con una posición
+  // abierta la dejaría con SL/TP y un registro de la ejecución anterior.
+  const changesExecution = (executionProfile != null && executionProfile !== current.executionProfile)
+    || bot.sizingMode !== current.sizingMode;
+  const withoutPosition = usesDraft || changesParams || changesProtection || changesExecution
+    || bot.accountId !== current.accountId || bot.asset !== current.asset;
   if (withoutPosition) {
-    await assertNoPosition(userId, row, 'cambiar la versión, los parámetros, el SL/TP, la cuenta o el activo');
+    await assertNoPosition(userId, row, 'cambiar la versión, los parámetros, el SL/TP, la ejecución, el modo de tamaño, la cuenta o el activo');
   }
 
   const emptyWallet = bot.accountId === current.accountId ? null : await checkWallet(userId, bot.accountId);

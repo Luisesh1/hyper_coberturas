@@ -83,7 +83,7 @@ CREATE TABLE IF NOT EXISTS live_requests (
   config_json         JSONB NOT NULL DEFAULT '{}'::jsonb,
   note                TEXT,
   -- La aplicación (MCP) que la pidió; NULL si fue la persona en la web.
-  -- TODO(merge fase 3): FOREIGN KEY (user_id, created_by_grant_id) REFERENCES agent_grants (user_id, id).
+  -- Su clave foránea a agent_grants (user_id, id) la pone 075_grant_owner_fkeys.sql.
   created_by_grant_id INTEGER,
   status              VARCHAR(10) NOT NULL DEFAULT 'pending'
                       CHECK (status IN ('pending', 'approved', 'rejected', 'expired')),

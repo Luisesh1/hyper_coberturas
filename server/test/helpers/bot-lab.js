@@ -50,7 +50,7 @@ async function setupLab(t, databaseUrl, { gates = false } = {}) {
   };
   const analyze = strategyEngine.analyzeIndicatorUsage;
   const patches = [
-    [config.bots, { liveActivationEnabled: true }],
+    [config.bots, { liveActivationEnabled: true, parityEnabled: true }],
     ...(gates ? [] : [[liveGates, { checkLiveGates: async () => ({ gates: [], decision: 'real', exemption: null, waiverReason: null }) }]]),
     [marketDataService, { getCandles: async () => candles(), getCachedCandles: () => null }],
     [strategyEngine, {

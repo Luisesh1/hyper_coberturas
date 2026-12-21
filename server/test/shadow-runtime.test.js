@@ -42,6 +42,10 @@ async function setup(t) {
   await pool.query(`INSERT INTO strategy_versions(id,strategy_id,number,script_source,params_json,contract,content_hash,created_by_user_id,created_at)
     VALUES (1,1,1,$1,'{"rapida":3}','v2','h1',1,1),(2,2,1,$1,'{}','v2','h2',2,1),
            (3,1,2,$1,'{}','v2','h3',1,1),(4,1,3,'module.exports.evaluate = () => ({ type: "hold" });','{}','legacy','h4',1,1)`, [V2_SOURCE]);
+  // La aplicación 7 de la persona 1 (agent_grants, 057): una sombra que inicia la cita (075).
+  await pool.query("INSERT INTO oauth_clients VALUES ('c1','Agente','{http://localhost/callback}',1)");
+  await pool.query(`INSERT INTO agent_grants(id,user_id,client_id,client_name,redirect_uri,scopes,resource,created_at)
+    VALUES (7,1,'c1','Agente','http://localhost/callback','{research}','http://localhost/mcp',1)`);
 
   const marketDataService = require('../src/services/market-data.service');
   const strategyEngine = require('../src/services/strategy-engine.service');
@@ -184,6 +188,23 @@ test('una sombra opera sin llamar nunca a getTradingService ni firmar nada', { s
   assert.deepEqual(operations.map(({ side, status }) => [side, status]), [['long', 'closed'], ['short', 'closed']]);
   assert.equal(operations[0].entry.time, world.candles[2].closeTime);
   assert.equal(operations[1].exits.at(-1).time, world.candles[6].closeTime);
+});
+
+test('con la ejecución nueva apagada (BOTS_PARITY_ENABLED), la sombra arranca y opera igual', { skip }, async (t) => {
+  const config = require('../src/config');
+  const { world, shadows, pass } = await setup(t);
+  const original = config.bots.parityEnabled;
+  t.after(() => { config.bots.parityEnabled = original; });
+  config.bots.parityEnabled = false;
+  world.plan = { 2: [{ kind: 'open', side: 'long', reason: 'entrada' }], 4: [{ kind: 'close', reason: 'salida' }] };
+  const bot = await startOne(shadows);
+  assert.equal(bot.executionProfile, 'parity');
+  world.now = BASE + (6 * HOUR) + 60_000;
+  await pass();
+  assert.deepEqual(world.evaluated.map(({ index }) => index), [2, 3, 4, 5]);
+  assert.deepEqual(world.trading, []);
+  const operations = shadows.operationsFromShadow(await shadows.getShadow(1, bot.id));
+  assert.deepEqual(operations.map(({ status }) => status), ['closed']);
 });
 
 test('la sexta sombra activa de una persona se rechaza con 400', { skip }, async (t) => {

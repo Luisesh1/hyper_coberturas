@@ -250,6 +250,50 @@ for (const size of SIZES) {
         await check('bot-desde-version');
       });
 
+      test('una versión guardada por una aplicación: cambiar un bot o crear uno pide que lo confirmes tú', async () => {
+        state.versions.find(({ id }) => id === 103).createdByApp = 'Claude';
+        await page.goto('/laboratorio/11/despliegue?version=103');
+        await expect(page.getByText('Guardada por la aplicación «Claude»')).toBeVisible();
+        await page.getByRole('button', { name: 'Cambiar el bot #12 a la v3' }).click();
+        const dialog = page.getByRole('dialog');
+        await expect(dialog).toContainText('la guardó la aplicación «Claude», no tú');
+        await expect(dialog).toContainText('de la v2 a la v3');
+        await check('cambiar-bot-app');
+        await dialog.getByRole('button', { name: 'Cancelar' }).click();
+        await expect(dialog).toBeHidden();
+
+        await page.goto('/laboratorio/bots?bot=nuevo&estrategia=11&version=103');
+        await expect(page.getByText(/Guardada por la aplicación «Claude», no por ti/)).toBeVisible();
+        await check('bot-version-app');
+        await page.getByRole('button', { name: /Cuenta Hyperliquid/ }).click();
+        await page.getByRole('listbox').getByRole('option').first().click();
+        await page.getByRole('button', { name: 'Crear bot' }).click();
+        await expect(page.getByRole('dialog')).toContainText('la guardó la aplicación «Claude», no tú');
+        await check('crear-bot-app');
+      });
+
+      test('una estrategia que creó una aplicación lo dice, y crear un bot con su borrador pide que lo confirmes tú', async () => {
+        state.strategies[0].createdByApp = 'ChatGPT';
+        const running = state.experiments.find(({ id: one }) => one === 35);
+        Object.assign(running, { status: 'cancelled', cancelledByApp: 'ChatGPT' });
+        Object.assign(running.runs[0], { status: 'cancelled' });
+        await page.goto('/laboratorio');
+        await expect(page.getByRole('link', { name: /Squeeze con EMA 55/ })).toContainText('Creada por la aplicación «ChatGPT»');
+        await check('estrategia-app');
+        await page.goto('/laboratorio/11/experimentos?prueba=35');
+        await expect(page.getByTestId('strategy-origin')).toHaveText('Creada por la aplicación «ChatGPT». Revisa su código antes de llevarla a una cuenta.');
+        await expect(page.getByRole('region', { name: 'Prueba 35' })).toContainText('Cancelada por la aplicación «ChatGPT» antes de que terminara');
+        await check('cancelada-app');
+
+        await page.goto('/laboratorio/bots?bot=nuevo&estrategia=11');
+        await expect(page.getByText(/Creada por la aplicación «ChatGPT», no por ti/)).toBeVisible();
+        await page.getByRole('button', { name: /Cuenta Hyperliquid/ }).click();
+        await page.getByRole('listbox').getByRole('option').first().click();
+        await page.getByRole('button', { name: 'Crear bot' }).click();
+        await expect(page.getByRole('dialog')).toContainText('la creó la aplicación «ChatGPT», no tú');
+        await check('crear-bot-borrador-app');
+      });
+
       test('indicadores: se edita y se avisa antes de perderlo', async () => {
         await page.goto('/laboratorio/indicadores');
         if (isPhone) await check('indicadores-lista');
@@ -299,6 +343,30 @@ for (const size of SIZES) {
         await expect(page.getByText(/Se guardó sin los parámetros/)).toBeVisible();
         await check('ensayo-sin-parametros');
         expect(await page.evaluate(() => JSON.stringify(localStorage))).not.toContain('zzz-clave');
+      });
+
+      test('pestañas y enlaces: caben sin desplazarse a los lados y, en táctil, se pulsan bien', async () => {
+        // Cada grupo de pestañas cabe entero; en táctil, cada una y cada enlace miden 44 px.
+        const reach = async () => {
+          const report = await page.evaluate((touch) => {
+            const tooWide = [...document.querySelectorAll('main nav, main [role="group"]')]
+              .filter((el) => el.scrollWidth > el.clientWidth + 1).map((el) => el.getAttribute('aria-label'));
+            const small = touch ? [...document.querySelectorAll('main nav a, main [role="group"] button, main p > a')]
+              .filter((el) => el.getBoundingClientRect().height > 0 && el.getBoundingClientRect().height < 43.5).map((el) => el.textContent.trim()) : [];
+            return { tooWide, small };
+          }, isPhone);
+          expect(report).toEqual({ tooWide: [], small: [] });
+        };
+        await page.goto('/laboratorio/11/versiones?version=103');
+        await expect(page.getByRole('heading', { name: 'Versión 3' })).toBeVisible();
+        await reach();
+        await page.goto('/laboratorio/11/experimentos?prueba=34');
+        await expect(page.getByText('Ganó', { exact: false }).first()).toBeVisible({ timeout: 10_000 });
+        await reach();
+        await page.goto('/laboratorio/999');
+        await expect(page.getByRole('link', { name: 'Volver a las estrategias' }).last()).toBeVisible();
+        await reach();
+        await shot(page, `alcance-${id}`);
       });
 
       test('un fallo al cargar no dice que no hay nada', async () => {

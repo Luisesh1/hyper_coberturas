@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom';
 import { LAB, VIEWS, strategyPath } from '../labRoutes';
 import ui from '../Lab.module.css';
 import { ActionsMenu } from './ActionsMenu';
+import { ByApp } from './ByApp';
 import styles from './StrategyHeader.module.css';
 
 /** Nombre de la estrategia y sus cuatro vistas. `counts`: cuántas hay en cada una, si se sabe. */
@@ -22,6 +23,11 @@ export function StrategyHeader({ strategy, view, counts = {}, menu = [] }) {
         <span className={`${ui.muted} ${styles.market}`}>{(strategy.assetUniverse || []).join(', ')} · {strategy.timeframe}</span>
         {menu.length > 0 && <ActionsMenu items={menu} />}
       </header>
+      {strategy.createdByApp && (
+        <p className={`${ui.muted} ${styles.origin}`} data-testid="strategy-origin">
+          <ByApp verb="Creada" name={strategy.createdByApp} />. Revisa su código antes de llevarla a una cuenta.
+        </p>
+      )}
       <nav ref={tabs} className={styles.tabs} aria-label={`Vistas de ${strategy.name}`}>
         {VIEWS.map(({ id, label }) => (
           <Link key={id} to={strategyPath(strategy.id, id)} aria-current={id === view ? 'page' : undefined}>

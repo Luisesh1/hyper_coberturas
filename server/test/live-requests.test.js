@@ -121,6 +121,27 @@ test('aprobar crea un bot real en borrador, sin posición, con la ejecución nue
   assert.equal(stored.decidedByUserId, 1);
 });
 
+test('con la ejecución nueva apagada (BOTS_PARITY_ENABLED), aprobar no crea el bot y lo dice; la sombra y la solicitud siguen', { skip }, async (t) => {
+  const config = require('../src/config');
+  const { pool, service, shadowId, person } = await setup(t);
+  const original = config.bots.parityEnabled;
+  t.after(() => { config.bots.parityEnabled = original; });
+  config.bots.parityEnabled = false;
+  // Pedirlo sí: la solicitud queda pendiente.
+  const { request } = await service.proposeLive(1, { shadowId, note: 'lista' }, { now: NOW });
+  assert.equal(request.status, 'pending');
+  await assert.rejects(service.approveLive(1, request.id, APPROVAL, { actor: person, now: NOW }), (error) => (
+    error.status === 409 && error.code === 'BOT_PARITY_DISABLED' && /aún no tiene activada la ejecución nueva/.test(error.message) && /sigue pendiente/.test(error.message)
+  ));
+  assert.deepEqual(await liveBots(pool), []);
+  assert.equal((await service.getRequest(1, request.id, { now: NOW })).status, 'pending');
+  assert.equal((await pool.query('SELECT count(*)::int AS n FROM strategy_decisions')).rows[0].n, 0);
+  // Encendida, la misma solicitud se aprueba.
+  config.bots.parityEnabled = true;
+  const bot = await service.approveLive(1, request.id, APPROVAL, { actor: person, now: NOW });
+  assert.equal(bot.executionProfile, 'parity');
+});
+
 test('aprobar dos veces, también a la vez, da un solo bot; con otros valores, 409', { skip }, async (t) => {
   const { pool, service, shadowId, person } = await setup(t);
   const { request } = await service.proposeLive(1, { shadowId }, { now: NOW });
@@ -273,6 +294,9 @@ test('confirmar con `confirm: true` literal y límites dentro de rango', { skip 
 
 test('rutas: con una clave de aplicación aprobar da 401; con la sesión web, el bot; lo ajeno, 404', { skip }, async (t) => {
   const { pool, shadowId } = await setup(t);
+  // La concesión 7 existe: created_by_grant_id es una clave foránea (075).
+  await pool.query("INSERT INTO oauth_clients VALUES ('c1','Agente','{http://localhost/callback}',1)");
+  await pool.query("INSERT INTO agent_grants(id,user_id,client_id,client_name,redirect_uri,scopes,resource,created_at) VALUES (7,1,'c1','Agente','http://localhost/callback','{read}','r',1)");
   const authService = require('../src/services/auth.service');
   const { errorHandler } = require('../src/middleware/errorHandler');
   const labRoutes = require('../src/routes/lab.routes');

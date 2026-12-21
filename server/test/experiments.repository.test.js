@@ -64,13 +64,13 @@ test('055 se puede repetir, solo añade tablas y no usa CASCADE', { skip }, asyn
   const { rows } = await pool.query(
     `SELECT conrelid::regclass::text AS t, conname, confdeltype AS d FROM pg_constraint
       WHERE contype = 'f' AND conrelid::regclass::text = ANY($1)`, [NEW_TABLES]);
-  assert.equal(rows.length, 7);
+  assert.equal(rows.length, 9); // siete de 055, y de 057 la autoría de una decisión y quién canceló una prueba
   assert.deepEqual(rows.filter((r) => r.d !== 'r'), [], 'todas RESTRICT');
   // La versión anterior no conoce estas tablas: ninguna de las suyas puede depender de ellas.
   const { rows: inbound } = await pool.query(
     `SELECT conrelid::regclass::text AS t FROM pg_constraint
       WHERE contype = 'f' AND confrelid::regclass::text = ANY($1) AND NOT conrelid::regclass::text = ANY($1)`, [NEW_TABLES]);
-  assert.deepEqual(inbound, []);
+  assert.deepEqual(inbound, [{ t: 'agent_experiments' }], 'solo una tabla también nueva, de 057');
 });
 
 /** Nodos del plan que leen experiment_runs: [tipo, índice]. */
@@ -92,7 +92,8 @@ test('las consultas de la cola usan sus índices aunque haya mucho historial', {
   const queries = {
     previa: [experiments.SQL.hasWork, [5000], ['experiment_runs_lease_idx', 'experiment_runs_pending_idx']],
     turnos: [experiments.SQL.usersByTurn, [5000], ['experiment_runs_pending_idx']],
-    siguiente: [experiments.SQL.nextRun, [1, 5000], ['experiment_runs_pending_idx']],
+    // Las en marcha (pocas, una por hueco) por su índice parcial: un barrido ocupa un hueco.
+    siguiente: [experiments.SQL.nextRun, [1, 5000], ['experiment_runs_lease_idx', 'experiment_runs_pending_idx']],
     vencidas: [experiments.SQL.recoverExpired, [5000, 3], ['experiment_runs_lease_idx', 'experiment_runs_pkey']],
   };
   for (const [name, [sql, params, indexes]] of Object.entries(queries)) {
@@ -110,7 +111,7 @@ test('crear guarda el experimento y una ejecución por combinación', { skip }, 
   const single = await create(1);
   assert.deepEqual(single, {
     id: single.id, userId: 1, strategyId: 1, versionId: 1, hypothesis: 'sube', kind: 'single',
-    config: CONFIG, status: 'pending', createdAt: 10, startedAt: null, finishedAt: null,
+    config: CONFIG, status: 'pending', createdAt: 10, startedAt: null, finishedAt: null, createdByApp: null, cancelledByApp: null,
   });
   const run = await onlyRun(1, single.id);
   assert.deepEqual([run.status, run.from, run.to, run.params, run.attempts], ['pending', 1000, 2000, {}, 0]);
@@ -220,7 +221,7 @@ test('reclamar devuelve lo necesario para ejecutar y marca el experimento en mar
 
 test('trabajadores simultáneos nunca reclaman lo mismo', { skip }, async (t) => {
   await setup(t);
-  await sweep(1, 6);
+  for (let i = 0; i < 6; i++) await create(1);
   const runs = await Promise.all(Array.from({ length: 8 }, () => claim(100)));
   const ids = runs.filter(Boolean).map((r) => r.id);
   assert.equal(ids.length, 6, 'ninguno se va de vacío habiendo trabajo');
@@ -233,7 +234,11 @@ test('va primero el usuario atendido hace más tiempo: A con 50 y B con 1, B ent
   await sweep(1, 50);
   await create(2);
   const order = [];
-  for (let i = 0; i < 4; i++) order.push((await claim(100)).userId); // misma hora: no depende del reloj
+  for (let i = 0; i < 4; i++) { // misma hora: no depende del reloj
+    const run = await claim(100);
+    order.push(run.userId);
+    await experiments.finishRun(run.id, run.leaseToken, OK); // un barrido no ocupa más de un hueco
+  }
   assert.deepEqual(order, [1, 2, 1, 1]);
 });
 
@@ -243,10 +248,118 @@ test('los turnos rotan entre todos, también con trabajadores simultáneos y con
   await sweep(2, 6);
   await sweep(3, 6);
   const order = [];
-  for (const now of [900, 500, 100, 800, 50, 10]) order.push((await claim(now)).userId);
+  for (const now of [900, 500, 100, 800, 50, 10]) {
+    const run = await claim(now);
+    order.push(run.userId);
+    await experiments.finishRun(run.id, run.leaseToken, OK);
+  }
   assert.deepEqual(order, [1, 2, 3, 1, 2, 3]);
   const together = await Promise.all([claim(5), claim(5), claim(5)]);
   assert.deepEqual(together.map((r) => r.userId).sort(), [1, 2, 3]);
+  // Cada barrido ya tiene una en marcha: ninguno ocupa un segundo hueco.
+  assert.equal(await claim(5), null);
+});
+
+/** Lo lanza un agente de `userId` con la aplicación `name`, como hace el MCP. */
+async function byAgent(pool, userId, experiment, name = 'Claude') {
+  const { rows: [{ id: grantId }] } = await pool.query(
+    `WITH c AS (INSERT INTO oauth_clients (id, name, redirect_uris, created_at)
+                VALUES ('c-' || gen_random_uuid(), $2, ARRAY['https://x.test/cb'], 1) RETURNING id)
+     INSERT INTO agent_grants (user_id, client_id, client_name, redirect_uri, scopes, resource, created_at)
+     SELECT $1, c.id, $2, 'https://x.test/cb', ARRAY['read','research'], 'https://h.test/mcp', 1 FROM c RETURNING id`,
+    [userId, name]);
+  await pool.query(
+    `INSERT INTO agent_experiments (experiment_id, user_id, grant_id, idempotency_key, request_hash)
+     VALUES ($1, $2, $3, gen_random_uuid()::text, 'h')`, [experiment.id, userId, grantId]);
+  return experiment;
+}
+
+test('lo de un agente espera a lo de la persona, aunque llegara antes', { skip }, async (t) => {
+  const pool = await setup(t);
+  const agent = await byAgent(pool, 1, await sweep(1, 2));
+  const own = await create(1, { now: 20 });
+  await create(2, { now: 30 });
+  const order = [];
+  for (let i = 0; i < 4; i++) {
+    const run = await claim(100);
+    order.push([run.userId, run.experimentId]);
+    await experiments.finishRun(run.id, run.leaseToken, OK); // un barrido no ocupa más de un hueco
+  }
+  assert.deepEqual(order, [[1, own.id], [2, 3], [1, agent.id], [1, agent.id]], 'la persona primero; el turno entre usuarios no cambia');
+  assert.equal(await claim(101), null);
+});
+
+test('lo de un agente que lleva más de 30 minutos esperando compite por orden de llegada', { skip }, async (t) => {
+  const pool = await setup(t);
+  const MIN = 60_000;
+  const agent = await byAgent(pool, 1, await create(1, { now: 0 }));
+  const own = await create(1, { now: 5 * MIN });
+  assert.equal(experiments.AGENT_PATIENCE_MS, 30 * MIN);
+  // A los 30 minutos justos todavía espera; pasados, va por orden de llegada, y llegó antes.
+  const { rows: [{ id: first }] } = await pool.query(experiments.SQL.nextRun, [1, 30 * MIN]);
+  assert.equal((await pool.query('SELECT experiment_id FROM experiment_runs WHERE id = $1', [first])).rows[0].experiment_id, own.id);
+  assert.equal((await claim(30 * MIN + 1)).experimentId, agent.id);
+  assert.equal((await claim(30 * MIN + 2)).experimentId, own.id);
+});
+
+/** Toma y termina de una en una; devuelve de qué experimento era cada una. */
+async function drain(now, step = 1) {
+  const order = [];
+  for (let at = now; ; at += step) {
+    const run = await claim(at);
+    if (!run) return order;
+    order.push(run.experimentId);
+    await experiments.finishRun(run.id, run.leaseToken, OK);
+  }
+}
+
+test('un barrido de una persona no deja esperando a la prueba que lanza después: se turnan', { skip }, async (t) => {
+  await setup(t);
+  const big = await sweep(1, 5);
+  const quick = await create(1, { now: 20 });
+  const names = { [big.id]: 'sweep', [quick.id]: 'single' };
+  assert.deepEqual((await drain(100)).map((id) => names[id]), ['sweep', 'single', 'sweep', 'sweep', 'sweep', 'sweep']);
+});
+
+test('dos barridos de la misma persona se turnan, y el reparto entre usuarios sigue igual', { skip }, async (t) => {
+  await setup(t);
+  const a = await sweep(1, 3);
+  const b = await sweep(1, 3, { versionId: 4, now: 11 });
+  const other = await sweep(2, 2, { now: 12 });
+  const names = { [a.id]: 'a', [b.id]: 'b', [other.id]: 'u2' };
+  assert.deepEqual((await drain(100)).map((id) => names[id]), ['a', 'u2', 'b', 'u2', 'a', 'b', 'a', 'b']);
+});
+
+test('un barrido de un agente que lleva rato esperando no se adelanta a lo que la persona lanza después', { skip }, async (t) => {
+  const pool = await setup(t);
+  const MIN = 60_000;
+  const agent = await byAgent(pool, 1, await sweep(1, 5, { now: 0 }));
+  const own = [await create(1, { now: 31 * MIN }), await create(1, { now: 31 * MIN + 1 })];
+  const names = { [agent.id]: 'agent', [own[0].id]: 'person', [own[1].id]: 'person' };
+  // Tras 30 minutos le toca una, y la paciencia vuelve a contar desde ahí: no las cinco seguidas.
+  const order = await drain(32 * MIN);
+  assert.deepEqual(order.map((id) => names[id]), ['agent', 'person', 'person', 'agent', 'agent', 'agent', 'agent']);
+});
+
+test('dos trabajadores a la vez: lo de la persona sale antes que lo del agente', { skip }, async (t) => {
+  const pool = await setup(t);
+  const agent = await byAgent(pool, 1, await sweep(1, 3));
+  // Dos pruebas sueltas: de un barrido solo correría una a la vez.
+  const own = [await create(1, { now: 20 }), await create(1, { now: 21 })];
+  const [a, b] = await Promise.all([claim(100), claim(100)]);
+  assert.deepEqual([a, b].map((run) => run.experimentId).sort(), own.map(({ id }) => id).sort());
+  assert.equal((await claim(101)).experimentId, agent.id);
+  assert.equal(await claim(102), null, 'el barrido del agente tampoco ocupa dos huecos');
+});
+
+test('cada prueba dice qué aplicación la lanzó; las de la persona, ninguna', { skip }, async (t) => {
+  const pool = await setup(t);
+  const agent = await byAgent(pool, 1, await create(1), 'Claude <b>');
+  const own = await create(1);
+  assert.equal((await experiments.getExperiment(1, agent.id)).createdByApp, 'Claude <b>');
+  assert.equal((await experiments.getExperiment(1, own.id)).createdByApp, null);
+  const { items } = await experiments.listExperiments(1, { strategyId: 1 });
+  assert.deepEqual(items.map(({ id, createdByApp }) => [id, createdByApp]), [[own.id, null], [agent.id, 'Claude <b>']]);
 });
 
 test('el turno recuerda al usuario aunque su cola se vacíe', { skip }, async (t) => {
@@ -455,9 +568,11 @@ test('cancelar y terminar a la vez deja ejecución y experimento de acuerdo, sin
   await setup(t);
   for (let i = 0; i < 15; i++) {
     const e = await sweep(1, 3);
-    const runs = [await claim(i), await claim(i), await claim(i)];
+    const first = await claim(i);
+    await experiments.finishRun(first.id, first.leaseToken, OK);
+    const run = await claim(i); // una a la vez: el barrido ocupa un hueco
     await Promise.all([
-      ...runs.map((run) => experiments.finishRun(run.id, run.leaseToken, OK)),
+      experiments.finishRun(run.id, run.leaseToken, OK),
       experiments.cancelExperiment(1, e.id),
     ]);
     const statuses = (await experiments.listRuns(1, [e.id])).map((r) => r.status);
@@ -469,14 +584,18 @@ test('cancelar y terminar a la vez deja ejecución y experimento de acuerdo, sin
 
 // ── Varias ejecuciones por experimento ───────────────────────────────────────
 
-test('un barrido acaba cuando acaban todas, también si las últimas terminan a la vez', { skip }, async (t) => {
+test('un barrido acaba cuando acaban todas, una detrás de otra', { skip }, async (t) => {
   await setup(t);
   for (let i = 0; i < 10; i++) {
     const e = await sweep(1, 3);
-    const runs = [await claim(i), await claim(i), await claim(i)];
-    await experiments.finishRun(runs[0].id, runs[0].leaseToken, { status: 'failed', error: { code: 'SCRIPT', message: 'x' } });
+    const failed = await claim(i);
+    assert.equal(await claim(i), null, 'la segunda espera a que acabe la primera');
+    await experiments.finishRun(failed.id, failed.leaseToken, { status: 'failed', error: { code: 'SCRIPT', message: 'x' } });
     assert.equal(await statusOf(1, e.id), 'running');
-    await Promise.all(runs.slice(1).map((r) => experiments.finishRun(r.id, r.leaseToken, OK)));
+    for (let j = 0; j < 2; j++) {
+      const run = await claim(i);
+      await experiments.finishRun(run.id, run.leaseToken, OK);
+    }
     assert.equal(await statusOf(1, e.id), 'completed', 'con alguna completada hay resultado');
   }
   const bad = await sweep(1, 2);
@@ -569,7 +688,7 @@ test('las decisiones se añaden y se leen, pero no se editan ni borran', { skip 
   const first = await decide({ experimentIds: [e.id, e.id] });
   assert.deepEqual(first, {
     id: first.id, strategyId: 1, versionId: 1, decision: 'continuar', reason: 'aguanta la caída',
-    experimentIds: [e.id], createdAt: 5, createdBy: 1,
+    experimentIds: [e.id], createdAt: 5, createdBy: 1, createdByApp: null,
   });
   const second = await decide({ decision: 'descartar' });
   await decide({ versionId: 4 });

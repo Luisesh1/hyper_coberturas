@@ -379,6 +379,15 @@ function createWsServer(httpServer) {
     return origin === allowed;
   }
 
+  // Con las sesiones cerradas (contraseña cambiada o persona desactivada), también sus
+  // conexiones: el cliente vuelve a entrar con su token nuevo, o no entra.
+  const stopListening = authService.onSessionsRevoked((userId) => {
+    wss.clients.forEach((client) => {
+      if (client.userId === userId) client.close(4001, 'Session revoked');
+    });
+  });
+  wss.on('close', stopListening);
+
   wss.on('connection', (ws, req) => {
     ws.isAlive = true;
     ws.on('pong', () => { ws.isAlive = true; });

@@ -269,7 +269,17 @@ test('un bot con una ejecución desconocida no se puede cambiar aquí, ni por un
   for (const person of [true, false]) {
     assert.throws(() => resolveProfile(current, { sizingMode: 'usd' }, { person, acceptParity: true }), (error) => error.code === 'EXECUTION_PROFILE_UNKNOWN' && error.status === 409);
   }
-  assert.equal(resolveProfile({ executionProfile: 'parity' }, { sizingMode: 'usd' }, { person: true }), 'parity');
+  const config = require('../src/config');
+  const original = config.bots.parityEnabled;
+  try {
+    config.bots.parityEnabled = true;
+    assert.equal(resolveProfile({ executionProfile: 'parity' }, { sizingMode: 'usd' }, { person: true }), 'parity');
+    config.bots.parityEnabled = false;
+    assert.equal(resolveProfile({ executionProfile: 'parity' }, { sizingMode: 'usd' }, { person: true }), null, 'apagado: se queda como esté');
+    assert.throws(() => resolveProfile(current, { sizingMode: 'usd' }, { person: true }), { code: 'EXECUTION_PROFILE_UNKNOWN' }, 'también apagado');
+  } finally {
+    config.bots.parityEnabled = original;
+  }
 });
 
 test('parity: las velas desde la entrada se cuentan por tiempo, también más allá de las que carga el bot', () => {

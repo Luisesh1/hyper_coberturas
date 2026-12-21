@@ -38,8 +38,9 @@ const DAILY_LIMIT_CODES = new Set(['daily_loss_limit', 'daily_loss_unknown']);
 const KNOWN_EXECUTION_PROFILES = Object.freeze(['legacy', 'parity']);
 // Las velas que ve el bot como mínimo, igual que hoy.
 const BASE_CANDLES = 300;
-// Lo que se pide como mucho de una serie extra, como en el editor.
-const MAX_EXTRA_LIMIT = 2_000;
+// Velas que se piden como mucho de una serie extra: lo que admite data.warmup, atado al
+// tope de market-data (resolvePeriod no da más de 1000). Legacy no tiene series extra.
+const { MAX_WARMUP: MAX_EXTRA_LIMIT } = require('../strategy-runner/contract/params');
 
 /** La posición del bot para el operador: { side, qty, entryPrice } o null. */
 function toOperatorPosition(position, record) {

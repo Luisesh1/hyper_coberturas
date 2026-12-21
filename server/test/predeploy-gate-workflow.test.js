@@ -26,7 +26,13 @@ function deployBlock() {
   return body.join('\n').replace(/\$\{\{[^}]*\}\}/g, 'x');
 }
 
-function runDeploy({ gateRc = 0, gateOut = '', skip }) {
+// Lo que contesta el docker de mentira a las puertas del ejecutor (strategy-runner-preflight.sh).
+const HOST_OK = {
+  security: '[name=seccomp,profile=builtin]', probeRc: { '0:1000': 0, '20000:20000': 0 }, health: 'healthy', runningParity: 'false', newParity: 'false', arch: 'x86_64',
+};
+
+function runDeploy({ gateRc = 0, gateOut = '', skip, host = {} }) {
+  const h = { ...HOST_OK, ...host, probeRc: { ...HOST_OK.probeRc, ...host.probeRc } };
   // El temporal va a un TMPDIR propio para poder ver si queda algo.
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gate-'));
   const bin = path.join(dir, 'bin');
@@ -34,13 +40,25 @@ function runDeploy({ gateRc = 0, gateOut = '', skip }) {
   fs.mkdirSync(bin);
   fs.mkdirSync(path.join(deploy, 'server/src/scripts'), { recursive: true });
   fs.copyFileSync(path.join(ROOT, 'server/src/scripts/predeploy-db-check.js'), path.join(deploy, 'server/src/scripts/predeploy-db-check.js'));
+  fs.mkdirSync(path.join(deploy, 'scripts/deploy'), { recursive: true });
+  fs.copyFileSync(path.join(ROOT, 'scripts/deploy/strategy-runner-preflight.sh'), path.join(deploy, 'scripts/deploy/strategy-runner-preflight.sh'));
   const log = path.join(dir, 'docker.log');
   const write = (name, body) => fs.writeFileSync(path.join(bin, name), `#!/usr/bin/env bash\n${body}\n`, { mode: 0o755 });
   write('ssh', 'for last; do :; done; exec bash -c "$last"');
   write('git', 'exit 0');
+  write('uname', `echo ${h.arch}`);
+  write('sleep', 'exit 0');
   write('docker', `echo "$*" >> "${log}"
 case "$*" in
   *"exec -T server node -"|*"-e PREDEPLOY_ONLY_BOTS=true server node -") cat > /dev/null; printf '%s' "$GATE_OUT"; exit "$GATE_RC";;
+  "info --format"*) echo '${h.security}';;
+  *"exec -T server printenv BOTS_PARITY_ENABLED") echo '${h.runningParity}';;
+  *"exec -T server printenv BOTS_LIVE_ACTIVATION_ENABLED") echo 'false';;
+  *" config") printf '    environment:\n      BOTS_LIVE_ACTIVATION_ENABLED: "false"\n      BOTS_PARITY_ENABLED: "${h.newParity}"\n      DATABASE_URL: secreto\n';;
+  *"--user 0:1000 strategy-runner sh -c"*) exit ${h.probeRc['0:1000']};;
+  *"--user 20000:20000 strategy-runner sh -c"*) exit ${h.probeRc['20000:20000']};;
+  *" ps -q "*) echo "id-\${@: -1}";;
+  "inspect -f"*) echo '${h.health}';;
 esac
 exit 0`);
   const tmp = path.join(dir, 'tmp');
@@ -167,4 +185,72 @@ test('el servidor anterior tiene 60 s para parar: Docker usaría los que guarda 
   assert.match(runners, / strategy-runner strategy-runner-live$/);
   assert.match(server, / up -d --timeout 60 server$/, 'antes que el resto, que no debe heredar esa espera');
   assert.match(rest, / up -d$/);
+});
+
+// ── Puertas del ejecutor de estrategias (docs/runbooks/strategy-lab-4-predeploy.md, 1-3) ──
+
+const runs = (calls) => calls.filter((c) => c.includes('strategy-runner sh -c'));
+const firstUp = (calls) => calls.findIndex((c) => / up /.test(` ${c} `));
+
+test('el ejecutor nuevo se prueba en este host antes de sustituir nada, como el de compose y como un script', () => {
+  const r = runDeploy({ gateRc: 0, gateOut: PASS });
+  assert.equal(r.code, 0, r.out);
+  const probes = runs(r.calls);
+  assert.deepEqual(probes.map((c) => c.match(/--user (\S+)/)[1]), ['0:1000', '20000:20000']);
+  // `compose run` del servicio: los mismos ajustes de aislamiento que docker-compose.prod.yml.
+  for (const probe of probes) assert.match(probe, /^compose -f docker-compose\.prod\.yml run --rm --no-deps -T --user \S+ strategy-runner sh -c .*seccomp-filter \/app\/strategy\.seccomp node src\/strategy-runner\/strategy-probe\.js/);
+  const build = r.calls.findIndex((c) => / build/.test(c));
+  const probe = r.calls.indexOf(probes[0]);
+  assert.ok(build < probe && probe < firstUp(r.calls), r.calls.join('\n'));
+  assert.ok(r.calls.findIndex((c) => c.startsWith('info --format')) < firstUp(r.calls));
+  assert.match(r.out, /arquitectura=x86_64/);
+  assert.match(r.out, /BOTS_PARITY_ENABLED en marcha=false nuevo=false/);
+  assert.match(r.out, /BOTS_LIVE_ACTIVATION_ENABLED en marcha=false nuevo=false/);
+  assert.doesNotMatch(r.out, /secreto/, 'de la configuracion solo sale el valor de los interruptores');
+});
+
+const BAD_HOSTS = {
+  'arquitectura no admitida': [{ arch: 'armv7l' }, /Arquitectura armv7l/],
+  'Docker sin seccomp': [{ security: '[name=apparmor]' }, /no anuncia seccomp/],
+  'la prueba falla como el ejecutor': [{ probeRc: { '0:1000': 1 } }, /usuario 0:1000, rc=1/],
+  'la prueba falla como un script': [{ probeRc: { '20000:20000': 126 } }, /usuario 20000:20000, rc=126/],
+  'paridad encendida en el servidor en marcha': [{ runningParity: 'true' }, /BOTS_PARITY_ENABLED vale true/],
+  'paridad encendida para el servidor nuevo': [{ newParity: 'true' }, /BOTS_PARITY_ENABLED vale true/],
+};
+for (const [label, [host, reason]] of Object.entries(BAD_HOSTS)) {
+  test(`${label}: el despliegue se para sin ningun up y lo dice`, () => {
+    const r = runDeploy({ gateRc: 0, gateOut: PASS, host });
+    assert.notEqual(r.code, 0, r.out);
+    assert.deepEqual(ups(r.calls), []);
+    assert.match(r.out, reason);
+    assert.match(r.out, /no se han tocado y siguen en marcha/);
+    assert.ok(!r.calls.some((c) => c.includes('exec -T server node -')), 'ni siquiera la puerta de la base');
+  });
+}
+
+test('solo el valor exacto true de BOTS_PARITY_ENABLED para el despliegue', () => {
+  for (const value of ['', 'TRUE', '1', 'false']) {
+    const r = runDeploy({ gateRc: 0, gateOut: PASS, host: { runningParity: value, newParity: value } });
+    assert.equal(r.code, 0, `${JSON.stringify(value)}: ${r.out}`);
+  }
+});
+
+test('con un ejecutor nuevo que no queda sano, el servidor no se toca y se avisa alto', () => {
+  const r = runDeploy({ gateRc: 0, gateOut: PASS, host: { health: 'unhealthy' } });
+  assert.notEqual(r.code, 0, r.out);
+  const [runners, ...rest] = ups(r.calls);
+  assert.match(runners, / strategy-runner strategy-runner-live$/);
+  assert.deepEqual(rest, [], 'ni el servidor ni el resto');
+  assert.match(r.out, /EL EJECUTOR strategy-runner NO ESTA SANO \(unhealthy\)/);
+  assert.match(r.out, /SIN VUELTA ATRAS AUTOMATICA/);
+  assert.match(r.out, /servidor anterior sigue en marcha sin tocar/);
+});
+
+test('los dos ejecutores se miran sanos antes de levantar el servidor', () => {
+  const r = runDeploy({ gateRc: 0, gateOut: PASS });
+  const inspected = r.calls.map((c, i) => [c, i]).filter(([c]) => c.startsWith('inspect -f')).map(([, i]) => i);
+  const server = r.calls.findIndex((c) => / up -d --timeout 60 server$/.test(c));
+  assert.equal(inspected.length, 2);
+  assert.ok(inspected.every((i) => i > firstUp(r.calls) && i < server), r.calls.join('\n'));
+  assert.ok(r.calls.some((c) => / ps -q strategy-runner-live$/.test(c)));
 });

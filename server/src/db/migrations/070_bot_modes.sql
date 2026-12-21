@@ -22,8 +22,7 @@ ALTER TABLE bot_instances ADD COLUMN IF NOT EXISTS shadow_equity_usd NUMERIC;
 -- El bot 'live' que salió de esta sombra (tarea 3).
 ALTER TABLE bot_instances ADD COLUMN IF NOT EXISTS source_shadow_id INTEGER;
 -- La aplicación (MCP) que lo inició; NULL si fue la persona en la web.
--- TODO(merge fase 3): FOREIGN KEY (user_id, created_by_grant_id) REFERENCES
--- agent_grants (user_id, id) ON DELETE RESTRICT, como strategies_grant_owner_fkey.
+-- Su clave foránea a agent_grants (user_id, id) la pone 075_grant_owner_fkeys.sql.
 ALTER TABLE bot_instances ADD COLUMN IF NOT EXISTS created_by_grant_id INTEGER;
 
 DO $$

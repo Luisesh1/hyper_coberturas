@@ -10,10 +10,13 @@ import { useRequest } from '../../../hooks/useRequest';
 import { botsApi, labApi } from '../../../services/api';
 import { updateBlock } from '../../Bots/botView';
 import { botPath, strategyPath } from '../labRoutes';
+import { appDoubts, doubtsQuestion, markReviewed } from '../lib/appDoubts';
 import { describeLabError } from '../lib/labErrors';
+import { describeHistoryWarning, historyWarning } from '../lib/runView';
 import ui from '../Lab.module.css';
 import { BotCard } from '../components/BotCard';
-import { PARITY_REQUIRED, changeConsents, consentFields } from '../components/ChangeConsents';
+import { ByApp } from '../components/ByApp';
+import { PARITY_REQUIRED, changeConsents, consentFields, consentLabel } from '../components/ChangeConsents';
 import { Field } from '../components/Field';
 import { GateList } from '../components/GateList';
 import { LiveRequestSheet, RejectRequestSheet } from '../components/LiveRequestSheet';
@@ -29,7 +32,7 @@ const assetsOf = (strategy) => (strategy.assetUniverse || []).filter((asset) => 
  * después con dinero real. Pasar a real lo aprueba aquí la persona con su sesión: lo
  * que pida una aplicación queda como solicitud que solo ella puede aprobar o rechazar.
  */
-export function DeployView({ strategy, versions, bots, allBots, decisions }) {
+export function DeployView({ strategy, versions, bots, allBots, experiments, decisions }) {
   const navigate = useNavigate();
   const { accounts = [], addNotification } = useTradingContext();
   const [params, setParams] = useSearchParams();
@@ -62,20 +65,34 @@ export function DeployView({ strategy, versions, bots, allBots, decisions }) {
 
   const refresh = () => { gates.retry(); shadows.retry(); requests.retry(); allBots.retry(); };
 
-  // El bot se crea o cambia con esta versión: el borrador ni se lee ni se toca.
-  const load = () => navigate(botPath('nuevo', { estrategia: String(strategy.id), version: String(version.id) }));
+  // El bot se crea o cambia con esta versión: el borrador ni se lee ni se toca. Si lo que
+  // la respalda lo puso una aplicación, la persona lo confirma antes: una aplicación nunca
+  // decide por ella lo que va a una cuenta con dinero.
+  const load = async () => {
+    const doubts = appDoubts(version, decisions);
+    if (doubts.length) {
+      if (!await confirm(doubtsQuestion(`¿Cargar la v${version.number}?`, doubts))) return;
+      markReviewed(version.id);
+    }
+    navigate(botPath('nuevo', { estrategia: String(strategy.id), version: String(version.id) }));
+  };
+  // Lo que haya que aceptar (lo que puso una aplicación; la ejecución nueva, si el bot usa
+  // la anterior) se enseña en el mismo diálogo y solo se envía si la persona confirma.
   const ask = (bot, consents) => {
     const hasOwnParams = Object.keys(bot.params || {}).length > 0;
-    const base = `Pasará ${bot.version ? `de la v${bot.version.number} ` : ''}a la v${version.number}, con la misma cuenta y el mismo tamaño. No se activará solo.${hasOwnParams ? ' Conserva sus parámetros propios: si cambian algo, se guardará una versión con ellos y el mismo código.' : ''}`;
-    const toParity = consents.some(({ id }) => id === 'parity');
+    const move = `Pasará ${bot.version ? `de la v${bot.version.number} ` : ''}a la v${version.number}, con la misma cuenta y el mismo tamaño. No se activará solo.`;
+    const own = hasOwnParams ? ' Conserva sus parámetros propios: si cambian algo, se guardará una versión con ellos y el mismo código.' : '';
+    const notices = (lead) => consents.filter((consent) => !!consent.lead === lead).map(({ notice }) => notice);
     return confirm({
       title: `Cambiar el bot #${bot.id}`,
-      message: consents.length ? <>{base}{consents.map(({ notice }) => notice)}</> : base,
-      confirmLabel: toParity ? 'Cambiar y pasar a la nueva' : 'Cambiar', variant: 'info',
+      message: consents.length ? <>{notices(true)}{move}{own}{notices(false)}</> : `${move}${own}`,
+      confirmLabel: consentLabel(consents), variant: 'info',
     });
   };
   const change = async (bot) => {
-    let consents = changeConsents(bot);
+    // Este bot ya tiene cuenta: al reactivarlo ejecutaría lo que puso la aplicación.
+    const doubts = appDoubts(version, decisions);
+    let consents = changeConsents(bot, { doubts });
     if (!(await ask(bot, consents))) return;
     setChangingId(bot.id);
     setFailure(null);
@@ -86,7 +103,7 @@ export function DeployView({ strategy, versions, bots, allBots, decisions }) {
       } catch (error) {
         // El bot cambió de ejecución desde que se cargó: se pregunta con la lista del servidor.
         if (error?.code !== PARITY_REQUIRED || consents.some(({ id }) => id === 'parity')) throw error;
-        consents = changeConsents(bot, { parityChanges: error.details?.changes });
+        consents = changeConsents(bot, { doubts, parityChanges: error.details?.changes });
         if (!(await ask(bot, consents))) return;
         saved = await botsApi.updateVersion(bot.id, { strategyVersionId: version.id, ...consentFields(consents) });
       }
@@ -161,6 +178,11 @@ export function DeployView({ strategy, versions, bots, allBots, decisions }) {
                     : <input value={asset} readOnly />}
                 </Field>
               </div>
+              {version.createdByApp && (
+                <p className={ui.muted}>
+                  <ByApp verb="Guardada" name={version.createdByApp} />. <Link to={strategyPath(strategy.id, 'versiones', { version: version.id })}>Ver sus cambios</Link>
+                </p>
+              )}
               <p className={ui.muted}>Con dinero real solo opera lo que se ha probado: la prueba con precios pasados y la sombra tienen que ser de esta versión, en {asset} y con velas de {timeframe}. La cuenta se elige al aprobar.</p>
               {gates.isLoading && <SkeletonCardList count={1} height={90} />}
               {gates.error && <LoadError what="No se han podido comprobar los requisitos" error={gates.error} onRetry={gates.retry} />}
@@ -171,7 +193,10 @@ export function DeployView({ strategy, versions, bots, allBots, decisions }) {
                   Para pasar a real hace falta una cuenta marcada «Bots», y no tienes ninguna. Márcala en <Link to="/config?section=accounts">Cuentas</Link>: sin coberturas ni posiciones abiertas.
                 </Notice>
               )}
-              <DecisionFact strategyId={strategy.id} version={version} decisions={decisions} />
+              <ul className={styles.facts}>
+                <DecisionFact strategyId={strategy.id} version={version} decisions={decisions} />
+              </ul>
+              <HistoryNotice strategyId={strategy.id} version={version} experiments={experiments} />
               {pending.map((request) => (
                 <Notice key={request.id} tone="warn" actions={(
                   <>
@@ -251,14 +276,47 @@ export function DeployView({ strategy, versions, bots, allBots, decisions }) {
   );
 }
 
+/** Si alguna prueba de esta versión avisó de que en vivo, con menos velas, decidiría otra cosa. */
+function HistoryNotice({ strategyId, version, experiments }) {
+  const found = (experiments?.items ?? [])
+    .filter((item) => item.versionId === version.id)
+    .flatMap((item) => (item.runs || []).map((run) => ({ experiment: item, warning: historyWarning(run) })))
+    .find(({ warning }) => warning);
+  if (!found) return null;
+  return (
+    <Notice tone="warn">
+      <strong>Antes de cargarla: en vivo puede operar distinto.</strong> {describeHistoryWarning(found.warning)}{' '}
+      <Link to={strategyPath(strategyId, 'experimentos', { prueba: found.experiment.id })}>Ver la prueba {found.experiment.id}</Link>
+    </Notice>
+  );
+}
+
+function Fact({ isOk, title, children }) {
+  return (
+    <li>
+      <span className={isOk ? styles.ok : styles.todo} aria-hidden="true">{isOk ? '✓' : '!'}</span>
+      <div><strong>{title}</strong><p className={ui.muted}>{children}</p></div>
+    </li>
+  );
+}
+
+const DECISION_TITLES = {
+  continuar: ['Decidiste seguir con ella', 'Una aplicación propuso seguir con ella'],
+  descartar: ['La descartaste', 'Una aplicación la descartó'],
+  real: ['La pasaste a real', 'Una aplicación anotó pasarla a real'],
+  excepcion: ['La pasaste a real con excepción', 'Una aplicación anotó una excepción'],
+};
+
 function DecisionFact({ strategyId, version, decisions }) {
   const last = decisions.items.find(({ versionId }) => versionId === version.id);
-  if (!last) return null;
-  const isWaiver = last.decision === 'excepcion';
-  return (
-    <p className={ui.muted}>
-      Última decisión de la v{version.number}: <strong>{isWaiver ? 'con excepción' : last.decision}</strong>. {last.reason}
-      {' '}<Link to={strategyPath(strategyId, 'versiones', { version: version.id })}>Ver la versión</Link>
-    </p>
-  );
+  if (!last) {
+    const text = decisions.error ? 'No se han podido cargar.' : decisions.isLoading ? 'Cargando…' : decisions.nextCursor ? 'Ninguna entre las más recientes.' : 'No hay ninguna anotada.';
+    return <Fact title="Decisión"><>{text} {decisions.isLoaded && <Link to={strategyPath(strategyId, 'versiones', { version: version.id })}>Ir a la v{version.number}</Link>}</></Fact>;
+  }
+  const [own, byApp] = DECISION_TITLES[last.decision] ?? [`Decisión: ${last.decision}`, `Una aplicación anotó: ${last.decision}`];
+  if (last.createdByApp) {
+    // De una aplicación: es su propuesta, no tu visto bueno.
+    return <Fact title={byApp}><ByApp verb="Anotada" name={last.createdByApp} />: {last.reason}</Fact>;
+  }
+  return <Fact isOk={last.decision !== 'descartar'} title={own}>{last.reason}</Fact>;
 }

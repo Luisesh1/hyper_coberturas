@@ -405,7 +405,7 @@ test('guardar el borrador es idempotente y solo cambia con lo que se ejecuta', {
   const pool = await setup(t);
   const v1 = await versions.saveVersion(1, 1, { changeNote: ' primera ' });
   assert.deepEqual({ ...v1, id: 0, createdAt: 0, contentHash: '' }, {
-    id: 0, createdAt: 0, contentHash: '', strategyId: 1, number: 1, parentVersionId: null, changeNote: 'primera', createdBy: 1,
+    id: 0, createdAt: 0, contentHash: '', strategyId: 1, number: 1, parentVersionId: null, changeNote: 'primera', createdBy: 1, createdByApp: null,
     scriptSource: SOURCE, params: { period: 14, nested: { a: 2, b: 1 } },
     indicators: [{ slug: 'usado', scriptSource: COMPUTE }], contract: 'legacy',
   });

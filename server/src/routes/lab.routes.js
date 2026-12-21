@@ -1,5 +1,5 @@
 const { Router } = require('express');
-const { rateLimit } = require('express-rate-limit');
+const { createLimiter } = require('../middleware/new-experiments-limit');
 const abortable = require('../middleware/abortable');
 const asyncHandler = require('../middleware/async-handler');
 const { authenticate, requireSuperuser, requireWebSession } = require('../middleware/auth.middleware');
@@ -15,22 +15,10 @@ const experimentWorker = require('../services/lab/experiment-worker.service');
 const { respondWithRead } = require('../services/lab/result-reads');
 const { presentComparedRun, presentExperiment, presentRun } = require('../services/lab/run-view');
 const { compareRunsSchema, createExperimentSchema, listExperimentsSchema, parse } = require('../schemas/lab.schema');
-const KeyedLimiter = require('../utils/keyed-limiter');
 
 const router = Router();
 router.use(authenticate);
 
-const createLimiter = rateLimit({
-  windowMs: 60_000,
-  max: 10,
-  standardHeaders: true,
-  legacyHeaders: false,
-  keyGenerator: (req) => `lab:${req.user?.userId}`,
-  message: { success: false, error: 'Demasiadas pruebas nuevas en un minuto, espera un momento', code: 'RATE_LIMITED' },
-});
-// Las altas de un usuario esperan unas a otras en la base: muchas a la vez dejarían sin
-// conexiones (10 en total) a las coberturas. Aquí esperan sin ocupar ninguna.
-const creations = new KeyedLimiter({ maxConcurrent: 3 });
 
 const WAITING_CODES = new Set(['RUNNER_UNAVAILABLE', 'RUNNER_REQUEUE', 'BACKTEST_BUSY', 'MACHINE_BUSY']);
 
@@ -53,7 +41,7 @@ const readExperiment = (req, _res, next) => {
 
 router.post('/experiments', readExperiment, createLimiter, asyncHandler(async (req, res) => {
   const { userId } = req.user;
-  const data = await creations.run(userId, () => experimentsService.createExperiment(userId, req.body));
+  const data = await experimentsService.enqueueExperiment(userId, req.body);
   res.status(201).json({ success: true, data: presentExperiment(data) });
 }));
 
@@ -76,6 +64,12 @@ router.post('/experiments/:id/cancel', asyncHandler(async (req, res) => {
 router.get('/runs/:id', abortable(async (req, res, signal) => {
   const { userId } = req.user;
   await respondWithRead(res, { userId, signal }, async () => presentRun(await experimentsService.getRun(userId, req.params.id)));
+}));
+
+// Qué se puede barrer de una versión: lo usa el formulario del barrido.
+router.get('/versions/:id/sweep', asyncHandler(async (req, res) => {
+  const data = await experimentsService.getSweepParams(req.user.userId, req.params.id);
+  res.json({ success: true, data });
 }));
 
 // «Crear versión»: congela la combinación de un barrido o walk-forward.

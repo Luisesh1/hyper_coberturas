@@ -108,8 +108,8 @@ function describeMissing(gates) {
 async function recordWaiver({ userId, botId, versionId, asset, timeframe, waiverReason, gates, now = Date.now(), client = null }) {
   const run = async (executor) => {
     const decision = await decisionsRepository.create({
-      userId, versionId, decision: 'excepcion', reason: `${waiverReason} (sin: ${describeMissing(gates)}; bot #${botId})`, now, client: executor,
-    });
+      userId, versionId, decision: 'excepcion', reason: `${waiverReason} (sin: ${describeMissing(gates)}; bot #${botId})`, now,
+    }, executor);
     await executor.query(
       `INSERT INTO bot_gate_exemptions (bot_id, version_id, asset, timeframe, reason, decision_id, created_at)
        VALUES ($1, $2, $3, $4, 'excepcion', $5, $6)`,

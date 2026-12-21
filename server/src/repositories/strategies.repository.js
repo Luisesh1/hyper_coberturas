@@ -1,13 +1,18 @@
 const db = require('../db');
 const { ValidationError } = require('../errors/app-error');
 
+// La aplicación que la creó (create_strategy), si fue un agente. Lo elige ella: texto no fiable.
+const CREATED_BY_APP = `(SELECT g.client_name FROM agent_grants g
+              WHERE g.user_id = s.user_id AND g.id = s.created_by_grant_id) AS created_by_app`;
+
 async function listByUser(userId) {
   const { rows } = await db.query(
     `SELECT s.*,
             b.summary_json AS backtest_summary_json,
             b.range_start AS backtest_range_start,
             b.range_end AS backtest_range_end,
-            b.updated_at AS backtest_updated_at
+            b.updated_at AS backtest_updated_at,
+            ${CREATED_BY_APP}
      FROM strategies s
      LEFT JOIN strategy_backtests b ON b.strategy_id = s.id
      WHERE s.user_id = $1 AND s.archived_at IS NULL
@@ -24,7 +29,8 @@ async function getById(userId, strategyId) {
             b.summary_json AS backtest_summary_json,
             b.range_start AS backtest_range_start,
             b.range_end AS backtest_range_end,
-            b.updated_at AS backtest_updated_at
+            b.updated_at AS backtest_updated_at,
+            ${CREATED_BY_APP}
      FROM strategies s
      LEFT JOIN strategy_backtests b ON b.strategy_id = s.id
      WHERE s.user_id = $1 AND s.id = $2`,
@@ -33,13 +39,14 @@ async function getById(userId, strategyId) {
   return rows[0] || null;
 }
 
-async function create(userId, payload) {
-  const { rows } = await db.query(
+/** `payload.grantId`: la crea un agente. `client`: dentro de la transacción que bloquea su concesión. */
+async function create(userId, payload, client = db) {
+  const { rows } = await client.query(
     `INSERT INTO strategies (
        user_id, name, description, asset_universe_json, timeframe, script_source,
-       default_params_json, is_active_draft, created_at, updated_at
+       default_params_json, is_active_draft, created_by_grant_id, created_at, updated_at
      )
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $9)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $10, $9, $9)
      RETURNING *`,
     [
       userId,
@@ -51,6 +58,7 @@ async function create(userId, payload) {
       payload.defaultParamsJson,
       payload.isActiveDraft,
       payload.now,
+      payload.grantId ?? null,
     ]
   );
   return rows[0];
@@ -123,12 +131,14 @@ async function archive(userId, strategyId, now) {
  * Exige que la estrategia sea del usuario y no esté archivada, y lo mantiene
  * hasta el fin de la transacción de `client`.
  */
+/** Devuelve { id, created_by_grant_id }: la aplicación que escribió su borrador, si fue un agente. */
 async function assertUsable(client, userId, strategyId) {
   const { rows } = await client.query(
-    'SELECT id FROM strategies WHERE user_id = $1 AND id = $2 AND archived_at IS NULL FOR SHARE',
+    'SELECT id, created_by_grant_id FROM strategies WHERE user_id = $1 AND id = $2 AND archived_at IS NULL FOR SHARE',
     [userId, strategyId]
   );
   if (!rows[0]) throw new ValidationError('La estrategia está archivada o ya no existe');
+  return rows[0];
 }
 
 module.exports = {
