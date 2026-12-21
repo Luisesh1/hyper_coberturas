@@ -6,9 +6,12 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 
-const { GUIDE_TEMPLATES, getStrategyGuide, guideToText } = require('../src/strategy-runner/contract/guide');
+const {
+  GUIDE_RULES, GUIDE_TEMPLATES, RULES_MARKET, getStrategyGuide, guideToText,
+} = require('../src/strategy-runner/contract/guide');
+const { planReduction, reduceIntents } = require('../src/strategy-runner/contract/reducer');
 const { ENGINE_VERSION } = require('../src/strategy-runner/engine-version');
-const { readDefinition, resolveParams } = require('../src/strategy-runner/contract/params');
+const { MAX_WARMUP, readDefinition, resolveParams } = require('../src/strategy-runner/contract/params');
 const core = require('../src/services/strategy-engine.core');
 const strategyEngine = require('../src/services/strategy-engine.service');
 const { createAsk, runValidation } = require('./helpers/strategy-engine');
@@ -97,6 +100,43 @@ test('la guía: contrato, versión del motor, secciones y tres plantillas', () =
   const text = guideToText(guide);
   for (const phrase of ['ctx.state', 'onBar(ctx)', 'reverse', 'protect', 'data.extra', 'barsSinceEntry', ENGINE_VERSION]) assert.ok(text.includes(phrase), phrase);
   for (const template of guide.templates) assert.ok(text.includes(template.scriptSource), template.key);
+});
+
+test('cada regla de la guía es lo que hace el intérprete de intenciones', () => {
+  assert.ok(GUIDE_RULES.length >= 12);
+  const reglas = getStrategyGuide().sections.find(({ id }) => id === 'reglas');
+  assert.deepEqual(reglas.paragraphs, GUIDE_RULES.map(({ text }) => text), 'la sección se escribe con las reglas');
+  for (const rule of GUIDE_RULES) {
+    const where = `regla ${rule.id}`;
+    if (rule.reduction) {
+      // Lo que se manda al ejecutar un close con fraction (reducer.js planReduction).
+      const { qty, fraction } = rule.reduction;
+      const plan = planReduction(qty, fraction, { price: RULES_MARKET.price, ...RULES_MARKET });
+      assert.equal(plan.type, rule.outcome.order, where);
+      continue;
+    }
+    const { position = null, intents, sizing = {} } = rule.example;
+    const { actions, rejected } = reduceIntents(position, intents, { ...RULES_MARKET, ...sizing });
+    assert.deepEqual(rejected.map(({ code }) => code), rule.outcome.rejected, `${where}: rechazos`);
+    assert.equal(actions.length, rule.outcome.actions.length, `${where}: acciones`);
+    rule.outcome.actions.forEach((expected, at) => {
+      // null: la acción no lleva ese nivel (o lo lleva vacío).
+      const picked = Object.fromEntries(Object.keys(expected).map((key) => [key, actions[at][key] ?? null]));
+      assert.deepEqual(picked, expected, `${where}: acción ${at}`);
+    });
+  }
+  // Las reglas viajan con la guía, con su ejemplo, para quien escribe por MCP.
+  assert.deepEqual(getStrategyGuide().rules, GUIDE_RULES);
+  assert.ok(guideToText().includes(GUIDE_RULES[0].text));
+});
+
+test('la guía dice el límite de velas que tendrá un bot', () => {
+  const text = guideToText();
+  assert.equal(MAX_WARMUP, 1_000);
+  assert.ok(text.includes(`de 1 a ${MAX_WARMUP}`));
+  assert.ok(text.includes(`como máximo ${MAX_WARMUP} velas`));
+  for (const phrase of ['trades', 'step solo orienta']) assert.ok(text.includes(phrase), phrase);
+  for (const wrong of ['Un open o reverse sin reason', 'que dejaría un resto menor', 'Sin stop ni takeProfit']) assert.ok(!text.includes(wrong), wrong);
 });
 
 test('quien recibe la guía no puede cambiar la siguiente', () => {

@@ -12,6 +12,12 @@ const { DEFAULT_WARMUP, MAX_EXTRA_SERIES, MAX_PLOTS, MAX_WARMUP, TIMEFRAMES } = 
 const { MAX_INTENTS, MAX_REASON_LENGTH } = require('./intents');
 const { MAX_STATE_BYTES } = require('./runtime-v2');
 
+/** Congela un objeto y todo lo que contiene. */
+function deepFreeze(value) {
+  if (value && typeof value === 'object') Object.values(value).forEach(deepFreeze);
+  return Object.freeze(value);
+}
+
 const MA_CROSS_SOURCE = `// Cruce de medias: entra cuando la media rápida cruza la lenta
 // y da la vuelta con el cruce contrario.
 module.exports.data = { warmup: 300 };
@@ -211,6 +217,129 @@ const GUIDE_TEMPLATES = Object.freeze([
   },
 ].map((template) => Object.freeze({ ...template, defaultParams: Object.freeze({}) })));
 
+/**
+ * Lo que hace el intérprete (reducer.js) con las intenciones, regla a regla. Cada
+ * una lleva un ejemplo y su resultado: strategy-guide.test.js los ejecuta contra el
+ * intérprete de verdad, así que el texto no puede quedarse viejo sin que falle.
+ * Con `reduction`, el resultado es la orden de un close con fraction (planReduction).
+ */
+const RULES_MARKET = Object.freeze({
+  price: 100, equity: 1_000, sizingMode: 'usd', sizeUsd: 100, szDecimals: 4, minOrderUsd: 10,
+});
+const LONG = { side: 'long', qty: 1 };
+const closeIntent = { kind: 'close', reason: 'x' };
+
+const GUIDE_RULES = deepFreeze([
+  {
+    id: 'en-orden',
+    text: 'Las intenciones se aplican en orden y cada una parte de lo que dejó la anterior. Una rechazada no cambia nada y las demás de la vela se aplican.',
+    example: { position: LONG, intents: [{ kind: 'open', side: 'long', reason: 'otra' }, { kind: 'close', fraction: 0.5, reason: 'parcial' }] },
+    outcome: { actions: [{ type: 'reduce', fraction: 0.5 }], rejected: ['same_side'] },
+  },
+  {
+    id: 'maximo',
+    text: `Una vela admite ${MAX_INTENTS} intenciones. Con más no se aplica ninguna.`,
+    example: { position: LONG, intents: Array.from({ length: MAX_INTENTS + 1 }, () => closeIntent) },
+    outcome: { actions: [], rejected: ['too_many_intents'] },
+  },
+  {
+    id: 'lado-contrario',
+    text: 'Con una posición abierta, un open del lado contrario se rechaza: para dar la vuelta usa reverse.',
+    example: { position: LONG, intents: [{ kind: 'open', side: 'short', reason: 'giro' }] },
+    outcome: { actions: [], rejected: ['opposite_side'] },
+  },
+  {
+    id: 'reverse',
+    text: 'reverse cierra la posición y abre la contraria en la misma vela.',
+    example: { position: LONG, intents: [{ kind: 'reverse', side: 'short', reason: 'giro' }] },
+    outcome: { actions: [{ type: 'close', side: 'long' }, { type: 'open', side: 'short' }], rejected: [] },
+  },
+  {
+    id: 'reverse-sin-reason',
+    text: 'Un reverse sin reason cierra la posición pero no abre la contraria: se queda sin posición.',
+    example: { position: LONG, intents: [{ kind: 'reverse', side: 'short' }] },
+    outcome: { actions: [{ type: 'close', side: 'long' }], rejected: ['invalid_reason'] },
+  },
+  {
+    id: 'open-sin-reason',
+    text: 'Un open sin reason no abre.',
+    example: { intents: [{ kind: 'open', side: 'long' }] },
+    outcome: { actions: [], rejected: ['invalid_reason'] },
+  },
+  {
+    id: 'cerrar-sin-reason',
+    text: 'close y protect sin reason se aplican igual, con el motivo «sin_motivo»: un motivo mal escrito no impide salir ni proteger.',
+    example: { position: LONG, intents: [{ kind: 'close' }] },
+    outcome: { actions: [{ type: 'close', reason: 'sin_motivo' }], rejected: [] },
+  },
+  {
+    id: 'sin-posicion',
+    text: 'close y protect sin posición abierta se rechazan.',
+    example: { intents: [closeIntent] },
+    outcome: { actions: [], rejected: ['no_position'] },
+  },
+  {
+    id: 'stop-al-abrir',
+    text: 'En un open, un stop del lado equivocado (en un largo, por encima del precio; en un corto, por debajo) impide abrir.',
+    example: { intents: [{ kind: 'open', side: 'long', stop: 105, reason: 'entra' }] },
+    outcome: { actions: [], rejected: ['stop_wrong_side'] },
+  },
+  {
+    id: 'objetivo-al-abrir',
+    text: 'En un open, un takeProfit del lado equivocado se descarta y se abre sin él.',
+    example: { intents: [{ kind: 'open', side: 'long', stop: 95, takeProfit: 95, reason: 'entra' }] },
+    outcome: { actions: [{ type: 'open', stop: { price: 95 }, takeProfit: null }], rejected: ['take_profit_wrong_side'] },
+  },
+  {
+    id: 'protect-por-nivel',
+    text: 'En un protect cada nivel va por su cuenta: el del lado equivocado se descarta y el otro se aplica.',
+    example: { position: LONG, intents: [{ kind: 'protect', stop: 105, takeProfit: 110, reason: 'mueve' }] },
+    outcome: { actions: [{ type: 'set_protection', stop: null, takeProfit: { price: 110 } }], rejected: ['stop_wrong_side'] },
+  },
+  {
+    id: 'niveles-por-defecto',
+    text: 'Si un open no trae stop o takeProfit, ese nivel lo pone el porcentaje de la prueba o del bot, si lo tiene. El que trae la intención manda.',
+    example: { sizing: { stopLossPct: 2, takeProfitPct: 4 }, intents: [{ kind: 'open', side: 'long', stop: 97, reason: 'entra' }] },
+    outcome: { actions: [{ type: 'open', stop: { price: 97 }, takeProfit: { pct: 4 } }], rejected: [] },
+  },
+  {
+    id: 'tamano-por-defecto',
+    text: 'Sin size, el tamaño lo pone la prueba o el bot.',
+    example: { intents: [{ kind: 'open', side: 'long', reason: 'entra' }] },
+    outcome: { actions: [{ type: 'open', size: { usd: 100 } }], rejected: [] },
+  },
+  {
+    id: 'tamano-minimo',
+    text: 'Un tamaño por debajo de la orden mínima del mercado no abre.',
+    example: { intents: [{ kind: 'open', side: 'long', size: { usd: 5 }, reason: 'entra' }] },
+    outcome: { actions: [], rejected: ['size_below_minimum'] },
+  },
+  {
+    id: 'campos',
+    text: 'Una intención con campos que no existen para su tipo no se aplica (por ejemplo, stop en un close).',
+    example: { position: LONG, intents: [{ kind: 'close', stop: 90, reason: 'sale' }] },
+    outcome: { actions: [], rejected: ['unknown_field'] },
+  },
+  {
+    id: 'parcial',
+    text: 'Un close con fraction cierra esa parte de lo que quede abierto.',
+    reduction: { qty: 1, fraction: 0.5 },
+    outcome: { order: 'reduce' },
+  },
+  {
+    id: 'parcial-pequena',
+    text: 'Una salida parcial cuya parte no llega a la orden mínima no se envía, y la posición sigue entera.',
+    reduction: { qty: 0.15, fraction: 0.2 },
+    outcome: { order: 'skip' },
+  },
+  {
+    id: 'parcial-resto-pequeno',
+    text: 'Si lo que quedaría abierto tras una salida parcial no llega a la orden mínima, se cierra todo.',
+    reduction: { qty: 0.15, fraction: 0.5 },
+    outcome: { order: 'close' },
+  },
+]);
+
 const SECTIONS = [
   {
     id: 'que-es',
@@ -226,7 +355,7 @@ const SECTIONS = [
     title: 'Lo que declara el módulo',
     paragraphs: [
       `data: cuántas velas mira (warmup, de 1 a ${MAX_WARMUP}; si no lo dices, ${DEFAULT_WARMUP}) y qué series extra necesita (data.extra, hasta ${MAX_EXTRA_SERIES}). Cada serie extra es { timeframe } o { asset, timeframe }. Temporalidades: ${TIMEFRAMES.join(', ')}.`,
-      'params: los parámetros que se pueden cambiar sin tocar el código. Cada uno lleva type (number, integer, boolean o choice) y default. Los números admiten min, max y step; choice lleva options. Con esto se dibuja el formulario del editor y se arman los barridos.',
+      'params: los parámetros que se pueden cambiar sin tocar el código. Cada uno lleva type (number, integer, boolean o choice) y default. Los números admiten min, max y step; choice lleva options. step solo orienta los barridos: ni el motor ni el formulario lo exigen. Con esto se dibuja el formulario del editor y se arman los barridos.',
       `plots: las líneas que dibuja en la gráfica, hasta ${MAX_PLOTS}. Cada una lleva pane ('price' sobre el precio, 'separate' debajo) y, si quieres, color como #1a2b3c.`,
       'Todo lo declarado debe ser un valor fijo: no puede depender de los parámetros ni de las velas.',
     ],
@@ -241,7 +370,7 @@ module.exports.plots = { media: { pane: 'price', color: '#2f80ed' } };`,
     id: 'ctx',
     title: 'Lo que recibe: ctx',
     paragraphs: [
-      'ctx.bar: la vela que acaba de cerrar, con time, closeTime, open, high, low, close y volume.',
+      'ctx.bar: la vela que acaba de cerrar, con time, closeTime, open, high, low, close y volume, y trades (el número de operaciones) cuando la fuente lo da.',
       'ctx.candles(n, serie): las últimas n velas cerradas, de la más antigua a la más nueva, nunca más que warmup. Sin serie, las de la estrategia; con { timeframe } o { asset, timeframe }, las de data.extra. De una temporalidad mayor solo llegan velas ya cerradas.',
       'ctx.indicators: sma, ema, wma, rsi, macd, atr, adx, bollinger, keltner, stoch, vwap, sqzmom y last. Se llaman con las velas y sus opciones, por ejemplo ctx.indicators.ema(velas, { period: 20 }), y devuelven una lista con un valor por vela (null mientras no hay bastantes). ctx.indicators.custom(slug, velas, opciones) usa un indicador tuyo.',
       'ctx.position: null sin posición, o { side, qty, entryPrice, entryTime, stop, takeProfit }. ctx.barsSinceEntry: velas desde la entrada, o null.',
@@ -258,9 +387,9 @@ module.exports.plots = { media: { pane: 'price', color: '#2f80ed' } };`,
       "{ kind: 'close', fraction?, reason }: cierra todo, o la parte fraction (mayor que 0 y hasta 1) de lo que quede abierto.",
       "{ kind: 'reverse', side, size?, reason }: cierra la posición y abre la contraria. Si hay posición del otro lado, usa reverse y no open.",
       "{ kind: 'protect', stop?, takeProfit?, reason }: mueve el stop, el objetivo o los dos de la posición abierta. Así se hace un break-even o un stop que sigue al precio.",
-      'size es { usd: 500 } o { equityPct: 20 } (del 0 al 100 % del capital). Sin size, el tamaño lo pone la prueba o el bot. stop y takeProfit son precios, no porcentajes. Sin stop ni takeProfit se usan los porcentajes de la prueba o del bot, si los tiene.',
+      'size es { usd: 500 } o { equityPct: 20 } (del 0 al 100 % del capital). stop y takeProfit son precios, no porcentajes.',
       `reason es un texto corto (de 1 a ${MAX_REASON_LENGTH} caracteres) que explica la decisión: sale en la lista de operaciones. open y reverse lo necesitan.`,
-      `Una vela admite ${MAX_INTENTS} intenciones como máximo y se aplican en orden. Devuelve [] para no hacer nada.`,
+      `Una vela admite ${MAX_INTENTS} intenciones como máximo; con más no se aplica ninguna. Devuelve [] para no hacer nada. Lo que pasa en cada caso está en «Cómo se aplican».`,
     ],
     example: `return [
   { kind: 'close', fraction: 0.5, reason: 'parcial' },
@@ -272,21 +401,22 @@ module.exports.plots = { media: { pane: 'price', color: '#2f80ed' } };`,
     title: 'Igual en la prueba y en real',
     paragraphs: [
       'Un bot carga la estrategia de nuevo en cada vela. Una variable fuera de onBar (let contador = 0 arriba del todo) vale en la prueba pero se pierde en real. Lo que deba durar entre velas va en ctx.state.',
-      'Mira solo las últimas velas con ctx.candles(n): el bot tiene las mismas warmup que la prueba. No cuentes velas desde el principio de la serie; para saber cuánto llevas dentro usa ctx.barsSinceEntry.',
+      `Mira solo las últimas velas con ctx.candles(n). Un bot en real carga como máximo ${MAX_WARMUP} velas; por eso warmup no pasa de ${MAX_WARMUP}, y con él el bot tiene las mismas velas que la prueba. No cuentes velas desde el principio de la serie; para saber cuánto llevas dentro usa ctx.barsSinceEntry.`,
       'No uses la hora del reloj ni números al azar: la prueba y el bot no darían lo mismo. Para la hora, usa ctx.bar.time o ctx.bar.closeTime.',
       'La estrategia nunca ve velas futuras, tampoco en las series extra. No sabe cuántas velas quedan ni cómo acabará la prueba.',
       'Las pruebas cuentan comisión, deslizamiento y funding. Si falta el funding, el resultado lo dice y no sirve como evidencia para pasar a real.',
     ],
   },
   {
-    id: 'errores',
-    title: 'Lo que el motor rechaza',
+    id: 'reglas',
+    title: 'Cómo se aplican',
+    paragraphs: GUIDE_RULES.map(({ text }) => text),
+  },
+  {
+    id: 'estado-grande',
+    title: 'Lo que para la estrategia',
     paragraphs: [
-      'Abrir con una posición abierta del mismo lado, o del lado contrario sin usar reverse.',
-      'Un stop del lado equivocado: en un largo va por debajo del precio y en un corto por encima. Lo mismo, al revés, con el objetivo.',
-      'Un tamaño que no llega a la orden mínima del mercado, o una salida parcial que dejaría un resto menor.',
-      'Un open o reverse sin reason, una intención con campos que no existen, o más intenciones de las que admite una vela.',
-      'Un ctx.state demasiado grande o con valores que no son JSON. Una intención rechazada aparece en la prueba con su motivo, y las demás de la vela se aplican.',
+      `Un ctx.state de más de ${MAX_STATE_BYTES / 1024} KB o con valores que no son JSON, un plot de una línea no declarada o un error en el código paran la prueba con el motivo. En real, el bot lo reintenta y, si sigue fallando, se pausa y avisa.`,
     ],
   },
   {
@@ -313,6 +443,7 @@ function getStrategyGuide() {
     contract: 'v2',
     engineVersion: ENGINE_VERSION,
     sections: SECTIONS,
+    rules: GUIDE_RULES,
     templates: GUIDE_TEMPLATES,
   });
 }
@@ -328,10 +459,20 @@ function guideToText(guide = getStrategyGuide()) {
     lines.push(`## ${section.title}`, '', ...section.paragraphs.flatMap((text) => [text, '']));
     if (section.example) lines.push('```js', section.example, '```', '');
   }
+  lines.push('## Ejemplos de «Cómo se aplican»', '', 'Con precio 100, tamaño de 100 USD y orden mínima de 10 USD.', '');
+  for (const rule of guide.rules) {
+    const shown = rule.reduction
+      ? `close con fraction ${rule.reduction.fraction} sobre ${rule.reduction.qty} unidades → orden: ${rule.outcome.order}`
+      : `${JSON.stringify(rule.example)} → ${JSON.stringify(rule.outcome)}`;
+    lines.push(`- ${rule.text}`, `  ${shown}`);
+  }
+  lines.push('');
   for (const template of guide.templates) {
     lines.push(`## Plantilla: ${template.name} (${template.key}, ${template.timeframe})`, '', template.description, '', '```js', template.scriptSource.trimEnd(), '```', '');
   }
   return lines.join('\n');
 }
 
-module.exports = { GUIDE_TEMPLATES, getStrategyGuide, guideToText };
+module.exports = {
+  GUIDE_RULES, GUIDE_TEMPLATES, RULES_MARKET, getStrategyGuide, guideToText,
+};
