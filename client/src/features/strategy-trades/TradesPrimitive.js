@@ -5,6 +5,8 @@
 const OUTCOME_COLORS = { win: '#4ade80', loss: '#f87171', flat: '#cbd5e1', open: '#cbd5e1' };
 const TEXT_COLORS = { win: '#86efac', loss: '#fda4af' };
 const NEUTRAL_TEXT = '#e2e8f0';
+// El borde de las flechas reales: claro sobre cualquier fondo y color de capa.
+const RING_COLOR = '#ffffff';
 const LEVELS = {
   stop: { color: '#f87171', dash: [], name: 'SL' },
   takeProfit: { color: '#2dd4bf', dash: [5, 3], name: 'TP' },
@@ -126,7 +128,8 @@ export function layoutTrades({ layers, selected = null, reserved = [], xOf, yOf,
   const busy = createOccupancy();
   const visible = new Set();
   const several = layers.length > 1;
-  const prefixed = (layer, text) => (several && layer.label ? `${layer.label} ${text}` : text);
+  // Las de un bot (`isLabelled`) llevan siempre su etiqueta, «Real» o «Sombra»: el color no basta.
+  const prefixed = (layer, text) => ((several || layer.isLabelled) && layer.label ? `${layer.label} ${text}` : text);
   const stateOf = (layer, operationId) => {
     const isSelected = isSame(selected, layer.id, operationId);
     return { isSelected, alpha: selected && !isSelected ? DIMMED : 1 };
@@ -181,7 +184,7 @@ export function layoutTrades({ layers, selected = null, reserved = [], xOf, yOf,
     hits.push({ ...ownerOf(layer, marker.operationId), x1: x, y1: y, x2: x, y2: y });
     busy.add({ x: x - size / 2, y: y - size / 2, w: size, h: size });
     const state = stateOf(layer, marker.operationId);
-    arrows.push({ ...state, x, y, size, direction, color: layer.color });
+    arrows.push({ ...state, x, y, size, direction, color: layer.color, mark: layer.mark ?? 'solid' });
     want({
       ...state,
       text: layer.label ? `${layer.label} ${marker.text}` : marker.text,
@@ -284,11 +287,17 @@ function drawLines(ctx, { levels, links }) {
   }
 }
 
-// Apuntan hacia la vela.
+/**
+ * Apuntan hacia la vela. `mark`: 'solid' rellena (calculada), 'hollow' solo el borde (sombra,
+ * dinero simulado), 'ringed' rellena con un borde claro (real). Distintas por la forma, no solo el color.
+ */
 function drawArrows(ctx, arrows) {
-  for (const group of byStyle(arrows, ({ color, alpha }) => `${color}/${alpha}`)) {
-    ctx.globalAlpha = group[0].alpha;
-    ctx.fillStyle = group[0].color;
+  ctx.setLineDash([]);
+  for (const group of byStyle(arrows, ({ color, alpha, mark }) => `${color}/${alpha}/${mark}`)) {
+    const [{ alpha, color, mark }] = group;
+    ctx.globalAlpha = alpha;
+    ctx.fillStyle = color;
+    ctx.strokeStyle = color;
     path(ctx, group, ({ x, y, size, direction }) => {
       const half = size / 2;
       const stem = size / 4;
@@ -301,7 +310,17 @@ function drawArrows(ctx, arrows) {
       ctx.lineTo(x - half, y);
       ctx.closePath();
     });
+    if (mark === 'hollow') {
+      ctx.lineWidth = 2;
+      ctx.stroke();
+      continue;
+    }
     ctx.fill();
+    if (mark === 'ringed') {
+      ctx.lineWidth = 2;
+      ctx.strokeStyle = RING_COLOR;
+      ctx.stroke();
+    }
   }
 }
 

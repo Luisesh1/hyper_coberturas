@@ -482,6 +482,8 @@ export const botsApi = {
   pause: (id) => request('POST', `/bots/${id}/pause`, {}),
   stop: (id) => request('POST', `/bots/${id}/stop`, {}),
   getRuns: (id) => request('GET', `/bots/${id}/runs`),
+  // Para la gráfica, de un bot real o una sombra: las `limit` más recientes antes de `before`.
+  getOperations: (id, { limit, before, signal } = {}) => request('GET', `/bots/${id}/operations${buildQueryString({ limit, before })}`, null, { signal }),
 };
 
 export const backtestingApi = {

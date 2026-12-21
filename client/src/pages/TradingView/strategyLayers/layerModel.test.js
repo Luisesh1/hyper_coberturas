@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  addLayer, countOperations, FULL_REASON, hyperliquidAsset, jumpToLayer, labPath, layerMismatch, layerNotices, rangeOptions, simulationRange, summarize, tradeLayers,
+  addLayer, countOperations, FULL_REASON, layerKey, hyperliquidAsset, jumpToLayer, labPath, layerMismatch, layerNotices, rangeOptions, simulationRange, summarize, tradeLayers,
 } from './layerModel';
 
 const H = 3_600_000;
@@ -106,5 +106,16 @@ describe('enlaces y encuadre', () => {
     expect(jumpToLayer(layer, null, candles, '1h')).toBeNull();
     expect(jumpToLayer(layer, 'b', candles, '1h')).toBeNull();
     expect(jumpToLayer(layer, 'a', candles, '1h', 5_000 * H)).toEqual({ endTime: 62 * H, range: { from: -50 * H, to: 22 * H } });
+  });
+
+  it('las capas de bots: una por bot, avisan de lo antiguo que no se ve y abren su sitio', () => {
+    expect(layerKey({ origin: 'live', botId: 4, versionId: 1 })).toBe('live:4');
+    expect(layerKey({ origin: 'shadow', botId: 4 })).not.toBe(layerKey({ origin: 'live', botId: 4 }));
+    expect(layerNotices({ origin: 'shadow', datasource: 'hyperliquid', dropped: 37, omitted: 0 })).toEqual([
+      { id: 'older', text: '37 operaciones más antiguas no se muestran: la sombra solo guarda las más recientes, aunque cuenta todas en su resultado.' },
+    ]);
+    expect(layerNotices({ origin: 'live', datasource: 'hyperliquid', omitted: 1 })[0].text).toBe('1 operación más antigua no se muestra: se pintan solo las más recientes.');
+    expect(layerNotices({ origin: 'live', datasource: 'hyperliquid', isCapped: true })[0].text).toMatch(/^Las operaciones más antiguas no se muestran/);
+    expect(labPath({ origin: 'shadow', strategyId: 3, versionId: 30 })).toBe('/laboratorio/3/despliegue?version=30');
   });
 });

@@ -57,6 +57,10 @@ const CASES = {
   'GET /bots/': { kind: 'list' },
   'GET /bots/:id': { path: ({ bot }) => `/bots/${bot}` },
   'GET /bots/:id/runs': { path: ({ bot }) => `/bots/${bot}/runs` },
+  'GET /bots/:id/operations': [
+    { path: ({ bot }) => `/bots/${bot}/operations` },
+    { path: ({ shadow }) => `/bots/${shadow}/operations` },
+  ],
   'GET /indicators/': { kind: 'list' },
   'GET /lab/experiments': { kind: 'list' },
   'GET /lab/experiments/:id': { path: ({ experiment }) => `/lab/experiments/${experiment}` },

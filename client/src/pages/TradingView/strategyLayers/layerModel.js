@@ -11,7 +11,8 @@ import { OVERLAY_TF_MS } from '../overlays/useChartOverlays';
  *
  * Además: strategyId, name y number (estrategia y número de versión), runId y experimentId (experimentos),
  * actualFrom, actualTo, partial y coverage (lo que se pudo calcular), pending (periodo que se está recalculando), showLinks, showLevels, isWaiting y error.
- * `shadow` y `live` llegan en la fase 5.
+ * `shadow` y `live`: las de un bot (botId), que se actualizan solas; además omitted (más antiguas que no se
+ * piden), dropped (cerradas que la sombra ya no guarda) e isCapped (el servidor no leyó todos los fills).
  */
 export const MAX_LAYERS = 3;
 /** Límite del servidor para una simulación en pantalla. Una prueba guardada admite MAX_EXPERIMENT_CANDLES. */
@@ -19,6 +20,13 @@ export const MAX_SIMULATED_CANDLES = 4_000;
 export const MAX_EXPERIMENT_CANDLES = 20_000;
 export const LAYER_COLORS = ['#5ca3ff', '#ffbf5f', '#b09bff'];
 export const ORIGIN_LABELS = { simulation: 'Simulación', experiment: 'Experimento', shadow: 'Sombra', live: 'Real' };
+/** Las de un bot: se piden por su id y se actualizan solas. */
+export const isBotLayer = (layer) => layer.origin === 'shadow' || layer.origin === 'live';
+/**
+ * Cómo se dibujan sus flechas, para distinguirlas sin depender del color: rellenas las calculadas,
+ * huecas las de una sombra (dinero simulado) y rellenas con borde las reales.
+ */
+export const ORIGIN_MARKS = { simulation: 'solid', experiment: 'solid', shadow: 'hollow', live: 'ringed' };
 export const FULL_REASON = `Ya hay ${MAX_LAYERS} estrategias en la gráfica. Quita una para añadir otra.`;
 const SOURCE_LABELS = { hyperliquid: 'Hyperliquid', binance: 'Binance', yahoo: 'Yahoo' };
 const DAY_MS = 86_400_000;
@@ -31,6 +39,7 @@ export const plural = (count, one, many) => `${formatNumber(count, 0)} ${count =
 /** Dos capas iguales no aportan nada: la segunda solo vuelve a mostrar la primera. */
 export function layerKey(layer) {
   if (layer.origin === 'experiment') return `experiment:${layer.runId}`;
+  if (isBotLayer(layer)) return `${layer.origin}:${layer.botId}`;
   return [layer.origin, layer.versionId, layer.datasource, layer.asset, layer.timeframe].join(':');
 }
 
@@ -69,9 +78,12 @@ export function layerMismatch(layer, asset) {
 /** Lo que recibe useTradeLayer. `asset`: el de las velas que hay cargadas. */
 export function tradeLayers(layers, asset) {
   const shown = layers.filter((layer) => layer.visible && layer.operations && !layerMismatch(layer, asset));
-  return shown.map(({ id, color, number, operations, showLinks, showLevels }) => ({
-    id, color, operations, showLinks, showLevels, label: shown.length > 1 && number ? `v${number}` : undefined,
-  }));
+  return shown.map(({ id, origin, color, number, operations, showLinks, showLevels }) => {
+    const version = shown.length > 1 && number ? `v${number}` : '';
+    // Las de un bot siempre dicen de dónde son, también solas: «Real» no se puede confundir con una prueba.
+    const label = isBotLayer({ origin }) ? [ORIGIN_LABELS[origin], version].filter(Boolean).join(' ') : version || undefined;
+    return { id, color, operations, showLinks, showLevels, label, mark: ORIGIN_MARKS[origin] ?? 'solid', isLabelled: isBotLayer({ origin }) };
+  });
 }
 
 /** Operaciones empezadas hasta el corte. */
@@ -134,6 +146,12 @@ export function rangeOptions(layer, start, now = Date.now()) {
 export function layerNotices(layer) {
   const { datasource, timeframe, from, actualFrom, coverage } = layer;
   const notices = [];
+  const older = (layer.omitted ?? 0) + (layer.dropped ?? 0);
+  if (older > 0 || layer.isCapped) {
+    const count = older > 0 ? `${plural(older, 'operación más antigua', 'operaciones más antiguas')} no se ${older === 1 ? 'muestra' : 'muestran'}` : 'Las operaciones más antiguas no se muestran';
+    const why = layer.dropped > 0 ? ': la sombra solo guarda las más recientes, aunque cuenta todas en su resultado' : ': se pintan solo las más recientes';
+    notices.push({ id: 'older', text: `${count}${why}.` });
+  }
   if (datasource && datasource !== 'hyperliquid') {
     notices.push({ id: 'source', text: `Calculada con datos de ${sourceLabel(datasource)}. Los bots operan en Hyperliquid y allí el resultado puede ser otro.` });
   }
@@ -164,6 +182,7 @@ export function hyperliquidAsset({ asset, datasource }) {
 /** Dónde se ve esta capa en el Laboratorio, o null mientras no se conozca su estrategia. */
 export function labPath({ origin, strategyId, versionId, experimentId }) {
   if (!strategyId) return null;
+  if (origin === 'shadow' || origin === 'live') return `/laboratorio/${strategyId}/despliegue${versionId ? `?version=${versionId}` : ''}`;
   return origin === 'experiment'
     ? `/laboratorio/${strategyId}/experimentos?prueba=${experimentId}`
     : `/laboratorio/${strategyId}/versiones?version=${versionId}`;

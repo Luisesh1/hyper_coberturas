@@ -4,6 +4,7 @@ const asyncHandler = require('../middleware/async-handler');
 const { authenticate, requireWebSession } = require('../middleware/auth.middleware');
 const botsService = require('../services/bots.service');
 const botRegistry = require('../services/bot.registry');
+const botOperations = require('../services/lab/bot-operations.service');
 const { parseId } = require('../services/strategies.service');
 const { ValidationError } = require('../errors/app-error');
 
@@ -83,6 +84,12 @@ router.post('/:id/pause', botLifecycleLimiter, asyncHandler(async (req, res) => 
 router.post('/:id/stop', botLifecycleLimiter, asyncHandler(async (req, res) => {
   await botRegistry.stop(req.user.userId, Number(req.params.id));
   const data = await botsService.getBot(req.user.userId, Number(req.params.id));
+  res.json({ success: true, data });
+}));
+
+// Para la gráfica: las de un bot real o una sombra, solo del dueño y por páginas.
+router.get('/:id/operations', asyncHandler(async (req, res) => {
+  const data = await botOperations.listBotOperations(req.user.userId, Number(req.params.id), req.query);
   res.json({ success: true, data });
 }));
 

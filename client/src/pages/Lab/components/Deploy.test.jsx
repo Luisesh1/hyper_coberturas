@@ -118,12 +118,14 @@ describe('sombra y real se distinguen por el texto', () => {
     expect(within(card).getByText(/No usa ninguna cuenta ni envía órdenes/)).toBeTruthy();
     expect(within(card).getByText('BTC lleva 7 h sin velas.')).toBeTruthy();
     expect(within(card).queryByText('Real')).toBeNull();
+    expect(within(card).getByRole('link', { name: 'Ver la sombra #5 en la gráfica' }).getAttribute('href')).toBe('/trading-view?layer=shadow%3A5');
     unmount();
     inRouter(<BotCard bot={{ id: 12, status: 'active', asset: 'BTC', timeframe: '1h', sizeUsd: 100, leverage: 2, account: { alias: 'Robots' }, version: { id: 42, number: 2 }, gateExemptReason: 'pre_lab', maxSizeUsd: 100, maxLeverage: 2, maxDailyLossUsd: 20 }} />);
     expect(screen.getByText('Real')).toBeTruthy();
     expect(screen.getByText(/con dinero real/)).toBeTruthy();
     expect(screen.queryByText('Sombra')).toBeNull();
     expect(screen.getByText('Anterior al Laboratorio')).toBeTruthy();
+    expect(screen.getByRole('link', { name: 'Ver el bot #12 en la gráfica' }).getAttribute('href')).toBe('/trading-view?layer=live%3A12');
     expect(screen.getByText(/Máximos aprobados: .*100.* por operación, x2, pérdida de .*20.* al día\. Para subirlos hace falta otra aprobación/)).toBeTruthy();
   });
 

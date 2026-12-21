@@ -5,6 +5,8 @@ import { labPath, layerName } from './layerModel';
 import { OriginTag } from './StrategyChips';
 import styles from './strategyLayers.module.css';
 
+const MONEY = { live: 'Con dinero real.', shadow: 'Dinero simulado.' };
+
 /** Operación elegida de una capa. `trade`: lo que devuelve useTradeLayer. `host`: elemento donde ponerla, si no es aquí mismo. */
 export default function LayerTradeCard({ trade, layers, side, lastPrice, host }) {
   const { selected, clear } = trade;
@@ -16,7 +18,7 @@ export default function LayerTradeCard({ trade, layers, side, lastPrice, host })
       {...selected} side={side ?? selected.side} title={layerName(layer)} color={layer.color} lastPrice={lastPrice} onClose={clear}
       badge={<OriginTag origin={layer.origin} />}
     >
-      <span className={styles.note}>Sin dinero real.</span> {lab && <Link to={lab}>Abrir en el Laboratorio</Link>}
+      <span className={styles.note}>{MONEY[layer.origin] ?? 'Sin dinero real.'}</span> {lab && <Link to={lab}>Abrir en el Laboratorio</Link>}
     </TradeCard>
   );
   return host ? createPortal(card, host) : card;

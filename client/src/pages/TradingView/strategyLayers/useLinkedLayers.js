@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { layerParam } from '../../../features/strategy-trades/chartLinks';
 import { assetKeyOf, layerKey } from './layerModel';
 
 /** Un mismo enlace se atiende una vez; si cambia el activo, el periodo o la operación, es otro. */
@@ -12,7 +13,7 @@ export function useLinkedLayers({ link, searchParams, setSearchParams, asset, ti
   const handled = useRef(new Set());
   const [pending, setPending] = useState([]); // simulaciones a la espera de las velas
   const assetKey = assetKeyOf(asset);
-  const { addExperiment, addSimulation } = strategies;
+  const { addBot, addExperiment, addSimulation } = strategies;
   // El activo que pide la dirección, que puede estar todavía cambiando.
   const symbol = searchParams.get('symbol');
   const linkedKey = symbol ? assetKeyOf({ symbol, datasource: searchParams.get('datasource') }) : assetKey;
@@ -31,11 +32,13 @@ export function useLinkedLayers({ link, searchParams, setSearchParams, asset, ti
         waiting.push({ versionId: item.id, from: link.from, to: link.to, tradeId, isFirst: index === 0, assetKey: linkedKey });
         return;
       }
-      const { layer } = addExperiment({ runId: item.id }, { isQuiet: true });
+      const { layer } = item.origin === 'experiment'
+        ? addExperiment({ runId: item.id }, { isQuiet: true })
+        : addBot({ origin: item.origin, botId: item.id }, { isQuiet: true });
       if (layer && index === 0) focusOn({ layerId: layer.id, tradeId, openFrom: linkedKey, isLink: true });
     });
     if (waiting.length) setPending((list) => [...list, ...waiting]);
-  }, [link, searchParams, addExperiment, linkedKey, focusOn, notify]);
+  }, [link, searchParams, addBot, addExperiment, linkedKey, focusOn, notify]);
 
   useEffect(() => {
     if (!pending.length || loaded.isLoading || loaded.assetKey !== assetKey || loaded.timeframe !== timeframe) return;
@@ -56,7 +59,7 @@ export function useLinkedLayers({ link, searchParams, setSearchParams, asset, ti
 
   /** Quita una capa de la dirección. */
   return useCallback((layer) => {
-    const value = `${layer.origin}:${layer.origin === 'experiment' ? layer.runId : layer.versionId}`;
+    const value = layerParam(layer);
     const values = searchParams.getAll('layer');
     if (!values.includes(value)) return;
     for (const key of [...handled.current]) if (key.startsWith(`${value}|`)) handled.current.delete(key);

@@ -310,6 +310,9 @@ function createWsServer(httpServer) {
   // Las sombras, como las pruebas del laboratorio: solo a su dueño.
   const stopShadowEvents = shadowRuntime.subscribe((userId, payload) => broadcastToUser(wss, userId, payload));
   wss.on('close', stopShadowEvents);
+  // Fills nuevos de un bot: solo el aviso, a su dueño. Quien tenga el bot en la gráfica pide sus operaciones.
+  const stopFillEvents = botFills.onStored(({ userId, botId }) => broadcastToUser(wss, userId, { type: 'bot_operations', botId }));
+  wss.on('close', stopFillEvents);
 
   // Suscribir feed global de precios
   hlWsClient.subscribe({ type: 'allMids' });

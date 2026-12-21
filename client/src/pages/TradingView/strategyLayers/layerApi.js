@@ -1,4 +1,4 @@
-import { labApi, strategiesApi } from '../../../services/api';
+import { botsApi, labApi, strategiesApi } from '../../../services/api';
 
 /**
  * Todo lo que las capas piden al servidor, en un solo sitio. Si cambia el contrato de
@@ -69,8 +69,19 @@ function layerData({ strategyId, versionId, config, operations, from, to, actual
   };
 }
 
+/** Las operaciones de un bot real o una sombra: las más recientes, de una vez. */
+export async function loadBotLayer({ botId }, { signal } = {}) {
+  const data = await botsApi.getOperations(botId, { signal });
+  return {
+    botId: data.botId, strategyId: data.strategyId, versionId: data.versionId, number: data.number, name: data.name,
+    asset: data.asset, datasource: 'hyperliquid', timeframe: data.timeframe, botStatus: data.status,
+    operations: data.operations, omitted: data.omitted ?? 0, dropped: data.dropped ?? 0, isCapped: Boolean(data.isCapped),
+  };
+}
+
 /** Las operaciones de una capa y lo que las describe. Al abortar `signal`, el servidor para el cálculo. */
 export async function loadLayer(layer, { signal, onWait }) {
+  if (layer.origin === 'shadow' || layer.origin === 'live') return loadBotLayer(layer, { signal });
   if (layer.origin === 'experiment') {
     const run = await retryWhileBusy(() => labApi.getRun(layer.runId, { signal }), { signal, onWait });
     if (run.status !== 'completed') throw new Error('Esta prueba no ha terminado. Ábrela en el Laboratorio para ver cómo va.');
@@ -118,4 +129,14 @@ export function saveAsExperiment({ versionId, timeframe, from, to }, asset) {
   return labApi.createExperiment({
     versionId, hypothesis: 'Desde la gráfica', config: { asset, datasource: 'hyperliquid', timeframe, from, to },
   });
+}
+
+/** Los bots que se pueden pintar: los reales y las sombras, `[{ origin, botId, … }]`. */
+export async function loadBots() {
+  const [live, shadows] = await Promise.all([botsApi.list(), labApi.listShadows()]);
+  const toSpec = (origin) => (bot) => ({
+    origin, botId: bot.id, strategyId: bot.strategyId, versionId: bot.version?.id ?? null, number: bot.version?.number ?? null,
+    name: bot.strategyName ?? bot.strategy?.name ?? null, asset: bot.asset, datasource: 'hyperliquid', timeframe: bot.timeframe, botStatus: bot.status,
+  });
+  return [...live.map(toSpec('live')), ...shadows.map(toSpec('shadow'))];
 }

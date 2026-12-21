@@ -1,4 +1,5 @@
 import { Link } from 'react-router-dom';
+import { chartLink } from '../../../features/strategy-trades/chartLinks';
 import { describeError, describeMixedAccount, describePendingStop, positionLabel, statusLabel, versionLabel } from '../../Bots/botView';
 import { formatUsd } from '../../../utils/hyperliquidAccounts';
 import { isReal } from '../lib/botUse';
@@ -54,7 +55,7 @@ export function BotCard({ bot, account, error = null, children }) {
       {problem && <p className={ui.error}>⚠ {problem}</p>}
       {bot.hasPendingChanges === true && <p className={ui.muted}>El borrador tiene cambios que este bot aún no usa.</p>}
       {error && <p className={ui.error} role="alert">⚠ {error}</p>}
-      <div className={ui.actions}><Link className="btn btn-secondary" to={botPath(bot.id)} aria-label={`Abrir el bot #${bot.id}`}>Abrir bot</Link>{children}</div>
+      <div className={ui.actions}><Link className="btn btn-secondary" to={botPath(bot.id)} aria-label={`Abrir el bot #${bot.id}`}>Abrir bot</Link><Link className="btn btn-secondary" to={chartLink({ origin: 'live', botId: bot.id })} aria-label={`Ver el bot #${bot.id} en la gráfica`}>Ver en gráfica</Link>{children}</div>
     </article>
   );
 }

@@ -3,7 +3,7 @@ import { Link } from 'react-router-dom';
 import { formatSignedUsd, formatTradeTime } from '../../../features/strategy-trades/tradeFormat';
 import { NO_CUTOFF } from '../../../features/strategy-trades/tradeModel';
 import {
-  hyperliquidAsset, labPath, layerMismatch, layerName, layerNotices, MAX_EXPERIMENT_CANDLES, MAX_SIMULATED_CANDLES, plural, rangeOptions, sourceLabel,
+  hyperliquidAsset, isBotLayer, labPath, layerMismatch, layerName, layerNotices, MAX_EXPERIMENT_CANDLES, MAX_SIMULATED_CANDLES, plural, rangeOptions, sourceLabel,
   summarize,
 } from './layerModel';
 import { OriginTag } from './StrategyChips';
@@ -60,6 +60,11 @@ export function RangeDialog({ layer, start, mobile, onExtend, onClose }) {
   );
 }
 
+const BOT_NOTES = {
+  live: 'Dinero real: cada operación al precio y la hora en que se ejecutó en Hyperliquid.',
+  shadow: 'Dinero simulado, con precios en vivo. No usa ninguna cuenta ni envía órdenes.',
+};
+
 /** Ajustes de una capa. `shownCount`: cuántas de sus operaciones caen en las velas cargadas. */
 export default function LayerSettings({
   layer, asset, cutoffMs, shownCount, mobile, onShowTrades, onToggle, onOption, onRetry, onExtend, onSave, onOpenAsset, onRemove, onClose,
@@ -79,7 +84,8 @@ export default function LayerSettings({
   };
   return (
     <LayerDialog title={layerName(layer)} mobile={mobile} onClose={onClose}>
-      <p className={styles.muted}><OriginTag origin={origin} /> {origin === 'experiment' && layer.experimentId && `Prueba ${layer.experimentId} · `}{what}</p>
+      <p className={styles.muted}><OriginTag origin={origin} /> {origin === 'experiment' && layer.experimentId && `Prueba ${layer.experimentId} · `}{isBotLayer(layer) && `#${layer.botId} · `}{what}</p>
+      {isBotLayer(layer) && <p className={styles.muted}>{BOT_NOTES[origin]} Se actualiza sola con cada operación nueva, sin mover la gráfica.</p>}
 
       {status === 'loading' && (
         <p role="status">{layer.isWaiting ? 'El servidor está con otro cálculo. Se vuelve a intentar solo.' : isSimulation ? 'Calculando…' : 'Cargando las operaciones…'}</p>
@@ -124,6 +130,7 @@ export default function LayerSettings({
       </div>
       <div className={styles.actions}>
         <button type="button" className={styles.button} onClick={() => onToggle(layer.id)}>{layer.visible ? 'Ocultar capa' : 'Mostrar capa'}</button>
+        {origin === 'live' && <Link className={styles.button} to={`/laboratorio/bots?bot=${layer.botId}`}>Abrir el bot</Link>}
         {lab && <Link className={styles.button} to={lab}>Abrir en el Laboratorio</Link>}
         <button type="button" className={styles.danger} onClick={() => { onRemove(layer.id); onClose(); }}>Quitar</button>
       </div>

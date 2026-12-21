@@ -1,4 +1,6 @@
 import { useState } from 'react';
+import { Link } from 'react-router-dom';
+import { chartLink } from '../../../features/strategy-trades/chartLinks';
 import ModalShell from '../../../components/shared/ModalShell/ModalShell';
 import { Notice } from '../../../components/shared/Notice';
 import { formatUsd } from '../../../utils/hyperliquidAccounts';
@@ -54,6 +56,7 @@ export function ShadowCard({ shadow, now = Date.now(), onStop, isBusy = false, c
         Resultado cerrado: {signedUsd(shadow.shadow?.realizedPnl ?? 0)}.
       </p>
       <div className={ui.actions}>
+        <Link className="btn btn-secondary" to={chartLink({ origin: 'shadow', botId: shadow.id })} aria-label={`Ver la sombra #${shadow.id} en la gráfica`}>Ver en gráfica</Link>
         {children}
         {shadow.status !== 'stopped' && onStop && (
           <button type="button" className="btn btn-secondary" disabled={isBusy} onClick={() => onStop(shadow)} aria-label={`Detener la sombra #${shadow.id}`}>Detener</button>

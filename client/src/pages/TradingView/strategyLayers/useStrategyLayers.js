@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { readSession } from '../../../services/sessionStore';
-import { describeError, loadLayer, loadLayerName, saveAsExperiment } from './layerApi';
+import { describeError, loadBotLayer, loadLayer, loadLayerName, saveAsExperiment } from './layerApi';
 import {
-  addLayer, assetKeyOf, countCandles, hyperliquidAsset, isSamePeriod, layerName, MAX_SIMULATED_CANDLES, plural,
+  addLayer, assetKeyOf, countCandles, hyperliquidAsset, isBotLayer, isSamePeriod, layerName, MAX_SIMULATED_CANDLES, plural,
 } from './layerModel';
+import { useBotLayerUpdates } from './useBotLayerUpdates';
 import { formatTradeTime } from '../../../features/strategy-trades/tradeFormat';
 
 // Las capas siguen al pasar del gráfico único a Multi‑TF y al volver. Solo en memoria y de quien las puso.
@@ -30,8 +31,12 @@ const settled = (layer) => ({ ...layer, status: layer.operations ? 'ready' : 'st
  * origen tiene su turno. Lo que esté en marcha se corta al quitar la capa, al salir y, si es una
  * simulación, al cambiar de activo. Mover la gráfica o cambiar de temporalidad no pide nada.
  *
- * `addSimulation`, `addExperiment` -> `{ layer, isNew }` o `{ error }`, y avisan del error. Una capa que ya
+ * `addSimulation`, `addExperiment`, `addBot` -> `{ layer, isNew }` o `{ error }`, y avisan del error. Una capa que ya
  * está se vuelve a pedir si falló o si cambia el periodo; si no, se avisa (salvo con `isQuiet`).
+ *
+ * Las de un bot (`addBot({ origin: 'shadow' | 'live', botId })`) se actualizan solas con los avisos del
+ * WebSocket (useBotLayerUpdates): `refresh(id)` cambia sus operaciones sin pasar por «cargando» ni avisar,
+ * y nunca mueve la gráfica.
  */
 export function useStrategyLayers({ asset, notify }) {
   const [owner] = useState(() => ({ id: currentUser() })); // de quién son las capas de esta página
@@ -104,7 +109,7 @@ export function useStrategyLayers({ asset, notify }) {
         patch(id, { ...result, status: 'ready', isWaiting: false, pending: null });
         if (signal.aborted) return; // cambió la sesión
         if (!layer.versionId) nameLayer(id);
-        if (layer.operations) {
+        if (layer.operations && !isBotLayer(layer)) {
           // Sin contar operaciones: en replay diría cuántas habrá.
           tell('success', `Calculada desde el ${formatTradeTime(result.actualFrom ?? result.from)}.`);
         }
@@ -151,6 +156,21 @@ export function useStrategyLayers({ asset, notify }) {
     return add({ ...spec, origin: 'simulation' }, options);
   }, [add, tell]);
   const addExperiment = useCallback((spec, options) => add({ ...spec, origin: 'experiment' }, options), [add]);
+  const addBot = useCallback((spec, options) => add(spec, options), [add]);
+
+  /** Vuelve a leer las operaciones de un bot. Si falla, se queda con las que tenía: ya llegará otro aviso. */
+  const refresh = useCallback(async (id) => {
+    const layer = find(id);
+    if (!layer || !isBotLayer(layer) || jobs.current.has(id)) return;
+    const controller = new AbortController();
+    jobs.current.set(id, controller);
+    try {
+      const result = await loadBotLayer(layer, { signal: controller.signal });
+      if (!controller.signal.aborted && find(id)) patch(id, { ...result, status: 'ready', error: null });
+    } catch { /* se mantiene lo anterior */ } finally {
+      if (jobs.current.get(id) === controller) jobs.current.delete(id);
+    }
+  }, [patch]);
 
   const remove = useCallback((id) => {
     stop(id);
@@ -199,9 +219,11 @@ export function useStrategyLayers({ asset, notify }) {
     };
   }, [start, nameLayer]);
 
+  useBotLayerUpdates({ layers, refresh });
+
   return useMemo(() => ({
-    layers, addSimulation, addExperiment, remove, toggleVisible, setOption, retry, extendRange, save,
-  }), [layers, addSimulation, addExperiment, remove, toggleVisible, setOption, retry, extendRange, save]);
+    layers, addSimulation, addExperiment, addBot, refresh, remove, toggleVisible, setOption, retry, extendRange, save,
+  }), [layers, addSimulation, addExperiment, addBot, refresh, remove, toggleVisible, setOption, retry, extendRange, save]);
 }
 
 export default useStrategyLayers;

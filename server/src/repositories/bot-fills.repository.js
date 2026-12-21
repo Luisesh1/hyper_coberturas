@@ -262,6 +262,18 @@ async function listByBot(userId, botId) {
   return rows.map(mapFill);
 }
 
+/** Los `limit` fills más recientes de un bot, del más antiguo al más nuevo. */
+async function listRecentByBot(userId, botId, limit) {
+  const { rows } = await db.query(
+    `SELECT * FROM (
+       SELECT ${FILL_COLUMNS}, f.id FROM bot_fills f
+        WHERE f.user_id = $1 AND f.bot_instance_id = $2 ORDER BY f.time DESC, f.id DESC LIMIT $3
+     ) recent ORDER BY recent.time, recent.id`,
+    [userId, botId, limit]
+  );
+  return rows.map(mapFill);
+}
+
 /** Desde cuándo hay que repasar la cuenta: null si ningún bot ha enviado órdenes en ella. */
 async function getSyncStart(userId, accountId) {
   const { rows } = await db.query(
@@ -293,6 +305,7 @@ module.exports = {
   linkFills,
   listAccountsWithPositions,
   listByBot,
+  listRecentByBot,
   listDoubtfulProtections,
   listManualFills,
   listOpenPeriods,

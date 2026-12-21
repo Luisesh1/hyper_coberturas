@@ -69,6 +69,14 @@ describe('layoutTrades', () => {
     for (const l of entries) expect(l.y).toBeGreaterThan(arrows[1].y);
   });
 
+  it('las de un bot dicen siempre si son «Real» o «Sombra», y sus flechas tienen otra forma', () => {
+    const { labels, arrows } = layoutTrades({ layers: [layer('Real', { mark: 'ringed', isLabelled: true })], ...view });
+    expect(labels.map((l) => l.text).sort()).toEqual(['Real Ganó +$10.00', 'Real Largo']);
+    expect(arrows.map(({ mark }) => mark)).toEqual(['ringed']);
+    expect(layoutTrades({ layers: [layer('Sombra', { mark: 'hollow', isLabelled: true })], ...view }).arrows[0].mark).toBe('hollow');
+    expect(layoutTrades({ layers: [layer('v7')], ...view }).arrows[0].mark).toBe('solid');
+  });
+
   it('una sola capa no repite su nombre en cada salida', () => {
     const { labels } = layoutTrades({ layers: [layer('v7')], ...view });
     expect(labels.map((l) => l.text).sort()).toEqual(['Ganó +$10.00', 'v7 Largo']);

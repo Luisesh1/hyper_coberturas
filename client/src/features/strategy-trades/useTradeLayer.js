@@ -96,7 +96,8 @@ function reserveForSheet({ chart, series, primitive }, card) {
  * Llamarlo DESPUÉS del efecto que crea el gráfico: en cada render comprueba si
  * la serie cambió y, si es otra, se vuelve a enganchar.
  *
- * - `layers`: `[{ id, color, label?, operations, hidden?, showLinks?, showLevels? }]`. `color` en `#rrggbb`.
+ * - `layers`: `[{ id, color, label?, operations, hidden?, showLinks?, showLevels?, mark?, isLabelled? }]`. `color` en `#rrggbb`.
+ *   `mark`: forma de las flechas ('solid', 'hollow', 'ringed'); `isLabelled`: la etiqueta va siempre, aunque sea la única.
  *   Se recalcula al cambiar `operations` (por identidad), no la lista.
  * - `candles`: velas con `time` en ms; pueden cambiar en sitio. `chartTime` (s) si la serie no usa la apertura.
  * - `cutoffMs`: instante del replay; nada posterior se dibuja ni se devuelve. Sin replay hay que
@@ -130,9 +131,9 @@ export function useTradeLayer({
     () => builderRef.current({ layers: visible, candles, timeframe, cutoffMs }),
   );
   const { shapes, timeline } = useMemoList(
-    [...built, ...visible.flatMap((l) => [l.id, l.color, l.label, l.showLinks, l.showLevels])],
+    [...built, ...visible.flatMap((l) => [l.id, l.color, l.label, l.showLinks, l.showLevels, l.mark, l.isLabelled])],
     () => ({
-      shapes: visible.map(({ id, color, label, showLinks, showLevels }, i) => ({ id, color, label, showLinks, showLevels, ...built[i] })),
+      shapes: visible.map(({ id, color, label, showLinks, showLevels, mark, isLabelled }, i) => ({ id, color, label, showLinks, showLevels, mark, isLabelled, ...built[i] })),
       timeline: visible
         .flatMap(({ id }, i) => built[i].timeline.map((item) => ({ layerId: id, ...item })))
         .sort((a, b) => a.operation.entry.time - b.operation.entry.time),
