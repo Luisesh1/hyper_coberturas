@@ -46,6 +46,46 @@ function unrealizedPnl(position, price) {
   return (price - entry) * Number(position.qty) * direction;
 }
 
+/**
+ * Lo abierto a las 00:00 de lo que el bot cerró desde entonces de una posición que ya
+ * tenía: las salidas de hoy anteriores a su primera entrada de hoy (el bot nunca añade
+ * a una posición abierta: solo abre estando plano o al darle la vuelta). La entrada de
+ * cada una sale de su resultado (`closedPnl` = (precio − entrada) × tamaño, con el
+ * signo del lado). `fills`: las de hoy, en orden. 0 si no hay; null si no se sabe.
+ */
+function closedSinceUnrealized(fills, midnightPrice) {
+  let total = 0;
+  for (const fill of fills) {
+    if (fill.role === 'entry') break;
+    const size = Number(fill.size);
+    const price = Number(fill.price);
+    if (!(size > 0) || !(price > 0) || !Number.isFinite(Number(fill.closedPnl))) return null;
+    if (!(midnightPrice > 0)) return null;
+    // Vender cierra un largo; comprar, un corto.
+    const direction = fill.side === 'sell' ? 1 : -1;
+    const entry = price - (direction * Number(fill.closedPnl)) / size;
+    total += (midnightPrice - entry) * size * direction;
+  }
+  return total;
+}
+
+/** Las salidas de hoy que cierran algo que ya tenía a las 00:00 (ver closedSinceUnrealized). */
+const carriedExits = (fills) => {
+  const index = fills.findIndex(({ role }) => role === 'entry');
+  return index === -1 ? fills : fills.slice(0, index);
+};
+
+/**
+ * Con velas de más de un día no hay una que acabe cada día a las 00:00 UTC: la pérdida
+ * del día no se puede medir. El motivo, o null si se puede.
+ */
+function dailyLossTimeframeProblem(timeframeMs) {
+  if (Number(timeframeMs) > DAY) {
+    return 'Con velas de más de 1 día no se puede medir la pérdida del día: usa una temporalidad de 1 día o menos para operar en real con pérdida máxima';
+  }
+  return null;
+}
+
 /** La pérdida del día (positiva si pierde) o null si no se puede saber. */
 function dailyLoss(bot, equity, now) {
   if (!isSet(equity) || !isSet(bot.dayStartEquity) || !isSet(bot.dayStartAt)) return null;
@@ -77,4 +117,6 @@ function checkLimits({ bot, action, equity = null, now = Date.now() }) {
   return { allowed: true };
 }
 
-module.exports = { DAY, checkLimits, dailyLoss, dayStartOf, hasLimits, unrealizedPnl };
+module.exports = {
+  DAY, carriedExits, checkLimits, closedSinceUnrealized, dailyLoss, dailyLossTimeframeProblem, dayStartOf, hasLimits, unrealizedPnl,
+};

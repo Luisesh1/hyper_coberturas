@@ -20,6 +20,8 @@ const repository = require('../../repositories/live-requests.repository');
 const botsService = require('../bots.service');
 const runInputs = require('./run-inputs.service');
 const liveGates = require('./live-gates');
+const riskLimits = require('./risk-limits');
+const marketDataService = require('../market-data.service');
 const { evaluateGates } = require('./gates.service');
 const { isWebPerson } = require('../session-actor');
 const { approveLiveSchema, pageSchema, parse, proposeLiveSchema, rejectLiveSchema } = require('../../schemas/lab.schema');
@@ -146,6 +148,8 @@ async function approveLive(userId, requestId, input, { actor = null, now = Date.
   if (!seen) throw new NotFoundError(NOT_FOUND);
   if (seen.status === 'approved') return sameApproval(userId, seen, values);
   liveGates.readWaiver(values.waiverReason);
+  const timeframeProblem = riskLimits.dailyLossTimeframeProblem(marketDataService.TIMEFRAME_TO_MS[seen.timeframe]);
+  if (timeframeProblem) throw new ValidationError(timeframeProblem, { fields: [{ field: 'maxDailyLossUsd', message: timeframeProblem }] });
   // Fuera de la transacción: lee Hyperliquid (sin claves).
   const maxLeverage = await runInputs.loadMaxLeverage(seen.asset, { lane: 'interactive', userId });
   if (values.leverage > maxLeverage) {

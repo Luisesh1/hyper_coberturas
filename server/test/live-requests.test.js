@@ -419,6 +419,22 @@ test('aprobar lee los límites del mercado aunque no estén en caché (sin red: 
   assert.ok(turns[0].deadline > Date.now() - 60_000, 'con un plazo');
 });
 
+test('con velas de más de un día no se aprueba una pérdida diaria máxima, ni se cambia un bot con ella a esas velas', { skip }, async (t) => {
+  const { pool, service, shadowId, person } = await setup(t);
+  const { request } = await service.proposeLive(1, { shadowId }, { now: NOW });
+  await pool.query("UPDATE live_requests SET timeframe = '1w' WHERE id = $1", [request.id]);
+  await assert.rejects(service.approveLive(1, request.id, APPROVAL, { actor: person, now: NOW }), (error) => error.status === 400 && /más de 1 día/.test(error.message));
+  assert.equal((await liveBots(pool)).length, 0);
+  await pool.query("UPDATE live_requests SET timeframe = '1h' WHERE id = $1", [request.id]);
+  const bot = await service.approveLive(1, request.id, APPROVAL, { actor: person, now: NOW });
+  const botsService = require('../src/services/bots.service');
+  await assert.rejects(
+    botsService.updateBot(1, bot.id, { ...INPUT, leverage: 3, timeframe: '1w' }, { actor: person }),
+    (error) => error.status === 400 && /más de 1 día/.test(error.message),
+  );
+  assert.equal((await pool.query('SELECT timeframe FROM bot_instances WHERE id = $1', [bot.id])).rows[0].timeframe, '1h');
+});
+
 test('rutas de Bots: con una clave de aplicación, crear, cambiar, duplicar y activar dan 401; pausar no', { skip }, async (t) => {
   const { pool } = await setup(t, { evidence: false });
   const authService = require('../src/services/auth.service');

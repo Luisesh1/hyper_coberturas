@@ -533,8 +533,26 @@ async function realizedPnl(userId, botId, { before = null } = {}) {
   return Number(row.pnl);
 }
 
+/**
+ * Las ejecuciones del bot desde `since` (incluido), en orden: { time, side, price, size,
+ * closedPnl, role }. Para saber qué posición tenía a esa hora (lab/risk-limits.js).
+ */
+async function listFillsSince(userId, botId, since) {
+  const { rows } = await db.query(
+    `SELECT time, side, price::float8 AS price, size::float8 AS size, closed_pnl::float8 AS closed_pnl, role
+       FROM bot_fills
+      WHERE user_id = $1 AND bot_instance_id = $2 AND time >= $3
+      ORDER BY time, id`,
+    [userId, botId, since]
+  );
+  return rows.map((row) => ({
+    time: Number(row.time), side: row.side, price: Number(row.price), size: Number(row.size), closedPnl: Number(row.closed_pnl), role: row.role,
+  }));
+}
+
 module.exports = {
   getDayStart,
+  listFillsSince,
   insertBot,
   realizedPnl,
   setDayStart,

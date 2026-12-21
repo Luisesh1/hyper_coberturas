@@ -402,8 +402,9 @@ const parityMethods = {
    * saltó (esperando la posición, una ajena o dudosa, una entrada sin resolver, un
    * cierre aplazado, una caída) no deja fuera lo perdido desde las 00:00. Sin esa
    * vela, null: no se adivina.
-   * Con la cantidad de ahora: el bot solo reduce o cierra una posición abierta (no
-   * suma a ella), así que una reducción después de las 00:00 cuenta de más, nunca de menos.
+   * La posición de las 00:00 es la de ahora (si no se abrió hoy) más lo que se cerró de
+   * ella desde entonces, según sus ejecuciones (risk-limits.js, closedSinceUnrealized):
+   * lo que ya se había ganado a las 00:00 y se devuelve hoy cuenta como pérdida de hoy.
    */
   async _botEquity({ position, ownership, candle, candles = [], trading, now }) {
     if (!(await botFills.syncWithin({ userId: this.userId, accountId: this.bot.accountId }))) return null;
@@ -427,14 +428,18 @@ const parityMethods = {
       // A las 00:00: lo realizado hasta entonces y la posición de entonces al cierre de
       // la vela que acaba a esa hora. Abierta hoy, a las 00:00 no tenía nada abierto.
       const openedToday = Number(this.managed?.openedAt) >= dayStart;
+      const held = own && !openedToday ? own : null;
+      const closed = riskLimits.carriedExits(await botsRepository.listFillsSince(this.userId, this.bot.id, dayStart));
       let unrealizedThen = 0;
-      if (own && !openedToday) {
+      if (held || closed.length) {
         const interval = marketDataService.TIMEFRAME_TO_MS[this.bot.timeframe];
         const midnight = candles.find((item) => Number(item.time) + interval === dayStart);
         if (!midnight) return null;
-        unrealizedThen = riskLimits.unrealizedPnl(own, Number(midnight.close));
+        const heldThen = riskLimits.unrealizedPnl(held, Number(midnight.close));
+        const closedThen = riskLimits.closedSinceUnrealized(closed, Number(midnight.close));
+        if (heldThen == null || closedThen == null) return null;
+        unrealizedThen = heldThen + closedThen;
       }
-      if (unrealizedThen == null) return null;
       const startEquity = (await botsRepository.realizedPnl(this.userId, this.bot.id, { before: dayStart })) + unrealizedThen;
       // Otro proceso pudo ponerlo antes: vale el guardado.
       const saved = await botsRepository.setDayStart(this.userId, this.bot.id, { equity: startEquity, at: dayStart })

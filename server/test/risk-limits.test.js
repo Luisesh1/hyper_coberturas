@@ -100,8 +100,9 @@ const parse = (value) => (typeof value === 'string' ? JSON.parse(value) : value)
 const runsOf = (harness) => harness.runs.map((row) => ({ ...row, details: parse(row.details_json) }));
 
 /** Lo que el bot guarda y lee de la base, en memoria: lo realizado y el valor de las 00:00. */
-function useLedger(t, harness, { realized = () => 0 } = {}) {
-  const ledger = { realized, sets: [] };
+function useLedger(t, harness, { realized = () => 0, fills = [] } = {}) {
+  const ledger = { realized, sets: [], fills };
+  t.mock.method(botsRepository, 'listFillsSince', async () => ledger.fills);
   t.mock.method(botFills, 'syncWithin', async () => true);
   t.mock.method(botsRepository, 'realizedPnl', async (_userId, _botId, options = {}) => ledger.realized(options));
   t.mock.method(botsRepository, 'setDayStart', async (_userId, _botId, { equity, at }) => {
@@ -233,6 +234,73 @@ for (const [name, skip] of [
     assert.deepEqual(runsOf(harness).at(-1).details.failed.map(({ code }) => code), ['daily_loss_limit']);
   });
 }
+
+test('lo cerrado hoy de una posición de ayer cuenta desde las 00:00: el ejemplo de la revisión, reducido a la mitad', async (t) => {
+  const today = dayStartOf(Date.now());
+  // Largo de 2 desde 1000; a las 00:00, 1100 (+200). Hoy se redujo 1 a 1050 (+50 cerrado). Ahora 1050.
+  const exchange = createFakeExchange({ mid: 1050, position: { side: 'long', qty: 1, entryPx: 1000 } });
+  exchange.state.mark = 1050;
+  const managed = { side: 'long', size: 1, openedSize: 2, entryPrice: 1000, openedAt: today - (5 * HOUR_MS), entryCandle: today - (5 * HOUR_MS) };
+  const harness = createBotHarness(t, {
+    exchange,
+    row: { ...PARITY, max_size_usd: 5_000, managed_position_json: managed, day_start_equity: 0, day_start_at: today - DAY },
+    decide: () => ({ signal: { type: 'short' } }),
+    recentCandles: true,
+    closeAt: (time) => (time + HOUR_MS === today ? 1100 : null),
+  });
+  const ledger = useLedger(t, harness, {
+    realized: ({ before }) => (before == null ? 50 : 0),
+    fills: [{ time: today + HOUR_MS, side: 'sell', price: 1050, size: 1, closedPnl: 50, role: 'exit' }],
+  });
+  await harness.next();
+  // 00:00: 1 abierto (+100) y 1 cerrado hoy (+100). Ahora: 50 cerrado + 50 abierto. Pérdida de hoy, 100.
+  assert.deepEqual(ledger.sets, [{ equity: 200, at: today }]);
+  assert.equal(exchange.position(), null, 'cierra, pero no abre el corto');
+  assert.deepEqual(runsOf(harness).at(-1).details.failed.map(({ code }) => code), ['daily_loss_limit']);
+});
+
+test('una posición de ayer cerrada hoy por SL/TP con menos de lo que valía a las 00:00: no vuelve a entrar', async (t) => {
+  const today = dayStartOf(Date.now());
+  // Largo de 0,5 desde 2000: +50 a las 00:00 (2100); el TP lo cerró hoy a 2050 (+25). Plano. Máxima: 20.
+  const exchange = createFakeExchange({ mid: 2050 });
+  const harness = createBotHarness(t, {
+    exchange,
+    row: { ...PARITY, max_daily_loss_usd: 20, day_start_equity: 0, day_start_at: today - DAY },
+    decide: () => ({ signal: { type: 'long' } }),
+    recentCandles: true,
+    closeAt: (time) => (time + HOUR_MS === today ? 2100 : null),
+  });
+  const ledger = useLedger(t, harness, {
+    realized: ({ before }) => (before == null ? 25 : 0),
+    fills: [{ time: today + HOUR_MS, side: 'sell', price: 2050, size: 0.5, closedPnl: 25, role: 'take_profit' }],
+  });
+  await harness.next();
+  assert.deepEqual(ledger.sets, [{ equity: 50, at: today }]);
+  assert.equal(exchange.position(), null);
+  assert.equal(exchange.sent().length, 0, 'sin órdenes');
+  assert.deepEqual(runsOf(harness).at(-1).details.failed.map(({ code }) => code), ['daily_loss_limit']);
+});
+
+test('lo cerrado hoy: solo lo anterior a la primera entrada de hoy; un corto también; sin la vela, no se sabe', () => {
+  const { carriedExits, closedSinceUnrealized } = require('../src/services/lab/risk-limits');
+  const fills = [
+    { side: 'buy', price: 90, size: 2, closedPnl: 20, role: 'stop' }, // cierra un corto desde 100
+    { side: 'sell', price: 95, size: 1, closedPnl: 0, role: 'entry' }, // abre hoy: lo de después es de hoy
+    { side: 'buy', price: 80, size: 1, closedPnl: 15, role: 'exit' },
+  ];
+  assert.equal(carriedExits(fills).length, 1);
+  // A las 00:00 a 85: el corto desde 100 ganaba 15 × 2.
+  assert.equal(closedSinceUnrealized(carriedExits(fills), 85), 30);
+  assert.equal(closedSinceUnrealized([], 85), 0);
+  assert.equal(closedSinceUnrealized(carriedExits(fills), null), null);
+});
+
+test('la pérdida diaria no se puede medir con velas de más de un día', () => {
+  const { dailyLossTimeframeProblem } = require('../src/services/lab/risk-limits');
+  assert.equal(dailyLossTimeframeProblem(DAY), null);
+  assert.equal(dailyLossTimeframeProblem(HOUR_MS), null);
+  assert.match(dailyLossTimeframeProblem(7 * DAY), /más de 1 día/);
+});
 
 test('un SL ejecutado cuya ejecución aún no consta: lo registrado es más de lo que se ve, no se sabe la pérdida y no vuelve a entrar', async (t) => {
   const today = dayStartOf(Date.now());

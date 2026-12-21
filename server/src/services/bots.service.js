@@ -13,6 +13,7 @@ const { getActivationBlock } = require('./bot-activation');
 const botRegistry = require('./bot.registry');
 const { readPendingChanges } = require('./lab/pending-changes');
 const liveGates = require('./lab/live-gates');
+const riskLimits = require('./lab/risk-limits');
 const { matchManagedPosition, publicManagedPosition, readPosition } = require('./bot-managed-position');
 const { KNOWN_EXECUTION_PROFILES } = require('./bot-parity.mixin');
 const { AppError, AuthError, ValidationError, NotFoundError } = require('../errors/app-error');
@@ -400,6 +401,10 @@ async function updateBot(userId, botId, { expectedUpdatedAt = null, ...input }, 
     throw new ValidationError('No se puede editar un bot activo. Paúsalo primero.');
   }
   const { strategy, ...bot } = await normalizeInput(userId, input, current);
+  // Con pérdida diaria máxima aprobada, una temporalidad en la que no se puede medir la dejaría sin abrir nunca.
+  const timeframeProblem = current.maxDailyLossUsd != null
+    && riskLimits.dailyLossTimeframeProblem(marketDataService.TIMEFRAME_TO_MS[bot.timeframe]);
+  if (timeframeProblem) throw new ValidationError(timeframeProblem, { fields: [{ field: 'timeframe', message: timeframeProblem }] });
   const executionProfile = resolveProfile(current, bot, { person: isWebPerson(actor, userId), acceptParity: input.acceptParity });
   const usesDraft = !current.version || bot.strategyId !== current.strategyId;
   const changesParams = !isDeepStrictEqual(bot.params, current.params);
