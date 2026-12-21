@@ -13,6 +13,12 @@ describe('describeExtraSeriesProblem', () => {
     }
   });
 
+  it('avisa también si la serie nombra el activo de la estrategia', () => {
+    const own = { data: { extra: [{ asset: 'BTC', timeframe: '4h' }] } };
+    expect(describeExtraSeriesProblem(own, '4h', ['btc', 'ETH'])).toMatch(/^El código lee velas de 4h y la estrategia es de 4h/);
+    expect(describeExtraSeriesProblem(own, '4h', ['ETH'])).toBeNull();
+  });
+
   it('no avisa con una temporalidad menor, sin series extra, con otro activo ni en legacy', () => {
     expect(describeExtraSeriesProblem(twoTimeframes, '1h')).toBeNull();
     expect(describeExtraSeriesProblem(twoTimeframes, '15m')).toBeNull();

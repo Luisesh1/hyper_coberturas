@@ -27,7 +27,7 @@ function DraftState({ isDirty, base }) {
 export function CodeView({ strategy, draft, trial, savedTrials, base, indicators, bots, onSaveVersion, onTry }) {
   const { form, errors, saveError, isSaving, isDirty } = draft;
   const declared = useStrategyDefinition(form.scriptSource);
-  const seriesProblem = describeExtraSeriesProblem(declared.definition, form.timeframe);
+  const seriesProblem = describeExtraSeriesProblem(declared.definition, form.timeframe, form.assetUniverse.split(','));
   return (
     <>
       <UnsavedOffer copy={draft.copy} />
