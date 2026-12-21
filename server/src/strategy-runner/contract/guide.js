@@ -232,7 +232,7 @@ const closeIntent = { kind: 'close', reason: 'x' };
 const GUIDE_RULES = deepFreeze([
   {
     id: 'en-orden',
-    text: 'Las intenciones se aplican en orden y cada una parte de lo que dejó la anterior. Una rechazada no cambia nada y las demás de la vela se aplican.',
+    text: 'Las intenciones se aplican en orden y cada una parte de lo que dejó la anterior. Una rechazada no cambia nada, salvo un reverse cuya apertura no vale (ver abajo), y las demás de la vela se aplican.',
     example: { position: LONG, intents: [{ kind: 'open', side: 'long', reason: 'otra' }, { kind: 'close', fraction: 0.5, reason: 'parcial' }] },
     outcome: { actions: [{ type: 'reduce', fraction: 0.5 }], rejected: ['same_side'] },
   },
@@ -255,10 +255,34 @@ const GUIDE_RULES = deepFreeze([
     outcome: { actions: [{ type: 'close', side: 'long' }, { type: 'open', side: 'short' }], rejected: [] },
   },
   {
-    id: 'reverse-sin-reason',
-    text: 'Un reverse sin reason cierra la posición pero no abre la contraria: se queda sin posición.',
+    id: 'reverse-apertura-mala',
+    text: 'Si la apertura de un reverse no vale (sin reason, con un campo que no tiene, como stop o takeProfit, o con un tamaño bajo el mínimo), cierra la posición y no abre la contraria: se queda sin posición.',
     example: { position: LONG, intents: [{ kind: 'reverse', side: 'short' }] },
     outcome: { actions: [{ type: 'close', side: 'long' }], rejected: ['invalid_reason'] },
+  },
+  {
+    id: 'reverse-sin-niveles',
+    text: 'reverse no lleva stop ni takeProfit: con ellos cierra y no abre. Ponlos con un protect detrás, en la misma vela.',
+    example: { position: LONG, intents: [{ kind: 'reverse', side: 'short', stop: 105, reason: 'giro' }] },
+    outcome: { actions: [{ type: 'close', side: 'long' }], rejected: ['unknown_field'] },
+  },
+  {
+    id: 'reverse-y-protect',
+    text: 'Un reverse seguido de un protect deja la posición nueva con los niveles del protect.',
+    example: {
+      position: LONG,
+      intents: [{ kind: 'reverse', side: 'short', reason: 'giro' }, { kind: 'protect', stop: 105, takeProfit: 90, reason: 'niveles' }],
+    },
+    outcome: {
+      actions: [{ type: 'close', side: 'long' }, { type: 'open', side: 'short' }, { type: 'set_protection', side: 'short', stop: { price: 105 }, takeProfit: { price: 90 } }],
+      rejected: [],
+    },
+  },
+  {
+    id: 'reverse-tamano-minimo',
+    text: 'Un reverse con un tamaño por debajo de la orden mínima también cierra y no abre.',
+    example: { position: LONG, intents: [{ kind: 'reverse', side: 'short', size: { usd: 5 }, reason: 'giro' }] },
+    outcome: { actions: [{ type: 'close', side: 'long' }], rejected: ['size_below_minimum'] },
   },
   {
     id: 'open-sin-reason',
@@ -280,8 +304,8 @@ const GUIDE_RULES = deepFreeze([
   },
   {
     id: 'stop-al-abrir',
-    text: 'En un open, un stop del lado equivocado (en un largo, por encima del precio; en un corto, por debajo) impide abrir.',
-    example: { intents: [{ kind: 'open', side: 'long', stop: 105, reason: 'entra' }] },
+    text: 'En un open, un stop del lado equivocado (en un largo, en el precio o por encima; en un corto, en el precio o por debajo) impide abrir.',
+    example: { intents: [{ kind: 'open', side: 'long', stop: 100, reason: 'entra' }] },
     outcome: { actions: [], rejected: ['stop_wrong_side'] },
   },
   {
@@ -316,7 +340,7 @@ const GUIDE_RULES = deepFreeze([
   },
   {
     id: 'campos',
-    text: 'Una intención con campos que no existen para su tipo no se aplica (por ejemplo, stop en un close).',
+    text: 'Una intención con campos que no existen para su tipo no se aplica (por ejemplo, stop en un close), salvo en un reverse: ese cierra igual (ver arriba).',
     example: { position: LONG, intents: [{ kind: 'close', stop: 90, reason: 'sale' }] },
     outcome: { actions: [], rejected: ['unknown_field'] },
   },
@@ -385,7 +409,7 @@ module.exports.plots = { media: { pane: 'price', color: '#2f80ed' } };`,
     paragraphs: [
       "{ kind: 'open', side: 'long' | 'short', size?, stop?, takeProfit?, reason }: abre si no hay posición.",
       "{ kind: 'close', fraction?, reason }: cierra todo, o la parte fraction (mayor que 0 y hasta 1) de lo que quede abierto.",
-      "{ kind: 'reverse', side, size?, reason }: cierra la posición y abre la contraria. Si hay posición del otro lado, usa reverse y no open.",
+      "{ kind: 'reverse', side, size?, reason }: cierra la posición y abre la contraria. Si hay posición del otro lado, usa reverse y no open. No lleva stop ni takeProfit: ponlos con un protect en la misma vela, detrás del reverse.",
       "{ kind: 'protect', stop?, takeProfit?, reason }: mueve el stop, el objetivo o los dos de la posición abierta. Así se hace un break-even o un stop que sigue al precio.",
       'size es { usd: 500 } o { equityPct: 20 } (del 0 al 100 % del capital). stop y takeProfit son precios, no porcentajes.',
       `reason es un texto corto (de 1 a ${MAX_REASON_LENGTH} caracteres) que explica la decisión: sale en la lista de operaciones. open y reverse lo necesitan.`,

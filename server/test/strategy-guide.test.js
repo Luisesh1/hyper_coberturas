@@ -104,6 +104,8 @@ test('la guía: contrato, versión del motor, secciones y tres plantillas', () =
 
 test('cada regla de la guía es lo que hace el intérprete de intenciones', () => {
   assert.ok(GUIDE_RULES.length >= 12);
+  // Lo que más se equivoca al escribir: un reverse con niveles o con un tamaño que no llega.
+  for (const id of ['reverse-apertura-mala', 'reverse-sin-niveles', 'reverse-y-protect', 'reverse-tamano-minimo', 'stop-al-abrir']) assert.ok(GUIDE_RULES.some((rule) => rule.id === id), id);
   const reglas = getStrategyGuide().sections.find(({ id }) => id === 'reglas');
   assert.deepEqual(reglas.paragraphs, GUIDE_RULES.map(({ text }) => text), 'la sección se escribe con las reglas');
   for (const rule of GUIDE_RULES) {
