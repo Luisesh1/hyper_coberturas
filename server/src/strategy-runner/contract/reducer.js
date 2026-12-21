@@ -192,6 +192,29 @@ function planSize(size = {}, sizing) {
   return sizing.contract === 'legacy' ? { equityPct: pctEquity, multiplier, minUsd: 1 } : { equityPct: pctEquity };
 }
 
+/** En USD, el tamaño configurado del bot o de la prueba; undefined si no se puede saber. */
+function configuredUsd(sizing) {
+  if (sizing.sizingMode === 'usd') return sizing.sizeUsd;
+  if (sizing.sizingMode === 'qty') return sizing.tradeSize * sizing.price;
+  if (sizing.sizingMode === 'pct_equity') return (sizing.equity * sizing.pctEquity) / 100;
+  return undefined;
+}
+
+/**
+ * El tamaño que elige la estrategia (`{ usd }` o `{ equityPct }`) tiene como tope el
+ * configurado: lo que la persona ve al activar el bot. Si pide más, se abre con el
+ * configurado y queda anotado (`size_above_bot_limit`). Igual en la prueba y en real.
+ * { size, code? }.
+ */
+function capSize(chosen = {}, size, sizing) {
+  // Solo el que elige la estrategia; el multiplicador de legacy parte del configurado.
+  if (!size || (chosen.usd === undefined && chosen.equityPct === undefined)) return { size };
+  const cap = configuredUsd(sizing);
+  const wanted = size.usd ?? (sizing.equity * size.equityPct) / 100;
+  if (!isPositive(cap) || !Number.isFinite(wanted) || wanted <= cap * (1 + 1e-9)) return { size };
+  return { size: planSize({}, sizing), code: 'size_above_bot_limit' };
+}
+
 /**
  * Niveles del lado correcto del precio: { levels, dropped }, con los códigos de
  * los descartados; o { code } si el malo impide aplicar la intención.
@@ -231,7 +254,8 @@ function planOpen(intent, sizing) {
   const { price } = sizing;
   if (!isPositive(price)) return { code: 'invalid_price' };
   if (!readLimits(sizing)) return { code: 'invalid_market_limits' };
-  const size = planSize(intent.size, sizing);
+  const capped = capSize(intent.size, planSize(intent.size, sizing), sizing);
+  const { size } = capped;
   if (!size) return { code: 'invalid_size' };
   const { code: sizeCode } = resolveOpenSize(size, sizing);
   if (sizeCode) return { code: sizeCode };
@@ -245,6 +269,7 @@ function planOpen(intent, sizing) {
     if (byDefault.dropped) dropped.push(byDefault.dropped);
     planned[key] = byDefault.level;
   }
+  if (capped.code) dropped.push(capped.code);
   return {
     dropped,
     action: {

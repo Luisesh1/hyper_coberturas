@@ -44,6 +44,7 @@ const MESSAGES = {
   no_equity: 'No hay capital disponible para calcular el tamaño',
   stop_wrong_side: 'El stop debe quedar por debajo del precio en un long y por encima en un short',
   size_below_minimum: 'El tamaño no llega al mínimo que admite el mercado',
+  size_above_bot_limit: 'La estrategia pidió más que el tamaño configurado: se abre con el configurado, que es el máximo por operación',
   invalid_market_limits: 'Los límites del mercado (decimales y orden mínima) no son válidos',
   invalid_stop_config: 'El stop configurado no es un porcentaje válido: no se abre sin él',
   invalid_take_profit_config: 'El take profit configurado no es un porcentaje válido',

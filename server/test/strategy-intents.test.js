@@ -819,3 +819,40 @@ test('adaptador y reductor dan las mismas operaciones que el motor histórico', 
     assert.ok(covered.has(name), `la prueba no cubre ${name}`);
   }
 });
+
+test('el tamaño que elige la estrategia tiene como tope el configurado, en USD o en % del capital', () => {
+  // Por debajo o igual: tal cual.
+  assert.deepEqual(reduce(null, [open('long', { size: { usd: 500 } })]).actions[0].size, { usd: 500 });
+  assert.deepEqual(reduce(null, [open('long', { size: { equityPct: 50 } })]).actions[0].size, { equityPct: 50 });
+  // Por encima: el configurado, anotado.
+  for (const size of [{ usd: 50_000 }, { equityPct: 100 }]) {
+    const result = reduce(null, [open('long', { size })]);
+    assert.deepEqual([result.actions[0].size, codes(result)], [{ usd: 500 }, ['size_above_bot_limit']], JSON.stringify(size));
+  }
+  const pct = { ...SIZING, sizingMode: 'pct_equity', pctEquity: 10 };
+  const result = reduce(null, [open('long', { size: { usd: 300 } })], pct);
+  assert.deepEqual([result.actions[0].size, codes(result)], [{ equityPct: 10 }, ['size_above_bot_limit']]);
+  assert.deepEqual(reduce(null, [open('long', { size: { usd: 100 } })], pct).actions[0].size, { usd: 100 });
+  // Invertir también.
+  const reversed = reduce({ side: 'long' }, [{ kind: 'reverse', side: 'short', size: { usd: 9_999 }, reason: 'x' }]);
+  assert.deepEqual([reversed.actions.map(({ type }) => type), reversed.actions[1].size], [['close', 'open'], { usd: 500 }]);
+  // El multiplicador de legacy no es un tamaño elegido: sigue igual.
+  const legacy = reduce(null, legacyToIntents({ type: 'long', sizeMultiplier: 3 }, null), LEGACY);
+  assert.deepEqual([legacy.actions[0].size, codes(legacy)], [{ usd: 1_500 }, []]);
+});
+
+test('propiedad: ninguna apertura pasa del tamaño configurado, con semilla fija', () => {
+  let seed = 4242;
+  const random = () => { seed = (seed * 1_103_515_245 + 12_345) % 2_147_483_648; return seed / 2_147_483_648; };
+  for (let i = 0; i < 1_000; i += 1) {
+    const sizing = random() < 0.5
+      ? { ...SIZING, sizeUsd: 10 + random() * 990 }
+      : { ...SIZING, sizingMode: 'pct_equity', pctEquity: 1 + random() * 99 };
+    const size = random() < 0.5 ? { usd: random() * 5_000 + 0.01 } : { equityPct: random() * 99.9 + 0.1 };
+    const [action] = reduce(null, [open('long', { size })], sizing).actions;
+    if (!action) continue;
+    const usdOf = ({ usd, equityPct }) => usd ?? (sizing.equity * equityPct) / 100;
+    const cap = sizing.sizingMode === 'usd' ? sizing.sizeUsd : (sizing.equity * sizing.pctEquity) / 100;
+    assert.ok(usdOf(action.size) <= cap * (1 + 1e-9), `${JSON.stringify(size)} con ${JSON.stringify(sizing)}`);
+  }
+});

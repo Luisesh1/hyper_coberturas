@@ -37,9 +37,12 @@ const NEW_BOT = 'nuevo';
 const usesDraft = (bot, strategyId) => !bot?.version || !sameId(bot.strategyId, strategyId);
 
 function describeActivation(bot) {
+  const amount = bot.sizingMode === 'pct_equity' ? `el ${bot.pctEquity} % del capital` : formatUsd(bot.sizeUsd);
+  // Con la ejecución nueva, ese importe es el tope: la estrategia puede pedir menos, nunca más.
+  const cap = bot.executionProfile === 'parity' ? ` La estrategia puede operar hasta ${amount} por operación, nunca más.` : '';
   return {
     title: `${START_LABEL[bot.status] || 'Activar'} bot #${bot.id}`,
-    message: `Operará ${bot.asset} con dinero real: ${bot.sizingMode === 'pct_equity' ? `el ${bot.pctEquity} % del capital` : formatUsd(bot.sizeUsd)} por operación a ${bot.leverage}x en la cuenta «${bot.account.alias}», con «${bot.strategyName}» ${versionLabel(bot)}.`,
+    message: `Operará ${bot.asset} con dinero real: ${amount} por operación a ${bot.leverage}x en la cuenta «${bot.account.alias}», con «${bot.strategyName}» ${versionLabel(bot)}.${cap}`,
     confirmLabel: 'Operar con dinero real',
   };
 }
