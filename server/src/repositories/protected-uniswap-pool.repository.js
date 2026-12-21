@@ -74,7 +74,7 @@ const IDENTITY_COLUMNS = `
   last_onchain_action, last_tx_hash, last_tx_at, replaced_by_position_identifier, policy_version, half_width_pct,
   in_range_checks, in_range_hits, time_in_range_ms, time_tracked_ms, time_in_range_pct,
   range_last_state_in_range, range_last_state_at, range_computed_at, range_frozen_at,
-  created_at, updated_at, deactivated_at, creation_operation_id
+  created_at, updated_at, deactivated_at, creation_operation_id, hedge_price_orientation
 `.replace(/\n/g, ' ').trim();
 
 function mapIdentityRow(row) {
@@ -145,6 +145,7 @@ function mapIdentityRow(row) {
     policyVersion: row.policy_version || null,
     halfWidthPct: row.half_width_pct != null ? Number(row.half_width_pct) : null,
     lastOnchainAction: row.last_onchain_action || null,
+    hedgePriceOrientation: row.hedge_price_orientation || null,
     lastTxHash: row.last_tx_hash || null,
     lastTxAt: row.last_tx_at != null ? Number(row.last_tx_at) : null,
     replacedByPositionIdentifier: row.replaced_by_position_identifier || null,
@@ -419,10 +420,10 @@ async function create(record, executor) {
        min_order_notional_usd, twap_slices, twap_duration_sec, last_onchain_action, last_tx_hash, last_tx_at,
        replaced_by_position_identifier, pool_snapshot_json, time_in_range_ms, time_tracked_ms,
        time_in_range_pct, range_last_state_in_range, range_last_state_at, range_computed_at, range_frozen_at,
-       created_at, updated_at, creation_operation_id, policy_version, half_width_pct,
+       created_at, updated_at, hedge_price_orientation, creation_operation_id, policy_version, half_width_pct,
        center_dead_zone_pct
      )
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31, $32, $33, $34, $35, $36, $37, $38, $39, 'active', $40, $41, $42, $43, $44, $45, $46, $47, $48, $49, $50, $51, $52, $53, $54, $55, $56, $57, $58, $59, $60, $61, $62, $63, $64, $65, $66, $67, $68, $69, $70, $71, $72, $73)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31, $32, $33, $34, $35, $36, $37, $38, $39, 'active', $40, $41, $42, $43, $44, $45, $46, $47, $48, $49, $50, $51, $52, $53, $54, $55, $56, $57, $58, $59, $60, $61, $62, $63, $64, $65, $66, $67, $68, $69, $70, $71, $72, $73, $74)
      ON CONFLICT (creation_operation_id) WHERE creation_operation_id IS NOT NULL
      DO UPDATE SET updated_at = EXCLUDED.updated_at
      RETURNING id`,
@@ -496,6 +497,7 @@ async function create(record, executor) {
       record.rangeFrozenAt ?? null,
       record.createdAt,
       record.updatedAt ?? record.createdAt,
+      record.hedgePriceOrientation ?? null,
       record.creationOperationId ?? null,
       record.policyVersion ?? null,
       record.halfWidthPct ?? null,
@@ -577,9 +579,10 @@ async function reactivate(userId, id, record, executor) {
             range_last_state_at = COALESCE($66, range_last_state_at),
             range_computed_at = COALESCE($67, range_computed_at),
             updated_at = $68,
-            policy_version = $69,
-            half_width_pct = $70,
-            center_dead_zone_pct = $71,
+            hedge_price_orientation = $69,
+            policy_version = $70,
+            half_width_pct = $71,
+            center_dead_zone_pct = $72,
             range_frozen_at = NULL,
             deactivated_at = NULL
       WHERE user_id = $1 AND id = $2
@@ -653,6 +656,7 @@ async function reactivate(userId, id, record, executor) {
       record.rangeLastStateAt ?? null,
       record.rangeComputedAt ?? null,
       updatedAt,
+      record.hedgePriceOrientation ?? null,
       record.policyVersion ?? null,
       record.halfWidthPct ?? null,
       record.centerDeadZonePct ?? null,

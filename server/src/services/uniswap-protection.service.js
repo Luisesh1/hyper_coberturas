@@ -34,6 +34,7 @@ const {
   computeDeltaNeutralMetrics,
   resolveDeltaNeutralOrientation,
   toVolatileUsdRange,
+  HEDGE_PRICE_ORIENTATION_VOLATILE_USD,
 } = require('./delta-neutral-math.service');
 const {
   computeSnapshotHash,
@@ -1271,6 +1272,11 @@ async function createProtectedPool({
   // Los disparos van a Hyperliquid, que cotiza en USD por unidad del volatil;
   // el rango del pool puede estar al reves (estable como token0). La fila sigue
   // guardando el rango del pool, como el resto de modos.
+  // Sin un estable y un volatil no hay forma de pasar el rango a USD.
+  const priceOrientation = resolveDeltaNeutralOrientation(snapshot);
+  if (!priceOrientation.eligible) {
+    throw new ValidationError(`No se puede proteger este pool en modo ${normalizedProtectionMode}: ${priceOrientation.reason}`);
+  }
   const hedgeRange = { ...snapshot, ...toVolatileUsdRange(snapshot) };
   validateDynamicSpacing({
     rangeLowerPrice: hedgeRange.rangeLowerPrice,
@@ -1362,6 +1368,8 @@ async function createProtectedPool({
     breakoutConfirmDistancePct: normalizedBreakoutConfirmDistancePct,
     breakoutConfirmDurationSec: normalizedBreakoutConfirmDurationSec,
     dynamicState,
+    // Los disparos de las coberturas se guardan en USD del volatil.
+    hedgePriceOrientation: HEDGE_PRICE_ORIENTATION_VOLATILE_USD,
     valueMode: 'usd',
     leverage: normalizedLeverage,
     marginMode: 'isolated',

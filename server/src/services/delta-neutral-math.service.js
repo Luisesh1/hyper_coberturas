@@ -190,6 +190,26 @@ function toVolatileUsdRange(pool) {
   };
 }
 
+// Orden en que una proteccion estatica/dinamica guardo los precios de sus
+// coberturas. 'volatile_usd': USD por unidad del volatil, como cotiza
+// Hyperliquid. Las filas anteriores no lo guardaban (null).
+const HEDGE_PRICE_ORIENTATION_VOLATILE_USD = 'volatile_usd';
+
+/**
+ * Rango en USD del volatil con el que se pueden mover las coberturas de la
+ * fila, o null si no se puede saber en que orden se guardaron sus precios.
+ * Sin orden guardado solo se fia del estable como token1: ahi el orden del
+ * pool ya es USD, y asi lo guardaba el codigo anterior.
+ */
+function resolveHedgePriceRange(protection) {
+  const orientation = resolveDeltaNeutralOrientation(protection);
+  if (!orientation.eligible) return null;
+  const stored = protection?.hedgePriceOrientation ?? null;
+  if (stored === HEDGE_PRICE_ORIENTATION_VOLATILE_USD) return toVolatileUsdRange(protection);
+  if (stored === null && orientation.volatileTokenIndex === 0) return toVolatileUsdRange(protection);
+  return null;
+}
+
 function quotePriceFromVolatileUsd(volatilePriceUsd, orientation) {
   const price = Number(volatilePriceUsd);
   if (!Number.isFinite(price) || price <= 0) return null;
@@ -353,4 +373,6 @@ module.exports = {
   quotePriceFromVolatileUsd,
   resolveDeltaNeutralOrientation,
   toVolatileUsdRange,
+  resolveHedgePriceRange,
+  HEDGE_PRICE_ORIENTATION_VOLATILE_USD,
 };

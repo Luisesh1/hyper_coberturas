@@ -167,6 +167,7 @@ for (const protectionMode of ['static', 'dynamic']) {
     assert.ok(Math.abs(short.exitPrice - 3000 * 1.0005) < 1e-6, `salida del short: ${short.exitPrice}`);
     assert.ok(Math.abs(long.exitPrice - 3500 * 0.9995) < 1e-6, `salida del long: ${long.exitPrice}`);
     assert.equal(record.rangeLowerPrice, 1 / 3500, 'la fila guarda el rango del pool, sin tocar');
+    assert.equal(record.hedgePriceOrientation, 'volatile_usd', 'la fila dice en que orden van sus disparos');
     if (protectionMode === 'dynamic') {
       assert.ok(Math.abs(record.dynamicState.lowerReentryPrice - 3000 * (1 + record.reentryBufferPct)) < 1e-6);
       assert.ok(Math.abs(record.dynamicState.upperReentryPrice - 3500 * (1 - record.reentryBufferPct)) < 1e-6);
@@ -176,10 +177,10 @@ for (const protectionMode of ['static', 'dynamic']) {
 
 // El motor dinamico compara el mid de Hyperliquid (USD) con el rango guardado
 // (orden del pool). Con el estable como token0 tiene que ver el rango en USD.
-function dynamicRow(stableIsToken0) {
+function dynamicRow(stableIsToken0, { hedgePriceOrientation = 'volatile_usd' } = {}) {
   const pool = lpPool(stableIsToken0);
   return {
-    id: 5, userId: 1, accountId: 9, inferredAsset: 'ETH', protectionMode: 'dynamic',
+    id: 5, userId: 1, accountId: 9, inferredAsset: 'ETH', protectionMode: 'dynamic', hedgePriceOrientation,
     token0Symbol: pool.token0.symbol, token1Symbol: pool.token1.symbol,
     rangeLowerPrice: pool.rangeLowerPrice, rangeUpperPrice: pool.rangeUpperPrice,
     stopLossDifferencePct: 0.05, reentryBufferPct: 0.01,
@@ -231,8 +232,30 @@ test('H1 dinamica: una proteccion ya creada con disparos en el orden del pool se
     1: { id: 1, status: 'waiting', direction: 'short', entryPrice: 1 / 3500, dynamicAnchorPrice: 1 / 3500, exitPrice: (1 / 3500) * 1.0005 },
     2: { id: 2, status: 'waiting', direction: 'long', entryPrice: 1 / 3000, dynamicAnchorPrice: 1 / 3000, exitPrice: (1 / 3000) * 0.9995 },
   };
-  const { saved, retargets } = await runDynamicTick(dynamicRow(true), ETH_USD, legacy);
+  const { saved, retargets } = await runDynamicTick(dynamicRow(true, { hedgePriceOrientation: null }), ETH_USD, legacy);
   assert.deepEqual(retargets, []);
   assert.equal(saved.at(-1).phase, 'paused');
-  assert.equal(saved.at(-1).recoveryStatus, 'regime_inference_failed');
+  assert.equal(saved.at(-1).recoveryStatus, 'price_orientation_unknown');
 });
+
+for (const protectionMode of ['static', 'dynamic']) {
+  test(`C-1 ${protectionMode}: sin un estable y un volatil no se crea (no hay forma de pasar a USD)`, async () => {
+    const pool = lpPool(false);
+    const exotic = { ...pool, token0: { symbol: 'WETH', decimals: 18 }, token1: { symbol: 'cbBTC', decimals: 8 },
+      rangeLowerPrice: 0.03, rangeUpperPrice: 0.04, priceCurrent: 0.035 };
+    await assert.rejects(
+      createProtectedPool({
+        userId: 1, pool: exotic, accountId: 9, leverage: 5, configuredNotionalUsd: 3200,
+        stopLossDifferencePct: 0.05, protectionMode,
+      }, {
+        availableAssets: [{ name: 'ETH', maxLeverage: 25 }],
+        mids: { ETH: String(ETH_USD), BTC: '60000' },
+        hyperliquidAccountsService: { resolveAccount: async () => { throw new Error('no deberia llegar aqui'); } },
+        protectedPoolRepository: { create: async () => { throw new Error('no deberia crear'); } },
+        hedgeRegistry: { getOrCreate: async () => { throw new Error('no deberia armar coberturas'); } },
+        walletPurposeService: freeWallets,
+      }),
+      (err) => err.name === 'ValidationError' && /no se puede proteger/i.test(err.message),
+    );
+  });
+}
