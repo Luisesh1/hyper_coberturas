@@ -5,7 +5,9 @@
  */
 const MAX_EXTRA_SERIES = 4;
 const DEFAULT_WARMUP = 300;
-const MAX_WARMUP = 2_000;
+// Un bot en real recibe como máximo 1000 velas (market-data resolvePeriod): con más,
+// la prueba vería una ventana que el bot no tiene.
+const MAX_WARMUP = 1_000;
 const MAX_PARAMS = 50;
 const MAX_OPTIONS = 50;
 const MAX_PLOTS = 10;
@@ -48,7 +50,7 @@ function readData(value = {}) {
   const { extra = [], warmup = DEFAULT_WARMUP } = value;
   if (!Array.isArray(extra)) fail('data.extra debe ser una lista');
   if (extra.length > MAX_EXTRA_SERIES) fail(`data.extra admite ${MAX_EXTRA_SERIES} series como máximo y declara ${extra.length}`);
-  if (!Number.isInteger(warmup) || warmup < 1 || warmup > MAX_WARMUP) fail(`data.warmup debe ser un entero de 1 a ${MAX_WARMUP}`);
+  if (!Number.isInteger(warmup) || warmup < 1 || warmup > MAX_WARMUP) fail(`data.warmup debe ser un entero de 1 a ${MAX_WARMUP}: en real solo se cargan ${MAX_WARMUP} velas`);
   const series = extra.map((item, index) => {
     const where = `data.extra[${index}]`;
     assertFields(item, ['asset', 'timeframe'], where);
