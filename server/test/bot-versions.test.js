@@ -763,6 +763,7 @@ test('eliminar un bot lo archiva, conserva su historial y deja libres la estrate
 
 test('solo una persona pasa un bot a la ejecución nueva, y tras aceptar los cambios', { skip }, async (t) => {
   await setupLab(t, DATABASE_URL);
+  const person = require('../src/services/session-actor').mintWebPerson(1);
   // Un agente (sin `actor`) crea y guarda bots como siempre.
   const old = await botsService.createBot(1, INPUT);
   assert.equal(old.executionProfile, 'legacy');
@@ -773,17 +774,17 @@ test('solo una persona pasa un bot a la ejecución nueva, y tras aceptar los cam
   assert.equal((await botsService.getBot(1, old.id)).executionProfile, 'legacy', 'un agente no lo cambia aunque lo pida');
 
   // Una persona: sin aceptar, nada cambia; aceptando, pasa a parity.
-  await rejects(botsService.updateBot(1, old.id, { ...INPUT, sizeUsd: 90 }, { actor: 'person' }), 409, /ejecución anterior/);
+  await rejects(botsService.updateBot(1, old.id, { ...INPUT, sizeUsd: 90 }, { actor: person }), 409, /ejecución anterior/);
   assert.equal((await botsService.getBot(1, old.id)).sizeUsd, 80);
   const moved = await botsService.updateBot(1, old.id, {
     ...INPUT, sizingMode: 'pct_equity', pctEquity: 5, acceptParity: true,
-  }, { actor: 'person' });
+  }, { actor: person });
   assert.deepEqual([moved.executionProfile, moved.sizingMode, moved.pctEquity], ['parity', 'pct_equity', 5]);
   // Un agente que lo guarde después no lo devuelve a legacy.
   const after = await botsService.updateBot(1, old.id, { ...INPUT, sizingMode: 'usd' });
   assert.equal(after.executionProfile, 'parity');
 
-  const created = await botsService.createBot(1, { ...INPUT, asset: 'ETH' }, { actor: 'person' });
+  const created = await botsService.createBot(1, { ...INPUT, asset: 'ETH' }, { actor: person });
   assert.equal(created.executionProfile, 'parity');
-  await rejects(botsService.createBot(1, { ...INPUT, sizingMode: 'pct_equity', pctEquity: 101 }, { actor: 'person' }), 400, /pctEquity/);
+  await rejects(botsService.createBot(1, { ...INPUT, sizingMode: 'pct_equity', pctEquity: 101 }, { actor: person }), 400, /pctEquity/);
 });

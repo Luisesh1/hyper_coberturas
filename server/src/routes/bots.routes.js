@@ -1,7 +1,7 @@
 const { Router } = require('express');
 const rateLimit = require('express-rate-limit');
 const asyncHandler = require('../middleware/async-handler');
-const { authenticate } = require('../middleware/auth.middleware');
+const { authenticate, requireWebSession } = require('../middleware/auth.middleware');
 const botsService = require('../services/bots.service');
 const botRegistry = require('../services/bot.registry');
 const { parseId } = require('../services/strategies.service');
@@ -34,15 +34,17 @@ router.get('/:id', asyncHandler(async (req, res) => {
   res.json({ success: true, data });
 }));
 
-// Estas rutas solo las usa una persona con sesión web: crear o guardar un bot lo
-// pasa a la ejecución nueva (ver resolveProfile en bots.service.js).
-router.post('/', asyncHandler(async (req, res) => {
-  const data = await botsService.createBot(req.user.userId, req.body, { actor: 'person' });
+// Crear, cambiar, duplicar y activar un bot real solo lo hace una persona con su
+// sesión web (requireWebSession; con una clave de aplicación, 401): lo pasa a la
+// ejecución nueva (resolveProfile en bots.service.js) y solo ella escribe el motivo
+// de una excepción. Pausar, detener y archivar solo reducen: no lo piden.
+router.post('/', requireWebSession, asyncHandler(async (req, res) => {
+  const data = await botsService.createBot(req.user.userId, req.body, { actor: req.actor });
   res.status(201).json({ success: true, data });
 }));
 
-router.put('/:id', asyncHandler(async (req, res) => {
-  const data = await botsService.updateBot(req.user.userId, Number(req.params.id), req.body, { actor: 'person' });
+router.put('/:id', requireWebSession, asyncHandler(async (req, res) => {
+  const data = await botsService.updateBot(req.user.userId, Number(req.params.id), req.body, { actor: req.actor });
   res.json({ success: true, data });
 }));
 
@@ -52,21 +54,21 @@ router.delete('/:id', asyncHandler(async (req, res) => {
   res.json({ success: true, data });
 }));
 
-router.post('/:id/duplicate', asyncHandler(async (req, res) => {
+router.post('/:id/duplicate', requireWebSession, asyncHandler(async (req, res) => {
   const data = await botsService.duplicateBot(req.user.userId, Number(req.params.id));
   res.status(201).json({ success: true, data });
 }));
 
-router.post('/:id/update-version', botLifecycleLimiter, asyncHandler(async (req, res) => {
+router.post('/:id/update-version', requireWebSession, botLifecycleLimiter, asyncHandler(async (req, res) => {
   const data = await botsService.updateBotVersion(req.user.userId, req.params.id, {
-    actor: 'person', acceptParity: req.body?.acceptParity === true, strategyVersionId: req.body?.strategyVersionId,
+    actor: req.actor, acceptParity: req.body?.acceptParity === true, strategyVersionId: req.body?.strategyVersionId,
   });
   res.json({ success: true, data });
 }));
 
-router.post('/:id/activate', botLifecycleLimiter, asyncHandler(async (req, res) => {
+router.post('/:id/activate', requireWebSession, botLifecycleLimiter, asyncHandler(async (req, res) => {
   await botRegistry.activate(req.user.userId, Number(req.params.id), {
-    updatedAt: req.body?.updatedAt, waiverReason: req.body?.waiverReason,
+    updatedAt: req.body?.updatedAt, waiverReason: req.body?.waiverReason, actor: req.actor,
   });
   const data = await botsService.getBot(req.user.userId, Number(req.params.id));
   res.json({ success: true, data });

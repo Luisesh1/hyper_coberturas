@@ -23,7 +23,10 @@ ALTER TABLE bot_instances VALIDATE CONSTRAINT bot_instances_max_daily_loss_check
 
 -- ── Excepciones ──────────────────────────────────────────────────────────────
 -- Un bot real opera sin cumplir los requisitos de backtest y sombra solo con una
--- excepción para su versión de ahora: al cambiar de versión, la pierde.
+-- excepción para su versión, su activo y su temporalidad de ahora: al cambiar
+-- cualquiera de ellos, la pierde (las pruebas y la sombra también son de esa
+-- versión en ese activo y temporalidad). Un 'pre_lab' sin versión la pasa solo a la
+-- primera que se le fija con el mismo activo y temporalidad (lab/live-gates.js).
 --   'pre_lab'    existía antes de esta migración (se anota una vez, al crear la tabla)
 --   'excepcion'  una persona lo decidió con motivo (decision_id, en strategy_decisions)
 -- El requisito de cuenta no admite excepción. Solo se añaden.
@@ -35,14 +38,17 @@ BEGIN
       bot_id      INTEGER NOT NULL REFERENCES bot_instances(id) ON DELETE RESTRICT,
       -- La versión del bot al anotarla. NULL: aún no tenía (pin-legacy-bots).
       version_id  INTEGER REFERENCES strategy_versions(id) ON DELETE RESTRICT,
+      -- El activo y la temporalidad del bot al anotarla.
+      asset       TEXT NOT NULL,
+      timeframe   TEXT NOT NULL,
       reason      VARCHAR(12) NOT NULL CHECK (reason IN ('pre_lab', 'excepcion')),
       decision_id INTEGER REFERENCES strategy_decisions(id) ON DELETE RESTRICT,
       created_at  BIGINT NOT NULL,
       CHECK ((reason = 'excepcion') = (decision_id IS NOT NULL))
     );
     -- Solo los que había al crear la tabla: los que vengan después cumplen los requisitos.
-    INSERT INTO bot_gate_exemptions (bot_id, version_id, reason, created_at)
-    SELECT id, strategy_version_id, 'pre_lab', (EXTRACT(EPOCH FROM clock_timestamp()) * 1000)::bigint
+    INSERT INTO bot_gate_exemptions (bot_id, version_id, asset, timeframe, reason, created_at)
+    SELECT id, strategy_version_id, asset, timeframe, 'pre_lab', (EXTRACT(EPOCH FROM clock_timestamp()) * 1000)::bigint
       FROM bot_instances
      WHERE mode = 'live';
   END IF;

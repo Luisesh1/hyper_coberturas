@@ -318,40 +318,153 @@ test('rutas: con una clave de aplicación aprobar da 401; con la sesión web, el
 const INPUT = { strategyId: 1, strategyVersionId: VERSION, accountId: 1, asset: 'BTC', timeframe: '1h', sizeUsd: 100, leverage: 1, params: {} };
 
 test('crear un bot desde Bots exige los mismos requisitos; con motivo, queda la excepción', { skip }, async (t) => {
-  const { pool } = await setup(t, { evidence: false });
+  const { pool, person } = await setup(t, { evidence: false });
   const botsService = require('../src/services/bots.service');
-  await assert.rejects(botsService.createBot(1, INPUT, { actor: 'person' }), (error) => error.status === 400 && /No cumple los requisitos/.test(error.message));
-  await assert.rejects(botsService.createBot(1, { ...INPUT, waiverReason: 'corto' }, { actor: 'person' }), /al menos 20/);
+  await assert.rejects(botsService.createBot(1, INPUT, { actor: person }), (error) => error.status === 400 && /No cumple los requisitos/.test(error.message));
+  await assert.rejects(botsService.createBot(1, { ...INPUT, waiverReason: 'corto' }, { actor: person }), /al menos 20/);
   assert.equal((await liveBots(pool)).length, 0);
-  const bot = await botsService.createBot(1, { ...INPUT, waiverReason: WAIVER }, { actor: 'person' });
+  const bot = await botsService.createBot(1, { ...INPUT, waiverReason: WAIVER }, { actor: person });
   assert.equal(bot.gateExemptReason, 'excepcion');
   assert.equal((await pool.query("SELECT decision FROM strategy_decisions WHERE decision = 'excepcion'")).rowCount, 1);
 });
 
 test('activar desde Bots no se salta los requisitos: sin ellos ni motivo, 400; con motivo, se activa', { skip }, async (t) => {
-  const { pool } = await setup(t, { evidence: false });
+  const { pool, person } = await setup(t, { evidence: false });
   const botsService = require('../src/services/bots.service');
   const botRegistry = require('../src/services/bot.registry');
   t.after(() => botRegistry.destroyAll());
   // Creado sin persona (p. ej. por un agente): nace sin excepción.
   const bot = await botsService.createBot(1, INPUT);
-  await assert.rejects(botRegistry.activate(1, bot.id), (error) => error.status === 400 && /No cumple los requisitos/.test(error.message));
-  await assert.rejects(botRegistry.activate(1, bot.id, { waiverReason: 'corto' }), /al menos 20/);
+  await assert.rejects(botRegistry.activate(1, bot.id, { actor: person }), (error) => error.status === 400 && /No cumple los requisitos/.test(error.message));
+  await assert.rejects(botRegistry.activate(1, bot.id, { waiverReason: 'corto', actor: person }), /al menos 20/);
+  // El motivo lo escribe una persona con su sesión web: sin ella, 401 y nada queda.
+  await assert.rejects(botRegistry.activate(1, bot.id, { waiverReason: WAIVER }), (error) => error.status === 401);
+  await assert.rejects(botsService.createBot(1, { ...INPUT, waiverReason: WAIVER }), (error) => error.status === 401);
+  assert.equal((await pool.query('SELECT 1 FROM strategy_decisions')).rowCount, 0);
   assert.equal((await pool.query('SELECT status FROM bot_instances WHERE id = $1', [bot.id])).rows[0].status, 'draft');
-  await botRegistry.activate(1, bot.id, { waiverReason: WAIVER });
+  await botRegistry.activate(1, bot.id, { waiverReason: WAIVER, actor: person });
   assert.equal((await pool.query('SELECT status FROM bot_instances WHERE id = $1', [bot.id])).rows[0].status, 'active');
+  assert.equal((await botsService.getBot(1, bot.id)).gateExemptReason, 'excepcion');
 });
 
 test('activar exige también el requisito de cuenta, con o sin motivo', { skip }, async (t) => {
-  const { pool } = await setup(t);
+  const { pool, person } = await setup(t);
   const botsService = require('../src/services/bots.service');
   const botRegistry = require('../src/services/bot.registry');
   t.after(() => botRegistry.destroyAll());
   const bot = await botsService.createBot(1, INPUT);
   // La wallet pasa a coberturas por fuera (sin que el bot lo sepa).
   await pool.query(`UPDATE wallet_purposes SET purpose = 'hedge' WHERE address = '0x${'1'.repeat(40)}'`);
-  await assert.rejects(botRegistry.activate(1, bot.id, { waiverReason: WAIVER }), /no admite excepción/);
+  await assert.rejects(botRegistry.activate(1, bot.id, { waiverReason: WAIVER, actor: person }), /no admite excepción/);
   assert.equal((await pool.query('SELECT status FROM bot_instances WHERE id = $1', [bot.id])).rows[0].status, 'draft');
+});
+
+test('la excepción es de la versión, el activo y la temporalidad: con otro activo o temporalidad, se pierde', { skip }, async (t) => {
+  const { pool, person } = await setup(t, { evidence: false });
+  const botsService = require('../src/services/bots.service');
+  const botRegistry = require('../src/services/bot.registry');
+  t.after(() => botRegistry.destroyAll());
+  const bot = await botsService.createBot(1, { ...INPUT, waiverReason: WAIVER }, { actor: person });
+  assert.equal(bot.gateExemptReason, 'excepcion');
+  // Pasa a otra temporalidad con la misma versión: su motivo era para BTC 1h.
+  const moved = await botsService.updateBot(1, bot.id, { ...INPUT, timeframe: '4h' }, { actor: person });
+  assert.equal(moved.version.id, bot.version.id, 'misma versión');
+  assert.equal(moved.gateExemptReason, null);
+  await assert.rejects(botRegistry.activate(1, bot.id, { actor: person }), (error) => error.status === 400 && /No cumple los requisitos/.test(error.message));
+  // De vuelta a lo que se exceptuó, vale otra vez.
+  await botsService.updateBot(1, bot.id, INPUT, { actor: person });
+  await botRegistry.activate(1, bot.id, { actor: person });
+  assert.equal((await pool.query('SELECT status FROM bot_instances WHERE id = $1', [bot.id])).rows[0].status, 'active');
+});
+
+test('lo que se activa es lo que se comprobó: un cambio entre la comprobación y la activación da 409, sin excepción anotada', { skip }, async (t) => {
+  const { pool, person } = await setup(t, { evidence: false });
+  const botsService = require('../src/services/bots.service');
+  const botRegistry = require('../src/services/bot.registry');
+  const liveGates = require('../src/services/lab/live-gates');
+  t.after(() => botRegistry.destroyAll());
+  const bot = await botsService.createBot(1, INPUT);
+  // Justo después de comprobar los requisitos (con motivo), se cambia la temporalidad.
+  const check = liveGates.checkLiveGates;
+  t.mock.method(liveGates, 'checkLiveGates', async (...args) => {
+    const result = await check(...args);
+    await pool.query("UPDATE bot_instances SET timeframe = '5m', updated_at = updated_at + 1 WHERE id = $1", [bot.id]);
+    return result;
+  });
+  await assert.rejects(botRegistry.activate(1, bot.id, { waiverReason: WAIVER, actor: person }), (error) => error.status === 409);
+  const { rows: [row] } = await pool.query('SELECT status, timeframe FROM bot_instances WHERE id = $1', [bot.id]);
+  assert.deepEqual([row.status, row.timeframe], ['draft', '5m']);
+  // No se activó: ni decisión `excepcion` ni excepción del bot.
+  assert.equal((await pool.query('SELECT 1 FROM strategy_decisions')).rowCount, 0);
+  assert.equal((await pool.query('SELECT 1 FROM bot_gate_exemptions WHERE bot_id = $1', [bot.id])).rowCount, 0);
+});
+
+test('aprobar lee los límites del mercado aunque no estén en caché (sin red: fetchUniverse simulado)', { skip }, async (t) => {
+  const { pool, service, shadowId, person, runInputs } = await setup(t);
+  runInputs.loadMaxLeverage.mock.restore();
+  runInputs._resetUniverses();
+  const hyperliquid = require('../src/services/marketdata-providers/hyperliquid.provider');
+  const turns = [];
+  t.mock.method(hyperliquid, 'fetchUniverse', async (_args, turn) => {
+    turns.push(turn);
+    return [{ name: 'BTC', szDecimals: 5, maxLeverage: 40 }];
+  });
+  const { request } = await service.proposeLive(1, { shadowId }, { now: NOW });
+  await assert.rejects(service.approveLive(1, request.id, { ...APPROVAL, leverage: 41 }, { actor: person, now: NOW }), /máximo de BTC es x40/);
+  const bot = await service.approveLive(1, request.id, APPROVAL, { actor: person, now: NOW });
+  assert.equal(bot.status, 'draft');
+  assert.equal((await liveBots(pool)).length, 1);
+  assert.equal(turns[0].lane, 'interactive');
+  assert.equal(turns[0].userId, 1);
+  assert.ok(turns[0].deadline > Date.now() - 60_000, 'con un plazo');
+});
+
+test('rutas de Bots: con una clave de aplicación, crear, cambiar, duplicar y activar dan 401; pausar no', { skip }, async (t) => {
+  const { pool } = await setup(t, { evidence: false });
+  const authService = require('../src/services/auth.service');
+  const { errorHandler } = require('../src/middleware/errorHandler');
+  const botsRoutes = require('../src/routes/bots.routes');
+  const botsService = require('../src/services/bots.service');
+  const botRegistry = require('../src/services/bot.registry');
+  t.after(() => botRegistry.destroyAll());
+  t.mock.method(authService, 'validateSessionToken', async (token) => (
+    token.startsWith('t') ? { userId: Number(token.slice(1)), role: 'user', active: true, tokenId: 7 } : { userId: Number(token), role: 'user', active: true }
+  ));
+  const app = express();
+  app.use(express.json());
+  app.use('/api/bots', botsRoutes);
+  app.use(errorHandler);
+  const server = http.createServer(app);
+  await new Promise((resolve) => { server.listen(0, '127.0.0.1', resolve); });
+  t.after(() => server.close());
+  const api = async (user, method, url, body) => {
+    const response = await fetch(`http://127.0.0.1:${server.address().port}/api/bots${url}`, {
+      method, headers: { authorization: `Bearer ${user}`, 'content-type': 'application/json' }, body: body && JSON.stringify(body),
+    });
+    return { status: response.status, body: await response.json() };
+  };
+  const bot = await botsService.createBot(1, INPUT);
+  const calls = [
+    ['POST', '/', { ...INPUT, waiverReason: WAIVER }],
+    ['PUT', `/${bot.id}`, { ...INPUT, sizeUsd: 90 }],
+    ['POST', `/${bot.id}/duplicate`],
+    ['POST', `/${bot.id}/update-version`, {}],
+    ['POST', `/${bot.id}/activate`, { waiverReason: WAIVER }],
+  ];
+  for (const [method, url, body] of calls) {
+    const response = await api('t1', method, url, body);
+    assert.equal(response.status, 401, `${method} ${url}`);
+    assert.match(response.body.error, /sesión en la web/);
+  }
+  assert.equal((await liveBots(pool)).length, 1, 'ni bot nuevo ni copia');
+  assert.equal((await pool.query('SELECT 1 FROM strategy_decisions')).rowCount, 0, 'ni motivo anotado');
+  const { rows: [row] } = await pool.query('SELECT status, size FROM bot_instances WHERE id = $1', [bot.id]);
+  assert.deepEqual([row.status, Number(row.size)], ['draft', 100]);
+  // Con la sesión web, sí.
+  const activated = await api(1, 'POST', `/${bot.id}/activate`, { waiverReason: WAIVER });
+  assert.equal(activated.status, 200, JSON.stringify(activated.body));
+  // Pausar solo reduce: una aplicación puede.
+  assert.equal((await api('t1', 'POST', `/${bot.id}/pause`)).status, 200);
 });
 
 // ── Bots anteriores al Laboratorio ───────────────────────────────────────────
@@ -393,8 +506,6 @@ test('migración 072: los bots reales de antes quedan «pre_lab», sin tocar sus
   const botRegistry = require('../src/services/bot.registry');
   t.after(() => botRegistry.destroyAll());
   assert.equal((await botsService.getBot(1, old.id)).gateExemptReason, 'pre_lab');
-  // Exento de backtest y sombra, pero no de la cuenta: la 2 no es de bots, y se dice cómo arreglarlo.
-  await assert.rejects(botRegistry.activate(1, unpinned.id), (error) => error.status === 400 && /Asígnale el uso «Bots» en Cuentas/.test(error.message));
   await botRegistry.activate(1, old.id);
   assert.equal((await pool.query('SELECT status FROM bot_instances WHERE id = $1', [old.id])).rows[0].status, 'active');
   await botRegistry.pause(1, old.id);
@@ -405,4 +516,47 @@ test('migración 072: los bots reales de antes quedan «pre_lab», sin tocar sus
   await pool.query('UPDATE bot_instances SET strategy_version_id = 11 WHERE id = $1', [old.id]);
   assert.equal((await botsService.getBot(1, old.id)).gateExemptReason, null);
   await assert.rejects(botRegistry.activate(1, old.id), (error) => error.status === 400 && /No cumple los requisitos/.test(error.message));
+  // Y al cambiar de activo con la misma versión, también.
+  await pool.query("UPDATE bot_instances SET strategy_version_id = $2, asset = 'ETH' WHERE id = $1", [old.id, VERSION]);
+  assert.equal((await botsService.getBot(1, old.id)).gateExemptReason, null);
+  await assert.rejects(botRegistry.activate(1, old.id), (error) => error.status === 400 && /No cumple los requisitos/.test(error.message));
+});
+
+test('un bot anterior al Laboratorio sin versión conserva la excepción solo para la primera que se le fija, con el mismo activo y temporalidad', { skip }, async (t) => {
+  const { pool, person } = await setup(t, { evidence: false });
+  await pool.query('DROP TABLE bot_gate_exemptions CASCADE');
+  const legacy = async (asset) => (await pool.query(`INSERT INTO bot_instances (user_id,strategy_id,hyperliquid_account_id,asset,timeframe,status,created_at,updated_at)
+    VALUES (1,2,1,$1,'1h','paused',1,7) RETURNING id`, [asset])).rows[0].id;
+  const kept = await legacy('BTC');
+  const moved = await legacy('SOL');
+  await rerunMigration(pool);
+  const botsService = require('../src/services/bots.service');
+  const botRegistry = require('../src/services/bot.registry');
+  t.after(() => botRegistry.destroyAll());
+  // Sin versión no se activa, y se dice qué hacer.
+  await assert.rejects(botRegistry.activate(1, kept, { actor: person }), /no tiene una versión fijada/);
+  // «Actualizar bot»: fija la primera versión con el mismo activo y temporalidad, y sigue exento.
+  const pinned = await botsService.updateBotVersion(1, kept, { actor: person, acceptParity: true });
+  assert.ok(pinned.version?.id);
+  assert.equal(pinned.gateExemptReason, 'pre_lab');
+  await botRegistry.activate(1, kept, { actor: person });
+  assert.equal((await pool.query('SELECT status FROM bot_instances WHERE id = $1', [kept])).rows[0].status, 'active');
+  await botRegistry.pause(1, kept);
+  // Una segunda versión ya no la hereda.
+  await pool.query(`UPDATE strategies SET default_params_json = '{"x":1}' WHERE id = 2`);
+  const second = await botsService.updateBotVersion(1, kept, { actor: person, acceptParity: true });
+  assert.notEqual(second.version.id, pinned.version.id);
+  assert.equal(second.gateExemptReason, null);
+  await assert.rejects(botRegistry.activate(1, kept, { actor: person }), /No cumple los requisitos/);
+
+  // Si cambia de activo antes de fijar la versión, tampoco.
+  await pool.query("UPDATE bot_instances SET asset = 'ETH' WHERE id = $1", [moved]);
+  const other = await botsService.updateBotVersion(1, moved, { actor: person, acceptParity: true });
+  assert.equal(other.gateExemptReason, null);
+  const { rows } = await pool.query('SELECT bot_id, version_id, asset, timeframe, reason FROM bot_gate_exemptions ORDER BY id');
+  assert.deepEqual(rows, [
+    { bot_id: kept, version_id: null, asset: 'BTC', timeframe: '1h', reason: 'pre_lab' },
+    { bot_id: moved, version_id: null, asset: 'SOL', timeframe: '1h', reason: 'pre_lab' },
+    { bot_id: kept, version_id: pinned.version.id, asset: 'BTC', timeframe: '1h', reason: 'pre_lab' },
+  ]);
 });

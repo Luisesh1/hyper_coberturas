@@ -36,9 +36,11 @@ const SELECT_BASE = `
          a.alias AS account_alias,
          a.address AS account_address,
          bt.summary_json AS backtest_summary_json,
-         -- Excepción a los requisitos para su versión de ahora (lab/live-gates.js).
+         -- Excepción a los requisitos para su versión, activo y temporalidad de ahora
+         -- (lab/live-gates.js). Sin versión, la de antes del Laboratorio, si la tiene.
          (SELECT e.reason FROM bot_gate_exemptions e
            WHERE e.bot_id = b.id AND e.version_id IS NOT DISTINCT FROM b.strategy_version_id
+             AND e.asset = b.asset AND e.timeframe = b.timeframe
            ORDER BY e.id DESC LIMIT 1) AS gate_exemption
     FROM bot_instances b
     JOIN strategies s ON s.id = b.strategy_id
@@ -291,10 +293,12 @@ async function archive(userId, botId, { expectedUpdatedAt, now }) {
 /**
  * Falla si la estrategia está archivada, si el bot no tiene versión, si su cuenta
  * no se puede reservar para bots, si ya no es
- * lo que se comprobó contra el exchange (`expected`, y sus `settings` si vienen), si otro
+ * lo que se comprobó contra el exchange (`expected`, y sus `settings` si vienen) o contra
+ * los requisitos (`expected.gated`), si otro
  * bot se activó a la vez en el mismo activo o si hay que esperar
  * demasiado. Si al ir a confirmar `isCurrent()` es false (se pidió una pausa), no escribe nada. Esa
  * pausa, si ya se está guardando, espera a la fila y queda siempre la última.
+ * `expected.onActivated(client)`: se ejecuta en la misma transacción solo si se activa.
  */
 async function activateRuntime(userId, botId, run, isCurrent = () => true, expected = null) {
   let accountId;
@@ -304,12 +308,19 @@ async function activateRuntime(userId, botId, run, isCurrent = () => true, expec
     if (expected && (bot.strategy_version_id !== expected.strategyVersionId
       || bot.hyperliquid_account_id !== expected.accountId || bot.asset !== expected.asset
       || (expected.settings && SETTINGS.some((name) => bot[name] !== expected.settings[name])))) throw changedMeanwhile('activaba');
+    // Lo que se comprobó contra los requisitos para operar en real (lab/live-gates.js):
+    // si entretanto cambió la versión, la cuenta, el activo o la temporalidad, no se activa.
+    const gated = expected?.gated;
+    if (gated && (bot.strategy_version_id !== gated.strategyVersionId || bot.hyperliquid_account_id !== gated.accountId
+      || bot.asset !== gated.asset || bot.timeframe !== gated.timeframe)) throw changedMeanwhile('activaba');
   };
   try {
     return await updateWithUsableStrategy(userId, botId, null, async (client) => {
       await walletPurpose.claim(client, { userId, accountId, purpose: 'bots', empty: expected?.emptyWallet });
       const result = await run(client);
       if (!isCurrent()) throw SUPERSEDED;
+      // En la misma transacción: lo que solo vale si se activa (la excepción con motivo).
+      if (result.rows[0] && expected?.onActivated) await expected.onActivated(client);
       return result;
     }, { limits: ACTIVATION_LIMITS, check });
   } catch (error) {

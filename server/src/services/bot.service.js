@@ -395,15 +395,20 @@ class BotRuntime extends EventEmitter {
     return this.destroyed || this.stopRequests !== this._evaluationStops;
   }
 
-  /** `settings`: fila con los ajustes que vio el usuario; si ya no son esos al guardar, se rechaza. */
-  async activate({ settings = null } = {}) {
+  /**
+   * `settings`: fila con los ajustes que vio el usuario; si ya no son esos al guardar, se rechaza.
+   * `gated`: { strategyVersionId, accountId, asset, timeframe } que se comprobaron contra
+   * los requisitos para operar en real; si ya no son esos, tampoco. `onActivated(client)`:
+   * en la transacción de la activación, solo si se activa.
+   */
+  async activate({ settings = null, gated = null, onActivated = null } = {}) {
     const stops = this.stopRequests;
     if (this.managed) await this._waitForFillSync();
     await this._inTurn(async (turn) => {
       // Si después se pide parar o pierde el turno, la base deshace la activación.
       const isCurrent = () => this.stopRequests === stops && !turn.overtaken;
       if (!isCurrent()) return;
-      const expected = { ...await this._checkActivation(), settings };
+      const expected = { ...await this._checkActivation(), settings, gated, onActivated };
       if (!isCurrent()) return;
       const [request, isOwed] = [this._stopRequest, this._stopOwed];
       this._stopRequest = null;

@@ -266,10 +266,10 @@ test('la pantalla enseña los mismos cambios que pide aceptar el servidor', () =
 test('un bot con una ejecución desconocida no se puede cambiar aquí, ni por una persona ni por un agente', () => {
   const { resolveProfile } = require('../src/services/bots.service');
   const current = { executionProfile: 'parity-v9' };
-  for (const actor of ['person', 'agent']) {
-    assert.throws(() => resolveProfile(current, { sizingMode: 'usd' }, { actor, acceptParity: true }), (error) => error.code === 'EXECUTION_PROFILE_UNKNOWN' && error.status === 409);
+  for (const person of [true, false]) {
+    assert.throws(() => resolveProfile(current, { sizingMode: 'usd' }, { person, acceptParity: true }), (error) => error.code === 'EXECUTION_PROFILE_UNKNOWN' && error.status === 409);
   }
-  assert.equal(resolveProfile({ executionProfile: 'parity' }, { sizingMode: 'usd' }, { actor: 'person' }), 'parity');
+  assert.equal(resolveProfile({ executionProfile: 'parity' }, { sizingMode: 'usd' }, { person: true }), 'parity');
 });
 
 test('parity: las velas desde la entrada se cuentan por tiempo, también más allá de las que carga el bot', () => {

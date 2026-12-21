@@ -147,7 +147,7 @@ async function approveLive(userId, requestId, input, { actor = null, now = Date.
   if (seen.status === 'approved') return sameApproval(userId, seen, values);
   liveGates.readWaiver(values.waiverReason);
   // Fuera de la transacción: lee Hyperliquid (sin claves).
-  const maxLeverage = await runInputs.loadMaxLeverage(seen.asset);
+  const maxLeverage = await runInputs.loadMaxLeverage(seen.asset, { lane: 'interactive', userId });
   if (values.leverage > maxLeverage) {
     throw new ValidationError(`El apalancamiento máximo de ${seen.asset} es x${maxLeverage}`, {
       fields: [{ field: 'leverage', message: `debe ser ${maxLeverage} como máximo` }],
@@ -202,7 +202,8 @@ async function approveLive(userId, requestId, input, { actor = null, now = Date.
     });
     const decision = checked.decision === 'excepcion'
       ? await liveGates.recordWaiver({
-        userId, botId: bot.id, versionId: row.strategy_version_id, waiverReason: checked.waiverReason, gates: checked.gates, now, client,
+        userId, botId: bot.id, versionId: row.strategy_version_id, asset: row.asset, timeframe: row.timeframe,
+        waiverReason: checked.waiverReason, gates: checked.gates, now, client,
       })
       : await decisionsRepository.create({
         userId, versionId: row.strategy_version_id, decision: 'real', reason: approvalReason(row, bot, values), now, client,

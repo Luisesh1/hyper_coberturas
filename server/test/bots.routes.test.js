@@ -201,7 +201,10 @@ test('POST /api/bots/:id/activate usa el registry y devuelve el bot actualizado'
 
     assert.equal(res.status, 200);
     assert.equal(activatedBotId, 21);
-    assert.deepEqual(options, { updatedAt: 1710000600000, waiverReason: 'Motivo de la excepción, bien explicado' });
+    const { actor, ...rest } = options;
+    assert.deepEqual(rest, { updatedAt: 1710000600000, waiverReason: 'Motivo de la excepción, bien explicado' });
+    // La persona de la sesión web: la única que puede escribir el motivo.
+    assert.ok(require('../src/services/session-actor').isWebPerson(actor, 1));
     assert.equal(json.data.status, 'active');
     assert.equal(json.data.runtime.state, 'healthy');
   } finally {

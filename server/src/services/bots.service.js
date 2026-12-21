@@ -15,7 +15,8 @@ const { readPendingChanges } = require('./lab/pending-changes');
 const liveGates = require('./lab/live-gates');
 const { matchManagedPosition, publicManagedPosition, readPosition } = require('./bot-managed-position');
 const { KNOWN_EXECUTION_PROFILES } = require('./bot-parity.mixin');
-const { AppError, ValidationError, NotFoundError } = require('../errors/app-error');
+const { AppError, AuthError, ValidationError, NotFoundError } = require('../errors/app-error');
+const { isWebPerson } = require('./session-actor');
 
 const ANY_ASSET = '*';
 
@@ -297,17 +298,17 @@ async function assertNoPosition(userId, row, action) {
 }
 
 /**
- * Con qué ejecución queda el bot. Solo una persona lo pasa a `parity` (`actor:
- * 'person'`, desde la web); un agente no lo cambia y nunca vuelve a `legacy`.
+ * Con qué ejecución queda el bot. Solo una persona lo pasa a `parity` (`person`: con
+ * su sesión web, ver session-actor.js); un agente no lo cambia y nunca vuelve a `legacy`.
  * Lanza si una persona va a cambiar un bot `legacy` sin haber aceptado los cambios.
  */
-function resolveProfile(current, bot, { actor, acceptParity }) {
+function resolveProfile(current, bot, { person, acceptParity }) {
   const profile = current?.executionProfile ?? 'legacy';
   // De una versión posterior del servidor: aquí no se sabe qué cambiaría.
   if (!KNOWN_EXECUTION_PROFILES.includes(profile)) {
     throw new AppError(`Este bot usa una ejecución que esta versión del servidor no conoce (${profile}): no se puede cambiar aquí`, { status: 409, code: 'EXECUTION_PROFILE_UNKNOWN' });
   }
-  if (actor !== 'person') {
+  if (!person) {
     if (bot.sizingMode === 'pct_equity' && profile !== 'parity') {
       throw new ValidationError('El tamaño en % del capital solo funciona con la ejecución nueva');
     }
@@ -344,20 +345,25 @@ async function getBot(userId, botId) {
 
 /**
  * Con `strategyVersionId`, el bot queda en esa versión; sin ella, en una del borrador actual.
- * `actor: 'person'`: lo crea una persona en la web (la ruta de Bots), y queda con la
+ * `actor`: la persona con sesión web (la ruta de Bots, ver session-actor.js); queda con la
  * ejecución nueva. Esa ruta exige los requisitos para operar en real (live-gates.js),
  * como aprobar una solicitud; sin cumplirlos, `input.waiverReason` los exceptúa y
  * queda la decisión. Creado sin persona, el bot no se puede activar sin cumplirlos.
  */
 async function createBot(userId, input, { actor = null } = {}) {
+  const person = isWebPerson(actor, userId);
   const { strategy, ...bot } = await normalizeInput(userId, input);
-  const executionProfile = resolveProfile(null, bot, { actor });
-  if (actor === 'person') liveGates.readWaiver(input.waiverReason);
+  const executionProfile = resolveProfile(null, bot, { person });
+  // El motivo de una excepción solo lo escribe una persona.
+  if (!person && input.waiverReason != null && input.waiverReason !== '') {
+    throw new AuthError('El motivo de una excepción solo lo puede escribir una persona con su sesión en la web');
+  }
+  if (person) liveGates.readWaiver(input.waiverReason);
   const chosen = input.strategyVersionId == null ? null : await getChosenVersion(userId, strategy.id, input.strategyVersionId);
   const emptyWallet = await checkWallet(userId, bot.accountId);
   // Si algo falla después, queda una versión sin bot, nunca un bot a medias.
   const version = chosen ? await pinVersion(userId, bot, chosen) : await pinDraft(userId, strategy, bot);
-  const checked = actor === 'person'
+  const checked = person
     ? await liveGates.checkLiveGates(userId, {
       versionId: version.id, asset: bot.asset, timeframe: bot.timeframe, accountId: bot.accountId, waiverReason: input.waiverReason,
     })
@@ -369,7 +375,9 @@ async function createBot(userId, input, { actor = null } = {}) {
     status: 'draft', // nace siempre sin activar, pida lo que pida
   }));
   if (checked?.decision === 'excepcion') {
-    await liveGates.recordWaiver({ userId, botId: row.id, versionId: version.id, waiverReason: checked.waiverReason, gates: checked.gates });
+    await liveGates.recordWaiver({
+      userId, botId: row.id, versionId: version.id, asset: bot.asset, timeframe: bot.timeframe, waiverReason: checked.waiverReason, gates: checked.gates,
+    });
   }
   return getBot(userId, row.id);
 }
@@ -378,8 +386,10 @@ async function createBot(userId, input, { actor = null } = {}) {
  * Cambiar de estrategia fija su borrador; cambiar los ajustes mantiene el código
  * ya fijado. El código nuevo solo entra con updateBotVersion, o al guardar un bot
  * que aún no tiene versión. `expectedUpdatedAt`: el `updatedAt` que se leyó; si ya es otro, 409.
- * `actor: 'person'`: lo guarda una persona en la web; un bot `legacy` pasa a
- * `parity` solo si `input.acceptParity` (ver resolveProfile).
+ * `actor`: la persona con sesión web; un bot `legacy` pasa a `parity` solo si
+ * `input.acceptParity` (ver resolveProfile). Al fijarle la primera versión, un bot
+ * anterior al Laboratorio conserva su excepción si no cambia de activo ni de
+ * temporalidad (live-gates.js, carryPreLab).
  */
 async function updateBot(userId, botId, { expectedUpdatedAt = null, ...input }, { actor = null } = {}) {
   if (expectedUpdatedAt !== null && !Number.isSafeInteger(expectedUpdatedAt)) throw new ValidationError('expectedUpdatedAt debe ser un entero');
@@ -390,7 +400,7 @@ async function updateBot(userId, botId, { expectedUpdatedAt = null, ...input }, 
     throw new ValidationError('No se puede editar un bot activo. Paúsalo primero.');
   }
   const { strategy, ...bot } = await normalizeInput(userId, input, current);
-  const executionProfile = resolveProfile(current, bot, { actor, acceptParity: input.acceptParity });
+  const executionProfile = resolveProfile(current, bot, { person: isWebPerson(actor, userId), acceptParity: input.acceptParity });
   const usesDraft = !current.version || bot.strategyId !== current.strategyId;
   const changesParams = !isDeepStrictEqual(bot.params, current.params);
   // Las órdenes de SL/TP de una posición abierta ya están puestas: cambiarlo aquí no las tocaría.
@@ -414,6 +424,7 @@ async function updateBot(userId, botId, { expectedUpdatedAt = null, ...input }, 
     strategyVersionId, withoutPosition, emptyWallet, expectedUpdatedAt: row.updated_at, executionProfile,
   }));
   if (!saved) throw new NotFoundError('Bot no encontrado');
+  await liveGates.carryPreLab({ botId: row.id, hadVersion: current.version != null, versionId: strategyVersionId, asset: bot.asset, timeframe: bot.timeframe });
   await reloadRuntime(userId, row.id, { withoutPosition });
   return getBot(userId, row.id);
 }
@@ -428,7 +439,7 @@ async function updateBotVersion(userId, botId, { actor = null, acceptParity = fa
   if (bot.status === 'active') {
     throw new ValidationError('No se puede actualizar un bot activo. Paúsalo primero.');
   }
-  const executionProfile = resolveProfile(bot, bot, { actor, acceptParity });
+  const executionProfile = resolveProfile(bot, bot, { person: isWebPerson(actor, userId), acceptParity });
   const strategy = await ensureStrategy(userId, bot.strategyId);
   const chosen = strategyVersionId == null ? null : await getChosenVersion(userId, strategy.id, strategyVersionId);
   await assertNoPosition(userId, row, 'actualizar el bot');
@@ -437,6 +448,7 @@ async function updateBotVersion(userId, botId, { actor = null, acceptParity = fa
     strategyVersionId: version.id, withoutPosition: true, expectedUpdatedAt: row.updated_at, executionProfile,
   }));
   if (!saved) throw new NotFoundError('Bot no encontrado');
+  await liveGates.carryPreLab({ botId: row.id, hadVersion: bot.version != null, versionId: version.id, asset: bot.asset, timeframe: bot.timeframe });
   await reloadRuntime(userId, row.id, { withoutPosition: true });
   return getBot(userId, row.id);
 }
