@@ -119,3 +119,39 @@ test('C-1 fila antigua WETH/USDC (estable token1): sus precios ya eran USD y sig
   assert.equal(saved.at(-1)?.phase, 'neutral');
   assert.equal(saved.at(-1)?.recoveryStatus, null);
 });
+
+test('I-4 motor: fila nueva USDC/WBTC con rango estrecho lee el rango de los ticks, no del precio redondeado', async () => {
+  const tickFor = (usd) => Math.round(Math.log(100 / usd) / Math.log(1.0001));
+  const exact = (tick) => Math.pow(1.0001, tick) / 100;
+  const tickLower = tickFor(102_000);
+  const tickUpper = tickFor(98_000);
+  const rounded = (tick) => Math.round(exact(tick) * 1e6) / 1e6;
+  const usdLow = 1 / exact(tickUpper);
+  const usdHigh = 1 / exact(tickLower);
+  const protection = {
+    ...row({ phase: 'neutral', token1Symbol: 'WBTC', hedgePriceOrientation: 'volatile_usd', range: [rounded(tickLower), rounded(tickUpper)] }),
+    inferredAsset: 'BTC',
+    poolSnapshot: { tickLower, tickUpper, token0: { symbol: 'USDC', decimals: 6 }, token1: { symbol: 'WBTC', decimals: 8 } },
+  };
+  const hedges = {
+    1: { id: 1, status: 'waiting', direction: 'short', entryPrice: usdLow, dynamicAnchorPrice: usdLow, exitPrice: usdLow * 1.0005 },
+    2: { id: 2, status: 'waiting', direction: 'long', entryPrice: usdHigh, dynamicAnchorPrice: usdHigh, exitPrice: usdHigh * 0.9995 },
+  };
+  const saved = [];
+  const hedgeCalls = [];
+  const svc = new ProtectedPoolDynamicService({
+    protectedPoolRepository: { updateDynamicState: async (_u, _id, p) => { saved.push(p.dynamicState); } },
+    hedgeRegistry: {
+      getOrCreate: async () => ({
+        getById: (id) => hedges[id],
+        retargetPendingHedge: async (id, p) => { hedgeCalls.push({ id, ...p }); },
+        updateOpenHedgeDynamicAnchor: async (id, p) => { hedgeCalls.push({ id, ...p }); },
+      }),
+    },
+    marketService: { getAllPrices: async () => ({ BTC: '100500' }) },
+    logger: { info() {}, warn() {}, error() {} },
+  });
+  await svc.evaluateProtection(protection);
+  assert.deepEqual(hedgeCalls, []);
+  assert.equal(saved.at(-1)?.phase, 'neutral', JSON.stringify(saved.at(-1)));
+});

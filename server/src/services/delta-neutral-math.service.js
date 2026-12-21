@@ -173,20 +173,41 @@ function getCurrentVolatilePriceUsd(snapshot, orientation) {
  * estable como token1, o sin orientacion stable/volatil, devuelve los precios
  * tal cual.
  */
+// El snapshot del LP redondea los precios del pool a 6 decimales: con el
+// estable como token0 y un volatil caro (BTC, ~0.00001 por USDC) eso se come
+// el rango. Si la fila trae los ticks, el precio sale de ahi a precision
+// completa, siempre que redondeado sea el mismo precio que la fila guarda
+// (si no, la fila y los ticks no hablan del mismo rango y manda la fila).
+function poolPriceAtFullPrecision(pool, tickKey, priceKey) {
+  const stored = pool?.[priceKey];
+  const snapshot = pool?.poolSnapshot || {};
+  const tick = Number(pool?.[tickKey] ?? snapshot[tickKey]);
+  const decimals0 = Number(pool?.token0?.decimals ?? snapshot.token0?.decimals);
+  const decimals1 = Number(pool?.token1?.decimals ?? snapshot.token1?.decimals);
+  if (stored == null || !Number.isInteger(tick) || !Number.isInteger(decimals0) || !Number.isInteger(decimals1)) {
+    return stored;
+  }
+  const exact = Math.pow(1.0001, tick) * Math.pow(10, decimals0 - decimals1);
+  return Number.isFinite(exact) && exact > 0 && compactNumber(exact, 6) === Number(stored) ? exact : stored;
+}
+
 function toVolatileUsdRange(pool) {
   const orientation = resolveDeltaNeutralOrientation(pool);
+  const lower = poolPriceAtFullPrecision(pool, 'tickLower', 'rangeLowerPrice');
+  const upper = poolPriceAtFullPrecision(pool, 'tickUpper', 'rangeUpperPrice');
+  const current = poolPriceAtFullPrecision(pool, 'currentTick', 'priceCurrent');
   if (!orientation.eligible || orientation.volatileTokenIndex === 0) {
     return {
-      rangeLowerPrice: pool.rangeLowerPrice,
-      rangeUpperPrice: pool.rangeUpperPrice,
-      priceCurrent: pool.priceCurrent,
+      rangeLowerPrice: lower,
+      rangeUpperPrice: upper,
+      priceCurrent: current,
     };
   }
   const toUsd = (price) => getCurrentVolatilePriceUsd({ priceCurrent: price }, orientation);
   return {
-    rangeLowerPrice: toUsd(pool.rangeUpperPrice),
-    rangeUpperPrice: toUsd(pool.rangeLowerPrice),
-    priceCurrent: pool.priceCurrent == null ? pool.priceCurrent : toUsd(pool.priceCurrent),
+    rangeLowerPrice: toUsd(upper),
+    rangeUpperPrice: toUsd(lower),
+    priceCurrent: current == null ? current : toUsd(current),
   };
 }
 
@@ -206,7 +227,14 @@ function resolveHedgePriceRange(protection) {
   if (!orientation.eligible) return null;
   const stored = protection?.hedgePriceOrientation ?? null;
   if (stored === HEDGE_PRICE_ORIENTATION_VOLATILE_USD) return toVolatileUsdRange(protection);
-  if (stored === null && orientation.volatileTokenIndex === 0) return toVolatileUsdRange(protection);
+  if (stored === null && orientation.volatileTokenIndex === 0) {
+    // Fila anterior: sus disparos salieron de estos mismos precios redondeados.
+    return {
+      rangeLowerPrice: protection.rangeLowerPrice,
+      rangeUpperPrice: protection.rangeUpperPrice,
+      priceCurrent: protection.priceCurrent,
+    };
+  }
   return null;
 }
 

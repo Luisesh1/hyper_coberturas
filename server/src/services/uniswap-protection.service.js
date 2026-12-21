@@ -1278,6 +1278,20 @@ async function createProtectedPool({
     throw new ValidationError(`No se puede proteger este pool en modo ${normalizedProtectionMode}: ${priceOrientation.reason}`);
   }
   const hedgeRange = { ...snapshot, ...toVolatileUsdRange(snapshot) };
+  // Los disparos se redondean a 5 cifras al enviarlos: el rango tiene que
+  // seguir teniendo dos bordes distintos y, con el LP en rango, el mid de
+  // Hyperliquid entre los dos (si no, un disparo salta nada mas crearse).
+  if (!(hedgeRange.rangeLowerPrice < hedgeRange.rangeUpperPrice)
+    || formatPrice(hedgeRange.rangeLowerPrice) === formatPrice(hedgeRange.rangeUpperPrice)) {
+    throw new ValidationError('El rango del pool en USD no tiene dos bordes distintos; no se pueden colocar los disparos');
+  }
+  if (snapshot.inRange
+    && !(hedgeRange.rangeLowerPrice < candidate.midPrice && candidate.midPrice < hedgeRange.rangeUpperPrice)) {
+    throw new ValidationError(
+      `El precio de ${candidate.inferredAsset} en Hyperliquid (${candidate.midPrice}) esta fuera del rango en USD `
+      + `(${formatPrice(hedgeRange.rangeLowerPrice)}-${formatPrice(hedgeRange.rangeUpperPrice)}): un disparo ya estaria cruzado`
+    );
+  }
   validateDynamicSpacing({
     rangeLowerPrice: hedgeRange.rangeLowerPrice,
     rangeUpperPrice: hedgeRange.rangeUpperPrice,

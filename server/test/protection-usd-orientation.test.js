@@ -52,10 +52,10 @@ function lpPool(stableIsToken0) {
     };
 }
 
-function infoReply(body) {
+function infoReply(body, mids = { BTC: '60000', ETH: String(ETH_USD) }) {
   switch (body.type) {
     case 'meta': return META;
-    case 'allMids': return { BTC: '60000', ETH: String(ETH_USD) };
+    case 'allMids': return mids;
     case 'openOrders': return [];
     case 'clearinghouseState': return {
       withdrawable: '50000',
@@ -67,7 +67,9 @@ function infoReply(body) {
 }
 
 /** Crea la proteccion y devuelve lo que se habria enviado a Hyperliquid. */
-async function recordProtection(t, { stableIsToken0, protectionMode }) {
+async function recordProtection(t, {
+  stableIsToken0, protectionMode, pool = lpPool(stableIsToken0), asset = 'ETH', mid = ETH_USD,
+}) {
   const sent = [];
   const records = [];
   let oid = 100;
@@ -77,7 +79,7 @@ async function recordProtection(t, { stableIsToken0, protectionMode }) {
   t.mock.method(walletPurposesRepository, 'get', async () => 'hedge');
   t.mock.method(HyperliquidService.prototype, '_newCloid', () => { cloid += 1; return `0x${String(cloid).padStart(32, '0')}`; });
   t.mock.method(httpClient, 'post', async (url, body) => {
-    if (url.endsWith('/info')) return { data: infoReply(body) };
+    if (url.endsWith('/info')) return { data: infoReply(body, { BTC: '60000', ETH: String(ETH_USD), [asset]: String(mid) }) };
     sent.push(JSON.parse(JSON.stringify(body)));
     const statuses = (body.action.orders || []).map(() => { oid += 1; return { resting: { oid } }; });
     return { data: { status: 'ok', response: { data: { statuses } } } };
@@ -95,15 +97,15 @@ async function recordProtection(t, { stableIsToken0, protectionMode }) {
 
   await createProtectedPool({
     userId: 1,
-    pool: lpPool(stableIsToken0),
+    pool,
     accountId: 9,
     leverage: 5,
     configuredNotionalUsd: 3200,
     stopLossDifferencePct: 0.05,
     protectionMode,
   }, {
-    availableAssets: [{ name: 'ETH', maxLeverage: 25 }],
-    mids: { ETH: String(ETH_USD) },
+    availableAssets: [{ name: asset, maxLeverage: 25 }],
+    mids: { [asset]: String(mid) },
     hyperliquidAccountsService: { resolveAccount: async () => ({ id: 9, alias: 'test', address: ADDRESS }) },
     protectedPoolRepository: {
       findReusableByIdentity: async () => null,
@@ -259,3 +261,64 @@ for (const protectionMode of ['static', 'dynamic']) {
     );
   });
 }
+
+// Revision I-4: USDC/WBTC en Optimism (USDC es token0; cbBTC en Base igual,
+// pero cbBTC aun no se mapea a BTC). El snapshot redondea los
+// precios del pool a 6 decimales: con BTC a ~$100k eso es 0.00001 y un rango
+// estrecho colapsa. Los disparos tienen que salir de los ticks a precision
+// completa y redondearse solo al tick de Hyperliquid (5 cifras).
+const { tickToPrice, compactNumber } = require('../src/services/uniswap/pool-math');
+const { formatPrice } = require('../src/utils/format');
+
+function btcPool({ lowUsd, highUsd, midUsd }) {
+  const addr = (n) => `0x${String(n).padStart(40, '0')}`;
+  // precio del pool = cbBTC por USDC = 1.0001^tick * 10^(6-8)
+  const tickFor = (usd) => Math.round(Math.log(100 / usd) / Math.log(1.0001));
+  const tickLower = tickFor(highUsd);
+  const tickUpper = tickFor(lowUsd);
+  const currentTick = tickFor(midUsd);
+  const price = (tick) => compactNumber(tickToPrice(tick, 6, 8), 6);
+  return {
+    mode: 'lp_position', version: 'v3', network: 'optimism', identifier: '654',
+    owner: addr(1), creator: addr(1), poolAddress: addr(2), currentValueUsd: 5000, inRange: true,
+    token0: { symbol: 'USDC', decimals: 6 }, token1: { symbol: 'WBTC', decimals: 8 },
+    token0Address: addr(3), token1Address: addr(5),
+    tickLower, tickUpper, currentTick,
+    rangeLowerPrice: price(tickLower), rangeUpperPrice: price(tickUpper), priceCurrent: price(currentTick),
+  };
+}
+
+for (const protectionMode of ['static', 'dynamic']) {
+  test(`I-4 ${protectionMode}: USDC/WBTC con rango estrecho, disparos desde los ticks a precision completa`, async (t) => {
+    const pool = btcPool({ lowUsd: 98_000, highUsd: 102_000, midUsd: 100_500 });
+    // El snapshot ya viene colapsado: los tres precios son 0.00001.
+    assert.equal(pool.rangeLowerPrice, pool.rangeUpperPrice);
+    const { sent, placed } = await recordProtection(t, { protectionMode, pool, asset: 'BTC', mid: 100_500 });
+    const triggers = triggerOrders(sent);
+    const sell = triggers.find((o) => !o.isBuy);
+    const buy = triggers.find((o) => o.isBuy);
+    assert.ok(sell && buy, `faltan disparos: ${JSON.stringify(triggers)} ${JSON.stringify(placed)}`);
+    const usdLow = 1 / tickToPrice(pool.tickUpper, 6, 8);
+    const usdHigh = 1 / tickToPrice(pool.tickLower, 6, 8);
+    assert.equal(sell.triggerPx, Number(formatPrice(usdLow)));
+    assert.equal(buy.triggerPx, Number(formatPrice(usdHigh)));
+    assert.ok(Math.abs(sell.triggerPx - 98_000) < 20 && Math.abs(buy.triggerPx - 102_000) < 20, JSON.stringify(triggers));
+    assert.ok(sell.triggerPx < 100_500 && 100_500 < buy.triggerPx);
+  });
+}
+
+test('I-4: sin ticks, un rango que colapsa al pasarlo a USD no se crea', async (t) => {
+  const { tickLower: _l, tickUpper: _u, currentTick: _c, ...pool } = btcPool({ lowUsd: 98_000, highUsd: 102_000, midUsd: 100_500 });
+  await assert.rejects(
+    recordProtection(t, { protectionMode: 'static', pool, asset: 'BTC', mid: 100_500 }),
+    (err) => err.name === 'ValidationError',
+  );
+});
+
+test('I-4: un disparo ya cruzado contra el mid de Hyperliquid en un LP en rango no se crea', async (t) => {
+  // LP en rango 3000-3500 segun la cadena, pero Hyperliquid marca 3600: el BUY stop a 3500 saltaria al instante.
+  await assert.rejects(
+    recordProtection(t, { stableIsToken0: true, protectionMode: 'static', mid: 3600, asset: 'ETH' }),
+    (err) => err.name === 'ValidationError' && /cruzad/i.test(err.message),
+  );
+});
