@@ -12,6 +12,7 @@ const botFills = require('./lab/bot-fills.service');
 const { getActivationBlock } = require('./bot-activation');
 const botRegistry = require('./bot.registry');
 const { readPendingChanges } = require('./lab/pending-changes');
+const liveGates = require('./lab/live-gates');
 const { matchManagedPosition, publicManagedPosition, readPosition } = require('./bot-managed-position');
 const { KNOWN_EXECUTION_PROFILES } = require('./bot-parity.mixin');
 const { AppError, ValidationError, NotFoundError } = require('../errors/app-error');
@@ -80,7 +81,10 @@ function mapBot(row, hasPendingChanges = null) {
     pctEquity: row.pct_equity != null ? Number(row.pct_equity) : null,
     executionProfile: row.execution_profile ?? 'legacy',
     sourceShadowId: row.source_shadow_id ?? null,
-    gateExemptReason: row.gate_exempt_reason ?? null,
+    // Por qué puede operar sin cumplir los requisitos con su versión de ahora: 'pre_lab'
+    // (existía antes del Laboratorio) o 'excepcion' (con motivo). null: los cumple o no opera.
+    gateExemptReason: row.gate_exemption ?? null,
+    maxDailyLossUsd: row.max_daily_loss_usd != null ? Number(row.max_daily_loss_usd) : null,
     stopLossPct: row.stop_loss_pct != null ? Number(row.stop_loss_pct) : null,
     takeProfitPct: row.take_profit_pct != null ? Number(row.take_profit_pct) : null,
     status: row.status,
@@ -338,21 +342,33 @@ async function getBot(userId, botId) {
 
 /**
  * Con `strategyVersionId`, el bot queda en esa versión; sin ella, en una del borrador actual.
- * `actor: 'person'`: lo crea una persona en la web, y queda con la ejecución nueva.
+ * `actor: 'person'`: lo crea una persona en la web (la ruta de Bots), y queda con la
+ * ejecución nueva. Esa ruta exige los requisitos para operar en real (live-gates.js),
+ * como aprobar una solicitud; sin cumplirlos, `input.waiverReason` los exceptúa y
+ * queda la decisión. Creado sin persona, el bot no se puede activar sin cumplirlos.
  */
 async function createBot(userId, input, { actor = null } = {}) {
   const { strategy, ...bot } = await normalizeInput(userId, input);
   const executionProfile = resolveProfile(null, bot, { actor });
+  if (actor === 'person') liveGates.readWaiver(input.waiverReason);
   const chosen = input.strategyVersionId == null ? null : await getChosenVersion(userId, strategy.id, input.strategyVersionId);
   const emptyWallet = await checkWallet(userId, bot.accountId);
   // Si algo falla después, queda una versión sin bot, nunca un bot a medias.
   const version = chosen ? await pinVersion(userId, bot, chosen) : await pinDraft(userId, strategy, bot);
+  const checked = actor === 'person'
+    ? await liveGates.checkLiveGates(userId, {
+      versionId: version.id, asset: bot.asset, timeframe: bot.timeframe, accountId: bot.accountId, waiverReason: input.waiverReason,
+    })
+    : null;
   const row = await botsRepository.create(userId, toRow(bot, {
     strategyVersionId: version.id,
     emptyWallet,
     executionProfile,
     status: 'draft', // nace siempre sin activar, pida lo que pida
   }));
+  if (checked?.decision === 'excepcion') {
+    await liveGates.recordWaiver({ userId, botId: row.id, versionId: version.id, waiverReason: checked.waiverReason, gates: checked.gates });
+  }
   return getBot(userId, row.id);
 }
 

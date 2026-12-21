@@ -9,6 +9,7 @@ const botsRepository = require('../repositories/bots.repository');
 const { BotRuntime } = require('./bot.service');
 const botFills = require('./lab/bot-fills.service');
 const { assertActivationAllowed } = require('./bot-activation');
+const liveGates = require('./lab/live-gates');
 const logger = require('./logger.service');
 const tgRegistry = require('./telegram.registry');
 const { AppError, NotFoundError, ValidationError } = require('../errors/app-error');
@@ -63,8 +64,10 @@ async function getOrCreateActiveForUser(userId) {
 /**
  * La activación que pide un usuario. `updatedAt` (opcional): el del bot que vio. Si
  * cambió desde entonces, o cambian sus ajustes mientras se activa, se rechaza.
+ * Exige los requisitos para operar en real (live-gates.js) con los datos de ahora; sin
+ * cumplirlos, `waiverReason` los exceptúa (salvo el de cuenta) y queda la decisión.
  */
-async function activate(userId, botId, { updatedAt = null } = {}) {
+async function activate(userId, botId, { updatedAt = null, waiverReason = null } = {}) {
   const row = await botsRepository.getById(userId, botId);
   if (!row) throw new NotFoundError('Bot no encontrado');
   assertActivationAllowed();
@@ -79,6 +82,13 @@ async function activate(userId, botId, { updatedAt = null } = {}) {
   );
   if (collisionCount > 0) {
     throw new ValidationError(botsRepository.ASSET_TAKEN);
+  }
+  const checked = await liveGates.checkLiveGates(userId, {
+    versionId: row.strategy_version_id, asset: row.asset, timeframe: row.timeframe,
+    accountId: row.hyperliquid_account_id, botId: row.id, waiverReason,
+  });
+  if (checked.decision === 'excepcion') {
+    await liveGates.recordWaiver({ userId, botId: row.id, versionId: row.strategy_version_id, waiverReason: checked.waiverReason, gates: checked.gates });
   }
   const runtime = await registry.getOrCreate(userId, botId);
   return runtime.activate({ settings: updatedAt == null ? null : row });

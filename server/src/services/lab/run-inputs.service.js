@@ -34,8 +34,18 @@ async function loadDecimals(dex, turn) {
     throw new ExternalServiceError('No se pudieron obtener los límites del mercado de Hyperliquid', { cause: error.message });
   }
   const decimals = new Map(assets.map(({ name, szDecimals }) => [name, szDecimals]));
-  universes.set(dex, { receivedAt: Date.now(), decimals });
+  const leverage = new Map(assets.map(({ name, maxLeverage }) => [name, Number(maxLeverage)]));
+  universes.set(dex, { receivedAt: Date.now(), decimals, leverage });
   return decimals;
+}
+
+/** El apalancamiento máximo que admite Hyperliquid para el activo. */
+async function loadMaxLeverage(asset, turn) {
+  const dex = asset.includes(':') ? asset.split(':')[0] : undefined;
+  await loadDecimals(dex, turn);
+  const value = universes.get(dex)?.leverage?.get(asset);
+  if (!(Number.isInteger(value) && value > 0)) throw new ValidationError(`Hyperliquid no da el apalancamiento máximo de ${asset}`);
+  return value;
 }
 
 /** { szDecimals, minOrderUsd } del activo. En otro mercado de Hyperliquid, «mercado:ACTIVO». */
@@ -103,7 +113,7 @@ function fingerprintInputs({ market = null, funding, extraSets }) {
 const hasPartialSeries = (inputs) => Boolean(inputs?.extra?.some(({ partial }) => partial));
 
 module.exports = {
-  MAX_EXTRA_CANDLES, countExtraCandles, fingerprintInputs, hasPartialSeries, listMarketAssets, loadExtraSeries, loadMarketLimits, loadRunFunding,
+  MAX_EXTRA_CANDLES, countExtraCandles, fingerprintInputs, hasPartialSeries, listMarketAssets, loadExtraSeries, loadMaxLeverage, loadMarketLimits, loadRunFunding,
   // Solo para tests.
   _resetUniverses: () => universes.clear(),
 };

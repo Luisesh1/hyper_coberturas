@@ -195,13 +195,13 @@ test('POST /api/bots/:id/activate usa el registry y devuelve el bot actualizado'
     const res = await fetch(`${baseUrl}/api/bots/21/activate`, {
       method: 'POST',
       headers: { Authorization: `Bearer ${buildToken()}`, 'content-type': 'application/json' },
-      body: JSON.stringify({ updatedAt: 1710000600000 }),
+      body: JSON.stringify({ updatedAt: 1710000600000, waiverReason: 'Motivo de la excepción, bien explicado' }),
     });
     const json = await res.json();
 
     assert.equal(res.status, 200);
     assert.equal(activatedBotId, 21);
-    assert.deepEqual(options, { updatedAt: 1710000600000 });
+    assert.deepEqual(options, { updatedAt: 1710000600000, waiverReason: 'Motivo de la excepción, bien explicado' });
     assert.equal(json.data.status, 'active');
     assert.equal(json.data.runtime.state, 'healthy');
   } finally {

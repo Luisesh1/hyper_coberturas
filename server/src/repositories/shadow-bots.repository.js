@@ -18,7 +18,7 @@ const SELECT_STEP = `
          b.timeframe, b.params_json, b.leverage, b.margin_mode, b.size, b.sizing_mode, b.pct_equity,
          b.stop_loss_pct, b.take_profit_pct, b.status, b.runtime_state, b.system_pause_reason,
          b.consecutive_failures, b.next_retry_at, b.last_error, b.last_candle_at, b.last_evaluated_at,
-         b.shadow_equity_usd, b.shadow_state_json, b.source_shadow_id, b.gate_exempt_reason,
+         b.shadow_equity_usd, b.shadow_state_json, b.source_shadow_id,
          b.created_by_grant_id, b.created_at, b.updated_at,
          v.number AS strategy_version_number, s.name AS strategy_name, s.timeframe AS strategy_timeframe,
          s.archived_at AS strategy_archived_at

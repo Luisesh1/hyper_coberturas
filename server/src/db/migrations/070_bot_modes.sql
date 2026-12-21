@@ -21,8 +21,6 @@ ALTER TABLE bot_instances ADD COLUMN IF NOT EXISTS shadow_trades_json JSONB;
 ALTER TABLE bot_instances ADD COLUMN IF NOT EXISTS shadow_equity_usd NUMERIC;
 -- El bot 'live' que salió de esta sombra (tarea 3).
 ALTER TABLE bot_instances ADD COLUMN IF NOT EXISTS source_shadow_id INTEGER;
--- Por qué un bot 'live' opera sin cumplir los requisitos (tareas 2 y 3).
-ALTER TABLE bot_instances ADD COLUMN IF NOT EXISTS gate_exempt_reason TEXT;
 -- La aplicación (MCP) que lo inició; NULL si fue la persona en la web.
 -- TODO(merge fase 3): FOREIGN KEY (user_id, created_by_grant_id) REFERENCES
 -- agent_grants (user_id, id) ON DELETE RESTRICT, como strategies_grant_owner_fkey.

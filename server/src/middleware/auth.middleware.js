@@ -6,11 +6,13 @@
  * authenticate        — verifica el token y agrega req.user
  * requireSuperuser    — solo permite acceso a superusers
  * requireSelfOrSuper  — permite al propio usuario o a superusers
+ * requireWebSession   — solo una persona con sesión web (req.actor); un token, 401
  */
 
 const jwt    = require('jsonwebtoken');
 const authService = require('../services/auth.service');
 const { AuthError, ForbiddenError } = require('../errors/app-error');
+const { mintWebPerson } = require('../services/session-actor');
 
 function extractToken(req) {
   const auth = req.headers.authorization || '';
@@ -26,6 +28,8 @@ async function authenticate(req, res, next) {
 
   try {
     req.user = await authService.validateSessionToken(token);
+    // La sesión de la web: un token de aplicación (tokenId) no lo es.
+    req.auth = Object.freeze({ kind: req.user?.tokenId != null ? 'token' : 'session' });
     next();
   } catch (err) {
     if (err instanceof AuthError) {
@@ -54,4 +58,16 @@ function requireSelfOrSuper(req, res, next) {
   return next(new ForbiddenError('Sin permisos para esta operación'));
 }
 
-module.exports = { authenticate, requireSuperuser, requireSelfOrSuper };
+/**
+ * Lo que solo puede hacer una persona en la web, como aprobar que una estrategia
+ * opere con dinero real. Con un token de aplicación, 401.
+ */
+function requireWebSession(req, res, next) {
+  if (req.auth?.kind !== 'session' || req.user?.tokenId != null || !req.user?.userId) {
+    return next(new AuthError('Esto solo se puede hacer con tu sesión en la web, no con una clave de aplicación'));
+  }
+  req.actor = mintWebPerson(req.user.userId);
+  next();
+}
+
+module.exports = { authenticate, requireSuperuser, requireSelfOrSuper, requireWebSession };

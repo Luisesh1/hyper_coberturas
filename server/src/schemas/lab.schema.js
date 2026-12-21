@@ -227,13 +227,60 @@ const startShadowSchema = z.strictObject({
   if (shadow.sizingMode === 'pct_equity' && shadow.pctEquity == null) fail('pctEquity', 'es obligatorio con sizingMode pct_equity');
 });
 
+const positiveUsd = (max) => {
+  const message = `debe ser un número mayor que 0 y de ${max} como máximo`;
+  return z.number({ error: message }).positive(message).max(max, message);
+};
+const leverageField = z.number({ error: 'debe ser un entero entre 1 y 100' }).int('debe ser un entero entre 1 y 100').min(1, 'debe ser un entero entre 1 y 100').max(100, 'debe ser un entero entre 1 y 100');
+
+/**
+ * Pedir que una sombra pase a real (lab/live-requests.service.js). `config`: lo que
+ * propone quien la pide; quien aprueba decide los valores. `tokenId`: la aplicación (MCP).
+ */
+const proposeLiveSchema = z.strictObject({
+  shadowId: id,
+  config: z.strictObject({
+    accountId: id.nullish(),
+    sizeUsd: upTo(1e9),
+    leverage: leverageField.nullish(),
+    maxDailyLossUsd: upTo(1e9),
+  }).default({}),
+  note: text().nullish(),
+  tokenId: z.number().int().positive().max(MAX_ROW_ID).nullish(),
+});
+
+/**
+ * Aprobarla: la cuenta, el tamaño, el apalancamiento y la pérdida diaria máxima que
+ * acepta la persona, que lo confirma con `confirm: true` (literal). `waiverReason`: si
+ * no cumple los requisitos. El bot nace con la ejecución nueva, como la sombra.
+ */
+const approveLiveSchema = z.strictObject({
+  accountId: id,
+  sizeUsd: positiveUsd(1e9),
+  leverage: leverageField,
+  maxDailyLossUsd: positiveUsd(1e9),
+  waiverReason: text().nullish(),
+  confirm: z.literal(true, { error: 'debe ser true: confirma la cuenta, el activo, el tamaño, el apalancamiento y la pérdida máxima' }),
+}).superRefine((input, ctx) => {
+  if (input.maxDailyLossUsd > input.sizeUsd) {
+    ctx.addIssue({ code: 'custom', path: ['maxDailyLossUsd'], message: 'no puede ser mayor que el tamaño' });
+  }
+});
+
+const rejectLiveSchema = z.strictObject({
+  reason: text().refine((value) => [...value.replace(INVISIBLE, '')].length >= MIN_REASON, `debe tener ${MIN_REASON} caracteres visibles como mínimo`),
+});
+
 module.exports = {
+  approveLiveSchema,
   compareRunsSchema,
   createExperimentSchema,
   decisionSchema,
   listExperimentsSchema,
   pageSchema,
   parse,
+  proposeLiveSchema,
+  rejectLiveSchema,
   simulateSchema,
   startShadowSchema,
 };

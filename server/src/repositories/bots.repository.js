@@ -35,7 +35,11 @@ const SELECT_BASE = `
          s.default_params_json AS strategy_default_params_json,
          a.alias AS account_alias,
          a.address AS account_address,
-         bt.summary_json AS backtest_summary_json
+         bt.summary_json AS backtest_summary_json,
+         -- Excepción a los requisitos para su versión de ahora (lab/live-gates.js).
+         (SELECT e.reason FROM bot_gate_exemptions e
+           WHERE e.bot_id = b.id AND e.version_id IS NOT DISTINCT FROM b.strategy_version_id
+           ORDER BY e.id DESC LIMIT 1) AS gate_exemption
     FROM bot_instances b
     JOIN strategies s ON s.id = b.strategy_id
     LEFT JOIN hyperliquid_accounts a ON a.id = b.hyperliquid_account_id
@@ -139,41 +143,51 @@ async function updateWithUsableStrategy(userId, botId, strategyId, run, { limits
   });
 }
 
-async function create(userId, payload) {
-  const { rows } = await db.transaction(async (client) => {
-    await assertUsable(client, userId, payload.strategyId);
-    if (payload.strategyVersionId != null) await assertAssignable(client, userId, payload.strategyId, payload.strategyVersionId);
-    await walletPurpose.claim(client, { userId, accountId: payload.accountId, purpose: 'bots', empty: payload.emptyWallet });
-    return client.query(
-      `INSERT INTO bot_instances (
-         user_id, strategy_id, hyperliquid_account_id, asset, timeframe, params_json, leverage,
-         margin_mode, size, stop_loss_pct, take_profit_pct, status, last_error,
-         created_at, updated_at, strategy_version_id, sizing_mode, pct_equity, execution_profile
-       )
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, NULL, $13, $13, $14, $15, $16, $17)
-       RETURNING *`,
-      [
-        userId,
-        payload.strategyId,
-        payload.accountId,
-        payload.asset,
-        payload.timeframe,
-        payload.paramsJson,
-        payload.leverage,
-        payload.marginMode,
-        payload.size,
-        payload.stopLossPct,
-        payload.takeProfitPct,
-        payload.status,
-        payload.now,
-        payload.strategyVersionId ?? null,
-        payload.sizingMode ?? 'usd',
-        payload.pctEquity ?? null,
-        payload.executionProfile ?? 'legacy',
-      ]
-    );
-  });
+/**
+ * Crea el bot con `client`, dentro de una transacción que ya está abierta: la
+ * estrategia ha de seguir usable, la versión ser suya y la cuenta queda reservada
+ * para bots. `sourceShadowId` y `maxDailyLossUsd`: los de un paso a real.
+ */
+async function insertBot(client, userId, payload) {
+  await assertUsable(client, userId, payload.strategyId);
+  if (payload.strategyVersionId != null) await assertAssignable(client, userId, payload.strategyId, payload.strategyVersionId);
+  await walletPurpose.claim(client, { userId, accountId: payload.accountId, purpose: 'bots', empty: payload.emptyWallet });
+  const { rows } = await client.query(
+    `INSERT INTO bot_instances (
+       user_id, strategy_id, hyperliquid_account_id, asset, timeframe, params_json, leverage,
+       margin_mode, size, stop_loss_pct, take_profit_pct, status, last_error,
+       created_at, updated_at, strategy_version_id, sizing_mode, pct_equity, execution_profile,
+       source_shadow_id, max_daily_loss_usd
+     )
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, NULL, $13, $13, $14, $15, $16, $17, $18, $19)
+     RETURNING *`,
+    [
+      userId,
+      payload.strategyId,
+      payload.accountId,
+      payload.asset,
+      payload.timeframe,
+      payload.paramsJson,
+      payload.leverage,
+      payload.marginMode,
+      payload.size,
+      payload.stopLossPct,
+      payload.takeProfitPct,
+      payload.status,
+      payload.now,
+      payload.strategyVersionId ?? null,
+      payload.sizingMode ?? 'usd',
+      payload.pctEquity ?? null,
+      payload.executionProfile ?? 'legacy',
+      payload.sourceShadowId ?? null,
+      payload.maxDailyLossUsd ?? null,
+    ]
+  );
   return rows[0];
+}
+
+async function create(userId, payload) {
+  return db.transaction((client) => insertBot(client, userId, payload));
 }
 
 /**
@@ -468,6 +482,7 @@ async function listRuns(userId, botId, { limit = 500 } = {}) {
 }
 
 module.exports = {
+  insertBot,
   ASSET_TAKEN,
   NO_VERSION,
   SELECT_BASE,

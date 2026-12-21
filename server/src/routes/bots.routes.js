@@ -65,7 +65,9 @@ router.post('/:id/update-version', botLifecycleLimiter, asyncHandler(async (req,
 }));
 
 router.post('/:id/activate', botLifecycleLimiter, asyncHandler(async (req, res) => {
-  await botRegistry.activate(req.user.userId, Number(req.params.id), { updatedAt: req.body?.updatedAt });
+  await botRegistry.activate(req.user.userId, Number(req.params.id), {
+    updatedAt: req.body?.updatedAt, waiverReason: req.body?.waiverReason,
+  });
   const data = await botsService.getBot(req.user.userId, Number(req.params.id));
   res.json({ success: true, data });
 }));

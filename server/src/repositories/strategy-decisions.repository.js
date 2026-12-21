@@ -21,11 +21,12 @@ function mapRow(row) {
 
 /**
  * La versión ha de ser del usuario, y los experimentos suyos y de la misma
- * estrategia; si no, NotFoundError, igual que si no existieran.
+ * estrategia; si no, NotFoundError, igual que si no existieran. `client`: el de una
+ * transacción abierta.
  */
-async function create({ userId, versionId, decision, reason, experimentIds = [], now = Date.now() }) {
+async function create({ userId, versionId, decision, reason, experimentIds = [], now = Date.now(), client = db }) {
   const ids = [...new Set(experimentIds)];
-  const { rows } = await db.query(
+  const { rows } = await client.query(
     `INSERT INTO strategy_decisions (
        user_id, strategy_id, strategy_version_id, decision, reason, experiment_ids, created_at
      )

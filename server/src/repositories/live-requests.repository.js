@@ -1,0 +1,83 @@
+const db = require('../db');
+const { cleanText } = require('../utils/pg-text');
+
+/**
+ * Solicitudes para que una sombra pase a real (lab/live-requests.service.js). Todas
+ * las consultas filtran por `user_id`: la de otro es como si no existiera.
+ */
+
+const COLUMNS = `id, user_id, shadow_id, strategy_id, strategy_version_id, asset, timeframe, config_json, note,
+  created_by_grant_id, status, created_at, expires_at, decided_at, decided_by_user_id, decision_reason,
+  bot_id, decision_id`;
+
+/** La sombra de la que sale la solicitud: suya y sin archivar. */
+async function getShadow(userId, shadowId) {
+  const { rows } = await db.query(
+    `SELECT id, strategy_id, strategy_version_id, asset, timeframe, leverage, margin_mode, size,
+            stop_loss_pct, take_profit_pct, status
+       FROM bot_instances
+      WHERE user_id = $1 AND id = $2 AND mode = 'shadow' AND archived_at IS NULL`,
+    [userId, shadowId]
+  );
+  return rows[0] || null;
+}
+
+async function getById(userId, id, executor = db, { lock = false } = {}) {
+  const { rows } = await executor.query(
+    `SELECT ${COLUMNS} FROM live_requests WHERE user_id = $1 AND id = $2${lock ? ' FOR UPDATE' : ''}`,
+    [userId, id]
+  );
+  return rows[0] || null;
+}
+
+/** La pendiente de esa sombra, bloqueada, o null. */
+async function getPendingForShadow(client, userId, shadowId) {
+  const { rows } = await client.query(
+    `SELECT ${COLUMNS} FROM live_requests
+      WHERE user_id = $1 AND shadow_id = $2 AND status = 'pending' FOR UPDATE`,
+    [userId, shadowId]
+  );
+  return rows[0] || null;
+}
+
+async function insert(client, userId, payload) {
+  const { rows } = await client.query(
+    `INSERT INTO live_requests (
+       user_id, shadow_id, strategy_id, strategy_version_id, asset, timeframe, config_json, note,
+       created_by_grant_id, status, created_at, expires_at
+     )
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'pending', $10, $11)
+     RETURNING ${COLUMNS}`,
+    [
+      userId, payload.shadowId, payload.strategyId, payload.versionId, payload.asset, payload.timeframe,
+      JSON.stringify(payload.config ?? {}), cleanText(payload.note ?? null), payload.grantId ?? null,
+      payload.now, payload.expiresAt,
+    ]
+  );
+  return rows[0];
+}
+
+/** Cierra una pendiente: 'approved' (con su bot y su decisión), 'rejected' o 'expired'. */
+async function decide(client, userId, id, { status, now, decidedBy = null, reason = null, botId = null, decisionId = null }) {
+  const { rows } = await client.query(
+    `UPDATE live_requests
+        SET status = $3, decided_at = $4, decided_by_user_id = $5, decision_reason = $6, bot_id = $7, decision_id = $8
+      WHERE user_id = $1 AND id = $2 AND status = 'pending'
+      RETURNING ${COLUMNS}`,
+    [userId, id, status, now, decidedBy, cleanText(reason), botId, decisionId]
+  );
+  return rows[0] || null;
+}
+
+/** De la más reciente a la más antigua. */
+async function listByUser(userId, { cursor = null, limit = 50 } = {}) {
+  const { rows } = await db.query(
+    `SELECT ${COLUMNS} FROM live_requests
+      WHERE user_id = $1 AND ($2::int IS NULL OR id < $2)
+      ORDER BY id DESC LIMIT $3`,
+    [userId, cursor, limit + 1]
+  );
+  return { rows: rows.slice(0, limit), nextCursor: rows.length > limit ? rows[limit - 1].id : null };
+}
+
+module.exports = { decide, getById, getPendingForShadow, getShadow, insert, listByUser };

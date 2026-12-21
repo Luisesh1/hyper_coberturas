@@ -1,0 +1,233 @@
+/**
+ * Paso a real (fase 5, tarea 3): la única puerta por la que una estrategia llega a
+ * una cuenta con dinero de verdad desde el Laboratorio.
+ *
+ * - proposeLive: se pide que una sombra pase a real (la persona o, con fase 3, una
+ *   aplicación). Vigente VALID_MS; una pendiente por sombra.
+ * - approveLive: solo la persona con su sesión web (session-actor.js), confirmando
+ *   cuenta, tamaño, apalancamiento y pérdida diaria máxima. En una transacción:
+ *   bloquea la solicitud, vuelve a comprobar los requisitos con los datos de ahora
+ *   (live-gates.js), reserva la cuenta, crea el bot real SIN posición y en borrador
+ *   (activarlo es otro paso, que comprueba todo de nuevo y que por defecto bloquea
+ *   BOTS_LIVE_ACTIVATION_ENABLED) y deja la decisión 'real' o 'excepcion'.
+ *   Aprobar dos veces da el mismo bot.
+ * - rejectLive: la rechaza con motivo.
+ */
+const db = require('../../db');
+const botsRepository = require('../../repositories/bots.repository');
+const decisionsRepository = require('../../repositories/strategy-decisions.repository');
+const repository = require('../../repositories/live-requests.repository');
+const botsService = require('../bots.service');
+const runInputs = require('./run-inputs.service');
+const liveGates = require('./live-gates');
+const { evaluateGates } = require('./gates.service');
+const { isWebPerson } = require('../session-actor');
+const { approveLiveSchema, pageSchema, parse, proposeLiveSchema, rejectLiveSchema } = require('../../schemas/lab.schema');
+const { AppError, AuthError, NotFoundError, ValidationError } = require('../../errors/app-error');
+
+const DAY = 86_400_000;
+const VALID_MS = 7 * DAY;
+const NOT_FOUND = 'Solicitud no encontrada';
+const WEB_ONLY = 'Aprobar que una estrategia opere con dinero real solo se puede hacer con tu sesión en la web';
+
+const isExpired = (row, now) => row.status === 'pending' && Number(row.expires_at) <= now;
+
+function mapRequest(row, now = Date.now()) {
+  return {
+    id: row.id,
+    shadowId: row.shadow_id,
+    strategyId: row.strategy_id,
+    versionId: row.strategy_version_id,
+    asset: row.asset,
+    timeframe: row.timeframe,
+    config: row.config_json ?? {},
+    note: row.note ?? null,
+    createdByGrantId: row.created_by_grant_id ?? null,
+    // Una pendiente que ya caducó se enseña caducada aunque aún no se haya cerrado.
+    status: isExpired(row, now) ? 'expired' : row.status,
+    createdAt: Number(row.created_at),
+    expiresAt: Number(row.expires_at),
+    decidedAt: row.decided_at != null ? Number(row.decided_at) : null,
+    decidedByUserId: row.decided_by_user_id ?? null,
+    decisionReason: row.decision_reason ?? null,
+    botId: row.bot_id ?? null,
+    decisionId: row.decision_id ?? null,
+  };
+}
+
+/** Lo que se cerró al caducar se guarda; el error sale después del COMMIT. */
+const expiredError = () => new ValidationError('La solicitud caducó: pide de nuevo el paso a real');
+
+/**
+ * Pide que la sombra `shadowId` pase a real. Si ya tiene una pendiente, devuelve esa.
+ * `tokenId`: la aplicación que la pide (fase 3). Devuelve { request, gates, existing }:
+ * los requisitos son solo orientativos; se vuelven a comprobar al aprobar.
+ */
+async function proposeLive(userId, input, { now = Date.now() } = {}) {
+  const { shadowId, config, note, tokenId } = parse(proposeLiveSchema, input);
+  const shadow = await repository.getShadow(userId, shadowId);
+  if (!shadow) throw new NotFoundError('Sombra no encontrada');
+  if (shadow.strategy_version_id == null) throw new ValidationError('Esta sombra no tiene una versión fijada');
+  const create = () => db.transaction(async (client) => {
+    const pending = await repository.getPendingForShadow(client, userId, shadow.id);
+    if (pending && !isExpired(pending, now)) return { row: pending, existing: true };
+    if (pending) await repository.decide(client, userId, pending.id, { status: 'expired', now });
+    const row = await repository.insert(client, userId, {
+      shadowId: shadow.id, strategyId: shadow.strategy_id, versionId: shadow.strategy_version_id,
+      asset: shadow.asset, timeframe: shadow.timeframe, config, note, grantId: tokenId ?? null,
+      now, expiresAt: now + VALID_MS,
+    });
+    return { row, existing: false };
+  });
+  let result;
+  try {
+    result = await create();
+  } catch (error) {
+    // Dos a la vez: la otra creó la pendiente (índice único); se devuelve esa.
+    if (error.code !== '23505') throw error;
+    result = await create();
+  }
+  const { gates, ready } = await evaluateGates(userId, {
+    versionId: shadow.strategy_version_id, asset: shadow.asset, timeframe: shadow.timeframe, accountId: config.accountId ?? null,
+  }, { now });
+  return { request: mapRequest(result.row, now), existing: result.existing, ready, gates };
+}
+
+async function getRequest(userId, requestId, { now = Date.now() } = {}) {
+  const row = await repository.getById(userId, parseRequestId(requestId));
+  if (!row) throw new NotFoundError(NOT_FOUND);
+  return mapRequest(row, now);
+}
+
+async function listRequests(userId, query = {}, { now = Date.now() } = {}) {
+  const { cursor } = parse(pageSchema, query);
+  const { rows, nextCursor } = await repository.listByUser(userId, { cursor: cursor ?? null });
+  return { items: rows.map((row) => mapRequest(row, now)), nextCursor };
+}
+
+/** Un id que no es un entero de Postgres no existe: 404, como uno ajeno. */
+function parseRequestId(value) {
+  const id = Number(value);
+  if (!Number.isInteger(id) || id <= 0 || id > 2_147_483_647 || String(value).trim() !== String(id)) throw new NotFoundError(NOT_FOUND);
+  return id;
+}
+
+/** El bot ya creado por esta solicitud: el mismo si se pidió lo mismo; si no, 409. */
+async function sameApproval(userId, row, input) {
+  const bot = await botsService.getBot(userId, row.bot_id);
+  const same = Number(bot.accountId) === Number(input.accountId)
+    && Number(bot.sizeUsd) === input.sizeUsd
+    && Number(bot.leverage) === input.leverage
+    && Number(bot.maxDailyLossUsd) === input.maxDailyLossUsd;
+  if (!same) {
+    throw new AppError(`Esta solicitud ya se aprobó con otros valores: es el bot #${bot.id}. Cámbialo desde Bots.`, {
+      status: 409, code: 'LIVE_REQUEST_ALREADY_APPROVED', details: { botId: bot.id },
+    });
+  }
+  return bot;
+}
+
+function approvalReason(request, bot, input) {
+  return `Aprobado el paso a real (solicitud #${request.id}): bot #${bot.id} en ${request.asset} ${request.timeframe}, `
+    + `cuenta #${input.accountId}, ${input.sizeUsd} USD, x${input.leverage}, pérdida diaria máxima ${input.maxDailyLossUsd} USD.`;
+}
+
+/**
+ * Aprueba la solicitud y crea su bot real en borrador, sin posición. `actor`: el de la
+ * sesión web (req.actor); cualquier otro, 401. Los requisitos se comprueban ahora, no
+ * los de cuando se pidió. Sin cumplirlos, `waiverReason` (al menos 20 caracteres)
+ * exceptúa los de backtest y sombra; el de cuenta, nunca.
+ */
+async function approveLive(userId, requestId, input, { actor = null, now = Date.now() } = {}) {
+  if (!isWebPerson(actor, userId)) throw new AuthError(WEB_ONLY);
+  const values = parse(approveLiveSchema, input);
+  const id = parseRequestId(requestId);
+  const seen = await repository.getById(userId, id);
+  if (!seen) throw new NotFoundError(NOT_FOUND);
+  if (seen.status === 'approved') return sameApproval(userId, seen, values);
+  liveGates.readWaiver(values.waiverReason);
+  // Fuera de la transacción: lee Hyperliquid (sin claves).
+  const maxLeverage = await runInputs.loadMaxLeverage(seen.asset);
+  if (values.leverage > maxLeverage) {
+    throw new ValidationError(`El apalancamiento máximo de ${seen.asset} es x${maxLeverage}`, {
+      fields: [{ field: 'leverage', message: `debe ser ${maxLeverage} como máximo` }],
+    });
+  }
+
+  const outcome = await db.transaction(async (client) => {
+    const row = await repository.getById(userId, id, client, { lock: true });
+    if (!row) throw new NotFoundError(NOT_FOUND);
+    if (row.status === 'approved') return { approved: row };
+    if (row.status === 'rejected') throw new ValidationError('La solicitud ya se rechazó');
+    if (row.status === 'expired') throw expiredError();
+    if (isExpired(row, now)) {
+      await repository.decide(client, userId, id, { status: 'expired', now });
+      return { expired: true };
+    }
+    const shadow = await client.query(
+      'SELECT margin_mode, stop_loss_pct, take_profit_pct FROM bot_instances WHERE user_id = $1 AND id = $2',
+      [userId, row.shadow_id]
+    );
+    const settings = shadow.rows[0] ?? {};
+    const checked = await liveGates.checkLiveGates(userId, {
+      versionId: row.strategy_version_id, asset: row.asset, timeframe: row.timeframe,
+      accountId: values.accountId, waiverReason: values.waiverReason,
+    }, { now });
+    const bot = await botsRepository.insertBot(client, userId, {
+      strategyId: row.strategy_id,
+      strategyVersionId: row.strategy_version_id,
+      accountId: values.accountId,
+      asset: row.asset,
+      timeframe: row.timeframe,
+      paramsJson: '{}',
+      leverage: values.leverage,
+      marginMode: settings.margin_mode ?? 'cross',
+      size: values.sizeUsd,
+      sizingMode: 'usd',
+      pctEquity: null,
+      stopLossPct: settings.stop_loss_pct ?? null,
+      takeProfitPct: settings.take_profit_pct ?? null,
+      status: 'draft', // sin activar: activarlo es otro paso de la persona
+      executionProfile: 'parity',
+      sourceShadowId: row.shadow_id,
+      maxDailyLossUsd: values.maxDailyLossUsd,
+      emptyWallet: null,
+      now,
+    });
+    const decision = checked.decision === 'excepcion'
+      ? await liveGates.recordWaiver({
+        userId, botId: bot.id, versionId: row.strategy_version_id, waiverReason: checked.waiverReason, gates: checked.gates, now, client,
+      })
+      : await decisionsRepository.create({
+        userId, versionId: row.strategy_version_id, decision: 'real', reason: approvalReason(row, bot, values), now, client,
+      });
+    const decided = await repository.decide(client, userId, id, {
+      status: 'approved', now, decidedBy: userId, reason: checked.waiverReason ?? null, botId: bot.id, decisionId: decision.id,
+    });
+    return { created: decided };
+  });
+  if (outcome.expired) throw expiredError();
+  if (outcome.approved) return sameApproval(userId, outcome.approved, values);
+  return botsService.getBot(userId, outcome.created.bot_id);
+}
+
+/** La rechaza con `reason`. Una ya decidida o caducada no se puede rechazar. */
+async function rejectLive(userId, requestId, reason, { now = Date.now() } = {}) {
+  const { reason: text } = parse(rejectLiveSchema, { reason });
+  const id = parseRequestId(requestId);
+  const outcome = await db.transaction(async (client) => {
+    const row = await repository.getById(userId, id, client, { lock: true });
+    if (!row) throw new NotFoundError(NOT_FOUND);
+    if (row.status === 'expired') throw expiredError();
+    if (row.status !== 'pending') throw new ValidationError(row.status === 'approved' ? 'La solicitud ya se aprobó' : 'La solicitud ya se rechazó');
+    if (isExpired(row, now)) {
+      await repository.decide(client, userId, id, { status: 'expired', now });
+      return { expired: true };
+    }
+    return { row: await repository.decide(client, userId, id, { status: 'rejected', now, decidedBy: userId, reason: text }) };
+  });
+  if (outcome.expired) throw expiredError();
+  return mapRequest(outcome.row, now);
+}
+
+module.exports = { VALID_MS, approveLive, getRequest, listRequests, proposeLive, rejectLive };
