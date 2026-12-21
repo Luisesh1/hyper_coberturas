@@ -605,3 +605,27 @@ test('m-2: forceCloseHedge escribe sobre la fila releida, no sobre la que leyo l
   assert.equal(row.strategyState.status, 'inactive');
   assert.equal(ex.szi, 0);
 });
+
+// --- Revision m-3: un unlock que falla no devuelve al pool un cliente con el candado ---
+
+test('m-3: si pg_advisory_unlock falla, la conexion se destruye en vez de volver al pool con el candado', async (t) => {
+  t.mock.method(timeInRangeService, 'computeIncrementalRangeMetrics', async () => null);
+  const row = pool({ status: 'healthy' });
+  const ex = fakeExchange(0.5);
+  const releases = [];
+  const advisoryPool = {
+    connect: async () => ({
+      query: async (sql) => {
+        if (sql.includes('unlock')) throw new Error('connection reset');
+        return { rows: [{ acquired: true }] };
+      },
+      release(destroy) { releases.push(destroy === true); },
+    }),
+  };
+  const svc = service(row, ex, { db: { pool: advisoryPool }, useDistributedLocks: true, evaluationLockPollMs: 1 });
+
+  await svc.requestDeactivate(row);
+
+  assert.equal(row.status, 'inactive');
+  assert.deepEqual(releases, [true], 'release(true): pg destruye el cliente y con el su candado');
+});

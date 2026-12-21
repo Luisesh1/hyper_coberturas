@@ -1658,6 +1658,9 @@ class ProtectedPoolDeltaNeutralService {
 
     const client = await pool.connect();
     let acquired = false;
+    // Un unlock que falla deja el candado en la sesion: esa conexion no puede
+    // volver al pool (otro la reusaria con el candado puesto); se destruye.
+    let unlockFailed = false;
     try {
       const deadline = Date.now() + waitMs;
       for (;;) {
@@ -1693,12 +1696,15 @@ class ProtectedPoolDeltaNeutralService {
         await client.query(
           'SELECT pg_advisory_unlock($1::integer, $2::integer)',
           [DELTA_NEUTRAL_LOCK_NAMESPACE, Number(protection.id)]
-        ).catch((err) => this.logger.error('delta_neutral_evaluation_unlock_failed', {
-          protectionId: protection.id,
-          error: err.message,
-        }));
+        ).catch((err) => {
+          unlockFailed = true;
+          this.logger.error('delta_neutral_evaluation_unlock_failed', {
+            protectionId: protection.id,
+            error: err.message,
+          });
+        });
       }
-      client.release();
+      client.release(unlockFailed);
     }
   }
 
