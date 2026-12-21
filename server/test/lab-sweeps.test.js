@@ -10,6 +10,7 @@ const db = require('../src/db');
 const repository = require('../src/repositories/experiments.repository');
 const service = require('../src/services/lab/experiments.service');
 const versions = require('../src/services/lab/strategy-versions.service');
+const { ValidationError } = require('../src/errors/app-error');
 const simulation = require('../src/services/lab/simulation.service');
 const { MAX_WARMUP } = require('../src/strategy-runner/contract/params');
 const worker = require('../src/services/lab/experiment-worker.service');
@@ -294,6 +295,28 @@ test('walk-forward: «Crear versión» solo con lo que eligió el entrenamiento 
   await assert.rejects(service.createVersionFromRun(1, walkForward[0].run.id), /última ventana/);
   assert.deepEqual(await service.createVersionFromRun(1, walkForward[1].run.id), { id: 78, versionId: versionOf(1), params: { period: 5 } });
   assert.equal(derive.mock.callCount(), 1);
+});
+
+test('walk-forward: si la prueba de la última ventana falla, el error dice que se repita el experimento', { skip }, async (t) => {
+  await setup(t, DATABASE_URL);
+  const { worker: running, sim } = fakeWorker(t);
+  const forward = await service.createExperiment(1, {
+    ...SWEEP, kind: 'walk_forward', ranges: { period: { values: [5, 9] } }, windows: 2,
+  });
+  const [, second] = forward.config.windows;
+  sim.run = async (input) => {
+    if (input.candleSet.actualFrom >= second.test.from) throw new ValidationError('el script falló');
+    return { ...RESULT, metrics: { netPnl: input.version.params.period, trades: 1 } };
+  };
+  running.start();
+  await until(async () => {
+    const { status, runs } = await service.getExperiment(1, forward.id);
+    return ['completed', 'failed'].includes(status) && runs.length === 6;
+  });
+  const { walkForward } = await service.getExperiment(1, forward.id);
+  assert.equal(walkForward[1].run.status, 'failed');
+  await assert.rejects(service.createVersionFromRun(1, walkForward[1].run.id), /repite el experimento/);
+  await assert.rejects(service.createVersionFromRun(1, walkForward[0].run.id), /repite el experimento/);
 });
 
 test('qué parámetros se pueden barrer: los de la versión, con sus límites si es v2', { skip }, async (t) => {

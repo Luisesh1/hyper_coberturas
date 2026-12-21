@@ -186,6 +186,19 @@ describe('barridos', () => {
     expect(labApi.createVersionFromRun).toHaveBeenCalledWith(704);
     expect(await screen.findByRole('link', { name: 'Ver la v6' })).toBeTruthy();
   });
+  it('si la prueba de la última ventana falló, dice que se repita y no ofrece crear versión', async () => {
+    const forward = experiment(73, {
+      kind: 'walk_forward', status: 'completed',
+      runs: [run(706, { status: 'failed', metrics: null })],
+      walkForward: [{ index: 0, train: { from: T, to: T + 70 * HOUR }, test: { from: T + 70 * HOUR, to: T + 100 * HOUR }, params: { fast: 5 }, run: { id: 706, status: 'failed', metrics: null, error: null } }],
+    });
+    labApi.listExperiments.mockResolvedValue(page([forward]));
+    labApi.getExperiment.mockResolvedValue(forward);
+    renderLab('/laboratorio/7/experimentos?prueba=73');
+    expect(await screen.findByText(/repite el walk-forward/)).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /Crear versión/ })).toBeNull();
+  });
+
   it('una ventana cuyo entrenamiento falló entero no dice que sigue entrenando', async () => {
     const forward = experiment(72, {
       kind: 'walk_forward', status: 'completed',

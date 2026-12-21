@@ -323,8 +323,11 @@ async function getRun(userId, runId) {
 async function createVersionFromRun(userId, runId) {
   const run = await getRunSummary(userId, runId);
   if (!['sweep', 'walk_forward'].includes(run.kind)) throw new ValidationError('Solo se crea una versión desde una combinación de un barrido o un walk-forward');
-  if (run.status !== 'completed') throw new ValidationError('La combinación aún no tiene resultado');
   if (run.kind === 'walk_forward') await assertLastWindowChoice(userId, run);
+  if (run.kind === 'walk_forward' && ['failed', 'cancelled'].includes(run.status)) {
+    throw new ValidationError('La prueba de la última ventana no terminó: repite el experimento para poder crear una versión');
+  }
+  if (run.status !== 'completed') throw new ValidationError('La combinación aún no tiene resultado');
   const version = await versionsService.getVersion(userId, run.versionId);
   return versionsService.deriveVersion(userId, run.versionId, { ...version.params, ...run.params });
 }
@@ -338,7 +341,7 @@ async function assertLastWindowChoice(userId, run) {
   const experiment = await experimentsRepository.getExperiment(userId, run.experimentId);
   const last = experiment?.config.windows?.at(-1);
   if (!last || walkForward.placeOf([last], run)?.phase !== 'test') {
-    throw new ValidationError('De un walk-forward solo se crea la versión con la combinación que eligió el entrenamiento de la última ventana');
+    throw new ValidationError('De un walk-forward solo se crea la versión con la combinación que eligió el entrenamiento de la última ventana. Si su prueba falló, repite el experimento');
   }
 }
 

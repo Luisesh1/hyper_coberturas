@@ -121,6 +121,9 @@ export function SweepResults({ experiment, onCreateVersion }) {
  * ventana. Elegir entre las pruebas de las ventanas sería elegir con datos de prueba.
  */
 function LastChoice({ window, action, failureOf }) {
+  if (window?.params && ['failed', 'cancelled'].includes(window.run?.status)) {
+    return <p className={ui.muted}>La prueba de la última ventana no terminó: para crear una versión, repite el walk-forward.</p>;
+  }
   if (!window?.params || window.run?.status !== 'completed') return null;
   return (
     <div className={ui.stack}>
