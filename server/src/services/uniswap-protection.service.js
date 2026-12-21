@@ -31,6 +31,7 @@ const {
 const {
   computeDeltaNeutralMetrics,
   resolveDeltaNeutralOrientation,
+  toVolatileUsdRange,
 } = require('./delta-neutral-math.service');
 const {
   computeSnapshotHash,
@@ -1258,15 +1259,19 @@ async function createProtectedPool({
     breakoutConfirmDurationSec,
     normalizedProtectionMode
   );
+  // Los disparos van a Hyperliquid, que cotiza en USD por unidad del volatil;
+  // el rango del pool puede estar al reves (estable como token0). La fila sigue
+  // guardando el rango del pool, como el resto de modos.
+  const hedgeRange = { ...snapshot, ...toVolatileUsdRange(snapshot) };
   validateDynamicSpacing({
-    rangeLowerPrice: snapshot.rangeLowerPrice,
-    rangeUpperPrice: snapshot.rangeUpperPrice,
+    rangeLowerPrice: hedgeRange.rangeLowerPrice,
+    rangeUpperPrice: hedgeRange.rangeUpperPrice,
     stopLossDifferencePct: normalizedStopLossDifferencePct,
     reentryBufferPct: normalizedReentryBufferPct,
     protectionMode: normalizedProtectionMode,
   });
   const { downsideExitPrice, upsideExitPrice } = buildStopLossExitPrices(
-    snapshot,
+    hedgeRange,
     normalizedStopLossDifferencePct
   );
   const hedgeSize = normalizedNotionalUsd / candidate.midPrice;
@@ -1297,7 +1302,7 @@ async function createProtectedPool({
   hedgeSvc.validateCreateRequest({
     asset: candidate.inferredAsset,
     direction: 'short',
-    entryPrice: snapshot.rangeLowerPrice,
+    entryPrice: hedgeRange.rangeLowerPrice,
     exitPrice: downsideExitPrice,
     size: hedgeSize,
     leverage: normalizedLeverage,
@@ -1305,7 +1310,7 @@ async function createProtectedPool({
   hedgeSvc.validateCreateRequest({
     asset: candidate.inferredAsset,
     direction: 'long',
-    entryPrice: snapshot.rangeUpperPrice,
+    entryPrice: hedgeRange.rangeUpperPrice,
     exitPrice: upsideExitPrice,
     size: hedgeSize,
     leverage: normalizedLeverage,
@@ -1313,7 +1318,7 @@ async function createProtectedPool({
 
   const createdAt = Date.now();
   const dynamicState = normalizedProtectionMode === 'dynamic'
-    ? buildInitialDynamicState(snapshot, {
+    ? buildInitialDynamicState(hedgeRange, {
         reentryBufferPct: normalizedReentryBufferPct,
         breakoutConfirmDistancePct: normalizedBreakoutConfirmDistancePct,
         breakoutConfirmDurationSec: normalizedBreakoutConfirmDurationSec,
@@ -1452,7 +1457,7 @@ async function createProtectedPool({
     downside = await hedgeSvc.createHedge({
       asset: candidate.inferredAsset,
       direction: 'short',
-      entryPrice: snapshot.rangeLowerPrice,
+      entryPrice: hedgeRange.rangeLowerPrice,
       exitPrice: downsideExitPrice,
       size: hedgeSize,
       leverage: normalizedLeverage,
@@ -1464,7 +1469,7 @@ async function createProtectedPool({
     await hedgeSvc.createHedge({
       asset: candidate.inferredAsset,
       direction: 'long',
-      entryPrice: snapshot.rangeUpperPrice,
+      entryPrice: hedgeRange.rangeUpperPrice,
       exitPrice: upsideExitPrice,
       size: hedgeSize,
       leverage: normalizedLeverage,

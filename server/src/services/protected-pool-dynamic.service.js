@@ -4,6 +4,7 @@ const marketService = require('./market.service');
 const hedgeRegistry = require('./hedge.registry');
 const protectedPoolRepository = require('../repositories/protected-uniswap-pool.repository');
 const { formatPrice } = require('../utils/format');
+const { toVolatileUsdRange } = require('./delta-neutral-math.service');
 
 const OPEN_HEDGE_STATUSES = new Set(['open', 'open_protected', 'entry_filled_pending_sl']);
 const PENDING_HEDGE_STATUSES = new Set(['waiting', 'entry_pending']);
@@ -416,7 +417,10 @@ class ProtectedPoolDynamicService {
     };
   }
 
-  async evaluateProtection(protection, mids = null) {
+  async evaluateProtection(storedProtection, mids = null) {
+    // La fila guarda el rango del pool; el motor lo compara con el mid de
+    // Hyperliquid y mueve disparos, asi que trabaja con el rango en USD.
+    const protection = { ...storedProtection, ...toVolatileUsdRange(storedProtection) };
     const allMids = mids || await this.marketService.getAllPrices();
     const price = asFiniteNumber(allMids?.[protection.inferredAsset]);
     if (!price) {

@@ -165,6 +165,31 @@ function getCurrentVolatilePriceUsd(snapshot, orientation) {
     : 1 / currentPrice;
 }
 
+/**
+ * Rango y precio del pool en USD por unidad del volatil, como cotiza
+ * Hyperliquid. El pool cotiza token1 por token0: con el estable como token0 eso
+ * es volatil por estable, asi que se invierte (`getCurrentVolatilePriceUsd`) y
+ * los bordes se cruzan: el inferior en USD es 1 / el superior del pool. Con el
+ * estable como token1, o sin orientacion stable/volatil, devuelve los precios
+ * tal cual.
+ */
+function toVolatileUsdRange(pool) {
+  const orientation = resolveDeltaNeutralOrientation(pool);
+  if (!orientation.eligible || orientation.volatileTokenIndex === 0) {
+    return {
+      rangeLowerPrice: pool.rangeLowerPrice,
+      rangeUpperPrice: pool.rangeUpperPrice,
+      priceCurrent: pool.priceCurrent,
+    };
+  }
+  const toUsd = (price) => getCurrentVolatilePriceUsd({ priceCurrent: price }, orientation);
+  return {
+    rangeLowerPrice: toUsd(pool.rangeUpperPrice),
+    rangeUpperPrice: toUsd(pool.rangeLowerPrice),
+    priceCurrent: pool.priceCurrent == null ? pool.priceCurrent : toUsd(pool.priceCurrent),
+  };
+}
+
 function quotePriceFromVolatileUsd(volatilePriceUsd, orientation) {
   const price = Number(volatilePriceUsd);
   if (!Number.isFinite(price) || price <= 0) return null;
@@ -327,4 +352,5 @@ module.exports = {
   normalizeSymbol,
   quotePriceFromVolatileUsd,
   resolveDeltaNeutralOrientation,
+  toVolatileUsdRange,
 };
