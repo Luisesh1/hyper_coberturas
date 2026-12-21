@@ -119,7 +119,7 @@ function assertJob({ type, lane, timeoutMs }) {
   if (!Object.hasOwn(RESULT_LIMITS, type)) throw new ValidationError(`${UNSUPPORTED_TYPE}: ${type}`);
   if (!Object.hasOwn(LANES, lane)) throw new ValidationError(`Carril no soportado: ${lane}`);
   if (type === 'analyze' && lane === 'live') throw new ValidationError('El carril live es solo para los bots');
-  if (lane === 'agent' && !['validate', 'analyze', 'indicator'].includes(type)) throw new ValidationError('El carril agent es solo para validar');
+  if (lane === 'agent' && !['validate', 'analyze', 'indicator', 'describe'].includes(type)) throw new ValidationError('El carril agent es solo para validar y describir');
   if (!Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > MAX_TIMEOUT_MS) {
     throw new ValidationError('El plazo del trabajo no es válido');
   }

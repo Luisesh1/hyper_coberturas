@@ -31,7 +31,7 @@ async function validateStrategy({ source, context, customIndicators = [], contra
 /** Contrato de un código y lo que declara: { contract, data, params, plots }. No lo evalúa. */
 async function describeStrategy({ source, customIndicators = [], lane = 'interactive' }) {
   return runJob({
-    type: 'describe', lane, timeoutMs: DEFAULT_TIMEOUT_MS, payload: { source, customIndicators },
+    type: 'describe', lane: laneFor(lane), timeoutMs: DEFAULT_TIMEOUT_MS, payload: { source, customIndicators },
   });
 }
 
