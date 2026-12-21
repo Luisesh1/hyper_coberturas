@@ -530,3 +530,42 @@ test('m-6: una desactivacion que llega antes de que empiece el TWAP no deja sali
   assert.equal(ex.szi, 0);
   assert.equal(row.status, 'inactive');
 });
+
+// --- Revision I-3: una lectura vacia tras un tramo fallido es "no se sabe" ---------
+
+test('I-3: si tras un tramo fallido la posicion sale vacia, no se manda la emergencia y queda parcial y avisado', async () => {
+  const notices = [];
+  const svc = new ProtectedPoolDeltaNeutralService({ logger: { info() {}, warn() {}, error() {} } });
+  svc._notifyBlock = async (_p, notice) => { notices.push(notice); };
+  // Hay 5 ETH de short y el drift es +2: objetivo 7.
+  const ex = fakeExchange(5);
+  let calls = 0;
+  let emptyRead = false;
+  const getPosition = ex.hl.getPosition;
+  // Un clearinghouseState degradado devuelve una vez `assetPositions` vacio.
+  ex.hl.getPosition = async (...args) => {
+    if (emptyRead) { emptyRead = false; return null; }
+    return getPosition(...args);
+  };
+  const open = ex.trading.openPosition;
+  ex.trading.openPosition = async (args) => {
+    calls += 1;
+    if (calls === 2) { emptyRead = true; throw new Error('slice rejected: 502'); }
+    return open(args);
+  };
+
+  const result = await svc._runTwap({
+    protection: { id: 81, inferredAsset: 'ETH', leverage: 5, twapSlices: 5, twapDurationSec: 0.004 },
+    tradingService: ex.trading,
+    hl: ex.hl,
+    currentPrice: PRICE,
+    driftQty: 2,
+    actualQty: 5,
+  });
+
+  assert.deepEqual(ex.orders.map((o) => o.size), [0.4], `solo el primer tramo: ${JSON.stringify(ex.orders)}`);
+  assert.ok(Math.abs(-ex.szi - 5.4) < 1e-9);
+  assert.equal(result.partial, true);
+  assert.equal(notices.length, 1, 'la persona recibe el aviso');
+  assert.equal(notices[0].blockType, 'twap_partial');
+});

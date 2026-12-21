@@ -522,8 +522,23 @@ const executionMethods = {
         const position = typeof hl?.getPosition === 'function'
           ? await hl.getPosition(protection.inferredAsset).catch(() => undefined)
           : undefined;
-        if (position === undefined) remainingQty = 0;
-        else {
+        // Vacia con short esperado (el que habia o lo ya ejecutado) no es
+        // "plano": es una lectura en la que no se puede confiar, como un fallo.
+        const unreadable = position === undefined
+          || (position === null && actualQty + executedQtyReal > 0);
+        if (unreadable) {
+          remainingQty = 0;
+          this.logger.warn('delta_neutral_twap_emergency_position_unknown', {
+            protectionId: protection.id,
+            asset: protection.inferredAsset,
+            expectedQty: actualQty + executedQtyReal,
+          });
+          this._notifyBlock?.(protection, {
+            blockType: 'twap_partial',
+            reason: 'TWAP cortado y la posicion no se pudo leer: no se manda la emergencia; se revisa en la siguiente evaluacion.',
+            detail: err.message,
+          })?.catch?.(() => {});
+        } else {
           const shortQty = Number(position?.szi) < 0 ? Math.abs(Number(position.szi)) : 0;
           const targetQty = direction === 'increase' ? actualQty + totalQty : Math.max(actualQty - totalQty, 0);
           remainingQty = Math.max(direction === 'increase' ? targetQty - shortQty : shortQty - targetQty, 0);
