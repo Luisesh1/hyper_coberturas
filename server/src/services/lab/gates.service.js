@@ -149,13 +149,14 @@ async function backtestGate(userId, { versionId, asset, timeframe }, policy, now
     }
     const from = Number(run.actual_from_ms);
     const to = Number(run.actual_to_ms);
-    latest = { runId: run.id, ...measured, periodDays: round((to - from) / DAY), ageDays: round(Math.max(0, now - to) / DAY) };
+    // Los límites se comparan en milisegundos; los días redondeados solo se muestran.
+    latest = { runId: run.id, ...measured, periodMs: to - from, ageMs: Math.max(0, now - to), periodDays: round((to - from) / DAY), ageDays: round(Math.max(0, now - to) / DAY) };
     break;
   }
   const missing = [];
   if (latest) {
-    if (latest.periodDays < required.minPeriodDays) missing.push(`su periodo dura ${latest.periodDays} días y tiene que durar al menos ${required.minPeriodDays}`);
-    if (latest.ageDays > required.maxAgeDays) missing.push(`acaba hace ${latest.ageDays} días y tiene que acabar en los últimos ${required.maxAgeDays}`);
+    if (latest.periodMs < required.minPeriodDays * DAY) missing.push(`su periodo dura ${latest.periodDays} días y tiene que durar al menos ${required.minPeriodDays}`);
+    if (latest.ageMs > required.maxAgeDays * DAY) missing.push(`acaba hace ${latest.ageDays} días y tiene que acabar en los últimos ${required.maxAgeDays}`);
     if (latest.trades < required.trades) missing.push(`tiene ${latest.trades} de ${required.trades} operaciones`);
     if (!(latest.reservedNetPnl > 0)) missing.push(`en su último ${required.reservedPct} % reservado el neto es ${latest.reservedNetPnl} USD y tiene que ser mayor que 0`);
   }
@@ -240,17 +241,18 @@ async function readWalletUsage({ fresh, now }) {
 }
 
 /**
- * Bots reales de esa wallet y activo que no están activos pero aún tienen una
- * posición registrada o una entrada sin cerrar. `botId`: el que se comprueba, que no cuenta.
+ * Bots reales de esa wallet y activo, de cualquier usuario, que están activos o que,
+ * parados, aún tienen una posición registrada o una entrada sin cerrar. `botId`: el que
+ * se comprueba, que no cuenta. La dirección se compara como en wallet-usage.
  */
 async function countHeldElsewhere(address, asset, botId) {
   const { rows: [{ count }] } = await db.query(
     `SELECT COUNT(*)::int AS count
        FROM bot_instances b
        JOIN hyperliquid_accounts a ON a.id = b.hyperliquid_account_id
-      WHERE lower(a.address) = $1 AND b.asset = $2 AND b.mode = 'live' AND b.archived_at IS NULL
-        AND b.status <> 'active' AND ($3::int IS NULL OR b.id <> $3)
-        AND (b.managed_position_json IS NOT NULL OR EXISTS (
+      WHERE lower(btrim(a.address)) = $1 AND b.asset = $2 AND b.mode = 'live' AND b.archived_at IS NULL
+        AND ($3::int IS NULL OR b.id <> $3)
+        AND (b.status = 'active' OR b.managed_position_json IS NOT NULL OR EXISTS (
               SELECT 1 FROM bot_orders o
                WHERE o.bot_instance_id = b.id AND o.hyperliquid_account_id = b.hyperliquid_account_id
                  AND o.asset = b.asset AND o.role = 'entry' AND NOT o.settled))`,
@@ -283,7 +285,7 @@ async function accountGate(userId, { asset, accountId, botId = null }, { fresh =
   if (purpose !== 'bots') return gate(false, current, 'Esta cuenta no está asignada a bots. Asígnale el uso «Bots» en Cuentas, sin posiciones ni órdenes abiertas.');
   if (hedgeUses) return gate(false, current, 'La wallet de esta cuenta tiene coberturas o protecciones vivas: no se puede compartir con un bot.');
   if (otherLiveBots) return gate(false, current, `Ya hay otro bot real activo en ${asset} con esta cuenta.`);
-  if (heldElsewhere) return gate(false, current, `Otro bot de esta wallet, aunque esté parado, aún tiene una posición u órdenes en ${asset}. Ciérralas antes.`);
+  if (heldElsewhere) return gate(false, current, `Otro bot de esta wallet está activo en ${asset} o, aunque esté parado, aún tiene una posición u órdenes. Páralo o ciérralas antes.`);
   return gate(true, current, `Cuenta de bots, sin coberturas y sin otro bot activo en ${asset}.`);
 }
 

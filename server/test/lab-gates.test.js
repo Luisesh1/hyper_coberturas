@@ -373,6 +373,7 @@ test('cuenta: no vale si otro bot de esa wallet, parado, aún tiene posición en
   assert.equal(gate.passed, false);
   assert.equal(gate.current.heldElsewhere, 1);
   assert.match(gate.detail, /aunque esté parado, aún tiene una posición/);
+  assert.match(gate.detail, /está activo en BTC/);
   assert.equal(gateOf(await evaluate(gates, { asset: 'ETH' }), 'account').passed, true);
   // El propio bot que se va a activar no cuenta como otro.
   await pool.query("UPDATE bot_instances SET managed_position_json = NULL WHERE user_id = 2");
@@ -381,6 +382,56 @@ test('cuenta: no vale si otro bot de esa wallet, parado, aún tiene posición en
   assert.equal(gateOf(await evaluate(gates), 'account').passed, false);
   gate = gateOf(await gates.evaluateGates(1, INPUT, { now: NOW, botId: own.id }), 'account');
   assert.equal(gate.passed, true);
+});
+
+// ── Revisión 2 ───────────────────────────────────────────────────────────────
+
+test('backtest: los 60 y 30 días se miden exactos, sin redondear', { skip }, async (t) => {
+  const { pool, gates } = await setup(t);
+  // 60 días menos una hora: redondeado serían 59,96; menos 5 minutos, 60,00. Ninguna vale.
+  await backtest(pool, { from: TO - (60 * DAY) + HOUR });
+  let gate = gateOf(await evaluate(gates), 'backtest');
+  assert.equal(gate.passed, false);
+  assert.match(gate.detail, /tiene que durar al menos 60/);
+  await backtest(pool, { from: TO - (60 * DAY) + (5 * 60_000) });
+  gate = gateOf(await evaluate(gates), 'backtest');
+  assert.equal(gate.current.periodDays, 60);
+  assert.equal(gate.passed, false, '59,996 días no son 60');
+  // Todas ganan, repartidas por el periodo: también las del tramo reservado.
+  const spread = (from, to) => operations(30, { pnl: 1 }).map((op, i) => {
+    const time = from + Math.floor(((to - from - HOUR) * i) / 30);
+    return { ...op, entry: { ...op.entry, time }, exits: [{ ...op.exits[0], time: time + HOUR }] };
+  });
+  await backtest(pool, { from: TO - (60 * DAY), ops: spread(TO - (60 * DAY), TO) });
+  assert.equal(gateOf(await evaluate(gates), 'backtest').passed, true);
+  // Acabada hace 30 días y 5 minutos: redondeado serían 30,00, y no vale.
+  const end = NOW - (30 * DAY) - (5 * 60_000);
+  await backtest(pool, { from: end - (60 * DAY), to: end });
+  gate = gateOf(await evaluate(gates), 'backtest');
+  assert.equal(gate.current.ageDays, 30);
+  assert.equal(gate.passed, false);
+  assert.match(gate.detail, /tiene que acabar en los últimos 30/);
+  await backtest(pool, { from: NOW - (90 * DAY), to: NOW - (30 * DAY), ops: spread(NOW - (90 * DAY), NOW - (30 * DAY)) });
+  assert.equal(gateOf(await evaluate(gates), 'backtest').passed, true);
+});
+
+test('cuenta: no vale si otra persona tiene un bot real activo en esa wallet y activo, aún sin posición', { skip }, async (t) => {
+  const { pool, gates } = await setup(t);
+  await pool.query(`INSERT INTO strategies(id,user_id,name,script_source,default_params_json,created_at,updated_at)
+    VALUES (5,2,'Otra','x','{}',1,1)`);
+  // La misma wallet guardada con espacios y en mayúsculas: es la misma.
+  await pool.query(`INSERT INTO hyperliquid_accounts(id,user_id,alias,address,private_key_encrypted,created_at,updated_at)
+    VALUES (5,2,'Misma wallet','  ${WALLET(1).toUpperCase().replace('0X', '0x')}  ','x',1,1)`);
+  await pool.query(`INSERT INTO bot_instances (user_id,strategy_id,hyperliquid_account_id,asset,status,created_at,updated_at)
+    VALUES (2,5,5,'BTC','active',1,1)`);
+  const gate = gateOf(await evaluate(gates), 'account');
+  assert.equal(gate.passed, false);
+  assert.equal(gate.current.heldElsewhere, 1);
+  assert.match(gate.detail, /está activo en BTC/);
+  assert.equal(gateOf(await evaluate(gates, { asset: 'ETH' }), 'account').passed, true);
+  // Parado y sin posición ni órdenes, ya no cuenta.
+  await pool.query("UPDATE bot_instances SET status = 'stopped' WHERE user_id = 2");
+  assert.equal(gateOf(await evaluate(gates), 'account').passed, true);
 });
 
 test('borrar al superuser que cambió los requisitos no se impide y deja quién fue', { skip }, async (t) => {

@@ -651,6 +651,28 @@ test('una vela plana que luego sale con operaciones deja hueco, también tras re
   assert.equal(shadows.shadowEvidence(shadow, { now: world.now }).closedOperations, 0);
 });
 
+test('una vela plana que sale de la ventana sin publicarse deja hueco y la operación no es evidencia', { skip }, async (t) => {
+  const { world, shadows, pass, bot } = await quietEth(t);
+  // ETH vuelve a operar desde la 8, pero Hyperliquid nunca publica la 6 ni la 7.
+  const eth = series(330, (i) => 50 + i);
+  world.markets.ETH = eth.filter((_, i) => i !== 6 && i !== 7);
+  world.markets.BTC = series(330);
+  world.now = BASE + (320 * HOUR) + (2 * MINUTE);
+  for (let i = 0; i < 10 && world.evaluated.at(-1).index < 319; i += 1) await pass();
+  assert.equal(world.evaluated.at(-1).index, 319);
+  const shadow = await shadows.getShadow(1, bot.id);
+  assert.deepEqual(
+    shadow.shadow.gaps.map(({ from, to, reason }) => [from, to, reason]),
+    [[BASE + (6 * HOUR), BASE + (8 * HOUR), 'filled_unverified']],
+  );
+  assert.deepEqual(shadow.shadowState.filled, []);
+  const [operation] = shadows.operationsFromShadow(shadow);
+  assert.equal(operation.evidence, false, 'estuvo abierta durante velas que nunca se pudieron comprobar');
+  const evidence = shadows.shadowEvidence(shadow, { now: world.now });
+  assert.equal(evidence.closedOperations, 0);
+  assert.equal(evidence.gapMs, 2 * HOUR);
+});
+
 test('un mercado que no publica velas en horas no suma días: hueco y aviso al dueño', { skip }, async (t) => {
   const { world, shadows, pass, bot } = await quietEth(t);
   // 48 h sin ninguna vela de ETH, con BTC al día.
