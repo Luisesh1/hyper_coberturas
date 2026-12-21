@@ -28,8 +28,8 @@ services:
       dockerfile: nginx/Dockerfile.prod
     container_name: testbot-nginx-prod
     ports:
-      - "${NGINX_PORT:-80}:80"
-      - "${NGINX_TLS_PORT:-443}:443"
+      - "${NGINX_BIND:-}${NGINX_PORT:-80}:80"
+      - "${NGINX_BIND:-}${NGINX_TLS_PORT:-443}:443"
     volumes:
       - certbot_certs:/etc/letsencrypt:ro
       - certbot_webroot:/var/www/certbot:ro
@@ -163,7 +163,7 @@ services:
       target: runner
     container_name: testbot-strategy-runner-prod
     environment:
-      STRATEGY_RUNNER_LANES: interactive,batch
+      STRATEGY_RUNNER_LANES: interactive,batch,agent
       # Consumo de los backtests: se ajusta en el .env de la raiz (DEPLOYMENT.md, 3.3).
       STRATEGY_RUNNER_BATCH_SLOTS: ${STRATEGY_RUNNER_BATCH_SLOTS:-1}
       # El limite lo pone Docker mas abajo; aqui, para que el ejecutor lo valide.

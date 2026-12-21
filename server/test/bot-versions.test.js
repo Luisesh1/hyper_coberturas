@@ -178,6 +178,24 @@ test('crear con una versión elegida fija esa, aunque otra pestaña cambie el bo
   assert.equal(same.version.id, v1.id, 'los mismos parámetros no crean otra');
 });
 
+test('el borrador de una estrategia que creó una aplicación se fija a su nombre, aunque ya no esté conectada', { skip }, async (t) => {
+  const { pool } = await setupLab(t, DATABASE_URL);
+  await pool.query("INSERT INTO oauth_clients VALUES ('c1','Agente','{http://localhost/callback}',1)");
+  await pool.query(`INSERT INTO agent_grants(id,user_id,client_id,client_name,redirect_uri,scopes,resource,created_at,revoked_at,revoked_reason)
+    VALUES (7,1,'c1','Agente','http://localhost/callback','{read,research}','http://localhost/mcp',1,2,'user')`);
+  await pool.query('UPDATE strategies SET created_by_grant_id = 7 WHERE id = 1');
+  assert.equal((await strategiesService.getStrategy(1, 1)).createdByApp, 'Agente');
+  const bot = await botsService.createBot(1, { ...INPUT, params: {} });
+  assert.equal((await versions.getVersion(1, bot.version.id)).createdByApp, 'Agente', 'el código es de la aplicación, no de quien crea el bot');
+  const derived = await botsService.createBot(1, { ...INPUT, params: { period: 40 }, strategyVersionId: bot.version.id });
+  assert.notEqual(derived.version.id, bot.version.id);
+  assert.equal((await versions.getVersion(1, derived.version.id)).createdByApp, 'Agente', 'otros ajustes no cambian de quién es el código');
+  // Lo que guarda la persona desde el Laboratorio sigue siendo suyo.
+  await pool.query('UPDATE strategies SET created_by_grant_id = NULL WHERE id = 1');
+  const own = await botsService.createBot(1, { ...INPUT, params: { period: 30 } });
+  assert.equal((await versions.getVersion(1, own.version.id)).createdByApp, null);
+});
+
 test('una versión ajena, de otra estrategia o que no existe no crea ni cambia un bot', { skip }, async (t) => {
   const { pool } = await setupLab(t, DATABASE_URL);
   const [own, other, foreign] = [await versions.saveVersion(1, 1, {}), await versions.saveVersion(1, 2, {}), await versions.saveVersion(2, 3, {})];

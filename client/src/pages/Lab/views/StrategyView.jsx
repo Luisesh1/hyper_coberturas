@@ -49,7 +49,7 @@ function Loader({ strategyId, view }) {
             error={Number(strategy.error.status) === 404 ? { message: 'ya no existe o está archivada.' } : strategy.error}
             onRetry={strategy.retry}
           />
-          <p><Link to={LAB}>Volver a las estrategias</Link></p>
+          <p><Link className="btn btn-secondary" to={LAB}>Volver a las estrategias</Link></p>
         </>
       )}
     </div>

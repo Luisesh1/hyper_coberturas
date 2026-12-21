@@ -2,10 +2,12 @@
  * Alta, consulta y cancelación de experimentos. Las pruebas las hace el
  * trabajador (experiment-worker.service.js), que las saca de la cola.
  */
+const { createHash } = require('node:crypto');
 const { z } = require('zod');
 const db = require('../../db');
 const config = require('../../config');
 const experimentsRepository = require('../../repositories/experiments.repository');
+const agentActivity = require('../../repositories/agent-activity.repository');
 const strategiesRepository = require('../../repositories/strategies.repository');
 const strategiesService = require('../strategies.service');
 const versionsService = require('./strategy-versions.service');
@@ -19,6 +21,7 @@ const {
   RESERVED_PCT, expandSweep, reservePeriod, sweepSchema,
 } = require('./sweeps');
 const walkForward = require('./walk-forward');
+const KeyedLimiter = require('../../utils/keyed-limiter');
 const { AppError, NotFoundError, ValidationError } = require('../../errors/app-error');
 
 const STATUSES = ['pending', 'running', 'completed', 'failed', 'cancelled'];
@@ -87,6 +90,27 @@ function assertRoom({ pending }) {
   }
 }
 
+/** Los agentes, entre todos, ocupan como mucho la mitad de la cola: el resto es de la persona. */
+function assertAgentRoom(pending) {
+  const max = Math.max(1, Math.floor(config.lab.maxPendingPerUser / 2));
+  if (pending >= max) {
+    throw new AppError(
+      `Los agentes ya tienen ${pending} experimentos en cola, el máximo es ${max}. Espera a que acabe alguno o cancélalo.`,
+      { status: 429, code: 'EXPERIMENT_LIMIT' },
+    );
+  }
+}
+
+/** Id del que ya creó esta conexión con esa clave, o null. La misma clave con otra petición es un error. */
+async function findRepeated(agent, requestHash, client) {
+  const previous = await agentActivity.findExperiment(agent.grantId, agent.idempotencyKey, client);
+  if (!previous) return null;
+  if (previous.requestHash !== requestHash) {
+    throw new AppError('Esa idempotencyKey ya se usó con otra petición: usa una nueva', { status: 409, code: 'IDEMPOTENCY_CONFLICT' });
+  }
+  return previous.experimentId;
+}
+
 /** Con `strategyId`, congela antes el borrador; si ya hay una versión igual, usa esa. */
 async function resolveVersion(userId, { versionId, strategyId }) {
   if ((versionId == null) === (strategyId == null)) {
@@ -149,20 +173,24 @@ async function planRuns(kind, { runConfig, version, ownParams, ranges, windows, 
  * Guarda la configuración ya resuelta, con los valores por defecto: lo que se
  * registra es lo que se ejecutó.
  *
- * TODO(fase 3, MCP): la herramienta MCP de barridos aún no existe porque la
- * fase 3 no está fusionada. Debe llamar aquí mismo, createExperiment(userId,
- * { kind: 'sweep' | 'walk_forward', ranges, windows, trainPct, ... }), con el
- * carril del agente (con envejecimiento, para que no espere para siempre) y
- * compartiendo la cuota de la persona: nada de una cola ni un límite aparte.
+ * `agent`: { grantId, idempotencyKey } si lo pide un agente. Repetir la clave devuelve el
+ * mismo experimento, también si la cola se ha llenado después. Los barridos de un agente
+ * van por el mismo camino: su carril y el cupo de la persona.
  */
 async function createExperiment(userId, {
   versionId, strategyId, hypothesis, kind = 'single', config: input, params, repeat = false, ranges, windows, trainPct,
-} = {}) {
+} = {}, { agent } = {}) {
   if (!KINDS.includes(kind)) throw new ValidationError(`kind debe ser uno de: ${KINDS.join(', ')}`);
   if (typeof repeat !== 'boolean') throw new ValidationError('repeat debe ser true o false');
   const runConfig = parseConfig(input);
   const note = parseHypothesis(hypothesis);
   const ownParams = versionsService.normalizeParams(params ?? {}, 'params');
+  // Lo de un barrido solo entra si lo es: la huella de una prueba suelta no cambia.
+  const sweepInput = kind === 'single' ? {} : { kind, ranges: ranges ?? null, windows: windows ?? null, trainPct: trainPct ?? null };
+  const requestHash = agent && createHash('sha256')
+    .update(versionsService.canonicalJson({ versionId, strategyId, note, runConfig, ownParams, repeat, ...sweepInput })).digest('hex');
+  const repeatedId = agent && await findRepeated(agent, requestHash);
+  if (repeatedId) return experimentsRepository.getExperiment(userId, repeatedId);
   assertListed(runConfig.asset);
 
   // Guardar la versión puede tardar segundos: antes se mira si hay sitio, y el
@@ -174,13 +202,24 @@ async function createExperiment(userId, {
   });
   const resolved = { ...resolveRunConfig(runConfig, version, ownParams), ...extra, ...(repeat && { repeat }) };
 
-  const experiment = await db.transaction(async (client) => {
-    assertRoom(await experimentsRepository.lockUserQueue(client, userId));
+  const { experiment, twinId } = await db.transaction(async (client) => {
+    const active = await experimentsRepository.lockUserQueue(client, userId);
+    if (agent) {
+      await agentActivity.lockLiveGrant(client, agent.grantId);
+      // Otra vez, ya con el turno: la misma petición pudo llegar a la vez.
+      const found = await findRepeated(agent, requestHash, client);
+      if (found) return { twinId: found };
+      assertAgentRoom(await agentActivity.countPending(userId, client));
+    }
+    assertRoom(active);
     await strategiesRepository.assertUsable(client, userId, version.strategyId);
-    return experimentsRepository.createExperiment(client, {
+    const created = await experimentsRepository.createExperiment(client, {
       userId, versionId: version.id, hypothesis: note, kind, config: resolved, runs,
     });
+    if (agent) await agentActivity.linkExperiment(client, { ...agent, userId, experimentId: created.id, requestHash });
+    return { experiment: created };
   });
+  if (twinId) return experimentsRepository.getExperiment(userId, twinId);
   labEvents.publish('created', experiment);
   worker.wake();
   return experiment;
@@ -220,6 +259,13 @@ async function getSweepParams(userId, versionId) {
     reservedPct: RESERVED_PCT,
   };
 }
+
+// Las altas de un usuario esperan unas a otras en la base: muchas a la vez dejarían sin
+// conexiones (10 en total) a las coberturas. Aquí esperan sin ocupar ninguna.
+const creations = new KeyedLimiter({ maxConcurrent: 3 });
+
+/** createExperiment por turnos: lo que usan la web y los agentes. */
+const enqueueExperiment = (userId, input, options) => creations.run(userId, () => createExperiment(userId, input, options));
 
 /** Las métricas sin las curvas de las comparativas, que solo hacen falta al abrir una prueba. */
 function withoutCurves(run) {
@@ -288,10 +334,13 @@ async function getRunSummary(userId, runId) {
   return run;
 }
 
-/** Lo que estaba en marcha se para en el ejecutor. Uno ya terminado se devuelve tal cual. */
-async function cancelExperiment(userId, experimentId) {
+/**
+ * Lo que estaba en marcha se para en el ejecutor. Uno ya terminado se devuelve tal cual.
+ * `grantId`: la cancela un agente, y queda a su nombre.
+ */
+async function cancelExperiment(userId, experimentId, { grantId = null } = {}) {
   const id = requireId(experimentId, 'Experimento no encontrado');
-  const experiment = await experimentsRepository.cancelExperiment(userId, id);
+  const experiment = await experimentsRepository.cancelExperiment(userId, id, { grantId });
   if (!experiment) throw new NotFoundError('Experimento no encontrado');
   if (experiment.status === 'cancelled') {
     worker.cancel(id);
@@ -331,5 +380,6 @@ async function compareRuns(userId, runIds) {
 }
 
 module.exports = {
-  advanceWalkForward, cancelExperiment, compareRuns, createExperiment, createVersionFromRun, getExperiment, getRun, getSweepParams, listExperiments,
+  advanceWalkForward, cancelExperiment, compareRuns, createExperiment, createVersionFromRun, enqueueExperiment, getExperiment, getRun,
+  getSweepParams, listExperiments,
 };

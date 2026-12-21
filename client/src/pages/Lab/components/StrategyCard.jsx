@@ -6,6 +6,7 @@ import { isReal } from '../lib/botUse';
 import { strategyPath } from '../labRoutes';
 import { statusLabel, versionLabel } from '../../Bots/botView';
 import ui from '../Lab.module.css';
+import { ByApp } from './ByApp';
 import { Tag } from './Tag';
 import styles from './StrategyCard.module.css';
 
@@ -43,6 +44,7 @@ export function StrategyCard({ strategy, experiments, isPartialList, bots }) {
         <span className={ui.muted}>{(strategy.assetUniverse || []).join(', ')} · {strategy.timeframe}</span>
       </span>
       {strategy.description && <p className={ui.muted}>{strategy.description}</p>}
+      {strategy.createdByApp && <span className={ui.muted}><ByApp verb="Creada" name={strategy.createdByApp} /></span>}
       {experiments
         ? <LastExperiment experiments={experiments} isPartialList={isPartialList} />
         : <p className={ui.muted}>{experiments === null ? 'No se han podido cargar sus pruebas.' : 'Cargando sus pruebas…'}</p>}

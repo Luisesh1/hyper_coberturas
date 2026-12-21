@@ -30,6 +30,9 @@ const RPC_PATH_KEY_RE = /((?:alchemy\.com|infura\.io|quiknode\.pro)\/v[23]\/)[A-
 const RPC_QUERY_KEY_RE = /([?&](?:dkey|apikey|api_key)=)[^&"'\s\\]+/gi;
 const DRPC_PATH_KEY_RE = /(drpc\.(?:org|live)\/[a-z0-9-]+\/)[A-Za-z0-9_-]{12,}/gi;
 
+// Códigos y tokens de los agentes (agent-oauth.service).
+const AGENT_SECRET_RE = /\bhc[akr]_[A-Za-z0-9_-]{43}/g;
+
 const REDACTED = '[REDACTED]';
 
 function redactString(value) {
@@ -38,6 +41,7 @@ function redactString(value) {
     .replace(HEX_SECRET_RE, REDACTED)
     .replace(BEARER_RE, `$1${REDACTED}`)
     .replace(JWT_RE, REDACTED)
+    .replace(AGENT_SECRET_RE, REDACTED)
     .replace(RPC_PATH_KEY_RE, `$1${REDACTED}`)
     .replace(RPC_QUERY_KEY_RE, `$1${REDACTED}`)
     .replace(DRPC_PATH_KEY_RE, `$1${REDACTED}`);

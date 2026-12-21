@@ -196,13 +196,14 @@ test('cancelar, también dos veces; y la cola llena da EXPERIMENT_LIMIT', { skip
 
 test('muchas altas a la vez: pasan de una en una, y a partir de 10 por minuto, 429', { skip }, async (t) => {
   const { api } = await start(t);
-  const { createExperiment } = experimentsService;
+  const { lockUserQueue } = repository;
   let running = 0;
   let most = 0;
-  t.mock.method(experimentsService, 'createExperiment', async (...args) => {
+  // Cada alta espera aquí el candado de la persona con una conexión ocupada.
+  t.mock.method(repository, 'lockUserQueue', async (...args) => {
     running += 1;
     most = Math.max(most, running);
-    try { return await createExperiment(...args); } finally { running -= 1; }
+    try { return await lockUserQueue(...args); } finally { running -= 1; }
   });
   // Una petición mal escrita no gasta el cupo.
   for (let i = 0; i < 12; i += 1) assert.equal((await api(1, 'POST', '/experiments', {})).status, 400);
@@ -287,7 +288,9 @@ const INVALID = {
   'id de texto': ['/experiments', { ...EXPERIMENT, versionId: 'abc' }, 'versionId'],
   'id fuera de bigint': ['/experiments', { ...EXPERIMENT, versionId: HUGE_ID }, 'versionId'],
   'id negativo': ['/experiments', { ...EXPERIMENT, versionId: -1 }, 'versionId'],
-  'barrido': ['/experiments', { ...EXPERIMENT, kind: 'sweep' }, 'kind'],
+  'barrido sin rangos': ['/experiments', { ...EXPERIMENT, kind: 'sweep' }, 'ranges'],
+  'walk-forward sin ventanas': ['/experiments', { ...EXPERIMENT, kind: 'walk_forward', ranges: { period: { values: [1, 2] } } }, 'windows'],
+  'tipo desconocido': ['/experiments', { ...EXPERIMENT, kind: 'otro' }, 'kind'],
   'params lista': ['/experiments', { ...EXPERIMENT, params: [1] }, 'params'],
   'nombre con control': ['/experiments', { ...EXPERIMENT, params: { 'a\nb': 1 } }, 'params'],
   'nombre interior con control': ['/experiments', { ...EXPERIMENT, params: { a: [{ 'b\u0007': 1 }] } }, 'params'],
@@ -325,7 +328,7 @@ test('lo que no es válido da 400, en español y señalando el campo, sin guarda
     assert.deepEqual([status, code], [400, 'VALIDATION_ERROR'], `${name}: ${message}`);
     assert.doesNotMatch(message, /expected|received|invalid |Too |Unrecognized|must|undefined|NaN/, name);
     assert.ok(message.length <= 1_000, name);
-    assert.ok(details.fields.some((item) => item.field === field), `${name}: ${JSON.stringify(details)}`);
+    assert.ok(details?.fields?.some((item) => item.field === field), `${name}: ${message} ${JSON.stringify(details)}`);
   }
   for (const query of ['status=raro', 'cursor=1;', 'cursor=0', `cursor=${HUGE_ID}`, 'strategyId=x', 'limit=5000', 'status=failed&status=pending', 'cursor[a]=1']) {
     const { status, code } = await api(1, 'GET', `/experiments?${query}`);
@@ -386,7 +389,7 @@ test('las decisiones se añaden con sus pruebas y se leen por páginas', { skip 
   assert.equal(status, 201);
   assert.deepEqual(data, {
     id: data.id, strategyId: 1, versionId: 1001, decision: 'continuar', reason: 'aguanta\nla caída 😀',
-    experimentIds: [experiment.id], createdAt: data.createdAt, createdBy: 1,
+    experimentIds: [experiment.id], createdAt: data.createdAt, createdBy: 1, createdByApp: null,
   });
   for (const reason of ['abc', 'x'.repeat(2_000)]) {
     assert.equal((await api(1, 'POST', '/strategies/1/decisions', { ...DECISION, decision: 'descartar', reason })).status, 201);

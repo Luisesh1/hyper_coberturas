@@ -43,6 +43,14 @@ const LANES = {
   batch: {
     slots: 1, queueWaitMs: null, nice: 10, killFirst: true, governed: true, maxWallFactor: 10, maxWallMinMs: 10_000,
   },
+  // Las validaciones de los agentes: un hueco aparte para no quitar el de la persona,
+  // y nice 10 y el regulador para no quitarle CPU. El plazo, como el de batch: con
+  // nice 10 en una máquina ocupada, el reloj solo mataría validaciones que no fallan.
+  // `maxFrozenMs`: quien espera la respuesta no puede quedarse colgado; congelada más
+  // de eso en total, acaba en «máquina ocupada» y deja el hueco.
+  agent: {
+    slots: 1, queueWaitMs: 30_000, nice: 10, killFirst: true, governed: true, maxWallFactor: 10, maxWallMinMs: 10_000, maxFrozenMs: 30_000,
+  },
 };
 
 /** Tiempo de reloj que puede correr un trabajo, sin contar el congelado. */
@@ -111,6 +119,7 @@ function assertJob({ type, lane, timeoutMs }) {
   if (!Object.hasOwn(RESULT_LIMITS, type)) throw new ValidationError(`${UNSUPPORTED_TYPE}: ${type}`);
   if (!Object.hasOwn(LANES, lane)) throw new ValidationError(`Carril no soportado: ${lane}`);
   if (type === 'analyze' && lane === 'live') throw new ValidationError('El carril live es solo para los bots');
+  if (lane === 'agent' && !['validate', 'analyze', 'indicator'].includes(type)) throw new ValidationError('El carril agent es solo para validar');
   if (!Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > MAX_TIMEOUT_MS) {
     throw new ValidationError('El plazo del trabajo no es válido');
   }
@@ -265,7 +274,7 @@ const STRATEGY_EXIT_GRACE_MS = 1_000;
  * `readUsage(pids)`: su tiempo en cola (readJobUsage).
  */
 function runProcesses({
-  execPath, filterPath, type, body, timeoutMs, wallMs = timeoutMs, busyError, readUsage = readJobUsage,
+  execPath, filterPath, type, body, timeoutMs, wallMs = timeoutMs, maxFrozenMs = null, busyError, readUsage = readJobUsage,
   isStopped = isProcessStopped, nice, killFirst, uid, signal, onSpawn, onState, onEnd,
 }) {
   return new Promise((resolve, reject) => {
@@ -279,6 +288,10 @@ function runProcesses({
     const deadline = createDeadline();
     let usage = null; // { activeMs, queuedMs } de la última comprobación del plazo
     let starved = null; // el error de «máquina muy ocupada», si acabó así
+    // Tiempo congelado en total, con `maxFrozenMs`; no cuenta para el plazo del script.
+    let frozenMs = 0;
+    let frozenSince = 0;
+    let frozenTimer = null;
 
     // Un SIGKILL antes de la primera salida del motor ocurre antes de que corra
     // código del usuario (arranque), así que no se achaca al script: 'unreachable'.
@@ -292,6 +305,7 @@ function runProcesses({
     const finish = () => {
       if (!outcome || alive.size) return;
       deadline.clear();
+      clearTimeout(frozenTimer);
       try {
         // «Máquina muy ocupada» aparte de las demás devoluciones a la cola.
         const { error } = outcome;
@@ -453,11 +467,19 @@ function runProcesses({
         frozen = true;
         signalAll('SIGSTOP');
         deadline.pause();
+        if (maxFrozenMs !== null) {
+          frozenSince = performance.now();
+          frozenTimer = setTimeout(() => settle({ error: starved = busyError() }), Math.max(0, maxFrozenMs - frozenMs));
+        }
         onState?.('frozen');
       },
       resume() {
         if (outcome || !frozen) return;
         frozen = false;
+        if (maxFrozenMs !== null) {
+          clearTimeout(frozenTimer);
+          frozenMs += performance.now() - frozenSince;
+        }
         deadline.resume();
         signalAll('SIGCONT');
         onState?.('resumed');
@@ -608,8 +630,12 @@ function createRunner({
         const uid = childUid === undefined ? undefined : childUid + slot;
         const { nice, killFirst } = lanes[lane];
         const line = await (isGoverned(lane) ? runGoverned : runProcesses)({
-          execPath, filterPath, type, body, timeoutMs, wallMs: maxWallMs(lanes[lane], timeoutMs), busyError: () => starvedError(lane), readUsage, isStopped,
+          execPath, filterPath, type, body, timeoutMs, wallMs: maxWallMs(lanes[lane], timeoutMs), maxFrozenMs: lanes[lane].maxFrozenMs ?? null,
+          busyError: () => starvedError(lane), readUsage, isStopped,
           nice, killFirst, uid, signal, onState, onEnd: onJobEnd && ((info) => onJobEnd({ lane, type, ...info })),
+        }).catch((error) => {
+          // Solo la cola vuelve a lanzar lo soltado; a quien espera la respuesta (un agente) se le dice.
+          throw error instanceof RunnerRequeueError && lane !== 'batch' ? starvedError(lane) : error;
         });
         await assertSafeResult(line, type, { signal });
         await deliver?.(line);

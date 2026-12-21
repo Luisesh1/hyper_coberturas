@@ -278,6 +278,6 @@ export function useBotForm({ bots, selectedAsset, defaultAccountId, canUseAccoun
 
   return {
     form, errors, selected, selectedId, runs, isDirty, isSaving, isActing, actionError, isConflict,
-    copy, select, prefill, chooseStrategy, update, discard, save, loadSaved, action, readSaved, refreshRuns,
+    copy, select, prefill, chooseStrategy, update, discard, save, validate, loadSaved, action, readSaved, refreshRuns,
   };
 }

@@ -1,10 +1,13 @@
+const db = require('../db');
 const strategiesRepository = require('../repositories/strategies.repository');
+const agentActivity = require('../repositories/agent-activity.repository');
 const indicatorsRepository = require('../repositories/strategy-indicators.repository');
 const backtestsRepository = require('../repositories/strategy-backtests.repository');
 const strategyEngine = require('./strategy-engine.service');
 const { withBacktestBudget } = require('./backtest-budget');
 const marketDataService = require('./market-data.service');
 const { describeSource } = require('./lab/strategy-definition');
+const { currentAgent } = require('./agent-work');
 const { AppError, ValidationError, NotFoundError } = require('../errors/app-error');
 
 const ANY_ASSET = '*';
@@ -102,6 +105,7 @@ function mapStrategy(row) {
     scriptSource: row.script_source,
     defaultParams: parseJson(row.default_params_json, {}),
     isActiveDraft: !!row.is_active_draft,
+    createdByApp: row.created_by_app ?? null,
     createdAt: Number(row.created_at),
     updatedAt: Number(row.updated_at),
     latestBacktest: row.backtest_summary_json
@@ -162,6 +166,9 @@ async function resolveRuntimeStrategy(userId, { strategyId, draftStrategy } = {}
   };
 }
 
+const AGENT_CANDLES_WAIT_MS = 30_000;
+const agentTurn = (userId) => currentAgent() && { lane: 'batch', userId, deadline: Date.now() + AGENT_CANDLES_WAIT_MS };
+
 /** Lo que decidió en la última vela: `signal` en legacy; en v2, `intents` y `plots`. */
 function describeValidation({ signal = null, diagnostics, contract, intents, plots }) {
   return { signal, diagnostics, ...(contract && { contract, intents, plots }) };
@@ -183,7 +190,8 @@ async function buildValidationContext(userId, strategy, overrides = {}) {
     startTime: overrides.startTime || overrides.from,
     endTime: overrides.endTime || overrides.to,
     force: !!overrides.force,
-    turn: overrides.turn,
+    // Las de un agente esperan turno y cupo como un experimento: el de la gráfica es de la persona.
+    turn: overrides.turn ?? agentTurn(userId),
   });
   const candles = await load(asset, timeframe, overrides.limit || 250);
   const position = overrides.position && typeof overrides.position === 'object' ? overrides.position : null;
@@ -226,7 +234,8 @@ async function getStrategy(userId, strategyId) {
   return mapStrategy(row);
 }
 
-async function createStrategy(userId, input) {
+/** `grantId`: la crea un agente, que firma la estrategia y su borrador; no se guarda si lo desconectan a la vez. */
+async function createStrategy(userId, input, { grantId = null } = {}) {
   const strategy = normalizeStrategyInput(input);
   const validationContext = await buildValidationContext(userId, strategy, {
     asset: resolveStrategyAsset(strategy.assetUniverse),
@@ -239,12 +248,19 @@ async function createStrategy(userId, input) {
     contract: validationContext.contract,
   });
 
-  const row = await strategiesRepository.create(userId, {
+  const payload = {
     ...strategy,
     assetUniverseJson: JSON.stringify(strategy.assetUniverse),
     defaultParamsJson: JSON.stringify(strategy.defaultParams),
     now: Date.now(),
-  });
+    grantId,
+  };
+  const row = grantId === null
+    ? await strategiesRepository.create(userId, payload)
+    : await db.transaction(async (client) => {
+      await agentActivity.lockLiveGrant(client, grantId);
+      return strategiesRepository.create(userId, payload, client);
+    });
   return getStrategy(userId, row.id);
 }
 

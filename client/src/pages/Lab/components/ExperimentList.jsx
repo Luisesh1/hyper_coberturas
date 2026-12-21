@@ -1,3 +1,4 @@
+import { ByApp } from './ByApp';
 import { LoadError } from './LoadError';
 import { Tag } from './Tag';
 import ui from '../Lab.module.css';
@@ -66,6 +67,10 @@ function ExperimentCard({ experiment, versionName, isSelected, onSelect, pick })
           {status === 'completed' && pnl != null ? <strong className={ui[toneOf(pnl)]}>{summary && `${summary.valueLabel} `}{signedUsd(pnl)}</strong> : <Tag tone={status_.tone}>{status_.label}</Tag>}
         </span>
         {hypothesis && <span className={styles.hypothesis}>{hypothesis}</span>}
+        {experiment.createdByApp && (
+          <span className={ui.muted}><ByApp verb="Lanzada" name={experiment.createdByApp} />{status === 'pending' && '. Si tienes pruebas tuyas esperando, van antes.'}</span>
+        )}
+        {experiment.cancelledByApp && <span className={ui.muted}><ByApp verb="Cancelada" name={experiment.cancelledByApp} /></span>}
         <span className={ui.muted}>{config?.asset} · {config?.timeframe} · {formatShortDay(createdAt)}{run?.metrics && ` · ${plural(run.metrics.trades, 'operación', 'operaciones')}`}{summary && ` · ${plural(summary.count, ...summary.unit)}`}</span>
         {(run?.partial || run?.coverage?.missingCandles > 0 || run?.reusedFromRunId) && (
           <span className={ui.row}>
