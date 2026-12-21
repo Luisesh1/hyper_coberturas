@@ -85,6 +85,8 @@ function mapBot(row, hasPendingChanges = null) {
     // (existía antes del Laboratorio) o 'excepcion' (con motivo). null: los cumple o no opera.
     gateExemptReason: row.gate_exemption ?? null,
     maxDailyLossUsd: row.max_daily_loss_usd != null ? Number(row.max_daily_loss_usd) : null,
+    maxSizeUsd: row.max_size_usd != null ? Number(row.max_size_usd) : null,
+    maxLeverage: row.max_leverage != null ? Number(row.max_leverage) : null,
     stopLossPct: row.stop_loss_pct != null ? Number(row.stop_loss_pct) : null,
     takeProfitPct: row.take_profit_pct != null ? Number(row.take_profit_pct) : null,
     status: row.status,

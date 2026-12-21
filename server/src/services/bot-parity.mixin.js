@@ -24,11 +24,15 @@ const strategyEngine = require('./strategy-engine.service');
 const tradingFactory = require('./trading.factory');
 const logger = require('./logger.service');
 const liveOperator = require('./lab/live-operator');
+const botFills = require('./lab/bot-fills.service');
+const riskLimits = require('./lab/risk-limits');
 const { reduceIntents } = require('../strategy-runner/contract/reducer');
 const { legacyToIntents } = require('../strategy-runner/contract/legacy-adapter');
 const { findPosition } = require('./bot-managed-position');
 
 const UNCONFIRMED_NOTICE = 'orders_unconfirmed';
+// Lo que avisa una vez al día al dueño: el bot ha dejado de abrir por la pérdida del día.
+const DAILY_LIMIT_CODES = new Set(['daily_loss_limit', 'daily_loss_unknown']);
 // Las ejecuciones que conoce esta versión. Un bot con otra no se evalúa ni se edita:
 // tras volver a una versión anterior no se operaría como legacy (runbook bots-parity-rollback).
 const KNOWN_EXECUTION_PROFILES = Object.freeze(['legacy', 'parity']);
@@ -369,6 +373,73 @@ const parityMethods = {
   },
 
   /**
+   * Los límites del bot para las aperturas de esta vela (lab/risk-limits.js), o null
+   * si no tiene. Con pérdida diaria máxima mide antes el valor del bot (lo realizado
+   * más lo abierto con la posición de antes de la vela: cerrar en ella no cambia
+   * ese valor) y, el primer repaso de cada día UTC, el de las 00:00. Si no se puede
+   * medir, `equity` queda null y no abre. Nunca lanza.
+   */
+  async _riskLimitsCheck({ position, ownership, candle, trading }) {
+    if (!riskLimits.hasLimits(this.bot)) return null;
+    const now = Date.now();
+    let equity = null;
+    if (this.bot.maxDailyLossUsd != null) {
+      equity = await this._botEquity({ position, ownership, candle, trading, now }).catch((error) => {
+        logger.warn('bot_daily_loss_unknown', { botId: this.bot.id, error: error.message });
+        return null;
+      });
+    }
+    return ({ action, qty, price, step }) => riskLimits.checkLimits({
+      bot: this.bot, action: { type: action.type, qty, price, step }, equity, now,
+    });
+  },
+
+  /** Lo realizado (bot_fills) más lo abierto del bot ahora; null si no se sabe. Deja el valor de las 00:00. */
+  async _botEquity({ position, ownership, candle, trading, now }) {
+    if (!(await botFills.syncWithin({ userId: this.userId, accountId: this.bot.accountId }))) return null;
+    let own = toOperatorPosition(position, this.managed);
+    if (own && ownership === 'larger' && this.managed?.size > 0) own = { ...own, qty: Math.min(own.qty, this.managed.size) };
+    let price = null;
+    if (own) {
+      price = await trading.getMidPrice({ asset: this.bot.asset }).catch(() => null);
+      if (!(price > 0)) price = Number(candle.close);
+    }
+    const unrealized = riskLimits.unrealizedPnl(own, price);
+    if (unrealized == null) return null;
+    const equity = (await botsRepository.realizedPnl(this.userId, this.bot.id)) + unrealized;
+
+    const dayStart = riskLimits.dayStartOf(now);
+    if (this.bot.dayStartAt == null || this.bot.dayStartAt < dayStart) {
+      // A las 00:00: lo realizado hasta entonces y la posición de entonces al precio
+      // de las 00:00 (el cierre de la vela que acaba a esa hora; si no es esta, el de ahora).
+      const interval = marketDataService.TIMEFRAME_TO_MS[this.bot.timeframe];
+      const atMidnight = Number(candle.time) + interval === dayStart ? Number(candle.close) : price;
+      const openedToday = Number(this.managed?.openedAt) >= dayStart;
+      const unrealizedThen = openedToday ? 0 : riskLimits.unrealizedPnl(own, atMidnight);
+      if (unrealizedThen == null) return null;
+      const startEquity = (await botsRepository.realizedPnl(this.userId, this.bot.id, { before: dayStart })) + unrealizedThen;
+      // Otro proceso pudo ponerlo antes: vale el guardado.
+      const saved = await botsRepository.setDayStart(this.userId, this.bot.id, { equity: startEquity, at: dayStart })
+        ?? await botsRepository.getDayStart(this.userId, this.bot.id);
+      this.bot.dayStartEquity = saved?.day_start_equity != null ? Number(saved.day_start_equity) : null;
+      this.bot.dayStartAt = saved?.day_start_at != null ? Number(saved.day_start_at) : null;
+    }
+    return equity;
+  },
+
+  /** Avisa al dueño, una vez al día, de que el bot dejó de abrir por la pérdida del día. */
+  async _warnDailyLimit(results, candle) {
+    const blocked = results.find((item) => item.limit && DAILY_LIMIT_CODES.has(item.code));
+    if (!blocked) return;
+    const key = `${blocked.code}:${riskLimits.dayStartOf(Date.now())}`;
+    if (this._dailyLimitWarned === key) return;
+    this._dailyLimitWarned = key;
+    await this.appendRun('warning', blocked.code, null, candle, {
+      stage: 'risk_limit', message: blocked.message, maxDailyLossUsd: this.bot.maxDailyLossUsd, loss: blocked.loss ?? null,
+    }).catch((error) => logger.warn('bot_daily_limit_warning_failed', { botId: this.bot.id, error: error.message }));
+  },
+
+  /**
    * Ejecuta las intenciones de la vela. Devuelve lo mismo que applySignal, con
    * `notice` si quedó alguna orden sin confirmar.
    */
@@ -393,6 +464,7 @@ const parityMethods = {
       };
     }
 
+    const checkLimits = await this._riskLimitsCheck({ position, ownership, candle, trading });
     const result = await liveOperator.executeActions({
       bot: this.bot,
       actions,
@@ -405,9 +477,13 @@ const parityMethods = {
       ownSize: ownership === 'larger' ? this.managed?.size ?? null : null,
       managed: this.managed,
       state: this._strategyState().operator ?? null,
-      hooks: this._operatorHooks(candle, evaluation.contract === 'v2' ? { state: evaluation.state, before: evaluation.stateBefore } : null),
+      hooks: {
+        ...this._operatorHooks(candle, evaluation.contract === 'v2' ? { state: evaluation.state, before: evaluation.stateBefore } : null),
+        ...(checkLimits && { checkLimits }),
+      },
     });
     this._warnAbandonedPartial(result.results);
+    await this._warnDailyLimit(result.results, candle);
     const opened = result.results.find((item) => item.kind === 'open' && item.status === 'done');
     const closed = result.results.find((item) => item.kind === 'close' && item.status === 'done');
     let action = 'hold';

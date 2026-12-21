@@ -108,6 +108,9 @@ test('aprobar crea un bot real en borrador, sin posición, con la ejecución nue
   assert.equal(bot.gateExemptReason, null);
   const [row] = await liveBots(pool);
   assert.equal(row.managed_position_json, null);
+  // Lo aprobado es también el máximo (risk-limits.js); hoy parte de 0.
+  assert.deepEqual([bot.maxSizeUsd, bot.maxLeverage], [100, 3]);
+  assert.deepEqual([Number(row.max_size_usd), row.max_leverage, Number(row.day_start_equity), Number(row.day_start_at)], [100, 3, 0, NOW]);
   const { rows: [decision] } = await pool.query('SELECT decision, reason, strategy_version_id FROM strategy_decisions');
   assert.equal(decision.decision, 'real');
   assert.equal(decision.strategy_version_id, VERSION);

@@ -190,7 +190,13 @@ async function approveLive(userId, requestId, input, { actor = null, now = Date.
       status: 'draft', // sin activar: activarlo es otro paso de la persona
       executionProfile: 'parity',
       sourceShadowId: row.shadow_id,
+      // Lo que aprueba la persona es también el máximo (lab/risk-limits.js).
       maxDailyLossUsd: values.maxDailyLossUsd,
+      maxSizeUsd: values.sizeUsd,
+      maxLeverage: values.leverage,
+      // Nace sin posición ni ejecuciones: hoy parte de 0.
+      dayStartEquity: 0,
+      dayStartAt: now,
       emptyWallet: null,
       now,
     });

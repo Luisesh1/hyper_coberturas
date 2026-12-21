@@ -88,6 +88,12 @@ function mapBotRow(row) {
     executionProfile: row.execution_profile ?? 'legacy',
     sizingMode: row.sizing_mode === 'pct_equity' ? 'pct_equity' : 'usd',
     pctEquity: row.pct_equity != null ? Number(row.pct_equity) : null,
+    // Límites del paso a real (lab/risk-limits.js); null: sin límite.
+    maxSizeUsd: row.max_size_usd != null ? Number(row.max_size_usd) : null,
+    maxLeverage: row.max_leverage != null ? Number(row.max_leverage) : null,
+    maxDailyLossUsd: row.max_daily_loss_usd != null ? Number(row.max_daily_loss_usd) : null,
+    dayStartEquity: row.day_start_equity != null ? Number(row.day_start_equity) : null,
+    dayStartAt: row.day_start_at != null ? Number(row.day_start_at) : null,
     strategyState: parseJson(row.strategy_state_json, null),
     status: row.status,
     lastCandleAt: row.last_candle_at ? Number(row.last_candle_at) : null,

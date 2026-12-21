@@ -146,7 +146,8 @@ async function updateWithUsableStrategy(userId, botId, strategyId, run, { limits
 /**
  * Crea el bot con `client`, dentro de una transacción que ya está abierta: la
  * estrategia ha de seguir usable, la versión ser suya y la cuenta queda reservada
- * para bots. `sourceShadowId` y `maxDailyLossUsd`: los de un paso a real.
+ * para bots. `sourceShadowId`, los límites (`maxSizeUsd`, `maxLeverage`,
+ * `maxDailyLossUsd`) y el valor de partida del día: los de un paso a real.
  */
 async function insertBot(client, userId, payload) {
   await assertUsable(client, userId, payload.strategyId);
@@ -157,9 +158,9 @@ async function insertBot(client, userId, payload) {
        user_id, strategy_id, hyperliquid_account_id, asset, timeframe, params_json, leverage,
        margin_mode, size, stop_loss_pct, take_profit_pct, status, last_error,
        created_at, updated_at, strategy_version_id, sizing_mode, pct_equity, execution_profile,
-       source_shadow_id, max_daily_loss_usd
+       source_shadow_id, max_daily_loss_usd, max_size_usd, max_leverage, day_start_equity, day_start_at
      )
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, NULL, $13, $13, $14, $15, $16, $17, $18, $19)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, NULL, $13, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23)
      RETURNING *`,
     [
       userId,
@@ -181,6 +182,10 @@ async function insertBot(client, userId, payload) {
       payload.executionProfile ?? 'legacy',
       payload.sourceShadowId ?? null,
       payload.maxDailyLossUsd ?? null,
+      payload.maxSizeUsd ?? null,
+      payload.maxLeverage ?? null,
+      payload.dayStartEquity ?? null,
+      payload.dayStartAt ?? null,
     ]
   );
   return rows[0];
@@ -481,8 +486,46 @@ async function listRuns(userId, botId, { limit = 500 } = {}) {
   return rows;
 }
 
+/**
+ * El valor del bot a las 00:00 UTC de `at` (lab/risk-limits.js). Solo si lo que
+ * tenía era de un día anterior: dos procesos a la vez no lo cambian dos veces. No
+ * toca `updated_at` (no es un cambio de ajustes). Devuelve la fila o null.
+ */
+async function setDayStart(userId, botId, { equity, at }) {
+  const { rows } = await db.query(
+    `UPDATE bot_instances SET day_start_equity = $3, day_start_at = $4
+      WHERE user_id = $1 AND id = $2 AND (day_start_at IS NULL OR day_start_at < $4)
+      RETURNING day_start_equity, day_start_at`,
+    [userId, botId, equity, at]
+  );
+  return rows[0] || null;
+}
+
+/** El valor de partida del día guardado (otro proceso pudo ponerlo antes). */
+async function getDayStart(userId, botId) {
+  const { rows } = await db.query(
+    'SELECT day_start_equity, day_start_at FROM bot_instances WHERE user_id = $1 AND id = $2',
+    [userId, botId]
+  );
+  return rows[0] || null;
+}
+
+/** Lo realizado por el bot en sus ejecuciones, neto de comisiones; con `before`, solo lo anterior. */
+async function realizedPnl(userId, botId, { before = null } = {}) {
+  const { rows: [row] } = await db.query(
+    `SELECT COALESCE(SUM(closed_pnl - fee), 0)::float8 AS pnl
+       FROM bot_fills
+      WHERE user_id = $1 AND bot_instance_id = $2 AND ($3::bigint IS NULL OR time < $3)`,
+    [userId, botId, before]
+  );
+  return Number(row.pnl);
+}
+
 module.exports = {
+  getDayStart,
   insertBot,
+  realizedPnl,
+  setDayStart,
   ASSET_TAKEN,
   NO_VERSION,
   SELECT_BASE,
