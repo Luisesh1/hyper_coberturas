@@ -19,7 +19,21 @@ const {
   resolveMinOrderNotionalUsd,
 } = require('../protected-pool-delta-neutral.helpers');
 
+function deactivationRequestedError() {
+  const err = new Error('Desactivacion pedida: no se sube el short.');
+  err.code = 'DEACTIVATION_REQUESTED';
+  return err;
+}
+
 const executionMethods = {
+  /**
+   * ¿Hay una desactivacion pedida en este proceso para esta proteccion? Si la
+   * hay, ninguna orden sube el short (ver `requestDeactivate`).
+   */
+  _deactivationRequested(protection) {
+    return this.deactivationRequests?.has(Number(protection?.id)) === true;
+  },
+
   async _executeRebalance({
     protection,
     tradingService,
@@ -380,6 +394,9 @@ const executionMethods = {
   }) {
     if (driftQty > 0) {
       await this._ensureIsolatedMarginBuffer(protection, hl, currentPrice, driftQty, actualQty);
+      // Justo antes de la orden: si se pidio desactivar mientras tanto, no se
+      // sube el short contra el "apagar" de la persona.
+      if (this._deactivationRequested(protection)) throw deactivationRequestedError();
       const result = await tradingService.openPosition({
         asset: protection.inferredAsset,
         side: 'short',
@@ -440,6 +457,8 @@ const executionMethods = {
     const sliceDelayMs = Math.floor((twapDurationSec * 1000) / Math.max(slicesPlanned - 1, 1));
     const session = { cancelRequested: false };
     this.twapSessions.set(protection.id, session);
+    // La desactivacion pudo llegar antes de que existiera la sesion.
+    const cancelled = () => session.cancelRequested || this._deactivationRequested(protection);
 
     let completed = 0;
     let executedQtyReal = 0;
@@ -449,13 +468,13 @@ const executionMethods = {
 
     try {
       for (let index = 0; index < slicesPlanned; index += 1) {
-        if (session.cancelRequested) {
+        if (cancelled()) {
           throw new Error('TWAP cancelado por desactivacion.');
         }
         if (index > 0 && sliceDelayMs > 0) {
           await new Promise((resolve) => setTimeout(resolve, sliceDelayMs));
         }
-        if (session.cancelRequested) {
+        if (cancelled()) {
           throw new Error('TWAP cancelado por desactivacion.');
         }
         // Usar ejecución real acumulada (no la planeada) para calcular
@@ -467,6 +486,7 @@ const executionMethods = {
         const qty = index === slicesPlanned - 1 ? remainingQty : Math.min(remainingQty, remainingQty / slicesLeft);
         if (direction === 'increase') {
           await this._ensureIsolatedMarginBuffer(protection, hl, currentPrice, qty, actualQty + executedQtyReal);
+          if (cancelled()) throw new Error('TWAP cancelado por desactivacion.');
         }
         const sliceResult = direction === 'increase'
           ? await tradingService.openPosition({
@@ -496,7 +516,7 @@ const executionMethods = {
       let remainingQty = Math.max(totalQty - executedQtyReal, 0);
       // Cortado por una desactivacion: el resto no se manda (seria abrir short
       // contra el "apagar" de la persona); la desactivacion cierra lo que haya.
-      if (!session.cancelRequested && (remainingQty * currentPrice) >= DEFAULT_EMERGENCY_IOC_NOTIONAL_USD) {
+      if (!cancelled() && (remainingQty * currentPrice) >= DEFAULT_EMERGENCY_IOC_NOTIONAL_USD) {
         // Lo que falta se mide en el exchange, no con lo contado: un tramo que
         // dio timeout pudo llenarse. Sin lectura no se manda nada a ciegas.
         const position = typeof hl?.getPosition === 'function'
@@ -510,7 +530,7 @@ const executionMethods = {
           executedQtyReal = Math.max(totalQty - remainingQty, 0);
         }
       }
-      if (!session.cancelRequested && (remainingQty * currentPrice) >= DEFAULT_EMERGENCY_IOC_NOTIONAL_USD) {
+      if (!cancelled() && (remainingQty * currentPrice) >= DEFAULT_EMERGENCY_IOC_NOTIONAL_USD) {
         try {
           const emergency = await this._runSingleAdjustment({
             protection,

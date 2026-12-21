@@ -42,7 +42,7 @@ function pool(strategyState) {
 }
 
 function fakeExchange(initialShortQty) {
-  const ex = { szi: -initialShortQty, orders: [] };
+  const ex = { szi: -initialShortQty || 0, orders: [] };
   ex.hl = {
     address: addr(9),
     getPosition: async () => (ex.szi === 0 ? null : {
@@ -236,7 +236,7 @@ test('C1: la desactivacion espera al candado consultivo de otro proceso y lo sue
   assert.equal(row.status, 'inactive');
 });
 
-test('C1: si otro proceso no suelta el candado, la desactivacion falla sin tocar nada', async (t) => {
+test('C1: si otro proceso no suelta el candado, la desactivacion queda pedida sin tocar nada', async (t) => {
   t.mock.method(timeInRangeService, 'computeIncrementalRangeMetrics', async () => null);
   const row = pool({});
   const ex = fakeExchange(0.0001);
@@ -245,7 +245,11 @@ test('C1: si otro proceso no suelta el candado, la desactivacion falla sin tocar
     db: { pool: advisory.pool }, useDistributedLocks: true, evaluationLockPollMs: 1, deactivationLockWaitMs: 20,
   });
 
-  await assert.rejects(svc.requestDeactivate(row), { code: 'EVALUATION_LOCK_BUSY' });
+  // Revision I-1: ya no falla; queda pedida (guardada en la fila) y la cumple
+  // la siguiente evaluacion que consiga el candado.
+  const result = await svc.requestDeactivate(row);
+  assert.equal(result.deactivation?.state, 'requested');
+  assert.ok(row.deactivationRequestedAt > 0);
   assert.deepEqual(ex.orders, []);
   assert.equal(row.status, 'active');
   assert.deepEqual(row.strategyState, {}, 'no escribe estado sin el candado');
@@ -447,5 +451,82 @@ test('I-2: pedir desactivar dos veces guarda la primera peticion y cierra una so
 
   assert.equal(row.deactivationRequestedAt, 1_000);
   assert.deepEqual(ex.orders.map((o) => o.kind), ['close']);
+  assert.equal(row.status, 'inactive');
+});
+
+// --- Revision I-1: apagar siempre es posible, aunque la evaluacion no acabe ---------
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+async function until(predicate, ms = 2000) {
+  const deadline = Date.now() + ms;
+  while (!predicate() && Date.now() < deadline) await sleep(5);
+  return predicate();
+}
+
+test('I-1: con una evaluacion colgada, desactivar responde a tiempo "pedida", la evaluacion no manda nada y al acabar se cumple', async (t) => {
+  t.mock.method(timeInRangeService, 'computeIncrementalRangeMetrics', async () => null);
+  const row = pool({ pendingForceReason: 'segment_opened', executionIntent: 'live', policyVersion: 'net_profit_v2' });
+  const ex = fakeExchange(0.0001);
+  const svc = service(row, ex, { deactivationLockWaitMs: 50 });
+  // La evaluacion se para justo antes de mandar la orden y no sigue sola.
+  const { release, reached } = suspendAt(svc, '_ensureIsolatedMarginBuffer');
+  const evaluation = svc.evaluateProtection(row).catch((err) => err);
+  await reached;
+
+  const result = await Promise.race([svc.requestDeactivate(row), sleep(2000).then(() => 'colgada')]);
+  assert.notEqual(result, 'colgada', 'desactivar no puede quedarse esperando sin limite');
+  assert.equal(result?.deactivation?.state, 'requested', JSON.stringify(result));
+  assert.ok(row.deactivationRequestedAt > 0, 'la peticion queda guardada');
+  assert.deepEqual(ex.orders, [], 'nada enviado mientras tanto');
+
+  // La evaluacion sigue: no puede subir el short contra el "apagar".
+  release();
+  await evaluation;
+  assert.ok(await until(() => row.status === 'inactive'), `se cumple al acabar la evaluacion: ${row.status}`);
+  assert.deepEqual(ex.orders.map((o) => o.kind), ['close'], JSON.stringify(ex.orders));
+  assert.equal(ex.szi, 0);
+});
+
+test('I-1: forceCloseHedge con una evaluacion colgada responde a tiempo y se cumple al acabar', async (t) => {
+  t.mock.method(timeInRangeService, 'computeIncrementalRangeMetrics', async () => null);
+  const row = pool({ pendingForceReason: 'segment_opened', executionIntent: 'live', policyVersion: 'net_profit_v2' });
+  const ex = fakeExchange(0.0001);
+  const svc = service(row, ex, { deactivationLockWaitMs: 50 });
+  const { release, reached } = suspendAt(svc, '_ensureIsolatedMarginBuffer');
+  const evaluation = svc.evaluateProtection(row).catch((err) => err);
+  await reached;
+
+  const result = await Promise.race([svc.forceCloseHedge(row), sleep(2000).then(() => 'colgada')]);
+  assert.notEqual(result, 'colgada');
+  assert.equal(result?.deactivation?.state, 'requested', JSON.stringify(result));
+
+  release();
+  await evaluation;
+  assert.ok(await until(() => row.status === 'inactive'), `se cumple al acabar la evaluacion: ${row.status}`);
+  assert.deepEqual(ex.orders.map((o) => o.kind), ['close'], JSON.stringify(ex.orders));
+  assert.equal(ex.szi, 0);
+});
+
+test('m-6: una desactivacion que llega antes de que empiece el TWAP no deja salir ningun tramo', async (t) => {
+  t.mock.method(timeInRangeService, 'computeIncrementalRangeMetrics', async () => null);
+  const row = pool({ pendingForceReason: 'segment_opened', executionIntent: 'live', policyVersion: 'net_profit_v2' });
+  Object.assign(row, { policyVersion: null, executionMode: 'twap', twapSlices: 5, twapDurationSec: 0.004 });
+  row.strategyState = { pendingForceReason: 'segment_opened' };
+  row.poolSnapshot = {
+    ...row.poolSnapshot, tickLower: -200311, tickUpper: -196256, liquidity: '10000000000000000', currentValueUsd: 96354,
+  };
+  const ex = fakeExchange(0);
+  const svc = service(row, ex);
+  // La evaluacion ya decidio el TWAP pero aun no lo ha empezado.
+  const { release, reached } = suspendAt(svc, '_runTwap');
+  const evaluation = svc.evaluateProtection(row).catch((err) => err);
+  await reached;
+  const deactivation = svc.requestDeactivate(row);
+  for (let i = 0; i < 20; i += 1) await tick();
+  release();
+  await Promise.all([evaluation, deactivation]);
+
+  assert.deepEqual(ex.orders.filter((o) => o.kind === 'open'), [], `ningun tramo: ${JSON.stringify(ex.orders)}`);
+  assert.equal(ex.szi, 0);
   assert.equal(row.status, 'inactive');
 });

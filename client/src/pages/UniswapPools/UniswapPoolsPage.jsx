@@ -57,6 +57,7 @@ export default function UniswapPoolsPage() {
   const [resultFilter, setResultFilter] = useState('all');
   const [sortBy, setSortBy] = useState('value');
   const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
   const [isScanning, setIsScanning] = useState(false);
   const [isApplyingProtection, setIsApplyingProtection] = useState(false);
   const [isLoadingProtected, setIsLoadingProtected] = useState(false);
@@ -352,8 +353,11 @@ export default function UniswapPoolsPage() {
 
     setDeactivatingId(protection.id);
     setError('');
+    setNotice('');
     try {
-      await uniswapApi.deactivateProtectedPool(protection.id);
+      const result = await uniswapApi.deactivateProtectedPool(protection.id);
+      // Una evaluacion en curso no solto a tiempo: queda pedida y se cumple al acabar.
+      if (result?.deactivation?.state === 'requested') setNotice(result.deactivation.message);
       await loadProtectedPools();
     } catch (err) {
       setError(formatApiError(err));
@@ -416,6 +420,12 @@ export default function UniswapPoolsPage() {
       {!accounts.length && (
         <div className={styles.notice}>
           ℹ Sin cuentas de Hyperliquid — puedes escanear pools, pero no activar protecciones. Ve a Configuración para agregar una.
+        </div>
+      )}
+      {notice && (
+        <div className={`${styles.notice} ${styles.noticeDismissable}`} role="status">
+          <span>{notice}</span>
+          <button className={styles.dismissBtn} onClick={() => setNotice('')} aria-label="Cerrar aviso">✕</button>
         </div>
       )}
       {error && (
