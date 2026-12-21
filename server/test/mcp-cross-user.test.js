@@ -12,6 +12,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 
 const { CATALOG } = require('../src/mcp/tools');
+const { agentGuide } = require('../src/mcp/guide');
 const experiments = require('../src/repositories/experiments.repository');
 const marketData = require('../src/services/market-data.service');
 const { DATABASE_URL, LONG, PERIOD, finish, start, toolCall } = require('./helpers/mcp-harness');
@@ -112,7 +113,12 @@ test('cada herramienta del registro, con lo de otra persona: como si no existier
     ],
   };
   const own = {
-    get_strategy_guide: async () => stranger.call('get_strategy_guide'),
+    get_strategy_guide: async () => {
+      // La misma guía para todos: la del contrato, sin nada de nadie.
+      const result = await stranger.call('get_strategy_guide');
+      assert.deepEqual(result.data, agentGuide());
+      return result;
+    },
     list_strategies: async () => {
       const result = await stranger.call('list_strategies');
       assert.deepEqual(result.data.items.map(({ id }) => id), [2]);

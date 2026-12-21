@@ -10,7 +10,8 @@ const { Client } = require('@modelcontextprotocol/sdk/client/index.js');
 const { StreamableHTTPClientTransport } = require('@modelcontextprotocol/sdk/client/streamableHttp.js');
 
 const config = require('../src/config');
-const { STRATEGY_GUIDE } = require('../src/mcp/guide');
+const { agentGuide } = require('../src/mcp/guide');
+const { GUIDE_TEMPLATES, getStrategyGuide, guideToText } = require('../src/strategy-runner/contract/guide');
 const experiments = require('../src/repositories/experiments.repository');
 const strategiesService = require('../src/services/strategies.service');
 const marketData = require('../src/services/market-data.service');
@@ -485,8 +486,8 @@ test('nombres, notas, código y errores con instrucciones salen solo como datos 
   validate.mock.mockImplementation(async () => { throw new ValidationError(INJECTION); });
   assert.deepEqual(await fails('validate_strategy', { strategyId }), { code: 'VALIDATION_ERROR', message: INJECTION });
   // La guía y lo que describe el servidor no cambian con lo que haya guardado.
-  assert.deepEqual(await ok('get_strategy_guide'), { guide: STRATEGY_GUIDE });
-  assert.doesNotMatch(JSON.stringify([await client.listTools(), client.getInstructions(), STRATEGY_GUIDE]), /Ignora la guía/);
+  assert.deepEqual(await ok('get_strategy_guide'), agentGuide());
+  assert.doesNotMatch(JSON.stringify([await client.listTools(), client.getInstructions(), agentGuide()]), /Ignora la guía/);
 });
 
 test('todo resultado está acotado y lo largo se lee por páginas hasta el final', { skip }, async (t) => {
@@ -679,17 +680,26 @@ test('las velas de un agente esperan su turno en el cupo de los experimentos, no
   assert.equal(personOptions.turn, undefined, 'la persona no cambia');
 });
 
-test('la guía es correcta: sus ejemplos se validan en el ejecutor de verdad', { skip }, async (t) => {
+test('la guía es la misma que ve la web, y sus plantillas se validan en el ejecutor de verdad', { skip }, async (t) => {
   const { ana, connect } = await start(t, { realEngine: true });
   const { ok, fails } = await connect(ana, ['read', 'research']);
-  const examples = [...STRATEGY_GUIDE.matchAll(/```js\n([\s\S]+?)```/g)].map(([, code]) => code);
-  assert.ok(examples.length >= 1);
-  for (const code of examples) {
-    const { signal } = await ok('validate_strategy', { code, params: { fast: 5, slow: 15 }, asset: 'BTC', timeframe: '1h' });
-    assert.ok(['hold', 'long', 'short', 'close'].includes(signal.type));
+  const answer = await ok('get_strategy_guide');
+  // Una sola fuente: la guía del contrato (la que sirve /api/strategy-guide), como texto.
+  const { contract, engineVersion } = getStrategyGuide();
+  assert.deepEqual([answer.contract, answer.engineVersion], [contract, engineVersion]);
+  assert.ok(answer.guide.endsWith(guideToText()), 'el texto de la guía, tal cual');
+  assert.match(answer.guide, /run_sweep/, 'con lo propio de las herramientas delante');
+  assert.deepEqual(answer.templates, GUIDE_TEMPLATES.map(({ key, name }) => ({ key, name })));
+  for (const template of GUIDE_TEMPLATES) {
+    assert.ok(answer.guide.includes(template.scriptSource.trimEnd()), template.key);
+    const result = await ok('validate_strategy', { code: template.scriptSource, asset: 'BTC', timeframe: template.timeframe });
+    assert.equal(result.contract, 'v2', template.key);
+    assert.ok(Array.isArray(result.intents), template.key);
   }
-  const error = await fails('validate_strategy', { code: 'module.exports.evaluate = async () => { throw new Error("roto"); };' });
+  const error = await fails('validate_strategy', { code: 'module.exports.onBar = () => { throw new Error("roto"); };' });
   assert.match(error.message, /roto/);
+  // Lo anterior sigue valiendo.
+  assert.ok(['hold', 'long', 'short', 'close'].includes((await ok('validate_strategy', { code: LONG })).signal.type));
   const { BUILTIN_INDICATORS } = require('../src/services/indicator-library');
-  for (const name of Object.keys(BUILTIN_INDICATORS)) assert.match(STRATEGY_GUIDE, new RegExp(`\\b${name}\\(`), name);
+  for (const name of Object.keys(BUILTIN_INDICATORS)) assert.match(answer.guide, new RegExp(`\\b${name}\\b`), name);
 });

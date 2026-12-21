@@ -472,9 +472,8 @@ function getStrategyGuide() {
   });
 }
 
-// TODO(mcp): server/src/mcp/tools.js no está en esta rama (llega al fusionar main).
-// La herramienta `get_strategy_guide` debe responder con getStrategyGuide(): como
-// texto, guideToText(guide), y como contenido estructurado, la guía tal cual.
+// La herramienta MCP `get_strategy_guide` responde con guideToText (mcp/guide.js). La
+// guía estructurada no va también: con las plantillas dos veces rozaría el tope de 64 KB.
 
 /** La guía como texto plano, con el código de cada plantilla: para un agente. */
 function guideToText(guide = getStrategyGuide()) {

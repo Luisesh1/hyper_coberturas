@@ -24,7 +24,7 @@ const { createExperimentSchema, parse } = require('../schemas/lab.schema');
 const KeyedLimiter = require('../utils/keyed-limiter');
 const { AppError, ValidationError } = require('../errors/app-error');
 const { MAX_RESULT_BYTES, clip, fit, pageById, pageItems, pageText } = require('./bounds');
-const { STRATEGY_GUIDE } = require('./guide');
+const { agentGuide } = require('./guide');
 const { runAsAgent } = require('../services/agent-work');
 
 const KB = 1024;
@@ -40,7 +40,7 @@ const validations = new KeyedLimiter({ maxConcurrent: 2 });
 const id = (description) => z.int().min(1).max(MAX_INT).describe(description);
 const cursor = z.int().min(0).max(MAX_INT).optional().describe('El nextCursor de la página anterior.');
 const paramsField = z.record(z.string(), z.unknown());
-const code = z.string().trim().min(1).describe('JavaScript que exporta evaluate(ctx). Ver get_strategy_guide.');
+const code = z.string().trim().min(1).describe('JavaScript que exporta onBar(ctx), o evaluate(ctx) en el formato anterior. Ver get_strategy_guide.');
 const instant = z.union([z.iso.date(), z.iso.datetime({ offset: true }), z.int().nonnegative()], 'debe ser una fecha como 2025-01-31 o 2025-01-31T00:00:00Z');
 const sections = (values) => z.enum(values).default('overview');
 
@@ -344,7 +344,11 @@ async function validateStrategy({ userId }, { strategyId, code: scriptSource, pa
   if (strategyId === undefined && scriptSource === undefined) throw new ValidationError('Indica strategyId, code o los dos');
   const draftStrategy = { ...(scriptSource !== undefined && { scriptSource }), ...(params && { defaultParams: params }) };
   const result = await validations.run(userId, () => strategiesService.validateDraftStrategy(userId, { strategyId, draftStrategy, asset, timeframe }));
-  return { valid: true, asset: result.asset, timeframe: result.timeframe, signal: fit(result.signal, 8 * KB), diagnostics: fit(result.diagnostics, 8 * KB) };
+  return {
+    valid: true, asset: result.asset, timeframe: result.timeframe, signal: fit(result.signal, 8 * KB), diagnostics: fit(result.diagnostics, 8 * KB),
+    // En v2 decide con intenciones; las líneas de la gráfica no le sirven a un agente.
+    ...(result.contract && { contract: result.contract, intents: fit(result.intents, 8 * KB) }),
+  };
 }
 
 async function runExperiment({ userId, grantId }, { idempotencyKey, config: { from, to, ...runConfig }, ...input }) {
@@ -394,9 +398,9 @@ const WRITE = { readOnlyHint: false, destructiveHint: false, idempotentHint: fal
 const TOOLS = {
   get_strategy_guide: {
     title: 'Guía de estrategias', scope: 'read', hints: READ,
-    description: 'Cómo se escribe una estrategia, qué indicadores hay y cómo se prueba. Léela antes de escribir código.',
+    description: 'Cómo se escribe una estrategia (onBar con intenciones), qué indicadores hay, cómo se prueba y plantillas con su código. Es la misma guía que ve la persona en el Laboratorio. Léela antes de escribir código.',
     input: z.strictObject({}),
-    run: () => ({ guide: STRATEGY_GUIDE }),
+    run: agentGuide,
   },
   list_strategies: {
     title: 'Ver estrategias', scope: 'read', hints: READ,
