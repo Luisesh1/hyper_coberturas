@@ -119,6 +119,8 @@ jobs:
           test/lab-limits.test.js
           test/bots.repository.test.js
           test/bot-versions.test.js
+          test/bot-activation.test.js
+          test/bot-parity-switch.test.js
           test/bot-ownership.test.js
           test/bot-fills.service.test.js
           test/lab-ownership.test.js
