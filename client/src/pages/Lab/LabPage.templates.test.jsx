@@ -10,7 +10,7 @@ const api = vi.hoisted(() => {
     strategiesApi: fns('list', 'getById', 'create', 'update', 'remove', 'validateDraft', 'listVersions', 'saveVersion', 'getVersion', 'diffVersions'),
     indicatorsApi: fns('list', 'create', 'update', 'remove'),
     botsApi: fns('list', 'getById', 'getRuns'),
-    labApi: fns('listExperiments', 'getExperiment', 'createExperiment', 'cancelExperiment', 'getRun', 'compareRuns', 'listDecisions', 'recordDecision'),
+    labApi: fns('listExperiments', 'getExperiment', 'createExperiment', 'cancelExperiment', 'getRun', 'compareRuns', 'listDecisions', 'recordDecision', 'getSweepParams'),
     backtestingApi: fns('simulate'),
     marketApi: fns('getCandles'),
     strategyGuideApi: fns('get', 'describe'),
@@ -26,8 +26,8 @@ vi.mock('../../components/shared/CodeEditor', () => ({
   CodeEditor: ({ label, value, onChange, readOnly }) => <textarea aria-label={label} value={value} readOnly={readOnly} onChange={(event) => onChange?.(event.target.value)} />,
 }));
 
-const { strategiesApi, strategyGuideApi } = api;
-const [, , TWO_TIMEFRAMES] = GUIDE.templates;
+const { strategiesApi, strategyGuideApi, labApi } = api;
+const [MA_CROSS, , TWO_TIMEFRAMES] = GUIDE.templates;
 
 beforeEach(() => {
   Object.values(api).forEach((group) => Object.values(group).forEach((fn) => fn.mockReset()));
@@ -70,5 +70,29 @@ describe('Laboratorio: empezar con una plantilla', () => {
     strategiesApi.listVersions.mockResolvedValue([]);
     renderLab('/laboratorio/9/codigo');
     expect(await screen.findByText(/El código lee velas de 4h y la estrategia es de 4h/)).toBeTruthy();
+  });
+
+  it('los parámetros de una prueba de una versión v2 salen de lo que declara su código', async () => {
+    const saved = strategy({ id: 7, scriptSource: MA_CROSS.scriptSource, defaultParams: {} });
+    strategiesApi.list.mockResolvedValue([saved]);
+    strategiesApi.getById.mockResolvedValue(saved);
+    strategiesApi.getVersion.mockImplementation(async (id) => ({ id, number: id - 40, scriptSource: MA_CROSS.scriptSource, params: { mediaRapida: 12 }, indicators: [] }));
+    labApi.createExperiment.mockImplementation(async () => ({ id: 50, strategyId: 7, kind: 'single', status: 'pending', runs: [] }));
+    renderLab('/laboratorio/7/experimentos');
+    await userEvent.click(await screen.findByRole('button', { name: 'Nueva prueba' }));
+    const dialog = within(await screen.findByRole('dialog'));
+    await userEvent.click(await dialog.findByText('Cambiar parámetros solo en esta prueba'));
+
+    expect(await dialog.findByText('Entero de 2 a 100 · inicial 9')).toBeTruthy();
+    expect(strategyGuideApi.describe).toHaveBeenCalledWith(MA_CROSS.scriptSource, expect.anything());
+    const lados = dialog.getByText('lados', { selector: 'b' }).closest('label');
+    expect(lados).toBeTruthy();
+    const rapida = dialog.getByText('mediaRapida', { selector: 'b' }).closest('label');
+    expect(within(rapida).getByRole('textbox').value).toBe('12');
+    await userEvent.clear(within(rapida).getByRole('textbox'));
+    await userEvent.type(within(rapida).getByRole('textbox'), '15');
+    await userEvent.click(dialog.getByRole('button', { name: 'Probar' }));
+    await waitFor(() => expect(labApi.createExperiment).toHaveBeenCalled());
+    expect(labApi.createExperiment.mock.calls[0][0].params).toEqual({ mediaRapida: 15 });
   });
 });

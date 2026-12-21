@@ -6,6 +6,7 @@ import { useRequest } from '../../../hooks/useRequest';
 import { labApi, strategiesApi } from '../../../services/api';
 import { sameJson } from '../lib/draft';
 import { describeLabError, fieldErrors } from '../lib/labErrors';
+import { useStrategyDefinition } from '../hooks/useStrategyDefinition';
 import { checkRunForm, initialRunForm, periodOf, rememberRunForm, toConfig } from '../lib/runConfig';
 import { blankSweep, countCombinations, reservedSplit, sweepProblems, toRanges } from '../lib/sweep';
 import ui from '../Lab.module.css';
@@ -43,6 +44,8 @@ export function NewExperimentDialog({ strategy, versions, source: initialSource,
   const [load, setLoad] = useState(() => loader(source));
   const version = useRequest(load);
   const original = version.data?.params;
+  // Una versión v2 declara sus parámetros: el formulario sale de ahí, como en el código.
+  const declared = useStrategyDefinition(isDraft ? null : version.data?.scriptSource, { delay: 0 });
   const loadSweep = useMemo(() => (isSweep && !isDraft ? () => labApi.getSweepParams(Number(source)) : null), [isSweep, isDraft, source]);
   const sweepInfo = useRequest(loadSweep);
   // Cada versión tiene sus parámetros: al cambiarla se empieza de nuevo.
@@ -151,7 +154,7 @@ export function NewExperimentDialog({ strategy, versions, source: initialSource,
           <details className={ui.details} open={errors.params ? true : undefined}>
             <summary>Cambiar parámetros solo en esta prueba</summary>
             <div className={ui.detailsBody}>
-              <ParamsPanel title="Parámetros de la prueba" hint="La versión no cambia." value={params ?? stringifyJson(original || {})} onChange={setParams} error={errors.params} />
+              <ParamsPanel title="Parámetros de la prueba" hint="La versión no cambia." schema={declared.definition?.params} value={params ?? stringifyJson(original || {})} onChange={setParams} error={errors.params} />
             </div>
           </details>
         )}

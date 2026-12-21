@@ -11,15 +11,16 @@ const isV2Source = (source) => /\bonBar\b/.test(source || '');
  * Lo que declara el código (`{ contract, data, params, plots }`) para dibujar el
  * formulario de parámetros. Se pregunta al servidor al abrir y cuando se deja de
  * escribir. Mientras tanto, y si el código nuevo no se puede leer, se conserva lo
- * último que se leyó. Legacy: `definition` null.
+ * último que se leyó. Legacy: `definition` null. `delay`: 0 para un código que no se
+ * está escribiendo (el de una versión guardada).
  */
-export function useStrategyDefinition(source) {
+export function useStrategyDefinition(source, { delay = DESCRIBE_DELAY_MS } = {}) {
   const [settled, setSettled] = useState(source);
   useEffect(() => {
     if (settled === source) return undefined;
-    const timer = setTimeout(() => setSettled(source), DESCRIBE_DELAY_MS);
+    const timer = setTimeout(() => setSettled(source), delay);
     return () => clearTimeout(timer);
-  }, [source, settled]);
+  }, [source, settled, delay]);
 
   const isV2 = isV2Source(settled);
   const load = useMemo(() => (isV2 ? ({ signal }) => strategyGuideApi.describe(settled, { signal }) : null), [isV2, settled]);
