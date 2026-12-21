@@ -51,6 +51,13 @@ async function main() {
     const step = marketData.TIMEFRAME_TO_MS[timeframe];
     return candlesBetween(startTime ?? endTime - limit * step, endTime, step);
   };
+  // Funding inventado: una tasa pequeña por hora, la misma siempre para la misma hora.
+  load('src/services/marketdata-providers/hyperliquid.provider').fetchFundingPage = async ({ startTime, endTime }) => {
+    const HOUR = 3_600_000;
+    const rows = [];
+    for (let time = Math.ceil(startTime / HOUR) * HOUR; time <= endTime; time += HOUR) rows.push({ time, rate: 0.00001 * Math.sin(time / HOUR / 7) });
+    return rows;
+  };
   load('src/websocket/hyperliquidWs').connect = () => {};
   await load('src/services/auth.service').createUser({ username: 'prueba', password: 'prueba-local', name: 'Persona de prueba' });
 
