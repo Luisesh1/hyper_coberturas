@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef } from 'react';
+import { useOptionalNotifications } from '../../../context/NotificationsContext';
 import { useDialogFocus } from '../useDialogFocus';
 import styles from './ModalShell.module.css';
 
@@ -53,6 +54,15 @@ export default function ModalShell({
     const previous = document.body.style.overflow;
     document.body.style.overflow = 'hidden';
     return () => { document.body.style.overflow = previous; };
+  }, []);
+
+  // Los avisos de éxito que ya había quedan viejos al abrir un diálogo, y en el móvil
+  // tapaban su título. Los de error se quedan: pueden explicar por qué se abre.
+  const notifications = useOptionalNotifications();
+  const atOpen = useRef(notifications);
+  useEffect(() => {
+    const { notifications: shown = [], removeNotification } = atOpen.current ?? {};
+    shown.filter(({ type }) => type === 'success' || type === 'info').forEach(({ id }) => removeNotification(id));
   }, []);
 
   const handleDialogKeyDown = useDialogFocus(dialogRef);

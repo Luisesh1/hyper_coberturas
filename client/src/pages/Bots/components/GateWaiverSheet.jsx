@@ -16,9 +16,9 @@ const ACCOUNTS = '/config?section=accounts';
  * seguir escribiendo el motivo (al menos MIN_WAIVER caracteres), que queda anotado.
  * `onSubmit(reason)` devuelve si se hizo.
  */
-export function GateWaiverSheet({ block, asset, onSubmit, onClose }) {
+export function GateWaiverSheet({ block, asset, botId = null, onSubmit, onClose }) {
   // El motivo sobrevive a que caduque la sesión a mitad (un 401 la cierra).
-  const [draft, setDraft, clearDraft] = useSessionDraft(`waiver:${block.kind}:${asset}`, { reason: '' });
+  const [draft, setDraft, clearDraft] = useSessionDraft(`waiver:${block.kind}:${botId ?? 'nuevo'}:${asset}`, { reason: '' }); // de cada bot, el suyo
   const { reason } = draft;
   const setReason = (text) => setDraft({ reason: text });
   const close = () => { clearDraft(); onClose(); };

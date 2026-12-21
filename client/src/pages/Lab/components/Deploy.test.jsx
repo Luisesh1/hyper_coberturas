@@ -129,6 +129,12 @@ describe('sombra y real se distinguen por el texto', () => {
     expect(screen.getByText(/Máximos aprobados: .*100.* por operación, x2, pérdida de .*20.* al día\. Para subirlos hace falta otra aprobación/)).toBeTruthy();
   });
 
+  it('un bot real parado también dice «Real», sin el borde de dinero en juego', () => {
+    inRouter(<BotCard bot={{ id: 16, status: 'paused', asset: 'BTC', timeframe: '1h', sizeUsd: 100, leverage: 2, account: { alias: 'Robots' }, version: { id: 42, number: 2 }, gateExemptReason: null }} />);
+    expect(screen.getByText('Real')).toBeTruthy();
+    expect(screen.getByRole('article').className).not.toMatch(/real/);
+  });
+
   it('un bot real con excepción dada desde Bots dice que no tiene máximos', () => {
     inRouter(<BotCard bot={{ id: 14, status: 'paused', asset: 'BTC', timeframe: '1h', sizeUsd: 50, leverage: 3, account: { alias: 'Robots' }, version: { id: 42, number: 2 }, gateExemptReason: 'excepcion' }} />);
     expect(screen.getByText(NO_LIMITS)).toBeTruthy();

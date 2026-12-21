@@ -1,7 +1,9 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { render, screen, cleanup } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { act } from 'react';
 import ModalShell from './ModalShell';
+import { NotificationsProvider, useNotifications } from '../../../context/NotificationsContext';
 
 afterEach(cleanup);
 
@@ -133,5 +135,20 @@ describe('ModalShell', () => {
     expect(dialog.className).toMatch(/sheet/);
     expect(screen.getByTestId('modal-overlay').className).toMatch(/overlaySheet/);
     expect(dialog.getAttribute('aria-modal')).toBe('true');
+  });
+
+  it('al abrirse quita los avisos de éxito que ya había, no los de error', () => {
+    let api;
+    function Probe({ open }) {
+      api = useNotifications();
+      return open ? <ModalShell title="Hoja" onClose={() => {}}>x</ModalShell> : null;
+    }
+    const view = render(<NotificationsProvider><Probe open={false} /></NotificationsProvider>);
+    act(() => { api.addNotification('success', 'Sombra iniciada'); api.addNotification('error', 'Algo falló'); });
+    expect(api.notifications.map(({ type }) => type)).toEqual(['success', 'error']);
+    view.rerender(<NotificationsProvider><Probe open /></NotificationsProvider>);
+    expect(api.notifications.map(({ type }) => type)).toEqual(['error']);
+    act(() => { api.addNotification('success', 'Creado'); }); // los que llegan con él abierto, sí
+    expect(api.notifications.map(({ type }) => type)).toEqual(['error', 'success']);
   });
 });

@@ -443,6 +443,7 @@ function BotsPage({ selectedAsset }) {
         <GateWaiverSheet
           key={`${botForm.gateBlock.kind}:${botForm.gateBlock.message}`}
           block={botForm.gateBlock} asset={botForm.gateBlock.kind === 'create' ? form.asset : selected?.asset}
+          botId={botForm.gateBlock.kind === 'create' ? null : selected?.id}
           onSubmit={waive} onClose={botForm.clearGateBlock}
         />
       )}

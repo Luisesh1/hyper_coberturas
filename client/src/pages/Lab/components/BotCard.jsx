@@ -41,7 +41,8 @@ export function BotCard({ bot, account, error = null, children }) {
     <article className={`${styles.card} ${isReal(bot) ? styles.real : ''}`}>
       <div className={ui.spread}>
         <span className={ui.row}>
-          {isReal(bot) && <Tag tone="real">Real</Tag>}
+          {/* Todo bot de aquí es real, también parado; el borde rojo, solo con dinero en juego ahora. */}
+          <Tag tone="real">Real</Tag>
           <strong>#{bot.id} · {versionLabel(bot)}</strong>
           {bot.gateExemptReason === 'pre_lab' && <Tag tone="info">Anterior al Laboratorio</Tag>}
           {bot.gateExemptReason === 'excepcion' && <Tag tone="warn">Con excepción</Tag>}

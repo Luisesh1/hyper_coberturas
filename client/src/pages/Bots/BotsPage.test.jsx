@@ -548,6 +548,7 @@ describe('BotsPage', () => {
     });
 
     it('al activar sin cumplirlos dice qué falta, y con un motivo de 20 caracteres o más lo reintenta', async () => {
+      localStorage.setItem('hl_user', JSON.stringify({ id: 1 })); // con sesión: lo escrito se guarda
       const active = buildBot({ status: 'active' });
       botsApi.activate.mockRejectedValueOnce(missing()).mockResolvedValue(active);
       botsApi.list.mockResolvedValue([buildBot()]);
@@ -569,11 +570,15 @@ describe('BotsPage', () => {
       await userEvent.type(within(sheet).getByLabelText(/Motivo/), 'Muy corto');
       await userEvent.click(within(sheet).getByRole('button', { name: 'Activar con excepción' }));
       expect(within(sheet).getByText(/Faltan 12 caracteres/)).toBeTruthy();
+      // Lo escrito se guarda para este bot, no para cualquiera del mismo activo.
+      expect(Object.keys(sessionStorage).filter((key) => /waiver:/.test(key))).toEqual([expect.stringMatching(/waiver:\w+:21:/)]);
       expect(botsApi.activate).toHaveBeenCalledTimes(1);
       await userEvent.type(within(sheet).getByLabelText(/Motivo/), ' pero ya lo he visto bien');
       await userEvent.click(within(sheet).getByRole('button', { name: 'Activar con excepción' }));
       await waitFor(() => expect(botsApi.activate).toHaveBeenLastCalledWith(21, 1710000000000, 'Muy corto pero ya lo he visto bien'));
       await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Activar sin cumplir los requisitos' })).toBeNull());
+      localStorage.removeItem('hl_user');
+      sessionStorage.clear();
     });
 
     it('si falla el de cuenta no ofrece excepción: dice cómo marcarla para bots', async () => {
