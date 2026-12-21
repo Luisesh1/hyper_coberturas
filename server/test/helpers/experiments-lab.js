@@ -70,10 +70,13 @@ const RESULT = {
 /**
  * Trabajador con dobles. `sim.run(input, call)` decide cada simulación; por defecto,
  * RESULT. `sim.needsWindowCheck`: es legacy, y solo vale un resultado comprobado. `sim.engineVersion`: la del ejecutor. `sim.inputs`: la huella de los demás datos. `sim.isUp`: si responde al preguntarle.
- * `sim.hang` la deja en marcha hasta que se aborta.
+ * `sim.hang` la deja en marcha hasta que se aborta. `sim.getWarmupBars(version)`: el
+ * calentamiento que pide (300 si no); `sim.warmups`, el que llega a cada carga de velas.
  */
 function fakeWorker(_t, { config, timings, ...overrides } = {}) {
-  const sim = { isUp: true, probes: 0, calls: [], aborted: 0, loads: 0, maxLoads: 0, events: [], engineVersion: 'legacy-1' };
+  const sim = {
+    isUp: true, probes: 0, calls: [], aborted: 0, loads: 0, maxLoads: 0, events: [], engineVersion: 'legacy-1', warmups: [],
+  };
   sim.hang = ({ signal }) => new Promise((_resolve, reject) => {
     signal.addEventListener('abort', () => { sim.aborted += 1; reject(new JobAbortedError()); });
   });
@@ -84,7 +87,7 @@ function fakeWorker(_t, { config, timings, ...overrides } = {}) {
   const worker = singleton.createExperimentWorker({
     simulation: {
       getEngineVersion: async () => sim.engineVersion,
-      getWarmupBars: async () => 300,
+      getWarmupBars: async (version) => (sim.getWarmupBars ? sim.getWarmupBars(version) : 300),
       simulate: async (input) => {
         const previous = await input.findPrevious?.(sim.inputs ?? 'i1', { needsWindowCheck: sim.needsWindowCheck ?? false });
         if (previous) return { previous };
@@ -93,8 +96,11 @@ function fakeWorker(_t, { config, timings, ...overrides } = {}) {
       },
     },
     candleSets: {
-      loadCandleSet: async ({ asset, timeframe, datasource, from, to }) => {
+      loadCandleSet: async ({
+        asset, timeframe, datasource, from, to, warmupBars,
+      }) => {
         sim.loads += 1;
+        sim.warmups.push(warmupBars);
         loading += 1;
         sim.maxLoads = Math.max(sim.maxLoads, loading);
         try {

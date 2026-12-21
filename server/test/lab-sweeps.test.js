@@ -10,6 +10,8 @@ const db = require('../src/db');
 const repository = require('../src/repositories/experiments.repository');
 const service = require('../src/services/lab/experiments.service');
 const versions = require('../src/services/lab/strategy-versions.service');
+const simulation = require('../src/services/lab/simulation.service');
+const { MAX_WARMUP } = require('../src/strategy-runner/contract/params');
 const worker = require('../src/services/lab/experiment-worker.service');
 const {
   expandSweep, reservePeriod, sweepSchema,
@@ -322,4 +324,37 @@ test('las velas de un barrido se cargan una vez, no una por combinación', { ski
     return status === 'completed' && runs.length === 8;
   });
   assert.equal(sim.loads, 1 + 4);
+});
+
+// Un v2 que declara su calentamiento; `warmup` puede pasarse del tope solo si se escribe
+// directamente en la base (guardarlo ya lo rechaza).
+const warmupSource = (warmup) => `module.exports.data = { warmup: ${warmup} };
+module.exports.params = { period: { type: 'integer', default: 14, min: 2, max: 400, step: 1 } };
+module.exports.onBar = () => ({ intents: [] });`;
+
+test('un barrido y un walk-forward respetan el tope de calentamiento en cada combinación', { skip }, async (t) => {
+  await setup(t, DATABASE_URL);
+  await db.query(`INSERT INTO strategy_versions(id,strategy_id,number,script_source,params_json,contract,content_hash,created_by_user_id,created_at)
+    VALUES (1010,1,2,$1,'{}','v2','w1',1,1),(1011,1,3,$2,'{}','v2','w2',1,1)`, [warmupSource(MAX_WARMUP), warmupSource(MAX_WARMUP + 1)]);
+  t.mock.method(worker, 'wake', () => {});
+
+  // Por encima del tope no se puede ni preguntar qué barrer ni lanzar nada.
+  await assert.rejects(service.getSweepParams(1, 1011), (error) => error.status === 400 && /data\.warmup/.test(error.message));
+  await assert.rejects(service.createExperiment(1, { ...SWEEP, versionId: 1011, ranges: { period: { values: [5, 6] } } }), { status: 400 });
+
+  // En el tope, todas las cargas piden exactamente ese calentamiento.
+  const { worker: running, sim } = fakeWorker(t);
+  sim.getWarmupBars = simulation.getWarmupBars;
+  const sweep = await service.createExperiment(1, { ...SWEEP, versionId: 1010, ranges: { period: { values: [5, 6, 7] } } });
+  const forward = await service.createExperiment(1, {
+    ...SWEEP, versionId: 1010, kind: 'walk_forward', ranges: { period: { values: [5, 9] } }, windows: 2,
+  });
+  running.start();
+  await untilStatus(1, sweep.id, 'completed');
+  await until(async () => {
+    const { status, runs } = await service.getExperiment(1, forward.id);
+    return status === 'completed' && runs.length === 6;
+  });
+  assert.ok(sim.warmups.length >= 5, `${sim.warmups.length} cargas`);
+  assert.ok(sim.warmups.every((bars) => bars === MAX_WARMUP), JSON.stringify(sim.warmups));
 });
