@@ -22,6 +22,7 @@ const db            = require('../db');
 const config        = require('../config');
 const logger        = require('../services/logger.service');
 const labEvents     = require('../services/lab/lab-events');
+const shadowRuntime = require('../services/lab/shadow-runtime');
 const devLogSink    = require('../services/dev-log-sink.service');
 const optionsAccountStream = require('../services/options/options-account-stream.service');
 
@@ -306,6 +307,9 @@ function createWsServer(httpServer) {
 
   const stopLabEvents = labEvents.subscribe((userId, payload) => broadcastToUser(wss, userId, payload));
   wss.on('close', stopLabEvents);
+  // Las sombras, como las pruebas del laboratorio: solo a su dueño.
+  const stopShadowEvents = shadowRuntime.subscribe((userId, payload) => broadcastToUser(wss, userId, payload));
+  wss.on('close', stopShadowEvents);
 
   // Suscribir feed global de precios
   hlWsClient.subscribe({ type: 'allMids' });

@@ -58,8 +58,10 @@ function mapBot(row, hasPendingChanges = null) {
     userId: row.user_id,
     strategyId: row.strategy_id,
     strategyName: row.strategy_name,
+    // 'shadow': sin cuenta, con capital simulado (lab/shadow-runtime.js).
+    mode: row.mode ?? 'live',
     accountId: row.hyperliquid_account_id,
-    account: {
+    account: row.hyperliquid_account_id == null ? null : {
       id: row.hyperliquid_account_id,
       alias: row.account_alias,
       address: row.account_address,
@@ -77,6 +79,8 @@ function mapBot(row, hasPendingChanges = null) {
     sizingMode: row.sizing_mode === 'pct_equity' ? 'pct_equity' : 'usd',
     pctEquity: row.pct_equity != null ? Number(row.pct_equity) : null,
     executionProfile: row.execution_profile ?? 'legacy',
+    sourceShadowId: row.source_shadow_id ?? null,
+    gateExemptReason: row.gate_exempt_reason ?? null,
     stopLossPct: row.stop_loss_pct != null ? Number(row.stop_loss_pct) : null,
     takeProfitPct: row.take_profit_pct != null ? Number(row.take_profit_pct) : null,
     status: row.status,

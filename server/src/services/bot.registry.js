@@ -22,7 +22,8 @@ const registry = createRegistry({
       botsRepository.getById(userId, botId),
       tgRegistry.getOrCreate(userId),
     ]);
-    if (!row) throw new NotFoundError('Bot no encontrado');
+    // Una sombra nunca tiene runtime de bot real: la corre lab/shadow-runtime.js, sin exchange.
+    if (!row || (row.mode ?? 'live') !== 'live') throw new NotFoundError('Bot no encontrado');
     const runtime = new BotRuntime(userId, row, { tg, fills: botFills });
     if (runtime.bot.status === 'active') runtime.startLoop();
     return runtime;

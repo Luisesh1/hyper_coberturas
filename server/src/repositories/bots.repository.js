@@ -24,6 +24,8 @@ const STORED_CONTEXT = String.raw`regexp_replace(
               )::jsonb`;
 
 // Un bot archivado es como si no existiera: solo quedan su fila y su historial.
+// LEFT JOIN de la cuenta: una sombra no tiene (shadow-bots.repository.js). Lo de
+// este archivo es solo de los bots `live`: una sombra aquí no existe (404).
 const SELECT_BASE = `
   SELECT b.*,
          v.number AS strategy_version_number,
@@ -36,7 +38,7 @@ const SELECT_BASE = `
          bt.summary_json AS backtest_summary_json
     FROM bot_instances b
     JOIN strategies s ON s.id = b.strategy_id
-    JOIN hyperliquid_accounts a ON a.id = b.hyperliquid_account_id
+    LEFT JOIN hyperliquid_accounts a ON a.id = b.hyperliquid_account_id
     LEFT JOIN strategy_versions v ON v.id = b.strategy_version_id
     LEFT JOIN strategy_backtests bt ON bt.strategy_id = s.id
 `;
@@ -44,7 +46,7 @@ const SELECT_BASE = `
 async function listByUser(userId) {
   const { rows } = await db.query(
     `${SELECT_BASE}
-      WHERE b.user_id = $1 AND b.archived_at IS NULL
+      WHERE b.user_id = $1 AND b.archived_at IS NULL AND b.mode = 'live'
       ORDER BY b.updated_at DESC, b.id DESC`,
     [userId]
   );
@@ -54,7 +56,7 @@ async function listByUser(userId) {
 async function getById(userId, botId) {
   const { rows } = await db.query(
     `${SELECT_BASE}
-      WHERE b.user_id = $1 AND b.id = $2 AND b.archived_at IS NULL`,
+      WHERE b.user_id = $1 AND b.id = $2 AND b.archived_at IS NULL AND b.mode = 'live'`,
     [userId, botId]
   );
   return rows[0] || null;
@@ -63,7 +65,7 @@ async function getById(userId, botId) {
 async function listActiveByUser(userId) {
   const { rows } = await db.query(
     `${SELECT_BASE}
-      WHERE b.user_id = $1 AND b.status = 'active' AND b.archived_at IS NULL
+      WHERE b.user_id = $1 AND b.status = 'active' AND b.archived_at IS NULL AND b.mode = 'live'
       ORDER BY b.id ASC`,
     [userId]
   );
@@ -127,7 +129,7 @@ async function updateWithUsableStrategy(userId, botId, strategyId, run, { limits
     if (limits) await client.query(limits);
     const { rows } = await client.query(
       `SELECT strategy_id, strategy_version_id, hyperliquid_account_id, asset, status, updated_at, ${SETTINGS.join(', ')}
-         FROM bot_instances WHERE user_id = $1 AND id = $2 AND archived_at IS NULL FOR NO KEY UPDATE`,
+         FROM bot_instances WHERE user_id = $1 AND id = $2 AND archived_at IS NULL AND mode = 'live' FOR NO KEY UPDATE`,
       [userId, botId]
     );
     if (!rows[0]) return { rows: [] };
@@ -253,7 +255,7 @@ async function update(userId, botId, payload) {
 async function archive(userId, botId, { expectedUpdatedAt, now }) {
   return db.transaction(async (client) => {
     const { rows } = await client.query(
-      'SELECT status, updated_at FROM bot_instances WHERE user_id = $1 AND id = $2 AND archived_at IS NULL FOR NO KEY UPDATE',
+      "SELECT status, updated_at FROM bot_instances WHERE user_id = $1 AND id = $2 AND archived_at IS NULL AND mode = 'live' FOR NO KEY UPDATE",
       [userId, botId]
     );
     if (!rows[0]) return false;
@@ -468,6 +470,7 @@ async function listRuns(userId, botId, { limit = 500 } = {}) {
 module.exports = {
   ASSET_TAKEN,
   NO_VERSION,
+  SELECT_BASE,
   appendRun,
   archive,
   changedMeanwhile,

@@ -212,6 +212,10 @@ const config = {
     maxAttempts: intFromEnv('LAB_MAX_ATTEMPTS', 3, 1, 10),
     retentionDays: intFromEnv('LAB_RETENTION_DAYS', 180, 1, 36_500),
   },
+  shadows: {
+    // Sombras activas por persona (lab/shadow-runtime.js). La tarea 2 lo pasa a Ajustes.
+    maxActivePerUser: intFromEnv('LAB_MAX_ACTIVE_SHADOWS', 5, 1, 50),
+  },
   intervals: {
     hedgeMonitorMs: parseInt(process.env.HEDGE_MONITOR_INTERVAL_MS, 10) || 10_000,
     // Tiempo mínimo entre una entrada de una cobertura y la del ciclo siguiente: 20 s

@@ -102,11 +102,12 @@ async function archive(userId, strategyId, now) {
       [userId, strategyId]
     );
     if (!rows[0]) return null;
-    // Solo 'active' se ejecuta o se reanuda solo, también en reintento o degradado.
+    // Solo 'active' se ejecuta o se reanuda solo, también en reintento o degradado. Las
+    // sombras activas también cuentan: no tienen cuenta.
     const { rows: activeBots } = await client.query(
-      `SELECT b.id, b.asset, a.alias AS account_alias
+      `SELECT b.id, b.asset, COALESCE(a.alias, 'sombra') AS account_alias
          FROM bot_instances b
-         JOIN hyperliquid_accounts a ON a.id = b.hyperliquid_account_id
+         LEFT JOIN hyperliquid_accounts a ON a.id = b.hyperliquid_account_id
         WHERE b.user_id = $1 AND b.strategy_id = $2 AND b.status = 'active'
         ORDER BY b.id`,
       [userId, strategyId]
