@@ -10,7 +10,8 @@ nueva y antes de sustituir nada. Si una falla, el job se para ahí y los ejecuto
 y el servidor en marcha no se tocan. La prueba en seco usa `docker compose run` del
 servicio `strategy-runner`, con los mismos ajustes de aislamiento que compose. El
 despliegue también se para si `BOTS_PARITY_ENABLED` vale `true`, en el servidor en
-marcha o en el nuevo. Tras levantar los ejecutores, espera a que los dos estén
+marcha o en el nuevo, salvo con el acuse `BOTS_PARITY_ACK=testnet-ok-AAAA-MM-DD`
+(docs/runbooks/bots-parity-rollback.md, «Encender la ejecución nueva»). Tras levantar los ejecutores, espera a que los dos estén
 sanos (`runners-healthy`) antes de tocar el servidor; si no lo están, se para y lo
 dice: no hay vuelta atrás automática a la imagen anterior. Las órdenes de abajo
 sirven para repetirlas a mano.

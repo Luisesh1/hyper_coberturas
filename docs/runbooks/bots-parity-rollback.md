@@ -27,10 +27,34 @@ intents`), o anterior a la que introdujo una ejecución nueva que tengan los bot
     Los que ya estuvieran activos se cargan, protegen y pausan igual;
   - el laboratorio (backtests, barridos, walk-forward) funciona igual.
 - Se enciende solo después de pasar las comprobaciones de testnet
-  (`server/src/scripts/lab-testnet-checks.js`, todas en verde).
+  (`server/src/scripts/lab-testnet-checks.js`, todas en verde). Ver «Encender la
+  ejecución nueva», abajo.
 - Apagarlo es la primera vuelta atrás, sin redesplegar código: ningún bot más
   pasa a `parity` y los `parity` pausados no se reactivan. Los activos siguen
   hasta que se pausen (pasos 1 y 2).
+
+## Encender la ejecución nueva
+
+El despliegue automático se para mientras `BOTS_PARITY_ENABLED` valga `true` (en el
+servidor en marcha o en el nuevo) **salvo** que el `.env` de la raiz lleve también
+el acuse `BOTS_PARITY_ACK=testnet-ok-AAAA-MM-DD`
+(`scripts/deploy/strategy-runner-preflight.sh`). Así encenderla es un acto deliberado,
+y una vez encendida los despliegues siguientes (por ejemplo, un arreglo urgente de
+coberturas) no quedan bloqueados.
+
+- **Quién:** la persona responsable de producción que ha pasado ella misma las
+  comprobaciones de testnet, no quien despliega por rutina.
+- **Cuándo:** solo con todas las comprobaciones de testnet en verde (1, 2, 3, 12 y la
+  de SL/TP de `lab-testnet-checks.js`) y los arreglos N1-N3 de la revisión final de la
+  fase 4 desplegados. La fecha del acuse es la del día en que pasaron; queda en el log
+  de cada despliegue.
+- **Cómo:** en el `.env` de la raiz del servidor, a la vez:
+  `BOTS_PARITY_ENABLED=true` y `BOTS_PARITY_ACK=testnet-ok-AAAA-MM-DD`. Luego
+  desplegar (o `docker compose -f docker-compose.prod.yml up -d server`).
+- **Apagarla:** `BOTS_PARITY_ENABLED=false` (el acuse puede quedarse; sin el
+  interruptor no hace nada). Ver «El interruptor», arriba: no para los activos.
+- Un acuse que no sea exactamente `testnet-ok-` y una fecha `AAAA-MM-DD` cuenta como
+  ninguno.
 
 ## Pasos
 

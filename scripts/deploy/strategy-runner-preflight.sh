@@ -27,12 +27,21 @@ new_value() {
     | sed -n "s/^ *$1: *[\"']\{0,1\}\([^\"']*\)[\"']\{0,1\} *\$/\1/p" | head -n 1
 }
 
+# Con la ejecucion nueva encendida (en marcha o en la nueva), el despliegue solo sigue si
+# el .env de la raiz lleva BOTS_PARITY_ACK=testnet-ok-AAAA-MM-DD: quien paso las
+# comprobaciones de testnet lo pone, con su fecha, al encenderla
+# (docs/runbooks/bots-parity-rollback.md, «Encender la ejecucion nueva»).
 check_switches() {
   for name in BOTS_PARITY_ENABLED BOTS_LIVE_ACTIVATION_ENABLED; do
     echo "$name en marcha=$(running_value "$name") nuevo=$(new_value "$name")"
   done
   if [ "$(running_value BOTS_PARITY_ENABLED)" = true ] || [ "$(new_value BOTS_PARITY_ENABLED)" = true ]; then
-    fail 'BOTS_PARITY_ENABLED vale true: la ejecucion nueva de los bots no se enciende en un despliegue automatico. Ponlo a false en el .env de la raiz; se enciende a mano tras las comprobaciones de testnet.'
+    ack="$(new_value BOTS_PARITY_ACK)"
+    if printf '%s\n' "$ack" | grep -qxE 'testnet-ok-[0-9]{4}-[0-9]{2}-[0-9]{2}'; then
+      echo "BOTS_PARITY_ACK=$ack: comprobaciones de testnet acusadas, la ejecucion nueva sigue encendida"
+    else
+      fail 'BOTS_PARITY_ENABLED vale true sin BOTS_PARITY_ACK=testnet-ok-AAAA-MM-DD en el .env de la raiz: la ejecucion nueva de los bots no se despliega sin el acuse de las comprobaciones de testnet. Ponlo (quien las paso, con su fecha) o deja BOTS_PARITY_ENABLED=false. Ver docs/runbooks/bots-parity-rollback.md.'
+    fi
   fi
 }
 
