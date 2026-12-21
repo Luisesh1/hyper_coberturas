@@ -10,8 +10,9 @@ const STRATEGY_GUIDE = `# Cómo escribir y probar una estrategia
 2. Cambia una sola cosa cada vez y apunta por qué. \`validate_strategy\` ejecuta el código una vez sin guardar nada.
 3. \`save_version\` guarda una versión, que ya no se puede cambiar. No toca el borrador de la persona.
 4. \`run_experiment\` prueba una versión con datos históricos. Va a una cola: consulta \`get_experiment\` cada 15 segundos o más hasta que \`status\` sea \`completed\`, \`failed\` o \`cancelled\`.
-5. \`compare_runs\` compara pruebas. Mira \`differences\` antes de sacar conclusiones: con otro periodo u otros datos no son comparables.
-6. \`record_decision\` deja escrito si la versión sigue o se descarta, y con qué pruebas.
+5. Para buscar parámetros, \`get_sweep_params\` y \`run_sweep\`: un barrido prueba cada combinación; un walk-forward elige en cada ventana con el entrenamiento y solo informa la prueba que sigue. Ninguno usa el último 30 % del periodo: compruébalo después con \`run_experiment\` sobre ese tramo antes de quedarte con una combinación.
+6. \`compare_runs\` compara pruebas. Mira \`differences\` antes de sacar conclusiones: con otro periodo u otros datos no son comparables.
+7. \`record_decision\` deja escrito si la versión sigue o se descarta, y con qué pruebas.
 
 Desde aquí no se puede activar un bot, mover dinero ni cambiar límites o claves. Eso lo hace la persona en la web.
 

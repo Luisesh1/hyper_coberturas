@@ -44,6 +44,25 @@ const code = z.string().trim().min(1).describe('JavaScript que exporta evaluate(
 const instant = z.union([z.iso.date(), z.iso.datetime({ offset: true }), z.int().nonnegative()], 'debe ser una fecha como 2025-01-31 o 2025-01-31T00:00:00Z');
 const sections = (values) => z.enum(values).default('overview');
 
+const idempotencyKey = z.string().regex(/^[\w.:-]{1,100}$/, 'debe tener de 1 a 100 letras, números o . _ : -')
+  .describe('Una distinta por prueba. Repetir la misma petición con la misma clave devuelve el experimento ya creado.');
+/** El periodo y el tamaño de una prueba, de run_experiment y run_sweep. */
+const experimentConfig = z.strictObject({
+  asset: z.string().max(40).describe('Como en Hyperliquid, por ejemplo BTC.'),
+  timeframe: z.string().max(10).describe('Por ejemplo 15m, 1h o 4h.'),
+  from: instant.describe('Inicio, por ejemplo 2025-01-01.'),
+  to: instant.describe('Fin.'),
+  sizingMode: z.enum(['usd', 'pct_equity']).optional(),
+  sizeUsd: z.number().optional(),
+  pctEquity: z.number().optional(),
+  leverage: z.number().optional(),
+  marginMode: z.enum(['cross', 'isolated']).optional(),
+  stopLossPct: z.number().optional(),
+  takeProfitPct: z.number().optional(),
+  feeBps: z.number().optional().describe('Comisión por operación, en puntos básicos. Por defecto, 0.'),
+  slippageBps: z.number().optional().describe('Deslizamiento por operación, en puntos básicos. Por defecto, 0.'),
+});
+
 const MAX_DEPTH = 32; // como los parámetros
 
 /**
@@ -85,7 +104,10 @@ const presentVersion = (version) => ({
   createdAt: iso(version.createdAt),
 });
 
-const presentConfig = ({ from, to, ...rest }) => ({ ...rest, from: iso(from), to: iso(to) });
+/** Las ventanas de un walk-forward salen aparte, en `windows` (walkForwardView). */
+const presentConfig = ({ from, to, reserved, windows: _windows, ...rest }) => ({
+  ...rest, from: iso(from), to: iso(to), ...(reserved && { reserved: { from: iso(reserved.from), to: iso(reserved.to) } }),
+});
 
 /** Los límites de cada parte dejan sitio para las 5 de una comparación. */
 const presentRun = (run) => ({
@@ -104,6 +126,7 @@ const presentRun = (run) => ({
 
 const presentExperimentData = ({ runs: _runs, ...experiment }) => ({
   id: experiment.id,
+  kind: experiment.kind,
   strategyId: experiment.strategyId,
   versionId: experiment.versionId,
   status: experiment.status,
@@ -242,10 +265,32 @@ async function diffVersions({ userId }, { fromVersionId, toVersionId, cursor: fr
   return pageItems(flattenDiff(await versionsService.diffVersions(userId, fromVersionId, toVersionId)), from, presentChange);
 }
 
+/**
+ * De un walk-forward solo sale lo que se informa: por ventana, la combinación elegida
+ * en su entrenamiento y la prueba que la sigue. Las de entrenamiento no salen.
+ */
+function walkForwardView({ walkForward = [] }, runs) {
+  const tests = new Set(walkForward.map(({ run }) => run?.id).filter(Boolean));
+  return {
+    runs: runs.filter(({ id: runId }) => tests.has(runId)),
+    windows: walkForward.map(({ index, train, test, params, run }) => ({
+      index,
+      train: { from: iso(train.from), to: iso(train.to) },
+      test: { from: iso(test.from), to: iso(test.to) },
+      params: fit(params, 2 * KB),
+      testRunId: run?.id ?? null,
+    })),
+  };
+}
+
 async function getExperiment({ userId }, { experimentId, cursor: from }) {
-  const { runs, ...experiment } = presentExperiment(await experimentsService.getExperiment(userId, experimentId));
+  const { runs: all, walkForward, ...experiment } = presentExperiment(await experimentsService.getExperiment(userId, experimentId));
+  const { runs, windows } = experiment.kind === 'walk_forward' ? walkForwardView({ walkForward }, all) : { runs: all };
   const page = pageItems(runs, from, presentRun);
-  return { ...presentExperimentData(experiment), runs: page.items, totalRuns: page.total, nextCursor: page.nextCursor, ...linksOf(experiment, runs) };
+  return {
+    ...presentExperimentData(experiment), ...(windows && { windows }),
+    runs: page.items, totalRuns: page.total, nextCursor: page.nextCursor, ...linksOf(experiment, runs),
+  };
 }
 
 async function compareRuns({ userId, signal }, { runIds }) {
@@ -311,6 +356,24 @@ async function runExperiment({ userId, grantId }, { idempotencyKey, config: { fr
   const { runs, ...experiment } = await experimentsService.getExperiment(userId, experimentId);
   return { experimentId, strategyId: experiment.strategyId, status: experiment.status, ...linksOf(experiment, runs) };
 }
+
+async function getSweepParams({ userId }, { versionId }) {
+  return { versionId, ...await experimentsService.getSweepParams(userId, versionId) };
+}
+
+/**
+ * Un barrido o un walk-forward: el mismo camino que run_experiment (cola del agente,
+ * detrás de lo de la persona, y el cupo de pruebas nuevas de la persona: cuenta como una).
+ */
+async function runSweep(agent, input) {
+  const launched = await runExperiment(agent, input);
+  const { runs, config: resolved } = await experimentsService.getExperiment(agent.userId, launched.experimentId);
+  const windows = resolved.windows?.length ?? 1;
+  return { ...launched, kind: input.kind, combinations: Math.round(runs.filter((run) => !isTestRun(resolved, run)).length / windows) };
+}
+
+/** Una prueba de una ventana de walk-forward: las añade el trabajador al acabar el entrenamiento. */
+const isTestRun = ({ windows = [] }, run) => windows.some(({ test }) => run.from === test.from && run.to === test.to);
 
 async function cancelExperiment({ userId, grantId }, { experimentId }) {
   const { status } = await experimentsService.cancelExperiment(userId, experimentId, { grantId });
@@ -415,33 +478,42 @@ const TOOLS = {
     }),
     run: validateStrategy,
   },
+  get_sweep_params: {
+    title: 'Ver qué se puede barrer', scope: 'read', hints: READ,
+    description: 'Qué parámetros de una versión admite run_sweep, con sus límites si los declara, cuántas combinaciones caben en un barrido y qué parte final del periodo queda reservada.',
+    input: z.strictObject({ versionId: id('La versión.') }),
+    run: getSweepParams,
+  },
   run_experiment: {
     title: 'Probar una versión', scope: 'research', hints: { ...WRITE, idempotentHint: true }, audited: true,
     description: 'Pone en cola una prueba de una versión con velas históricas de Hyperliquid. Devuelve enlaces para que la persona la vea en el Laboratorio y en la gráfica.',
     input: z.strictObject({
       versionId: id('La versión que se prueba.'),
-      idempotencyKey: z.string().regex(/^[\w.:-]{1,100}$/, 'debe tener de 1 a 100 letras, números o . _ : -')
-        .describe('Una distinta por prueba. Repetir la misma petición con la misma clave devuelve el experimento ya creado.'),
+      idempotencyKey,
       hypothesis: z.string().max(2_000).optional().describe('Qué esperas que pase y por qué.'),
-      config: z.strictObject({
-        asset: z.string().max(40).describe('Como en Hyperliquid, por ejemplo BTC.'),
-        timeframe: z.string().max(10).describe('Por ejemplo 15m, 1h o 4h.'),
-        from: instant.describe('Inicio, por ejemplo 2025-01-01.'),
-        to: instant.describe('Fin.'),
-        sizingMode: z.enum(['usd', 'pct_equity']).optional(),
-        sizeUsd: z.number().optional(),
-        pctEquity: z.number().optional(),
-        leverage: z.number().optional(),
-        marginMode: z.enum(['cross', 'isolated']).optional(),
-        stopLossPct: z.number().optional(),
-        takeProfitPct: z.number().optional(),
-        feeBps: z.number().optional().describe('Comisión por operación, en puntos básicos. Por defecto, 0.'),
-        slippageBps: z.number().optional().describe('Deslizamiento por operación, en puntos básicos. Por defecto, 0.'),
-      }),
+      config: experimentConfig,
       params: paramsField.optional().describe('Solo los que cambian respecto a los de la versión.'),
       repeat: z.boolean().optional().describe('true calcula de nuevo aunque ya haya un resultado idéntico.'),
     }),
     run: runExperiment,
+  },
+  run_sweep: {
+    title: 'Barrer parámetros', scope: 'research', hints: { ...WRITE, idempotentHint: true }, audited: true,
+    description: 'Pone en cola un barrido (kind sweep: una prueba por combinación) o un walk-forward (kind walk_forward: en cada ventana elige la combinación con más beneficio neto en el entrenamiento y solo prueba esa en el tramo siguiente). Ninguno usa el último 30 % del periodo. Mira antes get_sweep_params. Cuenta como una prueba nueva del cupo de la persona y espera detrás de las suyas. get_experiment da el resultado; de un walk-forward, solo las pruebas de cada ventana.',
+    input: z.strictObject({
+      versionId: id('La versión que se barre.'),
+      idempotencyKey,
+      kind: z.enum(['sweep', 'walk_forward']),
+      ranges: z.record(z.string().max(40), z.unknown())
+        .describe('Por parámetro, { "values": [...] } o { "from": 10, "to": 30, "step": 5 }. Solo los que cambian.'),
+      windows: z.int().min(1).max(12).optional().describe('Walk-forward: cuántas ventanas seguidas, sin solaparse.'),
+      trainPct: z.int().min(50).max(90).optional().describe('Walk-forward: qué parte de cada ventana es de entrenamiento. Por defecto, 70.'),
+      hypothesis: z.string().max(2_000).optional().describe('Qué esperas que pase y por qué.'),
+      config: experimentConfig,
+      params: paramsField.optional().describe('Los que cambian respecto a los de la versión, iguales en todas las combinaciones.'),
+      repeat: z.boolean().optional().describe('true calcula de nuevo aunque ya haya un resultado idéntico.'),
+    }),
+    run: runSweep,
   },
   cancel_experiment: {
     title: 'Cancelar una prueba', scope: 'research', hints: { ...WRITE, destructiveHint: true, idempotentHint: true }, audited: true,

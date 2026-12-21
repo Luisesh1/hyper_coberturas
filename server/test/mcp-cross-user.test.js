@@ -19,6 +19,7 @@ const { DATABASE_URL, LONG, PERIOD, finish, start, toolCall } = require('./helpe
 const skip = !DATABASE_URL && 'TEST_DATABASE_URL no definido';
 const SECRET = 'ANA-PRIVADO';
 const MISSING = 99_999;
+const SWEEP = { period: { values: [10, 20] } };
 
 /** Todo lo de Ana, en un texto: si cambia una fila suya, cambia. */
 async function snapshotOf(pool, userId) {
@@ -101,6 +102,9 @@ test('cada herramienta del registro, con lo de otra persona: como si no existier
     ],
     validate_strategy: [[{ strategyId: 1 }, { strategyId: MISSING }]],
     run_experiment: [[{ versionId: 1001, idempotencyKey: 'hecha', config: PERIOD }, { versionId: MISSING, idempotencyKey: 'hecha', config: PERIOD }]],
+    // Una llamada de más agotaría las 60 por minuto de la conexión: un caso de cada.
+    get_sweep_params: [[{ versionId: a.v2 }, { versionId: MISSING }]],
+    run_sweep: [[{ versionId: 1001, idempotencyKey: 'wf', kind: 'walk_forward', ranges: SWEEP, windows: 2, config: PERIOD }, { versionId: MISSING, idempotencyKey: 'wf', kind: 'walk_forward', ranges: SWEEP, windows: 2, config: PERIOD }]],
     cancel_experiment: [[{ experimentId: a.pending }, { experimentId: MISSING }]],
     record_decision: [
       [{ versionId: 1001, decision: 'descartar', reason: 'porque sí' }, { versionId: MISSING, decision: 'descartar', reason: 'porque sí' }],
@@ -189,6 +193,7 @@ test('con solo lectura, ninguna herramienta de escritura del registro hace nada;
     save_version: { strategyId: 1, code: LONG },
     validate_strategy: { strategyId: 1 },
     run_experiment: { versionId: 1001, idempotencyKey: 'solo-lectura', config: PERIOD },
+    run_sweep: { versionId: 1001, idempotencyKey: 'solo-lectura', kind: 'sweep', ranges: SWEEP, config: PERIOD },
     cancel_experiment: { experimentId: a.pending },
     record_decision: { versionId: 1001, decision: 'descartar', reason: 'porque sí' },
   };
