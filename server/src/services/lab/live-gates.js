@@ -9,7 +9,8 @@
  *   da ahora el motivo (`waiverReason`, al menos MIN_WAIVER visibles), que queda como
  *   decisión `excepcion`. Al cambiar de versión, de activo o de temporalidad, el bot
  *   pierde la excepción. Un bot 'pre_lab' que aún no tenía versión la conserva solo
- *   para la primera que se le fija, con el mismo activo y temporalidad (carryPreLab).
+ *   para la primera que se le fija, con la misma estrategia, activo y temporalidad
+ *   (carryPreLab; la estrategia la comprueba quien la llama).
  */
 const db = require('../../db');
 const decisionsRepository = require('../../repositories/strategy-decisions.repository');

@@ -37,7 +37,8 @@ const SELECT_BASE = `
          a.address AS account_address,
          bt.summary_json AS backtest_summary_json,
          -- Excepción a los requisitos para su versión, activo y temporalidad de ahora
-         -- (lab/live-gates.js). Sin versión, la de antes del Laboratorio, si la tiene.
+         -- (lab/live-gates.js). Sin versión se enseña la de antes del Laboratorio, si la
+         -- tiene, pero no basta para activarlo: antes hay que fijarle una versión.
          (SELECT e.reason FROM bot_gate_exemptions e
            WHERE e.bot_id = b.id AND e.version_id IS NOT DISTINCT FROM b.strategy_version_id
              AND e.asset = b.asset AND e.timeframe = b.timeframe

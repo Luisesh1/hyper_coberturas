@@ -549,11 +549,21 @@ test('un bot anterior al Laboratorio sin versión conserva la excepción solo pa
   assert.equal(second.gateExemptReason, null);
   await assert.rejects(botRegistry.activate(1, kept, { actor: person }), /No cumple los requisitos/);
 
+  // Con otra estrategia en el mismo guardado, tampoco: no es el código que ejecutaba.
+  const switched = await legacy('ETH');
+  await pool.query(`INSERT INTO bot_gate_exemptions (bot_id, version_id, asset, timeframe, reason, created_at) VALUES ($1, NULL, 'ETH', '1h', 'pre_lab', 1)`, [switched]);
+  const other1 = await botsService.updateBot(1, switched, { strategyId: 1, accountId: 1, asset: 'ETH', timeframe: '1h', sizeUsd: 100, leverage: 1, params: {}, acceptParity: true }, { actor: person });
+  assert.equal(other1.strategyId, 1);
+  assert.ok(other1.version?.id);
+  assert.equal(other1.gateExemptReason, null);
+  await assert.rejects(botRegistry.activate(1, switched, { actor: person }), (error) => error.status === 400 && /No cumple los requisitos/.test(error.message));
+  assert.equal((await pool.query('SELECT 1 FROM bot_gate_exemptions WHERE bot_id = $1', [switched])).rowCount, 1, 'solo la de sin versión');
+
   // Si cambia de activo antes de fijar la versión, tampoco.
   await pool.query("UPDATE bot_instances SET asset = 'ETH' WHERE id = $1", [moved]);
   const other = await botsService.updateBotVersion(1, moved, { actor: person, acceptParity: true });
   assert.equal(other.gateExemptReason, null);
-  const { rows } = await pool.query('SELECT bot_id, version_id, asset, timeframe, reason FROM bot_gate_exemptions ORDER BY id');
+  const { rows } = await pool.query('SELECT bot_id, version_id, asset, timeframe, reason FROM bot_gate_exemptions WHERE bot_id = ANY($1) ORDER BY id', [[kept, moved]]);
   assert.deepEqual(rows, [
     { bot_id: kept, version_id: null, asset: 'BTC', timeframe: '1h', reason: 'pre_lab' },
     { bot_id: moved, version_id: null, asset: 'SOL', timeframe: '1h', reason: 'pre_lab' },

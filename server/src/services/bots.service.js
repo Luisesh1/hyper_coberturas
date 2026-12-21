@@ -388,7 +388,7 @@ async function createBot(userId, input, { actor = null } = {}) {
  * que aún no tiene versión. `expectedUpdatedAt`: el `updatedAt` que se leyó; si ya es otro, 409.
  * `actor`: la persona con sesión web; un bot `legacy` pasa a `parity` solo si
  * `input.acceptParity` (ver resolveProfile). Al fijarle la primera versión, un bot
- * anterior al Laboratorio conserva su excepción si no cambia de activo ni de
+ * anterior al Laboratorio conserva su excepción si no cambia de estrategia, activo ni
  * temporalidad (live-gates.js, carryPreLab).
  */
 async function updateBot(userId, botId, { expectedUpdatedAt = null, ...input }, { actor = null } = {}) {
@@ -424,7 +424,10 @@ async function updateBot(userId, botId, { expectedUpdatedAt = null, ...input }, 
     strategyVersionId, withoutPosition, emptyWallet, expectedUpdatedAt: row.updated_at, executionProfile,
   }));
   if (!saved) throw new NotFoundError('Bot no encontrado');
-  await liveGates.carryPreLab({ botId: row.id, hadVersion: current.version != null, versionId: strategyVersionId, asset: bot.asset, timeframe: bot.timeframe });
+  // Solo con su misma estrategia: es el código que ya ejecutaba. Con otra, no.
+  if (bot.strategyId === current.strategyId) {
+    await liveGates.carryPreLab({ botId: row.id, hadVersion: current.version != null, versionId: strategyVersionId, asset: bot.asset, timeframe: bot.timeframe });
+  }
   await reloadRuntime(userId, row.id, { withoutPosition });
   return getBot(userId, row.id);
 }
