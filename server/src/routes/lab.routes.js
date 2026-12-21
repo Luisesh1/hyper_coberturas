@@ -2,10 +2,12 @@ const { Router } = require('express');
 const { rateLimit } = require('express-rate-limit');
 const abortable = require('../middleware/abortable');
 const asyncHandler = require('../middleware/async-handler');
-const { authenticate } = require('../middleware/auth.middleware');
+const { authenticate, requireSuperuser } = require('../middleware/auth.middleware');
 const { respondWithBacktest } = require('../services/backtest-delivery');
 const chartSimulation = require('../services/lab/chart-simulation.service');
 const decisionsService = require('../services/lab/decisions.service');
+const gatesService = require('../services/lab/gates.service');
+const labPolicy = require('../services/lab/lab-policy.service');
 const experimentsService = require('../services/lab/experiments.service');
 const experimentWorker = require('../services/lab/experiment-worker.service');
 const { respondWithRead } = require('../services/lab/result-reads');
@@ -97,6 +99,23 @@ router.get('/strategies/:id/decisions', asyncHandler(async (req, res) => {
 router.post('/strategies/:id/decisions', asyncHandler(async (req, res) => {
   const data = await decisionsService.recordDecision(req.user.userId, req.body, { strategyId: req.params.id });
   res.status(201).json({ success: true, data });
+}));
+
+// Requisitos para pasar a real: los lee cualquiera; solo un superuser los cambia
+// (lo comprueba también el servicio, que deja constancia de quién y qué).
+router.get('/policy', asyncHandler(async (_req, res) => {
+  res.json({ success: true, data: await labPolicy.getPolicy() });
+}));
+
+router.put('/policy', requireSuperuser, asyncHandler(async (req, res) => {
+  res.json({ success: true, data: await labPolicy.updatePolicy(req.user, req.body) });
+}));
+
+/** ?versionId&asset&timeframe&accountId: qué requisitos cumple esa versión para operar en real. */
+router.get('/gates', asyncHandler(async (req, res) => {
+  const { versionId, asset, timeframe, accountId } = req.query;
+  const data = await gatesService.evaluateGates(req.user.userId, { versionId, asset, timeframe, accountId });
+  res.json({ success: true, data });
 }));
 
 router.post('/simulate', abortable(async (req, res, signal) => {

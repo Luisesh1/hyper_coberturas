@@ -35,6 +35,7 @@ const marketDataService = require('../market-data.service');
 const strategyEngine = require('../strategy-engine.service');
 const fundingService = require('./funding.service');
 const runInputs = require('./run-inputs.service');
+const policyService = require('./lab-policy.service');
 const versionsService = require('./strategy-versions.service');
 const versionsRepository = require('../../repositories/strategy-versions.repository');
 const shadowRepository = require('../../repositories/shadow-bots.repository');
@@ -59,6 +60,10 @@ const MAX_GAPS = 200;
 // Fallos seguidos de la estrategia en la misma vela antes de pararla (sin saltarla).
 const MAX_STRATEGY_FAILURES = 3;
 const MAX_CACHED = 100;
+// Costes si no se indican: los que propone el Laboratorio para un experimento
+// (client/src/pages/Lab/lib/runConfig.js). Una sombra a 0 no cuenta como evidencia.
+const DEFAULT_FEE_BPS = 4.5;
+const DEFAULT_SLIPPAGE_BPS = 2;
 
 const emitter = new EventEmitter();
 const versions = new Map(); // `${userId}:${versionId}` → versión (inmutable)
@@ -202,7 +207,7 @@ async function listShadows(userId) {
  * Inicia una sombra de la versión `versionId` con `config` (activo, temporalidad,
  * tamaño, apalancamiento, margen, SL/TP y costes) y `equityUsd` de capital simulado.
  * `tokenId`: la aplicación (MCP) que la inicia. Una versión ajena es un 404; con
- * `config.shadows.maxActivePerUser` activas, 400.
+ * las sombras activas que admite lab_policy (5), 400. Sin costes, los del Laboratorio.
  */
 async function startShadow(userId, input = {}) {
   const { versionId, config: shadow, equityUsd, tokenId } = parse(startShadowSchema, input);
@@ -232,7 +237,7 @@ async function startShadow(userId, input = {}) {
       cursor: null,
       lastCandleTime: null,
       processedCandles: 0,
-      costs: { feeBps: shadow.feeBps ?? 0, slippageBps: shadow.slippageBps ?? 0 },
+      costs: { feeBps: shadow.feeBps ?? DEFAULT_FEE_BPS, slippageBps: shadow.slippageBps ?? DEFAULT_SLIPPAGE_BPS },
       market: null,
       simulator: null,
       strategy: null,
@@ -243,7 +248,7 @@ async function startShadow(userId, input = {}) {
       failures: null,
       lastStep: null,
     },
-  }, { maxActive: config.shadows.maxActivePerUser });
+  }, { maxActive: (await policyService.getPolicy()).maxActiveShadows });
   const bot = await getShadow(userId, id);
   publish('started', bot);
   return bot;
@@ -567,6 +572,8 @@ function forget() {
 }
 
 module.exports = {
+  DEFAULT_FEE_BPS,
+  DEFAULT_SLIPPAGE_BPS,
   MAX_CANDLES_PER_TURN,
   _forget: forget,
   _publishForTests: publish,

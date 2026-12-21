@@ -91,6 +91,10 @@ const CASES = {
     { path: () => '/lab/strategies/OWN_STRATEGY/decisions', body: ({ own, experiment }) => decide(own.version, [experiment]), owner: false },
   ],
   'POST /lab/simulate': { path: () => '/lab/simulate', body: ({ version }) => ({ versionId: version, config: { ...RUN_CONFIG, datasource: 'binance' } }) },
+  'GET /lab/policy': { kind: 'list' },
+  // Los requisitos no son de nadie: los cambia solo un superuser (lab-gates.test.js).
+  'PUT /lab/policy': { kind: 'own', body: () => ({ shadowMinDays: 14 }) },
+  'GET /lab/gates': { path: ({ version }) => `/lab/gates?versionId=${version}&asset=BTC&timeframe=1h` },
   'POST /lab/experiments/:id/cancel': { path: ({ experiment }) => `/lab/experiments/${experiment}/cancel` },
 
   'POST /bots/': [

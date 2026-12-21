@@ -1,0 +1,295 @@
+/**
+ * Requisitos para pasar a real (fase 5, tarea 2): backtest, sombra y cuenta, con
+ * las fronteras exactas. El reloj se pasa como `now`: nada depende de la hora real.
+ *
+ * Contra Postgres real solo con BOTS_TEST_DATABASE_URL.
+ */
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const http = require('node:http');
+const express = require('express');
+const { createSchema } = require('./helpers/pg-schema');
+
+const DATABASE_URL = process.env.BOTS_TEST_DATABASE_URL;
+const skip = !DATABASE_URL && 'BOTS_TEST_DATABASE_URL no definido';
+
+const HOUR = 3_600_000;
+const DAY = 24 * HOUR;
+const BASE = Date.UTC(2026, 9, 1);
+const NOW = Date.UTC(2026, 11, 20);
+// Periodo del backtest: 1.000 velas de 1h. El 30 % reservado empieza en la 700.
+const FROM = BASE;
+const TO = BASE + (1_000 * HOUR);
+const RESERVED_FROM = BASE + (700 * HOUR);
+const WALLET = (n) => `0x${String(n).repeat(40)}`;
+const COSTS = { feeBps: 4.5, slippageBps: 2 };
+
+async function setup(t) {
+  const pool = await createSchema(t, DATABASE_URL);
+  await pool.query(`INSERT INTO users(id,username,password_hash,name,role,created_at,updated_at)
+    VALUES (1,'u1','x','U1','user',1,1),(2,'u2','x','U2','user',1,1),(3,'admin','x','A','superuser',1,1)`);
+  await pool.query(`INSERT INTO strategies(id,user_id,name,script_source,default_params_json,created_at,updated_at)
+    VALUES (1,1,'Principal','x','{}',1,1),(2,2,'Ajena','x','{}',1,1)`);
+  await pool.query(`INSERT INTO strategy_versions(id,strategy_id,number,script_source,params_json,contract,content_hash,created_by_user_id,created_at)
+    VALUES (1,1,1,'x','{}','v2','h1',1,1),(2,1,2,'y','{}','v2','h2',1,1),(3,2,1,'x','{}','v2','h3',2,1)`);
+  await pool.query(`INSERT INTO hyperliquid_accounts(id,user_id,alias,address,private_key_encrypted,created_at,updated_at)
+    VALUES (1,1,'Bots','${WALLET(1)}','x',1,1),(2,1,'Cobertura','${WALLET(2)}','x',1,1),
+           (3,1,'Libre','${WALLET(3)}','x',1,1),(4,2,'Ajena','${WALLET(4)}','x',1,1)`);
+  await pool.query(`INSERT INTO wallet_purposes(address,purpose,assigned_at)
+    VALUES ('${WALLET(1)}','bots',1),('${WALLET(2)}','hedge',1),('${WALLET(4)}','bots',1)`);
+  const gates = require('../src/services/lab/gates.service');
+  return { pool, gates };
+}
+
+/** `count` operaciones cerradas; las `reserved` últimas empiezan en el periodo reservado. */
+function operations(count, { reserved = 5, reservedPnl = 1, pnl = -1 } = {}) {
+  return Array.from({ length: count }, (_, i) => {
+    const isReserved = i >= count - reserved;
+    const entry = isReserved ? RESERVED_FROM + ((i - (count - reserved)) * 10 * HOUR) : FROM + (i * 10 * HOUR);
+    return {
+      id: `pos-${i + 1}`, side: 'long', entry: { time: entry, price: 100, reason: null },
+      exits: [{ time: entry + HOUR, price: 101, qty: 1, reason: 'signal', pnl: isReserved ? reservedPnl : pnl }],
+      qty: 1, stop: [], takeProfit: [], fees: 0.1, funding: 0, pnl: isReserved ? reservedPnl : pnl, status: 'closed',
+    };
+  });
+}
+
+let nextExperiment = 1;
+async function backtest(pool, {
+  userId = 1, versionId = 1, strategyId = 1, asset = 'BTC', timeframe = '1h', costs = COSTS, fundingComplete = true,
+  ops = operations(30), kind = 'single', params = {}, partial = false,
+} = {}) {
+  const id = nextExperiment++;
+  const config = { asset, timeframe, datasource: 'hyperliquid', from: FROM, to: TO, sizingMode: 'usd', sizeUsd: 100, leverage: 1, marginMode: 'cross', ...costs };
+  await pool.query(`INSERT INTO experiments(id,user_id,strategy_id,strategy_version_id,kind,config_json,status,created_at)
+    VALUES ($1,$2,$3,$4,$5,$6,'completed',1)`, [id, userId, strategyId, versionId, kind, config]);
+  const metrics = { trades: ops.length, netPnl: ops.reduce((total, op) => total + op.pnl, 0), funding: { total: 0, complete: fundingComplete } };
+  await pool.query(`INSERT INTO experiment_runs(experiment_id,user_id,ordinal,params_json,from_ms,to_ms,actual_from_ms,actual_to_ms,partial,status,metrics_json,operations_json,created_at,finished_at)
+    VALUES ($1,$2,1,$3,$4,$5,$4,$5,$6,'completed',$7,$8,1,1)`, [id, userId, params, FROM, TO, partial, metrics, JSON.stringify(ops)]);
+  return id;
+}
+
+/** Una sombra guardada que empezó `ageMs` antes de NOW, con `closed` operaciones cerradas. */
+async function shadow(pool, {
+  userId = 1, versionId = 1, strategyId = 1, asset = 'BTC', timeframe = '1h', ageMs = 14 * DAY, closed = 10,
+  costs = COSTS, fundingComplete = true, gaps = [], stoppedAt = null, status = 'active',
+} = {}) {
+  const startedAt = NOW - ageMs;
+  const trades = Array.from({ length: closed }, (_, i) => ({
+    side: 'long', entryPrice: 100, exitPrice: 101, entryTime: startedAt + ((i + 1) * HOUR), exitTime: startedAt + ((i + 1) * HOUR) + 1_000,
+    qty: 1, fees: 0, funding: 0, pnl: 1, positionId: `pos-${i + 1}`, riskHistory: [],
+  }));
+  const state = {
+    version: 1, startedAt, stoppedAt, cursor: null, costs, funding: { complete: fundingComplete, incompleteFrom: fundingComplete ? null : startedAt },
+    simulator: null, trades, droppedTrades: 0, gaps,
+  };
+  const { rows: [row] } = await pool.query(`INSERT INTO bot_instances
+    (user_id,strategy_id,strategy_version_id,mode,execution_profile,asset,timeframe,status,shadow_equity_usd,shadow_state_json,created_at,updated_at)
+    VALUES ($1,$2,$3,'shadow','parity',$4,$5,$6,1000,$7,$8,$8) RETURNING id`,
+  [userId, strategyId, versionId, asset, timeframe, status, state, startedAt]);
+  return row.id;
+}
+
+const INPUT = { versionId: 1, asset: 'BTC', timeframe: '1h', accountId: 1 };
+const gateOf = (result, id) => result.gates.find((gate) => gate.id === id);
+const evaluate = (gates, input = {}, userId = 1) => gates.evaluateGates(userId, { ...INPUT, ...input }, { now: NOW });
+
+test('cumpliendo los tres requisitos está listo; cada uno dice lo conseguido y lo que falta', { skip }, async (t) => {
+  const { pool, gates } = await setup(t);
+  await backtest(pool);
+  await shadow(pool);
+  const result = await evaluate(gates);
+  assert.equal(result.ready, true);
+  assert.deepEqual(result.gates.map(({ id, passed, waivable }) => [id, passed, waivable]), [
+    ['backtest', true, true], ['shadow', true, true], ['account', true, false],
+  ]);
+  const backtestGate = gateOf(result, 'backtest');
+  assert.deepEqual(backtestGate.required, { trades: 30, reservedPct: 30, reservedNetPnlAbove: 0 });
+  assert.equal(backtestGate.current.trades, 30);
+  assert.equal(backtestGate.current.reservedNetPnl, 5);
+  assert.equal(typeof backtestGate.detail, 'string');
+  assert.deepEqual(gateOf(result, 'shadow').required, { days: 14, closedOperations: 10 });
+  assert.deepEqual(gateOf(result, 'shadow').current, { days: 14, closedOperations: 10, shadowId: gateOf(result, 'shadow').current.shadowId });
+});
+
+test('backtest: 29 operaciones no bastan y 30 sí', { skip }, async (t) => {
+  const { pool, gates } = await setup(t);
+  await backtest(pool, { ops: operations(29) });
+  let gate = gateOf(await evaluate(gates), 'backtest');
+  assert.equal(gate.passed, false);
+  assert.equal(gate.current.trades, 29);
+  assert.match(gate.detail, /29 de 30 operaciones/);
+  await backtest(pool, { ops: operations(30) });
+  gate = gateOf(await evaluate(gates), 'backtest');
+  assert.equal(gate.passed, true);
+  assert.equal(gate.current.trades, 30);
+});
+
+test('backtest: el neto del 30 % reservado tiene que ser positivo, no cero', { skip }, async (t) => {
+  const { pool, gates } = await setup(t);
+  // Neto total positivo, pero el reservado pierde: no vale.
+  await backtest(pool, { ops: operations(40, { reservedPnl: -1, pnl: 5 }) });
+  await backtest(pool, { ops: operations(40, { reservedPnl: 0, pnl: 5 }) });
+  const gate = gateOf(await evaluate(gates), 'backtest');
+  assert.equal(gate.passed, false);
+  assert.equal(gate.current.reservedNetPnl, 0);
+  assert.match(gate.detail, /reservado/);
+});
+
+test('backtest: otro activo, temporalidad o versión, sin costes, funding incompleto o un barrido no valen', { skip }, async (t) => {
+  const { pool, gates } = await setup(t);
+  await backtest(pool, { asset: 'ETH' });
+  await backtest(pool, { timeframe: '4h' });
+  await backtest(pool, { versionId: 2 });
+  await backtest(pool, { params: { rapida: 5 } });
+  await backtest(pool, { kind: 'sweep' });
+  await backtest(pool, { partial: true });
+  await backtest(pool, { fundingComplete: false });
+  await backtest(pool, { userId: 2, strategyId: 2, versionId: 3 });
+  let gate = gateOf(await evaluate(gates), 'backtest');
+  assert.equal(gate.passed, false);
+  assert.match(gate.detail, /funding/);
+  await backtest(pool, { costs: { feeBps: 0, slippageBps: 2 } });
+  await backtest(pool, { costs: { feeBps: 4.5, slippageBps: 0 } });
+  gate = gateOf(await evaluate(gates), 'backtest');
+  assert.equal(gate.passed, false);
+  assert.equal(gate.current.trades, 0);
+  assert.match(gate.detail, /sin comisión o sin deslizamiento/);
+  // La de otro activo sí vale para ese activo.
+  assert.equal(gateOf(await evaluate(gates, { asset: 'ETH' }), 'backtest').passed, true);
+});
+
+test('sombra: 13 días y 23 horas no bastan, 14 días sí; 9 operaciones cerradas no, 10 sí', { skip }, async (t) => {
+  const { pool, gates } = await setup(t);
+  await shadow(pool, { ageMs: (13 * DAY) + (23 * HOUR) });
+  let gate = gateOf(await evaluate(gates), 'shadow');
+  assert.equal(gate.passed, false);
+  assert.equal(gate.current.days, 13.96);
+  assert.match(gate.detail, /13 días y 23 h de 14 días/);
+  await shadow(pool, { closed: 9 });
+  gate = gateOf(await evaluate(gates), 'shadow');
+  assert.equal(gate.passed, false);
+  await shadow(pool, { ageMs: 14 * DAY, closed: 10, status: 'stopped', stoppedAt: NOW });
+  gate = gateOf(await evaluate(gates), 'shadow');
+  assert.equal(gate.passed, true);
+  assert.deepEqual([gate.current.days, gate.current.closedOperations], [14, 10]);
+});
+
+test('sombra: los huecos no cuentan, ni otro activo, versión o temporalidad, ni sin costes o con funding incompleto', { skip }, async (t) => {
+  const { pool, gates } = await setup(t);
+  // 14 días con 1 h sin velas: 13 d 23 h.
+  await shadow(pool, { gaps: [{ from: NOW - DAY, to: NOW - DAY + HOUR, missingCandles: 1, reason: 'missing_candles', detectedAt: NOW }] });
+  // 10 cerradas, pero una estuvo abierta durante un hueco: 9.
+  const start = NOW - (20 * DAY);
+  await shadow(pool, { ageMs: 20 * DAY, gaps: [{ from: start + HOUR + 500, to: start + HOUR + 600, missingCandles: 1, reason: 'missing_candles', detectedAt: NOW }] });
+  await shadow(pool, { asset: 'ETH' });
+  await shadow(pool, { versionId: 2 });
+  await shadow(pool, { timeframe: '15m' });
+  await shadow(pool, { userId: 2, strategyId: 2, versionId: 3 });
+  await shadow(pool, { fundingComplete: false });
+  let gate = gateOf(await evaluate(gates), 'shadow');
+  assert.equal(gate.passed, false);
+  await shadow(pool, { costs: { feeBps: 0, slippageBps: 0 } });
+  gate = gateOf(await evaluate(gates), 'shadow');
+  assert.equal(gate.passed, false);
+  assert.match(gate.detail, /sin costes/);
+});
+
+test('cuenta: solo una de bots, propia y sin otro bot activo en el activo; nunca admite excepción', { skip }, async (t) => {
+  const { pool, gates } = await setup(t);
+  await backtest(pool);
+  await shadow(pool);
+  const accountGate = async (accountId, asset = 'BTC') => gateOf(await evaluate(gates, { accountId, asset }), 'account');
+  for (const accountId of [2, 3, 4, 999, null]) {
+    const gate = await accountGate(accountId);
+    assert.equal(gate.passed, false, `cuenta ${accountId}`);
+    assert.equal(gate.waivable, false);
+    assert.equal(typeof gate.detail, 'string');
+  }
+  assert.match((await accountGate(2)).detail, /coberturas/);
+  assert.equal((await accountGate(1)).passed, true);
+  // Otro bot real activo en el mismo activo y cuenta.
+  await pool.query(`INSERT INTO bot_instances (user_id,strategy_id,strategy_version_id,hyperliquid_account_id,asset,status,created_at,updated_at)
+    VALUES (1,1,1,1,'BTC','active',1,1)`);
+  const busy = await accountGate(1);
+  assert.equal(busy.passed, false);
+  assert.equal(busy.current.otherLiveBots, 1);
+  assert.equal((await accountGate(1, 'ETH')).passed, true);
+  const result = await evaluate(gates, { accountId: 2 });
+  assert.equal(result.ready, false);
+});
+
+test('una versión ajena es como si no existiera', { skip }, async (t) => {
+  const { gates } = await setup(t);
+  await assert.rejects(evaluate(gates, { versionId: 3 }), { status: 404 });
+  await assert.rejects(evaluate(gates, { versionId: 1 }, 2), { status: 404 });
+});
+
+test('los valores los cambia solo un superuser, queda quién y qué, y se aplican', { skip }, async (t) => {
+  const { pool, gates } = await setup(t);
+  const policy = require('../src/services/lab/lab-policy.service');
+  assert.deepEqual(await policy.getPolicy(), {
+    backtestMinTrades: 30, backtestReservedPct: 30, shadowMinDays: 14, shadowMinClosedOperations: 10, maxActiveShadows: 5,
+    updatedAt: null, updatedByUserId: null,
+  });
+  await assert.rejects(policy.updatePolicy({ userId: 1, role: 'user' }, { backtestMinTrades: 29 }), { status: 403 });
+  await assert.rejects(policy.updatePolicy({ userId: 3, role: 'superuser' }, { backtestMinTrades: 0 }), { status: 400 });
+  await assert.rejects(policy.updatePolicy({ userId: 3, role: 'superuser' }, { inventado: 1 }), { status: 400 });
+  const updated = await policy.updatePolicy({ userId: 3, role: 'superuser' }, { backtestMinTrades: 29 }, { now: NOW });
+  assert.equal(updated.backtestMinTrades, 29);
+  assert.equal(updated.updatedByUserId, 3);
+  const { rows: changes } = await pool.query('SELECT user_id, before_json, after_json, created_at FROM lab_policy_changes');
+  assert.equal(changes.length, 1);
+  assert.deepEqual([changes[0].user_id, changes[0].before_json.backtestMinTrades, changes[0].after_json.backtestMinTrades, Number(changes[0].created_at)], [3, 30, 29, NOW]);
+  await assert.rejects(pool.query('UPDATE lab_policy_changes SET user_id = 1'), /solo se añaden/);
+  await backtest(pool, { ops: operations(29) });
+  const gate = gateOf(await evaluate(gates), 'backtest');
+  assert.equal(gate.passed, true);
+  assert.equal(gate.required.trades, 29);
+});
+
+test('rutas: cualquiera lee los requisitos y los suyos; cambiarlos exige superuser', { skip }, async (t) => {
+  const { pool } = await setup(t);
+  await backtest(pool);
+  const authService = require('../src/services/auth.service');
+  const { errorHandler } = require('../src/middleware/errorHandler');
+  const labRoutes = require('../src/routes/lab.routes');
+  t.mock.method(authService, 'validateSessionToken', async (token) => ({ userId: Number(token), role: token === '3' ? 'superuser' : 'user', active: true }));
+  const app = express();
+  app.use(express.json());
+  app.use('/api/lab', labRoutes);
+  app.use(errorHandler);
+  const server = http.createServer(app);
+  await new Promise((resolve) => { server.listen(0, '127.0.0.1', resolve); });
+  t.after(() => server.close());
+  const api = async (user, method, path, body) => {
+    const response = await fetch(`http://127.0.0.1:${server.address().port}/api/lab${path}`, {
+      method, headers: { authorization: `Bearer ${user}`, 'content-type': 'application/json' }, body: body && JSON.stringify(body),
+    });
+    return { status: response.status, body: await response.json() };
+  };
+  assert.equal((await api(1, 'GET', '/policy')).body.data.backtestMinTrades, 30);
+  assert.equal((await api(1, 'PUT', '/policy', { backtestMinTrades: 31 })).status, 403);
+  const changed = await api(3, 'PUT', '/policy', { shadowMinDays: 21 });
+  assert.equal(changed.status, 200);
+  assert.equal(changed.body.data.shadowMinDays, 21);
+  const evaluated = await api(1, 'GET', '/gates?versionId=1&asset=BTC&timeframe=1h&accountId=1');
+  assert.equal(evaluated.status, 200);
+  assert.equal(evaluated.body.data.gates.find(({ id }) => id === 'backtest').passed, true);
+  assert.equal((await api(2, 'GET', '/gates?versionId=1&asset=BTC&timeframe=1h&accountId=1')).status, 404);
+  assert.equal((await api(1, 'GET', '/gates?versionId=1&asset=BTC')).status, 400);
+});
+
+test('la sombra toma los costes del laboratorio si no se indican, y el límite de la política', { skip }, async (t) => {
+  const { pool } = await setup(t);
+  const runtime = require('../src/services/lab/shadow-runtime');
+  const policy = require('../src/services/lab/lab-policy.service');
+  const config = { asset: 'BTC', timeframe: '1h', sizingMode: 'usd', sizeUsd: 100, leverage: 1 };
+  const bot = await runtime.startShadow(1, { versionId: 1, config, equityUsd: 1_000 });
+  assert.deepEqual(bot.shadow.costs, { feeBps: 4.5, slippageBps: 2 });
+  await policy.updatePolicy({ userId: 3, role: 'superuser' }, { maxActiveShadows: 1 });
+  await assert.rejects(runtime.startShadow(1, { versionId: 1, config, equityUsd: 1_000 }), (error) => error.status === 400 && /1 sombras/.test(error.message));
+  await pool.query("UPDATE bot_instances SET status = 'stopped'");
+  const free = await runtime.startShadow(1, { versionId: 1, config: { ...config, feeBps: 0, slippageBps: 0 }, equityUsd: 1_000 });
+  assert.deepEqual(free.shadow.costs, { feeBps: 0, slippageBps: 0 });
+});
