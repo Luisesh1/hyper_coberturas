@@ -545,3 +545,15 @@ test('si el filtro no se puede instalar no corre ningún trabajo, y /health dice
   assert.equal(health.status, 503);
   assert.match(health.body.error, /No puede aislar los scripts: .+/);
 });
+
+test('la imagen del ejecutor fija la versión de setpriv y no se construye si el filtro no aísla', () => {
+  const dockerfile = fs.readFileSync(path.join(SERVER_DIR, 'Dockerfile'), 'utf8');
+  const stage = dockerfile.split(/^FROM /m).find((text) => /AS runner$/m.test(text.split('\n')[0]));
+  const install = stage.match(/^RUN apk add(?:[^\n]*\\\n)*[^\n]*/m)[0];
+  assert.match(stage, /^ARG SETPRIV_VERSION=\d+\.\d+(\.\d+)?-r\d+$/m);
+  assert.match(install, /"setpriv=\$\{SETPRIV_VERSION\}"/);
+  // En el mismo RUN y encadenado con &&: si falla, no hay imagen.
+  assert.match(install, /&& \/bin\/setpriv --help \| grep -q -- --seccomp-filter/);
+  assert.match(install, /&& \/bin\/setpriv --no-new-privs --seccomp-filter \/app\/strategy\.seccomp node src\/strategy-runner\/strategy-probe\.js/);
+  assert.ok(!/;/.test(install), 'sin «;», que seguiría tras un fallo');
+});

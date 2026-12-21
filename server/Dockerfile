@@ -48,7 +48,15 @@ COPY --from=production-deps /app/node_modules/acorn node_modules/acorn
 # a+rX: los scripts corren con otros usuarios y Node lee este codigo como ellos.
 # Filtro seccomp de los scripts: sin sockets, ni siquiera por loopback. Lo instala el
 # setpriv de util-linux; si faltara, el ejecutor no correria nada y lo diria en /health.
-RUN apk add --no-cache setpriv && node src/strategy-runner/seccomp-filter.js /app/strategy.seccomp
+# Version fija (la de Alpine 3.23 de la imagen base): uno sin --seccomp-filter, o en otra
+# ruta, dejaria sin ejecutor tambien a los bots. Si Alpine la retira, el build falla:
+# subirla aqui tras comprobarla. El build tambien falla si setpriv no instala el filtro
+# o si un proceso con el filtro aun puede abrir sockets o mandar senales.
+ARG SETPRIV_VERSION=2.41.6-r1
+RUN apk add --no-cache "setpriv=${SETPRIV_VERSION}" \
+ && node src/strategy-runner/seccomp-filter.js /app/strategy.seccomp \
+ && /bin/setpriv --help | grep -q -- --seccomp-filter \
+ && /bin/setpriv --no-new-privs --seccomp-filter /app/strategy.seccomp node src/strategy-runner/strategy-probe.js
 RUN chmod -R a+rX /app && install -d -o root -g node -m 0750 /run/strategy
 # Root con el grupo node, solo para dar a cada script un usuario propio: hueco N =
 # 20000 + N. Sin root, el ejecutor no arranca. docker-compose le quita las
