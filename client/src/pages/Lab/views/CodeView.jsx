@@ -10,6 +10,7 @@ import { Tag } from '../components/Tag';
 import { TrialPanel } from '../components/TrialPanel';
 import { ValidationResult } from '../components/ValidationResult';
 import { useStrategyDefinition } from '../hooks/useStrategyDefinition';
+import { describeExtraSeriesProblem } from '../lib/extraSeries';
 import { describeLabError } from '../lib/labErrors';
 import { strategyPath } from '../labRoutes';
 import ui from '../Lab.module.css';
@@ -26,6 +27,7 @@ function DraftState({ isDirty, base }) {
 export function CodeView({ strategy, draft, trial, savedTrials, base, indicators, bots, onSaveVersion, onTry }) {
   const { form, errors, saveError, isSaving, isDirty } = draft;
   const declared = useStrategyDefinition(form.scriptSource);
+  const seriesProblem = describeExtraSeriesProblem(declared.definition, form.timeframe);
   return (
     <>
       <UnsavedOffer copy={draft.copy} />
@@ -63,6 +65,7 @@ export function CodeView({ strategy, draft, trial, savedTrials, base, indicators
                 hint={declared.definition ? 'Los que declara el código en params. Aquí cambias su valor, no el código.' : undefined}
               />
               {declared.error && <p className={ui.error} role="alert">No se pueden leer los parámetros del código: {describeLabError(declared.error)}</p>}
+              {seriesProblem && <Notice tone="warn">{seriesProblem}</Notice>}
               <StrategyData form={form} errors={errors} onUpdate={draft.update} />
             </div>
           </div>

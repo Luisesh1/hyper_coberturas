@@ -63,4 +63,12 @@ describe('Laboratorio: empezar con una plantilla', () => {
     await userEvent.click(screen.getByText('Guía para escribir estrategias'));
     expect(await screen.findByRole('heading', { name: 'Igual en la prueba y en real' })).toBeTruthy();
   });
+  it('avisa si la estrategia es de 4 h o más y lee las velas de 4 h como tendencia', async () => {
+    const saved = strategy({ id: 9, timeframe: '4h', scriptSource: TWO_TIMEFRAMES.scriptSource, defaultParams: {} });
+    strategiesApi.list.mockResolvedValue([saved]);
+    strategiesApi.getById.mockResolvedValue(saved);
+    strategiesApi.listVersions.mockResolvedValue([]);
+    renderLab('/laboratorio/9/codigo');
+    expect(await screen.findByText(/El código lee velas de 4h y la estrategia es de 4h/)).toBeTruthy();
+  });
 });
