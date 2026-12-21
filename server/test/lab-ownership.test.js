@@ -100,6 +100,13 @@ const CASES = {
   'POST /lab/experiments/:id/cancel': { path: ({ experiment }) => `/lab/experiments/${experiment}/cancel` },
   'POST /lab/live-requests': { path: () => '/lab/live-requests', body: ({ shadow }) => ({ shadowId: shadow }) },
   'GET /lab/live-requests': { kind: 'list' },
+  'GET /lab/shadows': { kind: 'list' },
+  'POST /lab/shadows': {
+    path: () => '/lab/shadows',
+    body: ({ version }) => ({ versionId: version, config: { asset: 'BTC', timeframe: '1h', sizeUsd: 100 }, equityUsd: 1_000 }),
+  },
+  'GET /lab/shadows/:id': { path: ({ shadow }) => `/lab/shadows/${shadow}` },
+  'POST /lab/shadows/:id/stop': { path: ({ shadow }) => `/lab/shadows/${shadow}/stop` },
   'GET /lab/live-requests/:id': { path: ({ liveRequest }) => `/lab/live-requests/${liveRequest}` },
   'POST /lab/live-requests/:id/approve': {
     path: ({ liveRequest }) => `/lab/live-requests/${liveRequest}/approve`,

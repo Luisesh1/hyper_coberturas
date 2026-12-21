@@ -126,7 +126,7 @@ async function backtestGate(userId, { versionId, asset, timeframe }, policy, now
     maxAgeDays: MAX_AGE_DAYS,
   };
   const { rows } = await db.query(
-    `SELECT r.id, r.user_id, r.params_json, r.actual_from_ms, r.actual_to_ms, r.partial, r.metrics_json, e.kind, e.config_json
+    `SELECT r.id, r.user_id, r.params_json, r.actual_from_ms, r.actual_to_ms, r.partial, r.metrics_json, r.created_at, e.kind, e.config_json
        FROM experiment_runs r
        JOIN experiments e ON e.user_id = r.user_id AND e.id = r.experiment_id
       WHERE r.user_id = $1 AND e.strategy_version_id = $2 AND r.status = 'completed'
@@ -153,6 +153,11 @@ async function backtestGate(userId, { versionId, asset, timeframe }, policy, now
     latest = { runId: run.id, ...measured, periodMs: to - from, ageMs: Math.max(0, now - to), periodDays: round((to - from) / DAY), ageDays: round(Math.max(0, now - to) / DAY) };
     break;
   }
+  // Cuántas pruebas válidas hay (sin mirar sus operaciones): quien aprueba ve si se
+  // ha repetido la prueba hasta que una salga bien.
+  const valid = rows.filter((run) => !backtestFlaw(run));
+  const validRuns = valid.length;
+  const validRunsLast7Days = valid.filter((run) => now - Number(run.created_at) <= 7 * DAY).length;
   const missing = [];
   if (latest) {
     if (latest.periodMs < required.minPeriodDays * DAY) missing.push(`su periodo dura ${latest.periodDays} días y tiene que durar al menos ${required.minPeriodDays}`);
@@ -167,6 +172,8 @@ async function backtestGate(userId, { versionId, asset, timeframe }, policy, now
     runId: latest?.runId ?? null,
     periodDays: latest?.periodDays ?? null,
     ageDays: latest?.ageDays ?? null,
+    validRuns,
+    validRunsLast7Days,
   };
   const where = `${asset} ${timeframe}`;
   let detail;
@@ -180,6 +187,9 @@ async function backtestGate(userId, { versionId, asset, timeframe }, policy, now
   detail += ' El cierre forzado al final del periodo no cuenta.';
   const excluded = Object.entries(flaws).map(([flaw, count]) => plural(count, FLAWS[flaw][0], FLAWS[flaw][1]));
   if (excluded.length) detail += ` Más recientes que no valen: ${excluded.join(', ')}.`;
+  if (validRuns > 1) {
+    detail += ` Hay ${validRuns === MAX_CANDIDATES ? `${MAX_CANDIDATES} o más` : validRuns} pruebas válidas de esta versión en ${where}, ${validRunsLast7Days} de ellas en los últimos 7 días: cuenta solo la última.`;
+  }
   if (!latest && rows.length === MAX_CANDIDATES) detail += ` Solo se miran las ${MAX_CANDIDATES} más recientes.`;
   return { id: 'backtest', passed, waivable: true, current, required, detail };
 }

@@ -58,7 +58,7 @@ function operations(count, { reserved = 5, reservedPnl = 1, pnl = -1 } = {}) {
 let nextExperiment = 1;
 async function backtest(pool, {
   userId = 1, versionId = 1, strategyId = 1, asset = 'BTC', timeframe = '1h', costs = COSTS, fundingComplete = true,
-  ops = operations(30), kind = 'single', params = {}, partial = false, from = FROM, to = TO,
+  ops = operations(30), kind = 'single', params = {}, partial = false, from = FROM, to = TO, createdAt = 1,
 } = {}) {
   const id = nextExperiment++;
   const config = { asset, timeframe, datasource: 'hyperliquid', from, to, sizingMode: 'usd', sizeUsd: 100, leverage: 1, marginMode: 'cross', ...costs };
@@ -66,7 +66,7 @@ async function backtest(pool, {
     VALUES ($1,$2,$3,$4,$5,$6,'completed',1)`, [id, userId, strategyId, versionId, kind, config]);
   const metrics = { trades: ops.length, netPnl: ops.reduce((total, op) => total + op.pnl, 0), funding: { total: 0, complete: fundingComplete } };
   await pool.query(`INSERT INTO experiment_runs(experiment_id,user_id,ordinal,params_json,from_ms,to_ms,actual_from_ms,actual_to_ms,partial,status,metrics_json,operations_json,created_at,finished_at)
-    VALUES ($1,$2,1,$3,$4,$5,$4,$5,$6,'completed',$7,$8,1,1)`, [id, userId, params, from, to, partial, metrics, JSON.stringify(ops)]);
+    VALUES ($1,$2,1,$3,$4,$5,$4,$5,$6,'completed',$7,$8,$9,$9)`, [id, userId, params, from, to, partial, metrics, JSON.stringify(ops), createdAt]);
   return id;
 }
 
@@ -285,6 +285,22 @@ test('rutas: cualquiera lee los requisitos y los suyos; cambiarlos exige superus
   assert.equal(evaluated.body.data.gates.find(({ id }) => id === 'backtest').passed, true);
   assert.equal((await api(2, 'GET', '/gates?versionId=1&asset=BTC&timeframe=1h&accountId=1')).status, 404);
   assert.equal((await api(1, 'GET', '/gates?versionId=1&asset=BTC')).status, 400);
+
+  // Sombras: iniciar, ver (con lo que cuenta como evidencia, sin el estado entero) y detener.
+  const started = await api(1, 'POST', '/shadows', { versionId: 1, config: { asset: 'BTC', timeframe: '1h', sizeUsd: 100, leverage: 1 }, equityUsd: 1_000 });
+  assert.equal(started.status, 201, JSON.stringify(started.body));
+  const shadowId = started.body.data.id;
+  assert.equal(started.body.data.mode, 'shadow');
+  assert.equal(started.body.data.shadowState, undefined);
+  assert.deepEqual(Object.keys(started.body.data.evidence).sort(), ['activeMs', 'closedOperations', 'fundingComplete', 'gapMs']);
+  const listed = await api(1, 'GET', '/shadows');
+  assert.deepEqual(listed.body.data.map(({ id }) => id), [shadowId]);
+  assert.deepEqual((await api(2, 'GET', '/shadows')).body.data, []);
+  assert.equal((await api(2, 'GET', `/shadows/${shadowId}`)).status, 404);
+  assert.equal((await api(2, 'POST', `/shadows/${shadowId}/stop`)).status, 404);
+  assert.equal((await api(1, 'GET', `/shadows/${shadowId}`)).body.data.status, 'active');
+  const stopped = await api(1, 'POST', `/shadows/${shadowId}/stop`);
+  assert.equal(stopped.body.data.status, 'stopped');
 });
 
 test('la sombra toma los costes del laboratorio si no se indican, y el límite de la política', { skip }, async (t) => {
@@ -443,4 +459,20 @@ test('borrar al superuser que cambió los requisitos no se impide y deja quién 
   assert.deepEqual(change, { user_id: null, actor_user_id: 3, actor_username: 'admin' });
   assert.equal((await policy.getPolicy()).updatedByUserId, null);
   await assert.rejects(pool.query('UPDATE lab_policy_changes SET actor_username = $1', ['otro']), /solo se añaden/);
+});
+
+test('backtest: dice cuántas pruebas válidas hay de la versión en ese activo y temporalidad, para ver si se ha repetido', { skip }, async (t) => {
+  const { pool, gates } = await setup(t);
+  await backtest(pool);
+  let gate = gateOf(await evaluate(gates), 'backtest');
+  assert.deepEqual([gate.current.validRuns, gate.current.validRunsLast7Days], [1, 0]);
+  assert.doesNotMatch(gate.detail, /pruebas válidas de esta versión/);
+  await backtest(pool, { createdAt: NOW - DAY });
+  await backtest(pool, { createdAt: NOW - (2 * DAY) });
+  // Las que no valen no cuentan: otro activo, parcial.
+  await backtest(pool, { createdAt: NOW - DAY, asset: 'ETH' });
+  await backtest(pool, { createdAt: NOW - DAY, partial: true });
+  gate = gateOf(await evaluate(gates), 'backtest');
+  assert.deepEqual([gate.current.validRuns, gate.current.validRunsLast7Days], [3, 2]);
+  assert.match(gate.detail, /Hay 3 pruebas válidas de esta versión en BTC 1h, 2 de ellas en los últimos 7 días: cuenta solo la última/);
 });
