@@ -53,13 +53,13 @@ test('cada límite de lo declarado se rechaza con su mensaje', () => {
   const params = (definition) => ({ params: { p: definition } });
   const times = (count, make) => Object.fromEntries(Array.from({ length: count }, (_, i) => [`n${i}`, make]));
   const extra = (count) => ['1m', '5m', '15m', '1h', '4h'].slice(0, count).map((timeframe) => ({ timeframe }));
-  for (const declared of [{ data: { extra: extra(4) } }, { data: { warmup: 1 } }, { data: { warmup: 2_000 } }, { plots: times(10, { pane: 'price' }) }]) read(declared);
+  for (const declared of [{ data: { extra: extra(4) } }, { data: { warmup: 1 } }, { data: { warmup: 1_000 } }, { plots: times(10, { pane: 'price' }) }]) read(declared);
   const cases = [
     [{ data: { extra: extra(5) } }, /4 series como máximo/],
     [{ data: { extra: [{ timeframe: '7m' }] } }, /timeframe debe ser/],
     [{ data: { extra: [{ asset: 'a b', timeframe: '1h' }] } }, /asset no es válido/],
     [{ data: { extra: [{ timeframe: '1h' }, { timeframe: '1h' }] } }, /repite/],
-    ...[0, 2_001, 1.5, '300', null].map((warmup) => [{ data: { warmup } }, /warmup debe ser un entero de 1 a 2000/]),
+    ...[0, 1_001, 2_000, 1.5, '300', null].map((warmup) => [{ data: { warmup } }, /warmup debe ser un entero de 1 a 1000: en real solo se cargan 1000 velas/]),
     [{ data: [] }, /data debe ser un objeto/],
     [{ data: { calentamiento: 3 } }, /campo que no existe: calentamiento/],
     [{ plots: times(11, { pane: 'price' }) }, /10 como máximo/],

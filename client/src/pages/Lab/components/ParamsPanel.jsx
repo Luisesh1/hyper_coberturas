@@ -3,18 +3,26 @@ import { CodeEditor } from '../../../components/shared/CodeEditor';
 import { parseJsonObject } from '../../../components/Backtesting/backtesting-utils';
 import ui from '../Lab.module.css';
 import styles from './ParamsPanel.module.css';
+import { SchemaParams } from './SchemaParams';
 
 const isEditable = (value) => ['number', 'string', 'boolean'].includes(typeof value);
 
-/** Los parámetros del código, uno a uno; los que no son un simple valor, en el JSON. `value`: texto JSON. */
-export function ParamsPanel({ value, onChange, error, title = 'Parámetros', hint = 'Los valores con los que trabaja el código.' }) {
+/**
+ * Los parámetros del código, uno a uno; los que no son un simple valor, en el JSON.
+ * `value`: texto JSON. Con `schema` (los `params` que declara una estrategia v2), el
+ * formulario sale de ahí: tipo, rango y valor inicial.
+ */
+export function ParamsPanel({ value, onChange, error, schema, title = 'Parámetros', hint = 'Los valores con los que trabaja el código.' }) {
   const params = parseJsonObject(value, {});
-  const entries = Object.entries(params).filter(([, item]) => isEditable(item));
-  const set = (key, next) => onChange(JSON.stringify({ ...params, [key]: next }, null, 2));
+  const entries = schema ? [] : Object.entries(params).filter(([, item]) => isEditable(item));
+  const write = (next) => onChange(JSON.stringify(next, null, 2));
+  const set = (key, next) => write({ ...params, [key]: next });
+  const drop = (names) => write(Object.fromEntries(Object.entries(params).filter(([key]) => !names.includes(key))));
   return (
     <section>
       <h2 className={ui.cardTitle}>{title}</h2>
       <p className={ui.muted}>{hint}</p>
+      {schema && <SchemaParams schema={schema} values={params} onSet={set} onDrop={drop} />}
       {entries.map(([key, item]) => (
         <label key={key} className={styles.param}>
           <span>{key}</span>
@@ -23,7 +31,7 @@ export function ParamsPanel({ value, onChange, error, title = 'Parámetros', hin
             : <ParamInput value={item} onCommit={(next) => set(key, next)} />}
         </label>
       ))}
-      {!entries.length && !error && <p className={styles.none}>El código no tiene parámetros sueltos.</p>}
+      {!schema && !entries.length && !error && <p className={styles.none}>El código no tiene parámetros sueltos.</p>}
       {error && <p className={ui.error} role="alert">{error}</p>}
       <details className={ui.details} open={error ? true : undefined}>
         <summary>Editar como JSON</summary>

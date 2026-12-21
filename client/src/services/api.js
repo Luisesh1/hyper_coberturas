@@ -474,6 +474,12 @@ export const strategiesApi = {
   diffVersions: (a, b) => request('GET', `/strategies/versions/${a}/diff/${b}`),
 };
 
+// La guía del contrato v2 con sus plantillas, y lo que declara un código (para el formulario de parámetros).
+export const strategyGuideApi = {
+  get: ({ signal } = {}) => request('GET', '/strategy-guide', null, { signal }),
+  describe: (scriptSource, { signal } = {}) => request('POST', '/strategy-guide/describe', { scriptSource }, { signal }),
+};
+
 export const indicatorsApi = {
   list: () => request('GET', '/indicators'),
   create: (payload) => request('POST', '/indicators', payload),
