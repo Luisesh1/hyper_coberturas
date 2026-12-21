@@ -494,7 +494,9 @@ const executionMethods = {
     } catch (err) {
       this.twapSessions.delete(protection.id);
       const remainingQty = Math.max(totalQty - executedQtyReal, 0);
-      if ((remainingQty * currentPrice) >= DEFAULT_EMERGENCY_IOC_NOTIONAL_USD) {
+      // Cortado por una desactivacion: el resto no se manda (seria abrir short
+      // contra el "apagar" de la persona); la desactivacion cierra lo que haya.
+      if (!session.cancelRequested && (remainingQty * currentPrice) >= DEFAULT_EMERGENCY_IOC_NOTIONAL_USD) {
         try {
           const emergency = await this._runSingleAdjustment({
             protection,

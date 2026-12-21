@@ -242,3 +242,61 @@ test('C1: si otro proceso no suelta el candado, la desactivacion falla sin tocar
   assert.deepEqual(row.strategyState, {}, 'no escribe estado sin el candado');
   assert.equal(svc.evaluationLocks.size, 0, 'suelta el candado en proceso');
 });
+
+// --- H2: cortar un TWAP por desactivacion --------------------------------------
+
+test('H2: desactivar a mitad de un TWAP de subida no manda la IOC de emergencia por el resto', async (t) => {
+  t.mock.method(timeInRangeService, 'computeIncrementalRangeMetrics', async () => null);
+  const row = pool({ pendingForceReason: 'segment_opened', executionIntent: 'live', policyVersion: 'net_profit_v2' });
+  // Politica clasica: net_profit en vivo fuerza IOC.
+  Object.assign(row, { policyVersion: null, executionMode: 'twap', twapSlices: 5, twapDurationSec: 0.004 });
+  row.strategyState = { pendingForceReason: 'segment_opened' };
+  // LP de ~$96k en rango: objetivo ~10,5 ETH, el resto del TWAP supera con
+  // mucho el umbral de la emergencia ($250).
+  row.poolSnapshot = {
+    ...row.poolSnapshot, tickLower: -200311, tickUpper: -196256, liquidity: '10000000000000000', currentValueUsd: 96354,
+  };
+  const ex = fakeExchange(0);
+  const svc = service(row, ex);
+  let deactivation = null;
+  const open = ex.trading.openPosition;
+  ex.trading.openPosition = async (args) => {
+    const result = await open(args);
+    // La persona pulsa "desactivar" justo despues del primer tramo.
+    if (!deactivation) deactivation = svc.requestDeactivate(row);
+    return result;
+  };
+
+  await svc.evaluateProtection(row).catch((err) => err);
+  await deactivation;
+
+  const opens = ex.orders.filter((o) => o.kind === 'open');
+  assert.equal(opens.length, 1, `solo el primer tramo sube el short: ${JSON.stringify(ex.orders)}`);
+  assert.deepEqual(ex.orders.map((o) => o.kind), ['open', 'close']);
+  assert.equal(ex.szi, 0);
+  assert.equal(row.status, 'inactive');
+});
+
+test('H2: un tramo que falla con la proteccion activa sigue mandando la IOC de emergencia', async () => {
+  const svc = new ProtectedPoolDeltaNeutralService({ logger: { info() {}, warn() {}, error() {} } });
+  const ex = fakeExchange(0);
+  let calls = 0;
+  const open = ex.trading.openPosition;
+  ex.trading.openPosition = async (args) => {
+    calls += 1;
+    if (calls === 2) throw new Error('slice failed');
+    return open(args);
+  };
+
+  const result = await svc._runTwap({
+    protection: { id: 78, inferredAsset: 'ETH', leverage: 5, twapSlices: 5, twapDurationSec: 0.004 },
+    tradingService: ex.trading,
+    hl: ex.hl,
+    currentPrice: PRICE,
+    driftQty: 1,
+  });
+
+  assert.deepEqual(ex.orders.map((o) => o.kind), ['open', 'open']);
+  assert.ok(Math.abs(ex.orders[1].size - 0.8) < 1e-9, `la emergencia completa el resto: ${ex.orders[1].size}`);
+  assert.equal(result.partial, false);
+});
