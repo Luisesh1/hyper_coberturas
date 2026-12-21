@@ -56,6 +56,19 @@ async function openSweep(kind = 'Barrido') {
 }
 
 describe('barridos', () => {
+  it('sin ninguna versión guardada lo dice junto a la elección, y no lanza nada', async () => {
+    api.strategiesApi.listVersions.mockResolvedValue([]);
+    renderLab('/laboratorio/7/experimentos');
+    await click('Nueva prueba');
+    await userEvent.click(dialog().getByRole('button', { name: 'Barrido' }));
+    expect(dialog().getByText(/Un barrido necesita una versión guardada/)).toBeTruthy();
+    expect(dialog().queryByLabelText(/¿Qué cambia en esta versión\?/)).toBeNull();
+    await userEvent.click(dialog().getByRole('button', { name: 'Lanzar el barrido' }));
+    expect(await dialog().findByText('Para un barrido, elige una versión guardada')).toBeTruthy();
+    expect(labApi.createExperiment).not.toHaveBeenCalled();
+    expect(labApi.getSweepParams).not.toHaveBeenCalled();
+  });
+
   it('lanza un barrido de una versión con los rangos elegidos, y cuenta las combinaciones', async () => {
     await openSweep();
     expect(labApi.getSweepParams).toHaveBeenCalledWith(42);

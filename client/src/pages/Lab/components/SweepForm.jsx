@@ -27,11 +27,12 @@ export function SweepForm({ info, kind, value, onChange, errors = {}, split, win
   if (!names.length) {
     return <Notice tone="info">Esta versión no tiene parámetros que se puedan variar{info.contract === 'legacy' ? ' (en una estrategia antigua, solo números y sí/no)' : ''}.</Notice>;
   }
+  const what = kind === 'walk_forward' ? 'El walk-forward' : 'El barrido';
   return (
     <div className={ui.stack}>
       <Notice tone="info">
         <strong>El último {info.reservedPct} % del periodo queda reservado.</strong>{' '}
-        {split ? `El barrido usa ${formatPeriod(split.usable.from, split.usable.to)} y no toca ${formatPeriod(split.reserved.from, split.reserved.to)}.` : 'El barrido no lo usa.'}{' '}
+        {split ? `${what} usa ${formatPeriod(split.usable.from, split.usable.to)} y no toca ${formatPeriod(split.reserved.from, split.reserved.to)}.` : `${what} no lo usa.`}{' '}
         Así luego puedes comprobar la combinación que elijas con precios que no ha visto.
       </Notice>
       <fieldset className={ui.stack} style={{ border: 0, margin: 0, padding: 0, minWidth: 0 }}>

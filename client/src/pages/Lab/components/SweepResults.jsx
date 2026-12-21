@@ -61,7 +61,7 @@ export function SweepResults({ experiment, onCreateVersion }) {
       {warned && <Notice tone="warn"><strong>En vivo puede operar distinto.</strong> {describeHistoryWarning(warned)}</Notice>}
       {reserved && (
         <Notice tone="info">
-          <strong>Sin usar: {formatPeriod(reserved.from, reserved.to)}.</strong> Es el último 30 % del periodo. Prueba ahí la combinación que elijas, con precios que el barrido no ha visto, antes de fiarte de ella.
+          <strong>Sin usar: {formatPeriod(reserved.from, reserved.to)}.</strong> Es el último 30 % del periodo. Prueba ahí la combinación que elijas, con precios que el {experiment.kind === 'walk_forward' ? 'walk-forward' : 'barrido'} no ha visto, antes de fiarte de ella.
         </Notice>
       )}
       {experiment.kind === 'walk_forward' ? (

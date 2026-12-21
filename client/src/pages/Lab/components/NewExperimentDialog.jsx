@@ -124,13 +124,15 @@ export function NewExperimentDialog({ strategy, versions, source: initialSource,
         <Segment label="Qué tipo de prueba" options={KINDS} value={kind} onChange={chooseKind} />
         {kind === 'sweep' && <p className={ui.muted}>Prueba muchas combinaciones de parámetros (hasta 200) de una vez, en la cola y de una en una.</p>}
         {kind === 'walk_forward' && <p className={ui.muted}>Elige la mejor combinación en un tramo y la prueba en el siguiente, ventana a ventana, para ver si aguanta con precios que no ha visto.</p>}
-        <Field label="Qué se prueba" error={errors.versionId || errors.strategyId} hint={isDraft ? 'Antes se guardará como versión, para saber siempre qué código dio el resultado.' : undefined}>
+        <Field label="Qué se prueba" error={errors.versionId || errors.strategyId} hint={isDraft && !isSweep ? 'Antes se guardará como versión, para saber siempre qué código dio el resultado.' : undefined}>
           <select value={source} onChange={chooseSource}>
             {(canUseDraft || isDraft) && (!isSweep || isDraft) && <option value={DRAFT}>Lo que hay ahora en el código</option>}
             {versions.map(({ id, number, changeNote }) => <option key={id} value={id}>v{number}{changeNote ? ` · ${changeNote.slice(0, 60)}` : ''}</option>)}
           </select>
         </Field>
-        {isDraft && (
+        {/* Junto a la elección, que en un teléfono lo de abajo no se ve. */}
+        {isSweep && isDraft && <Notice tone="warn">Un barrido necesita una versión guardada. Lanza antes una prueba normal de este código: se guarda como versión.</Notice>}
+        {isDraft && !isSweep && (
           <Field label="¿Qué cambia en esta versión? (opcional)"><input value={note} maxLength={500} onChange={(event) => setNote(event.target.value)} placeholder="Stop más amplio" /></Field>
         )}
         <Field label="¿Qué quieres comprobar? (opcional)" error={errors.hypothesis}>
@@ -138,7 +140,6 @@ export function NewExperimentDialog({ strategy, versions, source: initialSource,
         </Field>
         <PresetButtons form={form} onChange={change} />
         <RunConfigFields form={form} onChange={change} errors={errors} assets={strategy.assetUniverse} />
-        {isSweep && isDraft && <Notice tone="warn">Un barrido necesita una versión guardada: guarda antes el código como versión.</Notice>}
         {isSweep && sweepInfo.error && <Notice tone="error" role="alert">No se han podido leer los parámetros de la versión: {describeLabError(sweepInfo.error)}</Notice>}
         {isSweep && !isDraft && !sweepInfo.error && (!sweep || !sweepInfo.data ? <p className={ui.muted} role="status">Leyendo los parámetros de la versión…</p> : (
           <SweepForm
