@@ -1315,6 +1315,10 @@ class ProtectedPoolDeltaNeutralService {
     try {
       const result = await this._runExclusive(protection, async () => {
         const current = (await this.repo.getById(protection.userId, protection.id)) || protection;
+        // Otra desactivacion termino mientras se esperaba (doble clic, el boton
+        // a la vez que el cierre del LP): cerrar ahora cerraria un short que ya
+        // no es de esta proteccion.
+        if (current.status !== 'active') return current;
         const strategyState = normalizeStrategyState(current.strategyState);
         strategyState.status = 'deactivating';
         strategyState.deactivationRequestedAt = Date.now();

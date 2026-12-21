@@ -569,3 +569,23 @@ test('I-3: si tras un tramo fallido la posicion sale vacia, no se manda la emerg
   assert.equal(notices.length, 1, 'la persona recibe el aviso');
   assert.equal(notices[0].blockType, 'twap_partial');
 });
+
+// --- Revision m-1 / m-2: lo que se lee antes del candado puede estar viejo --------
+
+test('m-1: una segunda desactivacion con la fila vieja no cierra un short que ya no es suyo', async (t) => {
+  t.mock.method(timeInRangeService, 'computeIncrementalRangeMetrics', async () => null);
+  const row = pool({ status: 'healthy' });
+  const ex = fakeExchange(0.5);
+  const svc = service(row, ex);
+  const stale = { ...row, strategyState: { ...row.strategyState } };
+
+  await svc.requestDeactivate(row);
+  assert.equal(row.status, 'inactive');
+  // Otra proteccion de la misma cuenta y activo abre su short despues.
+  ex.szi = -0.3;
+  // Doble clic / cierre del LP a la vez: la segunda llego con la fila activa.
+  await svc.requestDeactivate(stale);
+
+  assert.deepEqual(ex.orders.map((o) => o.kind), ['close'], JSON.stringify(ex.orders));
+  assert.equal(ex.szi, -0.3, 'el short de la otra proteccion sigue');
+});
