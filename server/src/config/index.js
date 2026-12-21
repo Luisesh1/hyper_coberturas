@@ -177,6 +177,11 @@ const config = {
     // Activar bots con dinero real (mainnet). Apagado salvo que valga exactamente `true`.
     // Solo frena al usuario al activar: los ya activos se cargan, protegen y cierran igual.
     liveActivationEnabled: process.env.BOTS_LIVE_ACTIVATION_ENABLED === 'true',
+    // La ejecución nueva (paridad) de los bots. Apagada salvo que valga exactamente `true`:
+    // se enciende solo después de pasar las comprobaciones de testnet
+    // (src/scripts/lab-testnet-checks.js). Apagada, ningún bot pasa a paridad y uno que
+    // ya lo esté no se puede activar; el laboratorio y sus pruebas v2 funcionan igual.
+    parityEnabled: process.env.BOTS_PARITY_ENABLED === 'true',
     retryBaseMs: parseInt(process.env.BOT_RETRY_BASE_MS, 10) || 15_000,
     retryMaxMs: parseInt(process.env.BOT_RETRY_MAX_MS, 10) || 300_000,
     maxConsecutiveFailures: parseInt(process.env.BOT_MAX_CONSECUTIVE_FAILURES, 10) || 5,

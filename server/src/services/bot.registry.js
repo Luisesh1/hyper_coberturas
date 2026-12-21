@@ -66,7 +66,7 @@ async function getOrCreateActiveForUser(userId) {
 async function activate(userId, botId, { updatedAt = null } = {}) {
   const row = await botsRepository.getById(userId, botId);
   if (!row) throw new NotFoundError('Bot no encontrado');
-  assertActivationAllowed();
+  assertActivationAllowed({ executionProfile: row.execution_profile ?? 'legacy' });
   // `updated_at` es un BIGINT en milisegundos: cabe exacto en un número.
   if (updatedAt != null && Number(row.updated_at) !== Number(updatedAt)) {
     throw new AppError('El bot cambió después de mostrarte sus ajustes. Vuelve a activarlo para ver los de ahora.', {

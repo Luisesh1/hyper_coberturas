@@ -805,3 +805,24 @@ test('solo una persona pasa un bot a la ejecución nueva, y tras aceptar los cam
   assert.equal(created.executionProfile, 'parity');
   await rejects(botsService.createBot(1, { ...INPUT, sizingMode: 'pct_equity', pctEquity: 101 }, { actor: 'person' }), 400, /pctEquity/);
 });
+
+test('con posición no se pasa a la ejecución nueva ni cambia el modo de tamaño', { skip }, async (t) => {
+  const { ex } = await setupLab(t, DATABASE_URL);
+  const bot = await botsService.createBot(1, INPUT);
+  assert.equal(bot.executionProfile, 'legacy');
+  ex.positions = [position('long', 1)];
+  // Una persona que solo cambia el importe y acepta la ejecución nueva: con posición, no.
+  await rejects(botsService.updateBot(1, bot.id, { ...INPUT, sizeUsd: 90, acceptParity: true }, { actor: 'person' }), 400, /posición abierta/);
+  const kept = await botsService.getBot(1, bot.id);
+  assert.deepEqual([kept.executionProfile, kept.sizeUsd], ['legacy', 100]);
+  // Sin aceptar ni cambiar de ejecución, el importe sí se puede cambiar con posición.
+  assert.equal((await botsService.updateBot(1, bot.id, { ...INPUT, sizeUsd: 90 })).sizeUsd, 90);
+
+  ex.positions = [];
+  const moved = await botsService.updateBot(1, bot.id, { ...INPUT, sizeUsd: 90, acceptParity: true }, { actor: 'person' });
+  assert.equal(moved.executionProfile, 'parity');
+  ex.positions = [position('long', 1)];
+  await rejects(botsService.updateBot(1, bot.id, { ...INPUT, sizingMode: 'pct_equity', pctEquity: 5 }, { actor: 'person' }), 400, /posición abierta/);
+  assert.equal((await botsService.getBot(1, bot.id)).sizingMode, 'usd');
+  assert.equal((await botsService.updateBot(1, bot.id, { ...INPUT, sizeUsd: 70 }, { actor: 'person' })).sizeUsd, 70, 'en parity, el importe sí');
+});

@@ -107,7 +107,8 @@ export const PARITY_CHANGES = [
 ];
 
 /** Si guardar o actualizar este bot lo pasa a la ejecución nueva: hay que avisar antes. */
-export const needsParityConsent = (bot) => bot?.executionProfile === 'legacy';
+// Con la ejecución nueva apagada en el servidor (`parityEnabled: false`), guardar no la cambia.
+export const needsParityConsent = (bot) => bot?.executionProfile === 'legacy' && bot?.parityEnabled !== false;
 
 const EXECUTION_LABELS = { legacy: 'Ejecución anterior', parity: 'Ejecución nueva' };
 // Una ejecución de una versión posterior del servidor no se presenta como la nueva.
