@@ -231,6 +231,13 @@ async function updateProtectionRecords({
       // delta-neutral cierra el short; normal y dinamica cancelan sus stops de
       // entrada. Marcar solo inactive en BD dejaba el short huerfano o los
       // stops armados, sin LP detras.
+      // Delta-neutral: la peticion se guarda antes de nada (escritura propia que
+      // la evaluacion no pisa). Si la desactivacion falla, espera o el proceso
+      // muere, la siguiente evaluacion cierra el short y desactiva.
+      if (protection.protectionMode === 'delta_neutral') {
+        await protectedPoolRepo.requestDeactivation(userId, protection.id, now)
+          .catch((stateErr) => logger.warn('hedge_close_request_persist_failed', { protectionId: protection.id, error: stateErr.message }));
+      }
       try {
         await uniswapProtectionService.deactivateProtectedPool(userId, protection.id);
       } catch (err) {
@@ -243,20 +250,10 @@ async function updateProtectionRecords({
         });
         // No re-lanzamos: el LP ya se cerro on-chain. La proteccion queda
         // `active` y se reintenta:
-        // - delta-neutral: en `deactivation_pending`, que el bucle
-        //   delta-neutral lleva a `_continueDeactivation`;
+        // - delta-neutral: la peticion guardada arriba lleva el bucle
+        //   delta-neutral a `_continueDeactivation`;
         // - normal y dinamica: `lastOnchainAction` (ya escrito arriba) marca el
         //   LP cerrado y el refresco repite la desactivacion.
-        if (protection.protectionMode === 'delta_neutral') {
-          await protectedPoolRepo.updateStrategyState(userId, protection.id, {
-            strategyState: {
-              ...(protection.strategyState || {}),
-              status: 'deactivation_pending',
-              lastError: `hedge_close_failed_on_lp_close: ${err.message}`,
-              deactivationRequestedAt: now,
-            },
-          }).catch((stateErr) => logger.warn('hedge_close_state_persist_failed', { protectionId: protection.id, error: stateErr.message }));
-        }
       }
     }
 

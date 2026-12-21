@@ -78,6 +78,11 @@ function service(row, ex, extraDeps = {}) {
       getById: async () => ({ ...row, strategyState: row.strategyState ? { ...row.strategyState } : null }),
       updateStrategyState: async (_u, _id, payload) => { row.strategyState = payload.strategyState; },
       deactivate: async () => { row.status = 'inactive'; },
+      requestDeactivation: async (_u, _id, at) => {
+        if (row.status !== 'active') return null;
+        row.deactivationRequestedAt = row.deactivationRequestedAt ?? at;
+        return row.deactivationRequestedAt;
+      },
     },
     protectionDecisionLogRepository: { create: async () => {} },
     deltaRebalanceLogRepository: { create: async () => {} },
@@ -317,6 +322,10 @@ test('M1: si el cierre del short falla al cerrar el LP, la proteccion sigue gest
   t.mock.method(protectedPoolRepo, 'updateOnchainOperation', async () => row.id);
   t.mock.method(protectedPoolRepo, 'updateStrategyState', async (_u, _id, payload) => { row.strategyState = payload.strategyState; });
   t.mock.method(protectedPoolRepo, 'deactivate', async () => { row.status = 'inactive'; });
+  t.mock.method(protectedPoolRepo, 'requestDeactivation', async (_u, _id, at) => {
+    row.deactivationRequestedAt = row.deactivationRequestedAt ?? at;
+    return row.deactivationRequestedAt;
+  });
   t.mock.method(protectedPoolRefreshService, 'refreshUser', async () => {});
   // Falla antes de tocar el exchange (p. ej. no se pueden descifrar las credenciales).
   t.mock.method(protectedPoolDeltaNeutralService, 'requestDeactivate', async () => {
@@ -329,8 +338,9 @@ test('M1: si el cierre del short falla al cerrar el LP, la proteccion sigue gest
   });
 
   assert.equal(row.status, 'active', 'no queda inactive con el short abierto');
-  assert.equal(row.strategyState.status, 'deactivation_pending');
-  assert.match(row.strategyState.lastError, /credentials decrypt failed/);
+  // Revision I-2/m-7: la peticion va en su propia columna, escrita antes de
+  // intentar desactivar; ya no se reescribe el estado entero fuera del candado.
+  assert.ok(row.deactivationRequestedAt > 0, 'la peticion de desactivar queda guardada');
   assert.equal(ex.szi, -0.5, 'el short sigue abierto: nadie lo ha cerrado aun');
 
   // El bucle delta-neutral solo lista filas `active`: el siguiente tick lo cierra.
@@ -393,4 +403,49 @@ test('M5: si no se puede leer la posicion tras el fallo, no se manda emergencia 
 
   assert.equal(ex.orders.length, 2, JSON.stringify(ex.orders));
   assert.equal(result.partial, true);
+});
+
+// --- Revision I-2: la peticion de desactivar sobrevive a un reinicio ---------------
+
+test('I-2: la peticion de desactivar se guarda antes de esperar; si el proceso muere esperando, al volver se cumple', async (t) => {
+  t.mock.method(timeInRangeService, 'computeIncrementalRangeMetrics', async () => null);
+  const row = pool({ pendingForceReason: 'segment_opened', executionIntent: 'live', policyVersion: 'net_profit_v2' });
+  const ex = fakeExchange(0.0001);
+  const svc = service(row, ex);
+  const { reached } = suspendAt(svc, '_ensureIsolatedMarginBuffer');
+
+  // Una evaluacion parada con el candado; la desactivacion espera detras y el
+  // proceso muere (SIGTERM, drain de 30 s) antes de que la evaluacion acabe.
+  svc.evaluateProtection(row).catch(() => {});
+  await reached;
+  svc.requestDeactivate(row).catch(() => {});
+  for (let i = 0; i < 20; i += 1) await tick();
+  const ordersBeforeRestart = ex.orders.length;
+
+  // Reinicio: otra instancia del motor sobre la misma fila y el mismo exchange.
+  const restarted = service(row, ex);
+  await restarted.evaluateProtection(row);
+
+  const afterRestart = ex.orders.slice(ordersBeforeRestart);
+  assert.deepEqual(afterRestart.map((o) => o.kind), ['close'], `tras el reinicio solo se cierra: ${JSON.stringify(afterRestart)}`);
+  assert.equal(ex.szi, 0);
+  assert.equal(row.status, 'inactive');
+});
+
+test('I-2: pedir desactivar dos veces guarda la primera peticion y cierra una sola vez', async (t) => {
+  t.mock.method(timeInRangeService, 'computeIncrementalRangeMetrics', async () => null);
+  const row = pool({ status: 'healthy' });
+  const ex = fakeExchange(0.5);
+  const svc = service(row, ex);
+  let now = 1_000;
+  t.mock.method(Date, 'now', () => now);
+
+  const first = svc.requestDeactivate(row);
+  now = 2_000;
+  const second = svc.requestDeactivate(row);
+  await Promise.all([first, second]);
+
+  assert.equal(row.deactivationRequestedAt, 1_000);
+  assert.deepEqual(ex.orders.map((o) => o.kind), ['close']);
+  assert.equal(row.status, 'inactive');
 });

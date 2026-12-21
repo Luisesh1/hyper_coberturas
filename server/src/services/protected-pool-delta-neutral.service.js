@@ -1292,6 +1292,9 @@ class ProtectedPoolDeltaNeutralService {
   async requestDeactivate(protection) {
     const session = this.twapSessions.get(protection.id);
     if (session) session.cancelRequested = true;
+    // Antes de esperar: si el proceso muere esperando, la siguiente
+    // evaluacion encuentra la peticion y desactiva.
+    await this.repo.requestDeactivation(protection.userId, protection.id, Date.now());
     return this._runExclusive(protection, async () => {
       const current = (await this.repo.getById(protection.userId, protection.id)) || protection;
       const strategyState = normalizeStrategyState(current.strategyState);
@@ -1319,6 +1322,8 @@ class ProtectedPoolDeltaNeutralService {
    * un bot. Una activa se cierra siempre, y también si no se puede leer el uso.
    */
   async forceCloseHedge(protection) {
+    // Activa: como desactivar, la peticion se guarda antes de esperar.
+    await this.repo.requestDeactivation(protection.userId, protection.id, Date.now());
     return this._runExclusive(protection, () => this._forceCloseHedgeUnlocked(protection));
   }
 
@@ -1432,7 +1437,9 @@ class ProtectedPoolDeltaNeutralService {
       || strategyState.truthPending === true
       // Una senal forzada esperando a que venza el min-dwell no puede quedarse
       // a merced de la cadencia larga: es capital descubierto.
-      || strategyState.pendingForceReason != null;
+      || strategyState.pendingForceReason != null
+      // Desactivacion pedida y aun sin cumplir (p. ej. tras un reinicio).
+      || protection.deactivationRequestedAt != null;
 
     // Estar en el borde solo saltea el throttle un rato.
     //

@@ -74,7 +74,7 @@ const IDENTITY_COLUMNS = `
   last_onchain_action, last_tx_hash, last_tx_at, replaced_by_position_identifier, policy_version, half_width_pct,
   in_range_checks, in_range_hits, time_in_range_ms, time_tracked_ms, time_in_range_pct,
   range_last_state_in_range, range_last_state_at, range_computed_at, range_frozen_at,
-  created_at, updated_at, deactivated_at, creation_operation_id, hedge_price_orientation
+  created_at, updated_at, deactivated_at, creation_operation_id, hedge_price_orientation, deactivation_requested_at
 `.replace(/\n/g, ' ').trim();
 
 function mapIdentityRow(row) {
@@ -146,6 +146,7 @@ function mapIdentityRow(row) {
     halfWidthPct: row.half_width_pct != null ? Number(row.half_width_pct) : null,
     lastOnchainAction: row.last_onchain_action || null,
     hedgePriceOrientation: row.hedge_price_orientation || null,
+    deactivationRequestedAt: row.deactivation_requested_at != null ? Number(row.deactivation_requested_at) : null,
     lastTxHash: row.last_tx_hash || null,
     lastTxAt: row.last_tx_at != null ? Number(row.last_tx_at) : null,
     replacedByPositionIdentifier: row.replaced_by_position_identifier || null,
@@ -508,6 +509,22 @@ async function create(record, executor) {
   return rows[0]?.id || null;
 }
 
+/**
+ * Guarda que se pidio desactivar la proteccion, antes de esperar al candado de
+ * la evaluacion. Escritura propia, de una columna que la evaluacion no
+ * reescribe; idempotente: se queda la primera peticion. Solo filas activas.
+ */
+async function requestDeactivation(userId, id, requestedAt, executor) {
+  const { rows } = await exec(executor).query(
+    `UPDATE protected_uniswap_pools
+        SET deactivation_requested_at = COALESCE(deactivation_requested_at, $3)
+      WHERE user_id = $1 AND id = $2 AND status = 'active'
+      RETURNING deactivation_requested_at`,
+    [userId, id, requestedAt]
+  );
+  return rows[0] ? Number(rows[0].deactivation_requested_at) : null;
+}
+
 async function reactivate(userId, id, record, executor) {
   const updatedAt = record.updatedAt || Date.now();
   const { rows } = await exec(executor).query(
@@ -584,7 +601,8 @@ async function reactivate(userId, id, record, executor) {
             half_width_pct = $71,
             center_dead_zone_pct = $72,
             range_frozen_at = NULL,
-            deactivated_at = NULL
+            deactivated_at = NULL,
+            deactivation_requested_at = NULL
       WHERE user_id = $1 AND id = $2
       RETURNING id`,
     [
@@ -1120,6 +1138,7 @@ module.exports = {
   listByUser,
   migratePositionIdentity,
   reactivate,
+  requestDeactivation,
   updateOnchainOperation,
   updateDynamicState,
   updateStrategyState,
