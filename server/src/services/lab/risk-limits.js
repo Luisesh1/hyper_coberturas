@@ -12,6 +12,10 @@
  * la posición que tenía, al precio de las 00:00). Pérdida = dayStartEquity − equity.
  * Al llegar a la máxima deja de abrir hasta el día siguiente, cuando se vuelve a
  * medir desde el valor de esas 00:00.
+ *
+ * Cuenta las comisiones, lo realizado y lo abierto; el funding NO (bot_fills no lo
+ * trae). En una posición larga con apalancamiento en un activo de funding alto, la
+ * pérdida real del día puede ser algo mayor que la medida.
  */
 
 const DAY = 86_400_000;

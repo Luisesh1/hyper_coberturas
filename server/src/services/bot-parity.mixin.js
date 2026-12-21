@@ -352,7 +352,7 @@ const parityMethods = {
     });
     if (version.contract !== 'v2') {
       const { signal } = await this._evaluateStrategy(version, closedCandles, seen.position);
-      return { contract: 'legacy', signal, intents: legacyToIntents(signal, position && { side: position.side }) };
+      return { contract: 'legacy', signal, intents: legacyToIntents(signal, position && { side: position.side }), candles: closedCandles };
     }
     const definition = await this._loadDefinition(version);
     // La misma vela otra vez (reinicio): se parte del `state` de antes de ella.
@@ -369,7 +369,7 @@ const parityMethods = {
       extraSeries: await this._loadExtraSeries(definition),
     };
     const result = await this._evaluateStrategy(version, closedCandles, position, { contract: 'v2', context });
-    return { contract: 'v2', intents: result.intents, state: result.state, stateBefore: before };
+    return { contract: 'v2', intents: result.intents, state: result.state, stateBefore: before, candles: closedCandles };
   },
 
   /**
@@ -377,14 +377,15 @@ const parityMethods = {
    * si no tiene. Con pérdida diaria máxima mide antes el valor del bot (lo realizado
    * más lo abierto con la posición de antes de la vela: cerrar en ella no cambia
    * ese valor) y, el primer repaso de cada día UTC, el de las 00:00. Si no se puede
-   * medir, `equity` queda null y no abre. Nunca lanza.
+   * medir, `equity` queda null y no abre. `candles`: las velas cerradas ya cargadas
+   * para evaluar. Nunca lanza.
    */
-  async _riskLimitsCheck({ position, ownership, candle, trading }) {
+  async _riskLimitsCheck({ position, ownership, candle, candles, trading }) {
     if (!riskLimits.hasLimits(this.bot)) return null;
     const now = Date.now();
     let equity = null;
     if (this.bot.maxDailyLossUsd != null) {
-      equity = await this._botEquity({ position, ownership, candle, trading, now }).catch((error) => {
+      equity = await this._botEquity({ position, ownership, candle, candles, trading, now }).catch((error) => {
         logger.warn('bot_daily_loss_unknown', { botId: this.bot.id, error: error.message });
         return null;
       });
@@ -394,11 +395,24 @@ const parityMethods = {
     });
   },
 
-  /** Lo realizado (bot_fills) más lo abierto del bot ahora; null si no se sabe. Deja el valor de las 00:00. */
-  async _botEquity({ position, ownership, candle, trading, now }) {
+  /**
+   * Lo realizado (bot_fills) más lo abierto del bot ahora; null si no se sabe. Deja el
+   * valor de las 00:00, que se mide con el cierre de la vela que acaba a esa hora (de
+   * `candles`), sea cual sea la vela en que se mida por primera vez: una vela que se
+   * saltó (esperando la posición, una ajena o dudosa, una entrada sin resolver, un
+   * cierre aplazado, una caída) no deja fuera lo perdido desde las 00:00. Sin esa
+   * vela, null: no se adivina.
+   * Con la cantidad de ahora: el bot solo reduce o cierra una posición abierta (no
+   * suma a ella), así que una reducción después de las 00:00 cuenta de más, nunca de menos.
+   */
+  async _botEquity({ position, ownership, candle, candles = [], trading, now }) {
     if (!(await botFills.syncWithin({ userId: this.userId, accountId: this.bot.accountId }))) return null;
     let own = toOperatorPosition(position, this.managed);
+    // Con una posición mayor que la suya, la entrada es la media de toda: lo abierto es aproximado.
     if (own && ownership === 'larger' && this.managed?.size > 0) own = { ...own, qty: Math.min(own.qty, this.managed.size) };
+    // Lo registrado es más de lo que se ve (un SL que se ejecutó y cuya ejecución aún no
+    // consta): lo realizado aún no lo incluye, así que no se sabe cuánto se perdió.
+    if (Number(this.managed?.size) > 0 && (Number(own?.qty) || 0) < Number(this.managed.size) - 1e-12) return null;
     let price = null;
     if (own) {
       price = await trading.getMidPrice({ asset: this.bot.asset }).catch(() => null);
@@ -410,12 +424,16 @@ const parityMethods = {
 
     const dayStart = riskLimits.dayStartOf(now);
     if (this.bot.dayStartAt == null || this.bot.dayStartAt < dayStart) {
-      // A las 00:00: lo realizado hasta entonces y la posición de entonces al precio
-      // de las 00:00 (el cierre de la vela que acaba a esa hora; si no es esta, el de ahora).
-      const interval = marketDataService.TIMEFRAME_TO_MS[this.bot.timeframe];
-      const atMidnight = Number(candle.time) + interval === dayStart ? Number(candle.close) : price;
+      // A las 00:00: lo realizado hasta entonces y la posición de entonces al cierre de
+      // la vela que acaba a esa hora. Abierta hoy, a las 00:00 no tenía nada abierto.
       const openedToday = Number(this.managed?.openedAt) >= dayStart;
-      const unrealizedThen = openedToday ? 0 : riskLimits.unrealizedPnl(own, atMidnight);
+      let unrealizedThen = 0;
+      if (own && !openedToday) {
+        const interval = marketDataService.TIMEFRAME_TO_MS[this.bot.timeframe];
+        const midnight = candles.find((item) => Number(item.time) + interval === dayStart);
+        if (!midnight) return null;
+        unrealizedThen = riskLimits.unrealizedPnl(own, Number(midnight.close));
+      }
       if (unrealizedThen == null) return null;
       const startEquity = (await botsRepository.realizedPnl(this.userId, this.bot.id, { before: dayStart })) + unrealizedThen;
       // Otro proceso pudo ponerlo antes: vale el guardado.
@@ -464,7 +482,7 @@ const parityMethods = {
       };
     }
 
-    const checkLimits = await this._riskLimitsCheck({ position, ownership, candle, trading });
+    const checkLimits = await this._riskLimitsCheck({ position, ownership, candle, candles: evaluation.candles, trading });
     const result = await liveOperator.executeActions({
       bot: this.bot,
       actions,

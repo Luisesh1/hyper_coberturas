@@ -156,9 +156,11 @@ test('cambio de día UTC con la posición abierta: la pérdida se mide desde el 
     exchange,
     row: { ...PARITY, managed_position_json: managed, day_start_equity: 0, day_start_at: today - DAY },
     decide: (step) => ({ signal: { type: signals[step - 1] ?? 'hold' } }),
+    recentCandles: true,
+    closeAt: (time) => (time + HOUR_MS === today ? 1900 : null),
   });
   const ledger = useLedger(t, harness);
-  // Primer repaso de hoy, a 1900: el valor de las 00:00 es la posición de ayer a ese precio.
+  // Primer repaso de hoy: el valor de las 00:00 es la posición de ayer al cierre de las 00:00 (1900).
   await harness.next();
   assert.deepEqual(ledger.sets, [{ equity: -50, at: today }]);
   // Baja a 1890: desde la entrada serían 55 de pérdida (más que la máxima); desde las 00:00, 5.
@@ -168,6 +170,86 @@ test('cambio de día UTC con la posición abierta: la pérdida se mide desde el 
   assert.equal(exchange.position()?.side, 'short', 'cierra el largo y abre el corto');
   assert.deepEqual(runsOf(harness).at(-1).details.failed, []);
   assert.equal(ledger.sets.length, 1, 'el valor de las 00:00 se mide una vez al día');
+});
+
+/** Un largo de 0,5 abierto ayer a 2000 que sigue abierto; el valor de partida guardado es de ayer. */
+function heldSinceYesterday(t, { midnightClose, mid, signals, row = {}, exchangePosition = { side: 'long', qty: 0.5, entryPx: 2000 } }) {
+  const today = dayStartOf(Date.now());
+  const exchange = createFakeExchange({ mid, position: exchangePosition });
+  const managed = { side: 'long', size: 0.5, openedSize: 0.5, entryPrice: 2000, openedAt: today - (5 * HOUR_MS), entryCandle: today - (5 * HOUR_MS) };
+  const harness = createBotHarness(t, {
+    exchange,
+    row: { ...PARITY, managed_position_json: managed, day_start_equity: 0, day_start_at: today - DAY, ...row },
+    decide: (step) => ({ signal: { type: signals[step - 1] ?? 'hold' } }),
+    // Sin `midnightClose`, las velas son de hace 2000 h: la de las 00:00 de hoy no está.
+    recentCandles: midnightClose != null,
+    closeAt: midnightClose == null ? null : (time) => (time + HOUR_MS === today ? midnightClose : null),
+  });
+  return { today, exchange, harness, ledger: useLedger(t, harness) };
+}
+
+test('el primer repaso del día no es el de las 00:00: lo perdido desde entonces cuenta (el cierre de la vela de las 00:00, no el precio de ahora)', async (t) => {
+  // A las 00:00 valía 1950 (−25 abiertos); ahora 1890 (−55): 30 de pérdida hoy, más que la máxima de 25.
+  const { today, exchange, harness, ledger } = heldSinceYesterday(t, { midnightClose: 1950, mid: 1890, signals: ['short'], row: { max_daily_loss_usd: 25 } });
+  exchange.state.mark = 1890;
+  await harness.next();
+  assert.deepEqual(ledger.sets, [{ equity: -25, at: today }]);
+  assert.equal(exchange.position(), null, 'cierra el largo, pero no abre el corto');
+  assert.deepEqual(runsOf(harness).at(-1).details.failed.map(({ code }) => code), ['daily_loss_limit']);
+});
+
+test('sin la vela de las 00:00 entre las cargadas, con posición, no se adivina: no abre y no guarda el valor del día', async (t) => {
+  const { exchange, harness, ledger } = heldSinceYesterday(t, { midnightClose: null, mid: 1990, signals: ['short'] });
+  exchange.state.mark = 1990;
+  await harness.next();
+  assert.deepEqual(ledger.sets, []);
+  assert.equal(exchange.position(), null, 'cerrar sí; abrir, no');
+  assert.deepEqual(runsOf(harness).at(-1).details.failed.map(({ code }) => code), ['daily_loss_unknown']);
+});
+
+// Las velas en que no se llega a medir: esperando a ver la posición, una ajena o dudosa,
+// una entrada sin resolver y un cierre aplazado. Se fuerzan en la primera vela del día.
+for (const [name, skip] of [
+  ['esperando a ver la posición', (runtime, t) => t.mock.method(runtime, '_classifyPosition', () => 'wait', { times: 1 })],
+  ['una posición ajena', (runtime, t) => t.mock.method(runtime, '_classifyPosition', () => 'foreign', { times: 1 })],
+  ['una posición dudosa', (runtime, t) => t.mock.method(runtime, '_classifyPosition', () => 'uncertain', { times: 1 })],
+  ['una entrada sin resolver', (runtime, t) => t.mock.method(runtime, '_isEntryUnresolved', () => true, { times: 1 })],
+  ['un cierre aplazado (mayor sin confirmar)', (runtime, t) => t.mock.method(runtime, '_classifyPosition', () => 'unconfirmed', { times: 1 })],
+]) {
+  test(`una vela en que no se mide (${name}) no deja fuera lo perdido desde las 00:00`, async (t) => {
+    // A las 00:00 valía 1950 (−25 abiertos); ahora 1890 (−55): 30 de pérdida hoy, más que la máxima de 25.
+    const { today, exchange, harness, ledger } = heldSinceYesterday(t, {
+      midnightClose: 1950, mid: 1890, signals: ['close', 'short'], row: { max_daily_loss_usd: 25 },
+    });
+    exchange.state.mark = 1890;
+    skip(harness.runtime, t);
+    await harness.next();
+    assert.equal(ledger.sets.length, 0, 'sin medir en esa vela');
+    assert.equal(exchange.position()?.qty, 0.5, 'ni cierra ni abre');
+    // En la vela siguiente mide con el cierre de las 00:00, no con el de ahora: no abre el corto.
+    await harness.next();
+    assert.deepEqual(ledger.sets, [{ equity: -25, at: today }]);
+    assert.equal(exchange.position(), null, 'cierra el largo');
+    assert.deepEqual(runsOf(harness).at(-1).details.failed.map(({ code }) => code), ['daily_loss_limit']);
+  });
+}
+
+test('un SL ejecutado cuya ejecución aún no consta: lo registrado es más de lo que se ve, no se sabe la pérdida y no vuelve a entrar', async (t) => {
+  const today = dayStartOf(Date.now());
+  // El bot registró 0,5 en largo, pero el exchange ya no tiene nada y bot_fills aún no trae la salida.
+  const exchange = createFakeExchange({ mid: 1800 });
+  const managed = { side: 'long', size: 0.5, openedSize: 0.5, entryPrice: 2000, openedAt: today + 1, entryCandle: today + 1 };
+  const harness = createBotHarness(t, {
+    exchange,
+    row: { ...PARITY, managed_position_json: managed, day_start_equity: 0, day_start_at: today },
+    decide: () => ({ signal: { type: 'long' } }),
+  });
+  useLedger(t, harness);
+  const runtime = harness.runtime;
+  const result = await runtime._botEquity({
+    position: null, ownership: 'none', candle: { close: 1800, time: Date.now() - HOUR_MS }, candles: [], trading: { getMidPrice: async () => 1800 }, now: Date.now(),
+  });
+  assert.equal(result, null);
 });
 
 test('el mismo caso sin cambio de día: con el valor de partida de hoy en 0, no abre', async (t) => {
