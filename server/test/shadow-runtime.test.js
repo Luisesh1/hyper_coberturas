@@ -615,3 +615,88 @@ test('un fallo que no es de la estrategia se enseña al dueño y se reintenta ca
   assert.equal(shadow.lastError, null);
   assert.deepEqual(world.evaluated.map(({ index }) => index), [2]);
 });
+
+// ── Ronda 2: velas planas comprobadas ────────────────────────────────────────
+
+/** ETH sin operaciones desde la vela 5 y BTC al día: la sombra rellena la 6 y la 7. */
+async function quietEth(t) {
+  const s = await setup(t);
+  const eth = series(60, (i) => 50 + i);
+  s.world.markets = { ETH: eth.slice(0, 6), BTC: series(60) };
+  s.world.plan = { 5: [{ kind: 'open', side: 'long', reason: 'entrada' }], 8: [{ kind: 'close', reason: 'salida' }] };
+  s.world.now = BASE + (2 * HOUR);
+  const bot = await s.shadows.startShadow(1, { versionId: 1, config: { ...CONFIG, asset: 'ETH' }, equityUsd: 1_000 });
+  s.world.now = BASE + (8 * HOUR) + (2 * MINUTE);
+  await s.pass();
+  assert.deepEqual(s.world.evaluated.map(({ index }) => index), [2, 3, 4, 5, 6, 7]);
+  return { ...s, eth, bot };
+}
+
+test('una vela plana que luego sale con operaciones deja hueco, también tras reiniciar', { skip }, async (t) => {
+  const { world, shadows, pass, eth, bot } = await quietEth(t);
+  assert.deepEqual((await shadows.getShadow(1, bot.id)).shadowState.filled, [{ from: BASE + (6 * HOUR), to: BASE + (8 * HOUR), price: 55 }]);
+  shadows._forget(); // reinicio: lo rellenado solo está en el estado
+  // Hyperliquid publica la 6 plana, pero la 7 tuvo operaciones: no era un mercado quieto.
+  const flat6 = { ...eth[6], open: 55, high: 55, low: 55, close: 55, volume: 0, trades: 0 };
+  world.markets.ETH = [...eth.slice(0, 6), flat6, eth[7], eth[8]];
+  world.now = BASE + (9 * HOUR) + MINUTE;
+  await pass();
+  assert.equal(world.evaluated.at(-1).index, 8);
+  const shadow = await shadows.getShadow(1, bot.id);
+  assert.deepEqual(shadow.shadow.gaps.map(({ from, to, reason }) => [from, to, reason]), [[BASE + (7 * HOUR), BASE + (8 * HOUR), 'filled_mismatch']]);
+  assert.deepEqual(shadow.shadowState.filled, []);
+  const [operation] = shadows.operationsFromShadow(shadow);
+  assert.equal(operation.evidence, false, 'estuvo abierta durante la vela que no se pudo comprobar');
+  assert.equal(shadows.shadowEvidence(shadow, { now: world.now }).closedOperations, 0);
+});
+
+test('un mercado que no publica velas en horas no suma días: hueco y aviso al dueño', { skip }, async (t) => {
+  const { world, shadows, pass, bot } = await quietEth(t);
+  // 48 h sin ninguna vela de ETH, con BTC al día.
+  world.markets.BTC = series(60);
+  world.now = BASE + (56 * HOUR) + (2 * MINUTE);
+  for (let i = 0; i < 3; i += 1) await pass();
+  const shadow = await shadows.getShadow(1, bot.id);
+  const silent = shadow.shadow.gaps.filter(({ reason }) => reason === 'market_silent');
+  assert.equal(silent.length, 1);
+  // Seis horas planas como mucho (velas 6 a 11); desde la 12, hueco.
+  assert.equal(silent[0].from, BASE + (12 * HOUR));
+  assert.equal(silent[0].to, BASE + (56 * HOUR));
+  assert.match(shadow.shadow.warning, /Hyperliquid no publica velas de ETH/);
+  assert.equal(world.evaluated.at(-1).index, 11);
+  const evidence = shadows.shadowEvidence(shadow, { now: world.now });
+  assert.ok(evidence.gapMs >= 44 * HOUR);
+});
+
+test('en otro mercado la referencia es de ese mercado, no BTC', { skip }, async (t) => {
+  const { world, shadows, pass } = await setup(t);
+  const runInputs = require('../src/services/lab/run-inputs.service');
+  t.mock.method(runInputs, 'listMarketAssets', async (dex) => {
+    assert.equal(dex, 'xyz');
+    return ['xyz:ABC', 'xyz:DEF'];
+  });
+  world.markets = { 'xyz:ABC': series(6), 'xyz:DEF': series(6), BTC: series(10) };
+  world.now = BASE + (2 * HOUR);
+  await shadows.startShadow(1, { versionId: 1, config: { ...CONFIG, asset: 'xyz:ABC' }, equityUsd: 1_000 });
+  world.now = BASE + (8 * HOUR) + (2 * MINUTE);
+  await pass();
+  // BTC está al día, pero el mercado xyz no: espera, sin rellenar ni marcar hueco.
+  assert.deepEqual(world.evaluated.map(({ index }) => index), [2, 3, 4, 5]);
+  world.markets['xyz:DEF'] = series(10);
+  shadows._forget();
+  await pass();
+  assert.deepEqual(world.evaluated.map(({ index }) => index), [2, 3, 4, 5, 6, 7]);
+});
+
+test('las cerradas que ya no caben siguen contando: cuántas, cuáles eran evidencia y su resultado', () => {
+  const shadows = require('../src/services/lab/shadow-runtime');
+  const trade = (i, pnl) => ({
+    side: 'long', entryTime: BASE + (i * HOUR), entryPrice: 100, exitTime: BASE + (i * HOUR) + 1, exitPrice: 101, qty: 1, pnl, fees: 0, funding: 0, reason: 'x',
+  });
+  const gaps = [{ from: BASE, to: BASE + HOUR, missingCandles: 1, reason: 'missing_candles' }];
+  const closed = { trades: Array.from({ length: 500 }, (_, i) => trade(i, 1)), dropped: 3 };
+  const next = shadows._withTradesForTests(closed, [trade(500, 2), trade(501, 2)], gaps);
+  assert.equal(next.trades.length, 500);
+  // Se van la 0 (en el hueco) y la 1; las tres de antes no se sabe si eran evidencia.
+  assert.deepEqual(next.dropped, { count: 5, evidence: 1, pnl: 2, evidencePnl: 1 });
+});

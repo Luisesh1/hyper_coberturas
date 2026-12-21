@@ -31,8 +31,14 @@
  *     detectedAt }, `to` excluido) y ese periodo no cuenta como evidencia
  *     (shadowEvidence, operationsFromShadow).
  *   - Faltan las últimas: mercado sin operaciones. Pasado QUIET_GRACE_MS, y si
- *     Hyperliquid está al día (REFERENCE_ASSET tiene esa vela), se cuenta la vela
- *     plana que publicará después.
+ *     Hyperliquid está al día en ese mercado (otro activo del mismo `dex` tiene esa
+ *     vela), se cuenta la vela plana que publicará después y se anota en `filled`.
+ *     Cuando Hyperliquid la publica se comprueba: si no era plana (tuvo operaciones
+ *     u otro precio), ese periodo queda como hueco ('filled_mismatch'); si sale de
+ *     la ventana sin publicarse, también ('filled_unverified'). Más de
+ *     FILL_MAX_CANDLES velas o FILL_MAX_MS seguidas sin publicar no se rellenan:
+ *     cuentan como hueco ('market_silent') y la sombra lo avisa (`warning`). Así un
+ *     mercado parado o retirado no suma días.
  *
  * Funding. Solo se pide cuando una vela cruza una hora que no está en memoria. Si la
  * petición falla, la vela espera al siguiente intento; si Hyperliquid aún no tiene
@@ -44,9 +50,11 @@
  *   { version, startedAt, stoppedAt?, cursor, lastCandleTime, processedCandles,
  *     costs: { feeBps, slippageBps }, market: { szDecimals, minOrderUsd } | null,
  *     simulator (snapshot), strategy (`state` de una v2), gaps,
+ *     filled: [{ from, to, price }] (velas planas aún sin comprobar), warning,
  *     funding: { complete, incompleteFrom }, failures, lastStep }
  * Las operaciones cerradas van aparte (shadow_trades_json: { trades, dropped }) y
- * solo se escriben cuando cierra alguna.
+ * solo se escriben cuando cierra alguna. Las más antiguas que no caben se cuentan en
+ * `dropped` ({ count, evidence, pnl, evidencePnl }): los totales siguen exactos.
  *
  * Fallos. La estrategia que falla tres veces en la misma vela para la sombra en
  * 'error'. Un fallo ajeno (datos, red, estado ilegible) se enseña al dueño
@@ -65,7 +73,7 @@ const versionsService = require('./strategy-versions.service');
 const versionsRepository = require('../../repositories/strategy-versions.repository');
 const shadowRepository = require('../../repositories/shadow-bots.repository');
 const { assertListed } = require('./listed-assets');
-const { operationsFromShadow } = require('./operations');
+const { operationsFromBacktest, operationsFromShadow, overlapsGap } = require('./operations');
 const { collectCandles } = require('../marketdata-providers/candle-history');
 const { parse, startShadowSchema } = require('../../schemas/lab.schema');
 const { createSimulator, round } = require('../../strategy-runner/simulator');
@@ -86,9 +94,16 @@ const PAGE_CANDLES = 500;
 const SETTLE_MS = 30_000;
 // Una vela que no llega en este tiempo, sin otras después, es de un mercado sin operaciones.
 const QUIET_GRACE_MS = 60_000;
-// Un activo que siempre opera: si tiene la vela, Hyperliquid está al día.
-const REFERENCE_ASSET = 'BTC';
+// Activos que siempre operan: si tienen la vela, Hyperliquid está al día. En otro
+// mercado («dex:ACTIVO»), los primeros de ese mismo mercado.
+const MAIN_REFERENCES = ['BTC', 'ETH'];
+const DEX_REFERENCES = 5;
 const REFERENCE_TTL_MS = 15_000;
+// Velas planas seguidas que se pueden rellenar sin que Hyperliquid las publique.
+// Menos que la ventana de la estrategia: así se comprueban antes de salir de ella.
+const FILL_MAX_CANDLES = 240;
+const FILL_MAX_MS = 6 * 3_600_000;
+const MAX_FILLED = 200;
 // La tasa de una hora se publica al empezar; pasado esto sin ella, ya no llega.
 const FUNDING_WAIT_MS = 15 * 60_000;
 // Una hora que falta se vuelve a pedir, pero no en cada repaso.
@@ -119,7 +134,7 @@ const definitions = new Map(); // versionId → lo que declara una v2
 // id de la sombra → { main: serie, extra: Map(clave → serie) }. Serie: { from, candles, synthetic: Set }.
 const windows = new Map();
 const fundingCache = new Map(); // activo → Map(hora → tasa | { missingAt })
-const reference = new Map(); // temporalidad → { latest, at }
+const reference = new Map(); // `${dex}|${temporalidad}` → { latest, at }
 const inFlight = new Set(); // sombras que se están avanzando ahora
 let timer = null;
 let running = null; // repaso al día
@@ -139,6 +154,14 @@ const parseJson = (value, fallback) => {
 };
 const parseState = (value) => parseJson(value, null);
 const bytesOf = (value) => Buffer.byteLength(JSON.stringify(value));
+
+/** Resumen de las cerradas que ya no se guardan. Antes solo se contaban. */
+function droppedOf(value) {
+  if (value && typeof value === 'object') {
+    return { count: value.count ?? 0, evidence: value.evidence ?? 0, pnl: value.pnl ?? 0, evidencePnl: value.evidencePnl ?? 0 };
+  }
+  return { count: Number(value) || 0, evidence: 0, pnl: 0, evidencePnl: 0 };
+}
 
 /** Apertura de la primera vela que se cierra en `startedAt` o después. */
 const firstOpenAfter = (startedAt, interval) => Math.ceil((startedAt - interval + 1) / interval) * interval;
@@ -181,7 +204,8 @@ function mapShadow(row) {
   const state = parseState(row.shadow_state_json) ?? {};
   const closed = parseJson(row.shadow_trades_json, null);
   const trades = closed?.trades ?? state.trades ?? [];
-  const droppedTrades = closed?.dropped ?? state.droppedTrades ?? 0;
+  const dropped = droppedOf(closed?.dropped ?? state.droppedTrades);
+  const droppedTrades = dropped.count;
   const sizeUsd = Number(row.size);
   return {
     id: row.id,
@@ -237,9 +261,11 @@ function mapShadow(row) {
       gaps: state.gaps ?? [],
       funding: state.funding ?? null,
       droppedTrades,
+      dropped,
+      warning: state.warning ?? null,
       lastStep: state.lastStep ?? null,
     },
-    shadowState: { ...state, trades, droppedTrades },
+    shadowState: { ...state, trades, droppedTrades, dropped },
   };
 }
 
@@ -374,7 +400,8 @@ function shadowEvidence(bot, { now = Date.now() } = {}) {
     gapMs,
     hasGaps: gaps.length > 0,
     gaps,
-    closedOperations: operations.filter(({ status, evidence }) => status === 'closed' && evidence).length,
+    closedOperations: operations.filter(({ status, evidence }) => status === 'closed' && evidence).length
+      + droppedOf(state.dropped ?? parseJson(bot.shadow_trades_json, null)?.dropped).evidence,
     fundingComplete: state.funding?.complete !== false,
   };
 }
@@ -449,14 +476,26 @@ async function loadSeries(series, { asset, timeframe, from, now, turn }) {
   return { from, candles, synthetic, interval };
 }
 
-/** Si Hyperliquid ya tiene la vela que abre en `time` de un activo que siempre opera. */
-async function isMarketCurrent(timeframe, time, now) {
-  const known = reference.get(timeframe);
-  if (known && now - known.at < REFERENCE_TTL_MS && known.latest >= time) return true;
-  if (known && now - known.at < REFERENCE_TTL_MS) return false;
-  const candles = await marketDataService.getCandles(REFERENCE_ASSET, timeframe, { limit: 3 });
-  const latest = Math.max(-Infinity, ...candles.filter((candle) => isClosed(candle, now)).map((candle) => candle.time));
-  reference.set(timeframe, { latest, at: now });
+/**
+ * Si Hyperliquid está al día en el mercado del activo: algún activo de referencia de
+ * ese mismo mercado ya tiene la vela que abre en `time`.
+ */
+async function isMarketCurrent(row, time, now) {
+  const dex = row.asset.includes(':') ? row.asset.split(':')[0] : '';
+  const key = `${dex}|${row.timeframe}`;
+  const known = reference.get(key);
+  if (known && now - known.at < REFERENCE_TTL_MS) return known.latest >= time;
+  const names = dex
+    ? (await runInputs.listMarketAssets(dex, { lane: 'batch', userId: row.user_id, deadline: now + LIVE_FETCH_WAIT_MS }))
+      .filter((name) => name !== row.asset).slice(0, DEX_REFERENCES)
+    : MAIN_REFERENCES.filter((name) => name !== row.asset);
+  let latest = -Infinity;
+  for (const name of names) {
+    const candles = await marketDataService.getCandles(name, row.timeframe, { limit: 3 });
+    latest = Math.max(latest, ...candles.filter((candle) => isClosed(candle, now)).map((candle) => candle.time));
+    if (latest >= time) break;
+  }
+  reference.set(key, { latest, at: now });
   return latest >= time;
 }
 
@@ -570,19 +609,108 @@ function addGap(gaps, gap) {
   return [...gaps, gap].slice(-MAX_GAPS);
 }
 
-function gapBetween(from, to, interval, now) {
-  return { from, to, missingCandles: Math.round((to - from) / interval), reason: 'missing_candles', detectedAt: now };
+function gapBetween(from, to, interval, now, reason = 'missing_candles') {
+  return { from, to, missingCandles: Math.round((to - from) / interval), reason, detectedAt: now };
 }
 
-/** Añade las cerradas y quita las más antiguas que no quepan, contándolas. */
-function withTrades(closed, trades) {
-  let all = [...closed.trades, ...trades];
-  let dropped = closed.dropped + Math.max(0, all.length - MAX_TRADES);
-  all = all.slice(-MAX_TRADES);
-  while (all.length > 1 && bytesOf(all) > MAX_TRADES_BYTES) {
-    all = all.slice(1);
-    dropped += 1;
+/** Un hueco en su sitio, aunque sea anterior a otros (al comprobar las planas). */
+function insertGap(gaps, gap) {
+  const sorted = [...gaps, gap].sort((a, b) => a.from - b.from);
+  const merged = [];
+  for (const item of sorted) {
+    const last = merged.at(-1);
+    if (last && last.to === item.from && last.reason === item.reason) {
+      merged[merged.length - 1] = { ...last, to: item.to, missingCandles: last.missingCandles + item.missingCandles };
+    } else {
+      merged.push(item);
+    }
   }
+  return merged.slice(-MAX_GAPS);
+}
+
+/** Rangos de aperturas (`to` excluido) con su precio, de una lista ordenada de { time, price }. */
+function toRanges(items, interval) {
+  const ranges = [];
+  for (const { time, price } of items) {
+    const last = ranges.at(-1);
+    if (last && last.to === time && last.price === price) last.to = time + interval;
+    else ranges.push({ from: time, to: time + interval, price });
+  }
+  return ranges.slice(-MAX_FILLED);
+}
+
+function filledTimes(filled, interval) {
+  return (filled ?? []).flatMap(({ from, to, price }) => {
+    const items = [];
+    for (let time = from; time < to; time += interval) items.push({ time, price });
+    return items;
+  });
+}
+
+const flatCandle = (time, interval, price) => ({
+  time, closeTime: time + interval - 1, open: price, high: price, low: price, close: price, volume: 0, trades: 0,
+});
+
+/** Lo que Hyperliquid publica de una vela sin operaciones: plana, al cierre anterior. */
+const isFlat = (candle, price) => (Number(candle.trades) || 0) === 0 && (Number(candle.volume) || 0) === 0
+  && [candle.open, candle.high, candle.low, candle.close].every((value) => Number(value) === price);
+
+/**
+ * Compara las velas planas que se contaron con las que ya publicó Hyperliquid. Las
+ * que no se han publicado vuelven a la serie (tras reiniciar, solo están en el
+ * estado). Devuelve el estado con los huecos de las que no coinciden.
+ */
+function verifyFilled(state, series, now) {
+  const { interval } = series;
+  const byTime = new Map(series.candles.map((candle) => [candle.time, candle]));
+  let { gaps } = state;
+  const pending = [];
+  let changed = false;
+  for (const item of filledTimes(state.filled, interval)) {
+    const candle = byTime.get(item.time);
+    if (candle && !series.synthetic.has(item.time)) {
+      changed = true;
+      if (!isFlat(candle, item.price)) gaps = insertGap(gaps, gapBetween(item.time, item.time + interval, interval, now, 'filled_mismatch'));
+    } else if (item.time < series.from) {
+      changed = true;
+      gaps = insertGap(gaps, gapBetween(item.time, item.time + interval, interval, now, 'filled_unverified'));
+    } else {
+      pending.push(item);
+      if (!candle) {
+        const flat = flatCandle(item.time, interval, item.price);
+        series.candles.push(flat);
+        series.synthetic.add(item.time);
+        byTime.set(item.time, flat);
+      }
+    }
+  }
+  series.candles.sort((a, b) => a.time - b.time);
+  return changed ? { ...state, gaps, filled: toRanges(pending, interval) } : state;
+}
+
+/**
+ * Añade las cerradas y quita las más antiguas que no quepan. De las que quita guarda
+ * cuántas eran, cuántas contaban como evidencia (sin hueco) y su resultado.
+ */
+function withTrades(closed, trades, gaps) {
+  let all = [...closed.trades, ...trades];
+  const dropped = { ...droppedOf(closed.dropped) };
+  const drop = (count) => {
+    for (const trade of all.slice(0, count)) {
+      const [operation] = operationsFromBacktest({ trades: [trade] });
+      const pnl = Number(operation?.pnl) || 0;
+      const evidence = operation ? !overlapsGap(operation, gaps) : false;
+      dropped.count += 1;
+      dropped.pnl = round(dropped.pnl + pnl, 4);
+      if (evidence) {
+        dropped.evidence += 1;
+        dropped.evidencePnl = round(dropped.evidencePnl + pnl, 4);
+      }
+    }
+    all = all.slice(count);
+  };
+  if (all.length > MAX_TRADES) drop(all.length - MAX_TRADES);
+  while (all.length > 1 && bytesOf(all) > MAX_TRADES_BYTES) drop(1);
   return { trades: all, dropped };
 }
 
@@ -592,41 +720,73 @@ const isWaiting = (error) => error instanceof BacktestBusyError
   || error?.code === 'RUNNER_REQUEUE'
   || (error?.code === 'RUNNER_UNAVAILABLE' && error.reason !== 'killed');
 
+/** Dónde empieza la racha de velas planas que acaba justo antes de `time`, o null. */
+function filledRunStart(filled, time) {
+  let start = null;
+  for (const range of [...(filled ?? [])].reverse()) {
+    if (range.to !== (start ?? time)) break;
+    start = range.from;
+  }
+  return start;
+}
+
 /**
- * Qué toca hacer con cada apertura de `expected` a `to`: { candle } para procesar,
- * { gapFrom, gapTo } para un hueco. Se para en una vela de un mercado sin operaciones
- * que aún no se puede contar.
+ * Qué toca hacer con cada apertura de `expected` a `to`: { candle, filled? } para
+ * procesar, { gapFrom, gapTo, reason } para un hueco. Se para en una vela de un
+ * mercado sin operaciones que aún no se puede contar.
  */
-async function planSteps({ row, series, expected, to, maxCandles, now }) {
+async function planSteps({ row, state, series, expected, to, maxCandles, now }) {
   const interval = marketDataService.TIMEFRAME_TO_MS[row.timeframe];
   const byTime = new Map(series.candles.map((candle) => [candle.time, candle]));
   const lastReal = series.candles.filter((candle) => !series.synthetic.has(candle.time)).at(-1)?.time ?? -Infinity;
   const steps = [];
-  let gapFrom = null;
+  let gap = null; // { from, reason }
+  const lastGap = state.gaps.at(-1);
+  let silent = lastGap?.reason === 'market_silent' && lastGap.to === expected;
+  let runFrom = filledRunStart(state.filled, expected);
+  const closeGap = (until) => {
+    if (gap) steps.push({ gapFrom: gap.from, gapTo: until, reason: gap.reason });
+    gap = null;
+  };
+  const openGap = (time, reason) => {
+    if (gap && gap.reason !== reason) closeGap(time);
+    gap ??= { from: time, reason };
+  };
   let time = expected;
   for (; time <= to && steps.length < maxCandles; time += interval) {
     let candle = byTime.get(time);
+    let filled = false;
     if (!candle && time < lastReal) {
-      gapFrom ??= time;
+      openGap(time, 'missing_candles');
       continue;
     }
     if (!candle) {
-      const previous = byTime.get(time - interval);
       const quietFor = now - (time + interval - 1 + SETTLE_MS);
-      if (!previous || quietFor < QUIET_GRACE_MS || !(await isMarketCurrent(row.timeframe, time, now))) break;
+      if (quietFor < QUIET_GRACE_MS || !(await isMarketCurrent(row, time, now))) break;
+      const previous = byTime.get(time - interval);
+      runFrom ??= time;
+      const tooLong = time + interval - runFrom > FILL_MAX_MS || (time - runFrom) / interval + 1 > FILL_MAX_CANDLES;
+      if (silent || tooLong) {
+        // Demasiado tiempo sin publicar: no se rellena ni cuenta.
+        silent = true;
+        openGap(time, 'market_silent');
+        continue;
+      }
+      if (!previous) break;
       // La que publicará Hyperliquid cuando vuelva a haber operaciones.
-      candle = {
-        time, closeTime: time + interval - 1, open: previous.close, high: previous.close, low: previous.close, close: previous.close, volume: 0, trades: 0,
-      };
+      candle = flatCandle(time, interval, previous.close);
+      filled = true;
       series.candles.push(candle);
       series.synthetic.add(time);
       byTime.set(time, candle);
+    } else {
+      runFrom = null;
+      silent = false;
     }
-    if (gapFrom != null) steps.push({ gapFrom, gapTo: time });
-    gapFrom = null;
-    steps.push({ candle });
+    closeGap(time);
+    steps.push({ candle, filled });
   }
-  if (gapFrom != null) steps.push({ gapFrom, gapTo: time });
+  closeGap(time);
   return steps;
 }
 
@@ -663,12 +823,13 @@ async function advance({ userId, id }, { catchUp, maxCandles, signal }) {
   const cache = windowOf(id);
   cache.main = await loadSeries(cache.main, { asset: row.asset, timeframe: row.timeframe, from: expected - (limit * interval), now, turn });
   const to = Math.min(newest, expected + ((maxCandles - 1) * interval));
-  const steps = await planSteps({ row, series: cache.main, expected, to, maxCandles, now });
+  // Las planas de antes: vuelven a la serie o, si ya se publicaron, se comprueban.
+  const verified = verifyFilled(state, cache.main, now);
+  const steps = await planSteps({ row, state: verified, series: cache.main, expected, to, maxCandles, now });
   const candles = steps.filter((step) => step.candle).map((step) => step.candle);
-  if (!steps.length) return 0;
 
   const extra = [];
-  for (const series of definition?.data.extra ?? []) {
+  for (const series of steps.length ? definition?.data.extra ?? [] : []) {
     const extraInterval = marketDataService.TIMEFRAME_TO_MS[series.timeframe];
     const key = `${series.asset ?? row.asset}|${series.timeframe}`;
     const from = (candles[0]?.closeTime ?? now) - ((definition.data.warmup + 1) * extraInterval);
@@ -700,12 +861,23 @@ async function advance({ userId, id }, { catchUp, maxCandles, signal }) {
     if (saved) state = next;
     return Boolean(saved);
   };
+  if (verified !== state) {
+    if (!steps.length) {
+      await save(verified, null);
+      return 0;
+    }
+    state = { ...state, gaps: verified.gaps, filled: verified.filled };
+  }
+  if (!steps.length) return 0;
 
   for (const step of steps) {
     if (stopping || signal?.aborted) break;
     if (step.gapFrom != null) {
-      const gap = gapBetween(step.gapFrom, step.gapTo, interval, now);
-      if (!(await save({ ...state, cursor: step.gapTo - interval, gaps: addGap(state.gaps, gap) }, null))) break;
+      const gap = gapBetween(step.gapFrom, step.gapTo, interval, now, step.reason);
+      const warning = step.reason === 'market_silent'
+        ? `Hyperliquid no publica velas de ${row.asset} desde ${new Date(step.gapFrom).toISOString()}: el mercado puede estar parado o retirado. Ese periodo no cuenta como evidencia.`
+        : state.warning ?? null;
+      if (!(await save({ ...state, cursor: step.gapTo - interval, gaps: addGap(state.gaps, gap), warning }, null))) break;
       counted += gap.missingCandles;
       expected = step.gapTo;
       continue;
@@ -757,6 +929,8 @@ async function advance({ userId, id }, { catchUp, maxCandles, signal }) {
       lastCandleTime: candle.closeTime,
       processedCandles: (state.processedCandles ?? 0) + 1,
       funding: !withoutFunding || state.funding?.complete === false ? state.funding : { complete: false, incompleteFrom: candle.time },
+      filled: step.filled ? toRanges([...filledTimes(state.filled, interval), { time: candle.time, price: candle.close }], interval) : state.filled ?? [],
+      warning: step.filled ? state.warning ?? null : null,
       failures: null,
       lastStep: {
         candleTime: candle.closeTime,
@@ -769,7 +943,7 @@ async function advance({ userId, id }, { catchUp, maxCandles, signal }) {
     let nextClosed = null;
     if (newTrades.length) {
       closed ??= await shadowRepository.getTrades(userId, id);
-      nextClosed = withTrades(closed, newTrades);
+      nextClosed = withTrades(closed, newTrades, next.gaps);
     }
     if (!(await save(next, candle.closeTime, nextClosed))) break; // detenida, o la contó otro
     if (nextClosed) closed = nextClosed;
@@ -913,6 +1087,7 @@ module.exports = {
   MAX_STATE_BYTES,
   _forget: forget,
   _publishForTests: publish,
+  _withTradesForTests: withTrades,
   getShadow,
   idle,
   listShadows,

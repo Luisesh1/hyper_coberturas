@@ -28,7 +28,7 @@ async function loadDecimals(dex, turn) {
   if (known && Date.now() - known.receivedAt < UNIVERSE_TTL_MS) return known.decimals;
   let assets;
   try {
-    assets = await hyperliquid.fetchUniverse({ dex }, { ...turn, deadline: Date.now() + UNIVERSE_WAIT_MS[turn.lane] });
+    assets = await hyperliquid.fetchUniverse({ dex }, { ...turn, deadline: turn.deadline ?? Date.now() + UNIVERSE_WAIT_MS[turn.lane] });
   } catch (error) {
     if (error instanceof AppError) throw error;
     throw new ExternalServiceError('No se pudieron obtener los límites del mercado de Hyperliquid', { cause: error.message });
@@ -45,6 +45,11 @@ async function loadMarketLimits({ asset, datasource }, turn) {
   const szDecimals = (await loadDecimals(dex, turn)).get(asset);
   if (!Number.isInteger(szDecimals)) throw new ValidationError(`Hyperliquid no da los decimales de ${asset}`);
   return { szDecimals, minOrderUsd: HYPERLIQUID_MIN_ORDER_USD };
+}
+
+/** Los activos de un mercado de Hyperliquid (`dex`: el de «mercado:ACTIVO»; sin él, el principal). */
+async function listMarketAssets(dex, turn) {
+  return [...(await loadDecimals(dex || undefined, turn)).keys()];
 }
 
 /**
@@ -98,7 +103,7 @@ function fingerprintInputs({ market = null, funding, extraSets }) {
 const hasPartialSeries = (inputs) => Boolean(inputs?.extra?.some(({ partial }) => partial));
 
 module.exports = {
-  MAX_EXTRA_CANDLES, countExtraCandles, fingerprintInputs, hasPartialSeries, loadExtraSeries, loadMarketLimits, loadRunFunding,
+  MAX_EXTRA_CANDLES, countExtraCandles, fingerprintInputs, hasPartialSeries, listMarketAssets, loadExtraSeries, loadMarketLimits, loadRunFunding,
   // Solo para tests.
   _resetUniverses: () => universes.clear(),
 };

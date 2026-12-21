@@ -294,4 +294,4 @@ function operationsFromShadow(bot) {
   return operations.map((operation) => ({ ...operation, evidence: !overlapsGap(operation, gaps) }));
 }
 
-module.exports = { operationsFromBacktest, operationsFromFills, operationsFromShadow };
+module.exports = { operationsFromBacktest, operationsFromFills, operationsFromShadow, overlapsGap };
