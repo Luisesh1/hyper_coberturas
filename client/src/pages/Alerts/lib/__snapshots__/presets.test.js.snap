@@ -1,0 +1,599 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`PRESETS > conserva el catalogo (ids, orden y metadatos) 1`] = `
+[
+  {
+    "description": "Avisa cuando el RSI(14) baja de 30 en el timeframe elegido. Patrón clásico de rebote.",
+    "direction": "bullish",
+    "icon": "📉",
+    "id": "rsi_oversold",
+    "title": "RSI sobreventa",
+  },
+  {
+    "description": "Avisa cuando el RSI(14) supera 70. Útil para tomar profits.",
+    "direction": "bearish",
+    "icon": "📈",
+    "id": "rsi_overbought",
+    "title": "RSI sobrecompra",
+  },
+  {
+    "description": "La línea MACD cruza por encima de su señal. Posible inicio de tendencia alcista.",
+    "direction": "bullish",
+    "icon": "🟢",
+    "id": "macd_bull_cross",
+    "title": "MACD cruce alcista",
+  },
+  {
+    "description": "La línea MACD cruza por debajo de su señal. Posible inicio de tendencia bajista.",
+    "direction": "bearish",
+    "icon": "🔴",
+    "id": "macd_bear_cross",
+    "title": "MACD cruce bajista",
+  },
+  {
+    "description": "EMA(50) cruza por encima de EMA(200) en 1h. Señal de largo plazo.",
+    "direction": "bullish",
+    "icon": "🌟",
+    "id": "golden_cross",
+    "title": "Golden Cross (EMA 50 ↑ EMA 200)",
+  },
+  {
+    "description": "El Squeeze Momentum acaba de soltarse: posible movimiento direccional.",
+    "direction": "neutral",
+    "icon": "💥",
+    "id": "squeeze_release",
+    "title": "Squeeze release",
+  },
+  {
+    "description": "RSI(14) entre 40 y 60. Útil para detectar rangos de acumulación.",
+    "direction": "neutral",
+    "icon": "🎯",
+    "id": "rsi_zone",
+    "title": "RSI en zona neutra (40–60)",
+  },
+]
+`;
+
+exports[`PRESETS > golden_cross: payload con activo y timeframe propios 1`] = `
+{
+  "assetList": [
+    "ETHUSDT",
+  ],
+  "cooldownSeconds": 14400,
+  "datasource": "binance",
+  "direction": "bullish",
+  "name": "ETHUSDT · Golden Cross 1h",
+  "rules": [
+    {
+      "conditions": [
+        {
+          "indicatorParams": {
+            "length": 50,
+          },
+          "indicatorType": "ema",
+          "operand": {
+            "indicatorParams": {
+              "length": 200,
+            },
+            "indicatorType": "ema",
+            "kind": "series",
+            "operandSeries": "line",
+            "timeframe": "1h",
+          },
+          "operandSeries": "line",
+          "operator": "cross_up",
+          "timeframe": "1h",
+        },
+      ],
+      "joiners": [],
+      "weight": 1,
+    },
+  ],
+  "telegramEnabled": true,
+  "thresholdPercent": 100,
+}
+`;
+
+exports[`PRESETS > golden_cross: payload con los valores por defecto 1`] = `
+{
+  "assetList": [
+    "BTCUSDT",
+  ],
+  "cooldownSeconds": 14400,
+  "datasource": "binance",
+  "direction": "bullish",
+  "name": "BTCUSDT · Golden Cross 1h",
+  "rules": [
+    {
+      "conditions": [
+        {
+          "indicatorParams": {
+            "length": 50,
+          },
+          "indicatorType": "ema",
+          "operand": {
+            "indicatorParams": {
+              "length": 200,
+            },
+            "indicatorType": "ema",
+            "kind": "series",
+            "operandSeries": "line",
+            "timeframe": "1h",
+          },
+          "operandSeries": "line",
+          "operator": "cross_up",
+          "timeframe": "1h",
+        },
+      ],
+      "joiners": [],
+      "weight": 1,
+    },
+  ],
+  "telegramEnabled": true,
+  "thresholdPercent": 100,
+}
+`;
+
+exports[`PRESETS > macd_bear_cross: payload con activo y timeframe propios 1`] = `
+{
+  "assetList": [
+    "ETHUSDT",
+  ],
+  "cooldownSeconds": 1800,
+  "datasource": "binance",
+  "direction": "bearish",
+  "name": "ETHUSDT · MACD ↓",
+  "rules": [
+    {
+      "conditions": [
+        {
+          "indicatorParams": {
+            "fast": 12,
+            "signal": 9,
+            "slow": 26,
+          },
+          "indicatorType": "macd",
+          "operand": {
+            "indicatorParams": {
+              "fast": 12,
+              "signal": 9,
+              "slow": 26,
+            },
+            "indicatorType": "macd",
+            "kind": "series",
+            "operandSeries": "signal",
+            "timeframe": "4h",
+          },
+          "operandSeries": "macd",
+          "operator": "cross_down",
+          "timeframe": "4h",
+        },
+      ],
+      "joiners": [],
+      "weight": 1,
+    },
+  ],
+  "telegramEnabled": true,
+  "thresholdPercent": 100,
+}
+`;
+
+exports[`PRESETS > macd_bear_cross: payload con los valores por defecto 1`] = `
+{
+  "assetList": [
+    "BTCUSDT",
+  ],
+  "cooldownSeconds": 1800,
+  "datasource": "binance",
+  "direction": "bearish",
+  "name": "BTCUSDT · MACD ↓",
+  "rules": [
+    {
+      "conditions": [
+        {
+          "indicatorParams": {
+            "fast": 12,
+            "signal": 9,
+            "slow": 26,
+          },
+          "indicatorType": "macd",
+          "operand": {
+            "indicatorParams": {
+              "fast": 12,
+              "signal": 9,
+              "slow": 26,
+            },
+            "indicatorType": "macd",
+            "kind": "series",
+            "operandSeries": "signal",
+            "timeframe": "15m",
+          },
+          "operandSeries": "macd",
+          "operator": "cross_down",
+          "timeframe": "15m",
+        },
+      ],
+      "joiners": [],
+      "weight": 1,
+    },
+  ],
+  "telegramEnabled": true,
+  "thresholdPercent": 100,
+}
+`;
+
+exports[`PRESETS > macd_bull_cross: payload con activo y timeframe propios 1`] = `
+{
+  "assetList": [
+    "ETHUSDT",
+  ],
+  "cooldownSeconds": 1800,
+  "datasource": "binance",
+  "direction": "bullish",
+  "name": "ETHUSDT · MACD ↑",
+  "rules": [
+    {
+      "conditions": [
+        {
+          "indicatorParams": {
+            "fast": 12,
+            "signal": 9,
+            "slow": 26,
+          },
+          "indicatorType": "macd",
+          "operand": {
+            "indicatorParams": {
+              "fast": 12,
+              "signal": 9,
+              "slow": 26,
+            },
+            "indicatorType": "macd",
+            "kind": "series",
+            "operandSeries": "signal",
+            "timeframe": "4h",
+          },
+          "operandSeries": "macd",
+          "operator": "cross_up",
+          "timeframe": "4h",
+        },
+      ],
+      "joiners": [],
+      "weight": 1,
+    },
+  ],
+  "telegramEnabled": true,
+  "thresholdPercent": 100,
+}
+`;
+
+exports[`PRESETS > macd_bull_cross: payload con los valores por defecto 1`] = `
+{
+  "assetList": [
+    "BTCUSDT",
+  ],
+  "cooldownSeconds": 1800,
+  "datasource": "binance",
+  "direction": "bullish",
+  "name": "BTCUSDT · MACD ↑",
+  "rules": [
+    {
+      "conditions": [
+        {
+          "indicatorParams": {
+            "fast": 12,
+            "signal": 9,
+            "slow": 26,
+          },
+          "indicatorType": "macd",
+          "operand": {
+            "indicatorParams": {
+              "fast": 12,
+              "signal": 9,
+              "slow": 26,
+            },
+            "indicatorType": "macd",
+            "kind": "series",
+            "operandSeries": "signal",
+            "timeframe": "15m",
+          },
+          "operandSeries": "macd",
+          "operator": "cross_up",
+          "timeframe": "15m",
+        },
+      ],
+      "joiners": [],
+      "weight": 1,
+    },
+  ],
+  "telegramEnabled": true,
+  "thresholdPercent": 100,
+}
+`;
+
+exports[`PRESETS > rsi_overbought: payload con activo y timeframe propios 1`] = `
+{
+  "assetList": [
+    "ETHUSDT",
+  ],
+  "cooldownSeconds": 900,
+  "datasource": "binance",
+  "direction": "bearish",
+  "name": "ETHUSDT · RSI sobrecompra",
+  "rules": [
+    {
+      "conditions": [
+        {
+          "indicatorParams": {
+            "length": 14,
+          },
+          "indicatorType": "rsi",
+          "operand": {
+            "kind": "constant",
+            "value": 70,
+          },
+          "operandSeries": "line",
+          "operator": ">",
+          "timeframe": "4h",
+        },
+      ],
+      "joiners": [],
+      "weight": 1,
+    },
+  ],
+  "telegramEnabled": true,
+  "thresholdPercent": 100,
+}
+`;
+
+exports[`PRESETS > rsi_overbought: payload con los valores por defecto 1`] = `
+{
+  "assetList": [
+    "BTCUSDT",
+  ],
+  "cooldownSeconds": 900,
+  "datasource": "binance",
+  "direction": "bearish",
+  "name": "BTCUSDT · RSI sobrecompra",
+  "rules": [
+    {
+      "conditions": [
+        {
+          "indicatorParams": {
+            "length": 14,
+          },
+          "indicatorType": "rsi",
+          "operand": {
+            "kind": "constant",
+            "value": 70,
+          },
+          "operandSeries": "line",
+          "operator": ">",
+          "timeframe": "15m",
+        },
+      ],
+      "joiners": [],
+      "weight": 1,
+    },
+  ],
+  "telegramEnabled": true,
+  "thresholdPercent": 100,
+}
+`;
+
+exports[`PRESETS > rsi_oversold: payload con activo y timeframe propios 1`] = `
+{
+  "assetList": [
+    "ETHUSDT",
+  ],
+  "cooldownSeconds": 900,
+  "datasource": "binance",
+  "direction": "bullish",
+  "name": "ETHUSDT · RSI sobreventa",
+  "rules": [
+    {
+      "conditions": [
+        {
+          "indicatorParams": {
+            "length": 14,
+          },
+          "indicatorType": "rsi",
+          "operand": {
+            "kind": "constant",
+            "value": 30,
+          },
+          "operandSeries": "line",
+          "operator": "<",
+          "timeframe": "4h",
+        },
+      ],
+      "joiners": [],
+      "weight": 1,
+    },
+  ],
+  "telegramEnabled": true,
+  "thresholdPercent": 100,
+}
+`;
+
+exports[`PRESETS > rsi_oversold: payload con los valores por defecto 1`] = `
+{
+  "assetList": [
+    "BTCUSDT",
+  ],
+  "cooldownSeconds": 900,
+  "datasource": "binance",
+  "direction": "bullish",
+  "name": "BTCUSDT · RSI sobreventa",
+  "rules": [
+    {
+      "conditions": [
+        {
+          "indicatorParams": {
+            "length": 14,
+          },
+          "indicatorType": "rsi",
+          "operand": {
+            "kind": "constant",
+            "value": 30,
+          },
+          "operandSeries": "line",
+          "operator": "<",
+          "timeframe": "15m",
+        },
+      ],
+      "joiners": [],
+      "weight": 1,
+    },
+  ],
+  "telegramEnabled": true,
+  "thresholdPercent": 100,
+}
+`;
+
+exports[`PRESETS > rsi_zone: payload con activo y timeframe propios 1`] = `
+{
+  "assetList": [
+    "ETHUSDT",
+  ],
+  "cooldownSeconds": 3600,
+  "datasource": "binance",
+  "direction": "neutral",
+  "name": "ETHUSDT · RSI 40-60",
+  "rules": [
+    {
+      "conditions": [
+        {
+          "indicatorParams": {
+            "length": 14,
+          },
+          "indicatorType": "rsi",
+          "operand": {
+            "kind": "between",
+            "lower": 40,
+            "upper": 60,
+          },
+          "operandSeries": "line",
+          "operator": "between",
+          "timeframe": "4h",
+        },
+      ],
+      "joiners": [],
+      "weight": 1,
+    },
+  ],
+  "telegramEnabled": true,
+  "thresholdPercent": 100,
+}
+`;
+
+exports[`PRESETS > rsi_zone: payload con los valores por defecto 1`] = `
+{
+  "assetList": [
+    "BTCUSDT",
+  ],
+  "cooldownSeconds": 3600,
+  "datasource": "binance",
+  "direction": "neutral",
+  "name": "BTCUSDT · RSI 40-60",
+  "rules": [
+    {
+      "conditions": [
+        {
+          "indicatorParams": {
+            "length": 14,
+          },
+          "indicatorType": "rsi",
+          "operand": {
+            "kind": "between",
+            "lower": 40,
+            "upper": 60,
+          },
+          "operandSeries": "line",
+          "operator": "between",
+          "timeframe": "15m",
+        },
+      ],
+      "joiners": [],
+      "weight": 1,
+    },
+  ],
+  "telegramEnabled": true,
+  "thresholdPercent": 100,
+}
+`;
+
+exports[`PRESETS > squeeze_release: payload con activo y timeframe propios 1`] = `
+{
+  "assetList": [
+    "ETHUSDT",
+  ],
+  "cooldownSeconds": 1800,
+  "datasource": "binance",
+  "direction": "neutral",
+  "name": "ETHUSDT · Squeeze release",
+  "rules": [
+    {
+      "conditions": [
+        {
+          "indicatorParams": {
+            "length": 20,
+            "lengthKC": 20,
+            "mult": 2,
+            "multKC": 1.5,
+            "useTrueRange": true,
+          },
+          "indicatorType": "sqzmom",
+          "operand": {
+            "kind": "none",
+          },
+          "operandSeries": "sqzMomentum",
+          "operator": "squeeze_off",
+          "timeframe": "4h",
+        },
+      ],
+      "joiners": [],
+      "weight": 1,
+    },
+  ],
+  "telegramEnabled": true,
+  "thresholdPercent": 100,
+}
+`;
+
+exports[`PRESETS > squeeze_release: payload con los valores por defecto 1`] = `
+{
+  "assetList": [
+    "BTCUSDT",
+  ],
+  "cooldownSeconds": 1800,
+  "datasource": "binance",
+  "direction": "neutral",
+  "name": "BTCUSDT · Squeeze release",
+  "rules": [
+    {
+      "conditions": [
+        {
+          "indicatorParams": {
+            "length": 20,
+            "lengthKC": 20,
+            "mult": 2,
+            "multKC": 1.5,
+            "useTrueRange": true,
+          },
+          "indicatorType": "sqzmom",
+          "operand": {
+            "kind": "none",
+          },
+          "operandSeries": "sqzMomentum",
+          "operator": "squeeze_off",
+          "timeframe": "15m",
+        },
+      ],
+      "joiners": [],
+      "weight": 1,
+    },
+  ],
+  "telegramEnabled": true,
+  "thresholdPercent": 100,
+}
+`;
