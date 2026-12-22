@@ -207,6 +207,19 @@ const closeKeepAssetsPrepareSchema = positionActionBaseSchema.extend({
   positionIdentifier: z.union([z.string().min(1), z.number().int().positive()]),
 });
 
+// Redespliegue v3 en dos fases: la fase 1 (retiro y swap) ya se minó.
+const redeployWithdrawnSchema = z.object({
+  action: z.enum(['modify-range', 'rebalance']),
+  network: z.string().min(1),
+  version: z.literal('v3'),
+  walletAddress: z.string().min(1),
+  positionIdentifier: z.union([z.string().min(1), z.number().int().positive()]),
+  tickLower: z.number().int(),
+  tickUpper: z.number().int(),
+  slippageBps: z.number().int().min(1).max(5000),
+  txHashes: z.array(z.string().regex(/^0x[0-9a-fA-F]{64}$/)).min(1).max(10),
+});
+
 const positionActionFinalizeSchema = z.object({
   network: z.string().min(1),
   version: z.enum(['v3', 'v4']),
@@ -257,6 +270,7 @@ const smartCreateFundingPlanSchema = z.object({
 
 module.exports = {
   slippageBpsField,
+  redeployWithdrawnSchema,
   createProtectedPoolSchema,
   scanPoolsSchema,
   claimFeesPrepareSchema,

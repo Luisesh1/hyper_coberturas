@@ -28,12 +28,14 @@ const {
   positionActionFinalizeSchema,
   smartCreateSuggestSchema,
   smartCreateFundingPlanSchema,
+  redeployWithdrawnSchema,
 } = require('../schemas/uniswap.schema');
 const claimFeesService = require('../services/uniswap-claim-fees.service');
 const positionActionsService = require('../services/uniswap-position-actions.service');
 const smartContractRegistryRepository = require('../repositories/smart-contract-registry.repository');
 const { ValidationError } = require('../errors/app-error');
 const { assertExistingDynamicPool } = require('../services/uniswap/existing-dynamic-pool');
+const redeployService = require('../services/uniswap/redeploy.service');
 
 const router = Router();
 router.use(authenticate);
@@ -228,6 +230,34 @@ router.post('/claim-fees/finalize', validate(claimFeesFinalizeSchema), asyncHand
     userId: req.user.userId,
     ...req.body,
   });
+  res.json({ success: true, data });
+}));
+
+// Redespliegue v3 en dos fases (modify-range / rebalance). Entre la fase 1
+// (retiro y swap) y la fase 2 (mint) el LP no existe y los fondos están en la
+// wallet; este estado vive en la base, así que se retoma tras recargar.
+router.post('/redeploys', validate(redeployWithdrawnSchema), asyncHandler(async (req, res) => {
+  const data = await redeployService.recordWithdrawn({
+    ...req.body,
+    positionIdentifier: String(req.body.positionIdentifier),
+    userId: req.user.userId,
+  });
+  res.json({ success: true, data });
+}));
+
+router.get('/redeploys', asyncHandler(async (req, res) => {
+  const walletAddress = typeof req.query.walletAddress === 'string' && req.query.walletAddress ? req.query.walletAddress : null;
+  const data = await redeployService.listLive({ userId: req.user.userId, walletAddress });
+  res.json({ success: true, data });
+}));
+
+router.post('/redeploys/:id/prepare-mint', asyncHandler(async (req, res) => {
+  const data = await redeployService.prepareMint({ userId: req.user.userId, id: requireIntParam(req, 'id') });
+  res.json({ success: true, data });
+}));
+
+router.post('/redeploys/:id/abandon', asyncHandler(async (req, res) => {
+  const data = await redeployService.abandon({ userId: req.user.userId, id: requireIntParam(req, 'id') });
   res.json({ success: true, data });
 }));
 
