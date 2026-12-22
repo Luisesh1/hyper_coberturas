@@ -10,6 +10,7 @@
  */
 
 const telegramRegistry = require('../telegram.registry');
+const { REDEPLOY_ABANDON_MS, REDEPLOY_TIMEOUT_ABANDONS } = require('../uniswap/redeploy-policy');
 const logger = require('../logger.service');
 
 function fmtUsd(value) {
@@ -148,7 +149,10 @@ class LpOrchestratorNotifier {
       '',
       '⏸ <b>LP retirado, falta crear el nuevo</b>',
       `Los fondos del LP #${escapeHtml(String(redeploy?.positionIdentifier ?? ''))} están en tu wallet, sin posición: no generan comisiones.`,
-      'Continuá el redespliegue desde la app para crear la posición nueva, o dejá los fondos en la wallet.',
+      'Continuá el redespliegue desde la app (Pools de Uniswap) para crear la posición nueva, o dejá los fondos en la wallet.',
+      REDEPLOY_TIMEOUT_ABANDONS
+        ? `Si en ${REDEPLOY_ABANDON_MS / 3_600_000} h no lo continuás, se da por abandonado: la cobertura se apaga y se cierra el hedge. Los fondos siguen en la wallet.`
+        : 'La cobertura sigue abierta hasta que lo continúes o dejes los fondos en la wallet.',
     ];
     await this._sendTelegram(orchestrator.userId, lines.join('\n'));
   }

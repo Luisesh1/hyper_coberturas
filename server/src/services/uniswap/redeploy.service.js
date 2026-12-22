@@ -40,11 +40,9 @@ const onChainManager = require('../onchain-manager.service');
 const { findRedeployMint } = require('./redeploy-mint-detector');
 const logger = require('../logger.service');
 
-// DECISIÓN (pendiente de confirmar por la persona): si nadie prepara la fase 2
-// en 24 h, el redespliegue se da por abandonado. Los fondos no se tocan (nada
-// firma por la persona); el orquestador cierra el tramo y pasa a idle, y la
-// cobertura recibe clearRedeploying({ outcome: 'abandoned' }).
-const REDEPLOY_ABANDON_MS = 24 * 60 * 60 * 1000;
+// El plazo y si el vencimiento abandona (y así cierra el hedge) viven en
+// redeploy-policy.js: es una decisión pendiente de la persona.
+const { REDEPLOY_ABANDON_MS, REDEPLOY_TIMEOUT_ABANDONS } = require('./redeploy-policy');
 
 async function loadReceiptsFromChain(network, txHashes) {
   const networkConfig = getNetworkConfig(network);
@@ -59,10 +57,14 @@ async function loadReceiptsFromChain(network, txHashes) {
   return receipts;
 }
 
-function serialize(row) {
+function serialize(row, { timeoutAbandons = REDEPLOY_TIMEOUT_ABANDONS } = {}) {
   if (!row) return null;
   return {
     ...row,
+    // Cuándo se da por abandonado si nadie lo retoma (null: espera sin plazo).
+    abandonsAt: row.phase === 'redeploying' && timeoutAbandons && Number.isFinite(Number(row.updatedAt))
+      ? Number(row.updatedAt) + REDEPLOY_ABANDON_MS
+      : null,
     released: { amount0Raw: row.released.amount0Raw.toString(), amount1Raw: row.released.amount1Raw.toString() },
   };
 }
@@ -75,12 +77,14 @@ function createRedeployService({
   now = () => Date.now(),
   onEvent = () => {},
   findMint = findRedeployMint,
+  timeoutAbandons = REDEPLOY_TIMEOUT_ABANDONS,
 } = {}) {
+  const toDto = (row) => serialize(row, { timeoutAbandons });
   const listeners = [onEvent];
   const emit = (type, row) => {
     for (const listener of listeners) {
       try {
-        Promise.resolve(listener({ type, redeploy: serialize(row) })).catch(() => {});
+        Promise.resolve(listener({ type, redeploy: toDto(row) })).catch(() => {});
       } catch {
         // Un aviso que falla no deshace el cambio de estado.
       }
@@ -131,7 +135,7 @@ function createRedeployService({
       now: now(),
     });
     if (!before) emit('withdrawn', row);
-    return serialize(row);
+    return toDto(row);
   }
 
   async function loadLive(userId, id) {
@@ -189,7 +193,7 @@ function createRedeployService({
       positionIdentifier: row.positionIdentifier,
       walletAddress: row.walletAddress,
       newPositionIdentifier: settled.tokenId,
-      redeploy: serialize(settled.row),
+      redeploy: toDto(settled.row),
       // Con el hash del mint, el finalize normal migra la protección.
       finalize: settled.txHash ? { txHashes: [...row.withdrawTxHashes, settled.txHash] } : null,
     };
@@ -199,7 +203,7 @@ function createRedeployService({
     if (typeof txHash !== 'string' || !/^0x[0-9a-fA-F]{64}$/.test(txHash)) throw new ValidationError('Hash de transacción inválido');
     const row = await loadLive(userId, id);
     const updated = await repo.setMintTxHash(row.id, txHash, { now: now() });
-    return serialize(updated || row);
+    return toDto(updated || row);
   }
 
   // Tras un mint revertido la persona puede pedir otra banda: el slippage de
@@ -281,7 +285,7 @@ function createRedeployService({
         redeploy: {
           id: row.id,
           phase: 2,
-          released: serialize(row).released,
+          released: toDto(row).released,
           available: { amount0Raw: available.amount0Raw.toString(), amount1Raw: available.amount1Raw.toString() },
           minted: { amount0Raw: minimums.amount0Desired.toString(), amount1Raw: minimums.amount1Desired.toString() },
           // Lo que no cabe en el rango a este precio se queda en la wallet.
@@ -303,10 +307,10 @@ function createRedeployService({
   async function abandon({ userId, id, reason = 'user' }) {
     const row = await loadLive(userId, id);
     const settled = await settleFromChain(row);
-    if (settled) return { ...alreadyMintedResult(row, settled), ...serialize(settled.row) };
+    if (settled) return { ...alreadyMintedResult(row, settled), ...toDto(settled.row) };
     const finished = await repo.finish(row.id, { phase: 'abandoned', abandonReason: reason, now: now() });
     if (finished) emit('abandoned', finished);
-    return serialize(finished || row);
+    return toDto(finished || row);
   }
 
   /** El finalize de la fase 2 trae los hashes de la fase 1 delante (priorTxHashes). */
@@ -316,7 +320,7 @@ function createRedeployService({
     if (!row || row.phase !== 'redeploying') return null;
     const finished = await repo.finish(row.id, { phase: 'done', newPositionIdentifier: String(newPositionIdentifier), now: now() });
     if (finished) emit('done', finished);
-    return serialize(finished);
+    return toDto(finished);
   }
 
   async function listLive({ userId, walletAddress = null }) {
@@ -325,6 +329,7 @@ function createRedeployService({
   }
 
   async function abandonExpired() {
+    if (!timeoutAbandons) return [];
     const expired = await repo.listLiveIdleBefore(now() - REDEPLOY_ABANDON_MS);
     const closed = [];
     for (const row of expired) {
@@ -332,14 +337,14 @@ function createRedeployService({
       // como terminado; con un mint en vuelo o la red caída, a la próxima vuelta.
       const found = await checkChain(row);
       if (found.status === 'minted') {
-        closed.push(serialize(await closeAsDone(row, found)));
+        closed.push(toDto(await closeAsDone(row, found)));
         continue;
       }
       if (found.status !== 'none') continue;
       const finished = await repo.finish(row.id, { phase: 'abandoned', abandonReason: 'timeout', now: now() });
       if (finished) {
         emit('abandoned', finished);
-        closed.push(serialize(finished));
+        closed.push(toDto(finished));
       }
     }
     return closed;
@@ -361,3 +366,4 @@ function createRedeployService({
 module.exports = createRedeployService();
 module.exports.createRedeployService = createRedeployService;
 module.exports.REDEPLOY_ABANDON_MS = REDEPLOY_ABANDON_MS;
+module.exports.REDEPLOY_TIMEOUT_ABANDONS = REDEPLOY_TIMEOUT_ABANDONS;
