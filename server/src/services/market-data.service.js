@@ -152,13 +152,6 @@ function getCachedCandles(asset, timeframe, { datasource, maxAgeMs = Infinity } 
   return entry.value;
 }
 
-async function getLatestClosedCandle(asset, timeframe, options = {}) {
-  const candles = await getCandles(asset, timeframe, { limit: 5, ...options });
-  const now = Date.now();
-  const closed = candles.filter((candle) => candle.closeTime < now);
-  return closed[closed.length - 1] || null;
-}
-
 module.exports = {
   TIMEFRAME_TO_MS,
   PROVIDERS,
@@ -166,7 +159,6 @@ module.exports = {
   estimateCandles,
   getCandles,
   getCachedCandles,
-  getLatestClosedCandle,
   hasBudget,
   normalizeAsset,
   normalizeTimeframe,

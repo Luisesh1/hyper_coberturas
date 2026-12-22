@@ -1,5 +1,6 @@
 const defaultDb = require('../db');
 const { AppError } = require('../errors/app-error');
+const { parseJson } = require('../utils/json');
 
 const TERMINAL_STEP_STATUSES = new Set(['delivered', 'failed', 'refunded', 'skipped']);
 
@@ -21,16 +22,6 @@ const STEP_COLUMNS = {
   signedAt: 'signed_at',
 };
 const JSON_COLUMNS = new Set(['quote_json', 'sent_fees_json']);
-
-function parseJson(value, fallback = null) {
-  if (value == null) return fallback;
-  if (typeof value === 'object') return value;
-  try {
-    return JSON.parse(value);
-  } catch {
-    return fallback;
-  }
-}
 
 function numberOrNull(value) {
   return value == null ? null : Number(value);

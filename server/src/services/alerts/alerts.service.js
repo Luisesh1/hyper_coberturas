@@ -16,6 +16,7 @@ const marketData = require('../market-data.service');
 const telegramRegistry = require('../telegram.registry');
 const evaluator = require('./indicator-evaluator');
 const alertEvents = require('./alert-events');
+const { parseJson: safeParse } = require('../../utils/json');
 
 const TIMEFRAMES = ['1m', '5m', '15m', '1h', '4h', '1d', '1w', '1M'];
 const DATASOURCES = ['hyperliquid', 'binance', 'yahoo'];
@@ -174,12 +175,6 @@ function rowToDto(row) {
     createdAt: Number(row.created_at),
     updatedAt: Number(row.updated_at),
   };
-}
-
-function safeParse(text, fallback) {
-  if (text == null) return fallback;
-  if (typeof text === 'object') return text;
-  try { return JSON.parse(text); } catch { return fallback; }
 }
 
 function dtoToRowPayload(data) {

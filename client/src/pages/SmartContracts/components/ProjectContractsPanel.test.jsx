@@ -20,6 +20,7 @@ vi.mock('../../../services/api', () => ({ smartContractRegistryApi }));
 vi.mock('../../../hooks/useWalletConnection', () => ({ useWalletConnection: () => wallet }));
 
 import ProjectContractsPanel from './ProjectContractsPanel';
+import { normalizeReceiptStatus } from '../../../lib/wallet/transaction-utils';
 
 const ENTRY = {
   contractName: 'VolatilityShieldV1',
@@ -102,7 +103,7 @@ describe('ProjectContractsPanel', () => {
       tx: { to: '0x4e59b44847b379578588920cA78FbF26c0B4956C', data: '0xabc', value: '0x0', chainId: 84532 },
     });
     wallet.sendTransaction.mockResolvedValue('0xhash');
-    wallet.waitForTransactionReceipt.mockResolvedValue({ status: 'success' });
+    wallet.waitForTransactionReceipt.mockResolvedValue({ transactionHash: '0xhash', status: normalizeReceiptStatus('success') });
 
     render(<ProjectContractsPanel />);
     fireEvent.click(await screen.findByRole('button', { name: /Desplegar y firmar/i }));
@@ -111,5 +112,57 @@ describe('ProjectContractsPanel', () => {
     await waitFor(() => expect(smartContractRegistryApi.adoptDeployment)
       .toHaveBeenCalledWith('VolatilityShieldV1', 'base-sepolia', '0xhash'));
     expect(wallet.switchChain).not.toHaveBeenCalled();
+  });
+});
+
+// El recibo que entrega useWalletConnection().waitForTransactionReceipt ya
+// viene normalizado (1 = éxito, 0 = revertida, null = desconocido); estas
+// pruebas le dan al panel exactamente esa forma, no el 'success' crudo de viem.
+describe('ProjectContractsPanel con el recibo tal como lo devuelve el hook', () => {
+  const PLAN = {
+    predictedAddress: ENTRY.predictedAddress,
+    chainId: 84532,
+    tx: { to: '0x4e59b44847b379578588920cA78FbF26c0B4956C', data: '0xabc', value: '0x0', chainId: 84532 },
+  };
+
+  beforeEach(() => {
+    smartContractRegistryApi.planDeployment.mockResolvedValue(PLAN);
+    wallet.sendTransaction.mockResolvedValue('0xhash');
+  });
+
+  it('un despliegue confirmado (status 1) se registra y se anuncia como hecho', async () => {
+    wallet.waitForTransactionReceipt.mockResolvedValue({
+      transactionHash: '0xhash', status: normalizeReceiptStatus('success'),
+    });
+
+    render(<ProjectContractsPanel />);
+    fireEvent.click(await screen.findByRole('button', { name: /Desplegar y firmar/i }));
+
+    expect((await screen.findByRole('status')).textContent).toContain(`desplegado en ${ENTRY.predictedAddress} y verificado`);
+    expect(smartContractRegistryApi.adoptDeployment)
+      .toHaveBeenCalledWith('VolatilityShieldV1', 'base-sepolia', '0xhash');
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('un despliegue revertido (status 0) no se registra y se muestra como rechazado', async () => {
+    wallet.waitForTransactionReceipt.mockResolvedValue({
+      transactionHash: '0xhash', status: normalizeReceiptStatus('reverted'),
+    });
+
+    render(<ProjectContractsPanel />);
+    fireEvent.click(await screen.findByRole('button', { name: /Desplegar y firmar/i }));
+
+    expect((await screen.findByRole('alert')).textContent).toMatch(/La red rechazó la transacción de despliegue/);
+    expect(smartContractRegistryApi.adoptDeployment).not.toHaveBeenCalled();
+  });
+
+  it('con estado desconocido (null) sigue y deja que el registro verifique en cadena', async () => {
+    wallet.waitForTransactionReceipt.mockResolvedValue({ transactionHash: '0xhash', status: null });
+
+    render(<ProjectContractsPanel />);
+    fireEvent.click(await screen.findByRole('button', { name: /Desplegar y firmar/i }));
+
+    await waitFor(() => expect(smartContractRegistryApi.adoptDeployment)
+      .toHaveBeenCalledWith('VolatilityShieldV1', 'base-sepolia', '0xhash'));
   });
 });

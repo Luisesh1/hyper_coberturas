@@ -1,4 +1,5 @@
 const db = require('../db');
+const { parseJson } = require('../utils/json');
 
 function exec(executor) {
   return executor || db;
@@ -6,15 +7,6 @@ function exec(executor) {
 
 function toJson(value) {
   return value == null ? null : JSON.stringify(value);
-}
-
-function parseJson(value, fallback = null) {
-  if (value == null || typeof value === 'object') return value ?? fallback;
-  try {
-    return JSON.parse(value);
-  } catch {
-    return fallback;
-  }
 }
 
 function mapVersion(row) {

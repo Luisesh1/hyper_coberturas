@@ -5,19 +5,10 @@
  */
 
 const db = require('../db');
+const { parseJson: parseJsonSafe } = require('../utils/json');
 
 function exec(executor) {
   return executor || db;
-}
-
-function parseJsonSafe(value, fallback = null) {
-  if (value == null) return fallback;
-  if (typeof value === 'object') return value;
-  try {
-    return JSON.parse(value);
-  } catch {
-    return fallback;
-  }
 }
 
 function num(value) {

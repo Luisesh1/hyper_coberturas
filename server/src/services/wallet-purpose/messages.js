@@ -1,11 +1,11 @@
 /** Textos y motivo con los que se pausan los bots de una wallet que no es solo suya. */
 
+const { escapeHtml } = require('../../utils/html');
+
 const MIXED_ACCOUNT = 'mixed_account';
 const MIXED_MESSAGE = 'Cuenta compartida con coberturas. Nadie gestiona las posiciones abiertas de este bot: revísalas.';
 const UNCERTAIN_MESSAGE = 'Tienes coberturas sin cuenta reconocible y podrían estar en la de este bot. Nadie gestiona sus posiciones abiertas: revísalas. Para volver a activarlo, la cuenta no puede tener posiciones ni órdenes.';
 const MAX_LISTED = 20;
-
-const escapeHtml = (value) => String(value ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
 function botLines(bots) {
   const lines = bots.slice(0, MAX_LISTED).map((bot) => `• Bot #${bot.id} ${escapeHtml(String(bot.name ?? '').slice(0, 60))} (${escapeHtml(bot.asset)})`);

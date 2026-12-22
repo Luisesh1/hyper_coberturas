@@ -10,12 +10,7 @@
 const db = require('../../db');
 const logger = require('../logger.service');
 const optionsMarket = require('./options-market.service');
-
-function num(value) {
-  if (value === null || value === undefined || value === '') return null;
-  const n = Number(value);
-  return Number.isFinite(n) ? n : null;
-}
+const { num } = require('../../utils/num');
 
 function normalizeOrder(o = {}) {
   return {

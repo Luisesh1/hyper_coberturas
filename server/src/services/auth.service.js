@@ -58,11 +58,6 @@ async function getActiveUserRow(id) {
   return user?.active ? user : null;
 }
 
-async function getActiveUserById(id) {
-  const row = await getActiveUserRow(id);
-  return row ? rowToUser(row) : null;
-}
-
 async function validateSessionToken(token) {
   let decoded;
   try {
@@ -238,6 +233,5 @@ module.exports = {
   setRole,
   listUsers,
   getUserById,
-  getActiveUserById,
   validateSessionToken,
 };
