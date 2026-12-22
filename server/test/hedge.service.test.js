@@ -1382,23 +1382,76 @@ test('SL pendiente: una posicion mayor a la esperada detiene la cobertura sin po
   assert.deepEqual(log.sls, []);
 });
 
-test('SL pendiente: de las entradas que sigan vivas conserva la primera y cancela el resto', async () => {
-  const entry = (oid) => ({ oid, coin: 'BTC', side: 'A', sz: '0.00771', reduceOnly: false });
+const leftoverEntry = (oid, overrides = {}) => ({ oid, coin: 'BTC', side: 'A', sz: '0.00771', reduceOnly: false, ...overrides });
+const ordersArgs = (orders) => ({ openOrders: orders, openOidSet: new Set(orders.map((o) => Number(o.oid))), openOrdersAvailable: true });
+
+test('4e bug 4: SL pendiente con la posicion abierta cancela toda entrada sobrante, tambien la primera', async () => {
   const { service, log } = pendingSlService({ getAllMids: async () => ({ BTC: '70000' }) });
   service._ensureStopLoss = async () => ({ placed: true, transitioned: true });
   const hedge = pendingSlHedge();
-  const args = (orders) => ({ openOrders: orders, openOidSet: new Set(orders.map((o) => o.oid)), openOrdersAvailable: true });
 
-  await service._monitorPendingSl(hedge, args([entry(444)]));
-  // Comportamiento actual: con la posicion ya abierta, una entrada sobrante del
-  // mismo tamano no se cancela (`keepFirstWhenNoKeepOid`).
-  assert.deepEqual(log.cancels, []);
+  await service._monitorPendingSl(hedge, ordersArgs([leftoverEntry(444)]));
+  assert.deepEqual(log.cancels, [444]);
 
-  await service._monitorPendingSl(hedge, args([entry(444), entry(445)]));
-  assert.deepEqual(log.cancels, [445]);
+  log.cancels.length = 0;
+  await service._monitorPendingSl(hedge, ordersArgs([leftoverEntry(444), leftoverEntry(445)]));
+  assert.deepEqual(log.cancels, [444, 445]);
 });
 
-test.todo('SL pendiente / open_protected: con la posicion ya abierta deberia cancelar toda entrada sobrante, no conservar la primera');
+test('4e bug 4: open_protected con la posicion abierta cancela toda entrada sobrante', async () => {
+  const { service, log } = pendingSlService({ getAllMids: async () => ({ BTC: '70000' }) });
+  const hedge = pendingSlHedge({ status: 'open_protected', slOid: 333 });
+  const sl = { oid: 333, coin: 'BTC', side: 'B', sz: '0.00771', reduceOnly: true };
+
+  await service._monitorOpenProtected(hedge, ordersArgs([leftoverEntry(444), sl]));
+
+  assert.deepEqual(log.cancels, [444], 'cancela la entrada y deja el SL');
+});
+
+test('4e bug 4: con la posicion abierta no cancela la entrada que es de otro hedge seguido', async () => {
+  const { service, log } = pendingSlService({ getAllMids: async () => ({ BTC: '70000' }) });
+  service._ensureStopLoss = async () => ({ placed: true, transitioned: true });
+  const hedge = pendingSlHedge();
+  const other = buildHedge({ id: 2, status: 'entry_pending', entryOid: 445 });
+  service.hedges.set(hedge.id, hedge);
+  service.hedges.set(other.id, other);
+
+  await service._monitorPendingSl(hedge, ordersArgs([leftoverEntry(444), leftoverEntry(445)]));
+
+  assert.deepEqual(log.cancels, [444]);
+});
+
+test('4e bug 4: la regla de coincidencia no cambia: otro tamano, otro lado, otro activo o reduce-only no se cancelan', async () => {
+  const { service, log } = pendingSlService({ getAllMids: async () => ({ BTC: '70000' }) });
+  service._ensureStopLoss = async () => ({ placed: true, transitioned: true });
+  const hedge = pendingSlHedge();
+
+  await service._monitorPendingSl(hedge, ordersArgs([
+    leftoverEntry(501, { sz: '0.01' }),
+    leftoverEntry(502, { side: 'B' }),
+    leftoverEntry(503, { coin: 'ETH' }),
+    leftoverEntry(504, { reduceOnly: true }),
+  ]));
+
+  assert.deepEqual(log.cancels, []);
+});
+
+test('4e bug 4: _placeEntryOrder con la posicion ya abierta cancela toda entrada sobrante salvo la de otro hedge', async () => {
+  const { service, log } = pendingSlService({ getAllMids: async () => ({ BTC: '70000' }) });
+  const hedge = buildHedge({ status: 'entry_pending', entryOid: null, openedAt: Date.now() - 60_000 });
+  const other = buildHedge({ id: 2, status: 'entry_pending', entryOid: 446 });
+  bindRealPlaceEntryOrder(service);
+  service._ensureEntryConfig = async () => {};
+  service.hedges.set(hedge.id, hedge);
+  service.hedges.set(other.id, other);
+  const sl = { oid: 333, coin: 'BTC', side: 'B', sz: '0.00771', reduceOnly: true };
+
+  const result = await service._placeEntryOrder(hedge, { openOrders: [leftoverEntry(444), leftoverEntry(445), leftoverEntry(446), sl], openOrdersAvailable: true });
+
+  assert.equal(result.reason, 'position_open');
+  assert.deepEqual(log.cancels, [444, 445]);
+  assert.deepEqual(log.orders, [], 'no coloca ninguna entrada nueva');
+});
 
 test('SL pendiente: si el SL ya aparece entre las ordenes abiertas, pasa a open_protected', async () => {
   const { service, calls, log } = pendingSlService();

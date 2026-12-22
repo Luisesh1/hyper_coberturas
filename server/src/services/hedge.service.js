@@ -658,6 +658,28 @@ class HedgeService extends EventEmitter {
     });
   }
 
+  /**
+   * Con la posicion ya abierta ninguna entrada de este hedge debe seguir viva:
+   * si se dispara, dobla la posicion y el SL (reduce-only, del tamano de un
+   * ciclo) deja el exceso sin proteger. Se cancelan todas las que coinciden
+   * (activo, lado y tamano; no reduce-only) salvo las que otro hedge seguido
+   * tiene como su entrada.
+   */
+  async _cancelLeftoverEntryOrders(hedge, openOrders = []) {
+    const ownedByOthers = new Set();
+    for (const other of this.hedges.values()) {
+      if (other === hedge || Number(other.id) === Number(hedge.id)) continue;
+      if (other.entryOid) ownedByOthers.add(Number(other.entryOid));
+    }
+    return this._cancelEntryOrders(hedge, {
+      openOrders,
+      keepOid: null,
+      relaxedSize: false,
+      keepFirstWhenNoKeepOid: false,
+      skipOids: ownedByOthers,
+    });
+  }
+
   async _cancelRelatedEntryOrders(hedge, { openOrders = null, keepOid = null } = {}) {
     return this._cancelEntryOrders(hedge, {
       openOrders,
@@ -672,6 +694,7 @@ class HedgeService extends EventEmitter {
     keepOid = null,
     relaxedSize = false,
     keepFirstWhenNoKeepOid = false,
+    skipOids = null,
   } = {}) {
     let latestOpenOrders = Array.isArray(openOrders) ? openOrders : null;
     if (!latestOpenOrders) {
@@ -693,6 +716,7 @@ class HedgeService extends EventEmitter {
     for (const order of matchingEntries) {
       const oid = Number(order.oid);
       if (!oid || oid === Number(keepOrder?.oid)) continue;
+      if (skipOids?.has(oid)) continue;
       await this.hl.cancelOrder(hedge.assetIndex, oid).catch((err) => {
         logger.warn('hedge_cancel_dup_failed', { hedgeId: hedge.id, oid, error: err.message });
       });
@@ -1021,7 +1045,7 @@ class HedgeService extends EventEmitter {
           return { placed: false, reason: 'oversized_position' };
         }
         if (openOrdersAvailable) {
-          await this._cancelDuplicateEntryOrders(hedge, openOrders || [], null);
+          await this._cancelLeftoverEntryOrders(hedge, openOrders || []);
         }
         const matchingSl = openOrdersAvailable ? this._findMatchingStopLossOrder(hedge, openOrders || []) : null;
         hedge.entryOid = null;

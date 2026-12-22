@@ -261,7 +261,7 @@ const monitorMethods = {
     }
 
     if (openOrdersAvailable) {
-      await this._cancelDuplicateEntryOrders(hedge, openOrders, null);
+      await this._cancelLeftoverEntryOrders(hedge, openOrders);
     }
 
     if (openOrdersAvailable && hedge.slOid && openOidSet.has(Number(hedge.slOid))) {
@@ -371,7 +371,7 @@ const monitorMethods = {
     }
 
     if (openOrdersAvailable) {
-      await this._cancelDuplicateEntryOrders(hedge, openOrders, null);
+      await this._cancelLeftoverEntryOrders(hedge, openOrders);
     }
 
     const prevPnl = hedge.unrealizedPnl;
