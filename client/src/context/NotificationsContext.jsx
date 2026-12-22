@@ -52,3 +52,8 @@ export function useNotifications() {
   if (!ctx) throw new Error('useNotifications debe usarse dentro de TradingProvider');
   return ctx;
 }
+
+/** Variante tolerante: null fuera del proveedor (tests, piezas sueltas). */
+export function useOptionalNotifications() {
+  return useContext(NotificationsContext);
+}

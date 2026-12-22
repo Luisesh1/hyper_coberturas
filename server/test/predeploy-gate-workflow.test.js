@@ -28,7 +28,7 @@ function deployBlock() {
 
 // Lo que contesta el docker de mentira a las puertas del ejecutor (strategy-runner-preflight.sh).
 const HOST_OK = {
-  security: '[name=seccomp,profile=builtin]', probeRc: { '0:1000': 0, '20000:20000': 0 }, health: 'healthy', runningParity: 'false', newParity: 'false', arch: 'x86_64',
+  security: '[name=seccomp,profile=builtin]', probeRc: { '0:1000': 0, '20000:20000': 0 }, health: 'healthy', runningParity: 'false', newParity: 'false', newAck: '', arch: 'x86_64',
 };
 
 function runDeploy({ gateRc = 0, gateOut = '', skip, host = {} }) {
@@ -54,7 +54,7 @@ case "$*" in
   "info --format"*) echo '${h.security}';;
   *"exec -T server printenv BOTS_PARITY_ENABLED") echo '${h.runningParity}';;
   *"exec -T server printenv BOTS_LIVE_ACTIVATION_ENABLED") echo 'false';;
-  *" config") printf '    environment:\n      BOTS_LIVE_ACTIVATION_ENABLED: "false"\n      BOTS_PARITY_ENABLED: "${h.newParity}"\n      DATABASE_URL: secreto\n';;
+  *" config") printf '    environment:\n      BOTS_LIVE_ACTIVATION_ENABLED: "false"\n      BOTS_PARITY_ACK: "${h.newAck}"\n      BOTS_PARITY_ENABLED: "${h.newParity}"\n      DATABASE_URL: secreto\n';;
   *"--user 0:1000 strategy-runner sh -c"*) exit ${h.probeRc['0:1000']};;
   *"--user 20000:20000 strategy-runner sh -c"*) exit ${h.probeRc['20000:20000']};;
   *" ps -q "*) echo "id-\${@: -1}";;
@@ -233,6 +233,32 @@ test('solo el valor exacto true de BOTS_PARITY_ENABLED para el despliegue', () =
     const r = runDeploy({ gateRc: 0, gateOut: PASS, host: { runningParity: value, newParity: value } });
     assert.equal(r.code, 0, `${JSON.stringify(value)}: ${r.out}`);
   }
+});
+
+test('con la paridad encendida, el despliegue sigue solo con el acuse de las comprobaciones de testnet', () => {
+  const on = [{ runningParity: 'true' }, { newParity: 'true' }, { runningParity: 'true', newParity: 'true' }];
+  for (const parity of on) {
+    const r = runDeploy({ gateRc: 0, gateOut: PASS, host: { ...parity, newAck: 'testnet-ok-2027-01-15' } });
+    assert.equal(r.code, 0, `${JSON.stringify(parity)}: ${r.out}`);
+    assert.match(r.out, /BOTS_PARITY_ACK=testnet-ok-2027-01-15: comprobaciones de testnet acusadas/);
+    assert.ok(ups(r.calls).length > 0);
+  }
+  // Sin acuse, o con uno que no es el literal con su fecha, se para como siempre.
+  for (const newAck of ['', 'true', 'yes', 'testnet-ok', 'testnet-ok-ayer', 'testnet-ok-2027-1-5', ' testnet-ok-2027-01-15x']) {
+    const r = runDeploy({ gateRc: 0, gateOut: PASS, host: { newParity: 'true', newAck } });
+    assert.notEqual(r.code, 0, `${JSON.stringify(newAck)}: ${r.out}`);
+    assert.deepEqual(ups(r.calls), []);
+    assert.match(r.out, /BOTS_PARITY_ENABLED vale true/);
+    assert.match(r.out, /BOTS_PARITY_ACK/);
+  }
+  // Con la paridad apagada, el acuse no hace falta ni cambia nada.
+  const off = runDeploy({ gateRc: 0, gateOut: PASS, host: { newAck: 'testnet-ok-2027-01-15' } });
+  assert.equal(off.code, 0, off.out);
+});
+
+test('el acuse llega al servidor desde el .env de la raiz, vacio por defecto', () => {
+  const compose = fs.readFileSync(path.join(ROOT, 'docker-compose.prod.yml'), 'utf8');
+  assert.match(compose, /^ {6}BOTS_PARITY_ACK: \$\{BOTS_PARITY_ACK:-\}$/m);
 });
 
 test('con un ejecutor nuevo que no queda sano, el servidor no se toca y se avisa alto', () => {

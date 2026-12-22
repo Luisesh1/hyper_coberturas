@@ -1,0 +1,11 @@
+.accounts { display: flex; flex-direction: column; gap: 8px; min-width: 0; margin: 0; padding: 0; border: 0; }
+.heading { font-size: 0.9rem; font-weight: 700; }
+.summary { margin: 0; border: 1px solid var(--border); border-radius: var(--radius-md); overflow: hidden; }
+.summary > div { display: flex; justify-content: space-between; gap: 14px; padding: 11px 14px; border-bottom: 1px solid var(--border-subtle); }
+.summary > div:last-child { border-bottom: 0; }
+.summary dt { color: var(--text-secondary); font-size: 0.86rem; }
+.summary dd { margin: 0; font-weight: 700; text-align: right; overflow-wrap: anywhere; min-width: 0; }
+.summary dd small { display: block; font-weight: 500; color: var(--text-secondary); font-size: 0.78rem; }
+.real { background: #b91c1c; color: #fff; border: 0; }
+.real:hover:not(:disabled) { background: #991b1b; }
+.real:disabled { opacity: 0.55; }

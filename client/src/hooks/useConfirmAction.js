@@ -3,7 +3,8 @@ import { useCallback, useState } from 'react';
 export function useConfirmAction() {
   const [dialog, setDialog] = useState({ open: false });
 
-  const confirm = useCallback(({ title, message, confirmLabel = 'Confirmar', variant = 'danger' }) => {
+  /** Resuelve true o false; con `askPassword`, la contraseña escrita o false. */
+  const confirm = useCallback(({ title, message, confirmLabel = 'Confirmar', variant = 'danger', askPassword = false }) => {
     return new Promise((resolve) => {
       setDialog({
         open: true,
@@ -11,7 +12,8 @@ export function useConfirmAction() {
         message,
         confirmLabel,
         variant,
-        onConfirm: () => { setDialog({ open: false }); resolve(true); },
+        askPassword,
+        onConfirm: (password) => { setDialog({ open: false }); resolve(askPassword ? password : true); },
         onCancel: () => { setDialog({ open: false }); resolve(false); },
       });
     });

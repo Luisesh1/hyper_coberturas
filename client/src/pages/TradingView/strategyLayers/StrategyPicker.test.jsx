@@ -3,10 +3,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MemoryRouter } from 'react-router-dom';
 
 vi.mock('../../../services/api', () => ({
-  labApi: { listExperiments: vi.fn() },
+  labApi: { listExperiments: vi.fn(), listShadows: vi.fn() },
   strategiesApi: { list: vi.fn(), listVersions: vi.fn() },
+  botsApi: { list: vi.fn() },
 }));
-import { labApi, strategiesApi } from '../../../services/api';
+import { botsApi, labApi, strategiesApi } from '../../../services/api';
 import StrategyPicker from './StrategyPicker';
 
 const H = 3_600_000;
@@ -97,5 +98,19 @@ describe('StrategyPicker', () => {
     strategiesApi.list.mockResolvedValue([]);
     open();
     expect((await screen.findByRole('link', { name: /Crea una/ })).getAttribute('href')).toBe('/laboratorio');
+  });
+
+  it('en el móvil, las sombras detenidas van plegadas', async () => {
+    const bot = (id, status) => ({ id, strategyId: 1, strategyName: 'Cruce', version: { id: 7, number: 3 }, asset: 'ETH', timeframe: '1h', status });
+    botsApi.list.mockResolvedValue([bot(12, 'paused')]);
+    labApi.listShadows.mockResolvedValue({ items: [bot(5, 'active'), bot(6, 'stopped'), bot(8, 'stopped')], nextCursor: null, activeCount: 1 });
+    open({ mobile: true, onAddBot: vi.fn() });
+    fireEvent.click(await screen.findByRole('button', { name: 'Bots' }));
+    expect(await screen.findByRole('button', { name: 'Añadir Real #12 de Cruce v3' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Añadir Sombra #5 de Cruce v3' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Añadir Sombra #6 de Cruce v3' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Ver las 2 sombras detenidas' }));
+    expect(screen.getByRole('button', { name: 'Añadir Sombra #6 de Cruce v3' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /sombras detenidas/ })).toBeNull();
   });
 });

@@ -94,6 +94,18 @@ async function login(username, password) {
   return { token, user: rowToUser(user) };
 }
 
+/**
+ * Si `password` es la contraseña de la persona `userId` (activa). Para volver a pedirla
+ * antes de lo que compromete dinero real (middleware/confirm-password.js). Ni la
+ * contraseña ni el resultado se anotan.
+ */
+async function confirmPassword(userId, password) {
+  if (typeof password !== 'string' || !password) return false;
+  const user = await getActiveUserRow(userId);
+  if (!user?.password_hash) return false;
+  return bcrypt.compare(password, user.password_hash);
+}
+
 async function createUser({ username, password, name, role = 'user' }) {
   if (!username || !password || !name) {
     throw new ValidationError('username, password y name son requeridos');
@@ -214,6 +226,7 @@ module.exports = {
   issueSession,
   onSessionsRevoked,
   login,
+  confirmPassword,
   createUser,
   updateUser,
   setActive,

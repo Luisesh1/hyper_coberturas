@@ -29,14 +29,15 @@ function toBlock(rows, from, known = []) {
  *
  * `lane`: en 'interactive' alguien espera, así que si el cupo o la API no responden a
  * tiempo devuelve lo que haya, incompleto. En 'batch' lanza, y la prueba se reintenta:
- * ahí incompleto significa que Hyperliquid no tiene el dato.
+ * ahí incompleto significa que Hyperliquid no tiene el dato. `deadline` (ms) acorta la
+ * espera del carril: las sombras no pueden retener su repaso minutos por una tasa.
  */
-async function loadFunding({ asset, from, to, lane = 'batch', userId, signal, now = Date.now() }) {
+async function loadFunding({ asset, from, to, lane = 'batch', userId, signal, deadline: until, now = Date.now() }) {
   if (!Object.hasOwn(limits, lane)) throw new ValidationError('El funding se carga para el carril interactive o batch');
   const first = Math.ceil(from / HOUR) * HOUR;
   const last = Math.floor(to / HOUR) * HOUR;
   if (first > last) return { rates: [], complete: true };
-  const deadline = Date.now() + limits[lane];
+  const deadline = Math.min(Date.now() + limits[lane], until ?? Infinity);
   const startOf = (time) => Math.floor(time / BLOCK) * BLOCK;
   const stored = await fundingRates.getBlocks(asset, startOf(first), startOf(last));
 

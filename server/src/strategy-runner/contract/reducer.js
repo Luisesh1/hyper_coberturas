@@ -204,14 +204,21 @@ function configuredUsd(sizing) {
  * El tamaño que elige la estrategia (`{ usd }` o `{ equityPct }`) tiene como tope el
  * configurado: lo que la persona ve al activar el bot. Si pide más, se abre con el
  * configurado y queda anotado (`size_above_bot_limit`). Igual en la prueba y en real.
- * { size, code? }.
+ *
+ * Si el tope no se puede calcular (en % del capital, sin capital: el saldo no llegó o
+ * no es un número), no se abre: `reject` (no_equity, o invalid_size si el tamaño
+ * configurado no vale). Nunca se deja pasar un tamaño sin tope.
+ * { size, code?, reject? }.
  */
 function capSize(chosen = {}, size, sizing) {
   // Solo el que elige la estrategia; el multiplicador de legacy parte del configurado.
   if (!size || (chosen.usd === undefined && chosen.equityPct === undefined)) return { size };
   const cap = configuredUsd(sizing);
+  if (!isPositive(cap) || !Number.isFinite(cap)) {
+    return { reject: sizing.sizingMode === 'pct_equity' && !isPositive(sizing.equity) ? 'no_equity' : 'invalid_size' };
+  }
   const wanted = size.usd ?? (sizing.equity * size.equityPct) / 100;
-  if (!isPositive(cap) || !Number.isFinite(wanted) || wanted <= cap * (1 + 1e-9)) return { size };
+  if (!Number.isFinite(wanted) || wanted <= cap * (1 + 1e-9)) return { size };
   return { size: planSize({}, sizing), code: 'size_above_bot_limit' };
 }
 
@@ -255,6 +262,7 @@ function planOpen(intent, sizing) {
   if (!isPositive(price)) return { code: 'invalid_price' };
   if (!readLimits(sizing)) return { code: 'invalid_market_limits' };
   const capped = capSize(intent.size, planSize(intent.size, sizing), sizing);
+  if (capped.reject) return { code: capped.reject };
   const { size } = capped;
   if (!size) return { code: 'invalid_size' };
   const { code: sizeCode } = resolveOpenSize(size, sizing);

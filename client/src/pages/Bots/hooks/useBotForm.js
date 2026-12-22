@@ -5,6 +5,9 @@ import { botsApi } from '../../../services/api';
 import { dropOldestTrial } from '../../Lab/lib/trialRuns';
 import { UNSAVED_REASON } from '../botView';
 import { safeJsonParse, stringifyJson } from '../../../utils/json';
+import { formatUsd } from '../../../utils/hyperliquidAccounts';
+
+const MORE = 'Para más, «Pedir más».';
 
 /** `versionId`: solo en un bot nuevo, la versión que se eligió para él; null usa el borrador de la estrategia. */
 function blank(asset = 'BTC', accountId = null) {
@@ -32,7 +35,8 @@ function fromApi(bot) {
 const sameSettings = (bot, form) => JSON.stringify(fromApi(bot)) === JSON.stringify(form);
 
 const ACTIONS = {
-  activate: (id, updatedAt) => botsApi.activate(id, updatedAt),
+  // { waiverReason, password }: la contraseña siempre; el motivo, con excepción.
+  activate: (id, updatedAt, { waiverReason, password } = {}) => botsApi.activate(id, updatedAt, { ...(waiverReason && { waiverReason }), password }),
   pause: (id) => botsApi.pause(id),
   stop: (id) => botsApi.stop(id),
   duplicate: (id) => botsApi.duplicate(id),
@@ -60,6 +64,10 @@ export function useBotForm({ bots, selectedAsset, defaultAccountId, canUseAccoun
   const [isConflict, setIsConflict] = useState(false); // se guardó otra configuración desde otro sitio
   const [isSaving, setIsSaving] = useState(false);
   const [isActing, setIsActing] = useState(false);
+  // Crear o activar un bot real que no cumple los requisitos (lab/live-gates en el servidor):
+  // { kind: 'create' | 'activate', gates, message, updatedAt }. Con motivo se puede reintentar.
+  const [gateBlock, setGateBlock] = useState(null);
+  const clearGateBlock = useCallback(() => setGateBlock(null), []);
 
   const selected = useMemo(
     () => bots.find((b) => Number(b.id) === Number(selectedId)) || null,
@@ -91,12 +99,17 @@ export function useBotForm({ bots, selectedAsset, defaultAccountId, canUseAccoun
       e.pctEquity = 'Entre 0 y 100';
     }
     if (!form.leverage || !(Number(form.leverage) >= 1)) e.leverage = 'El apalancamiento debe ser 1 o más';
+    // Con máximos aprobados (pasó a real desde el Laboratorio), no por encima: como en el servidor.
+    const limits = form.id && selected && Number(selected.id) === Number(form.id) ? selected : null;
+    if (limits?.maxSizeUsd != null && form.sizingMode === 'pct_equity') e.pctEquity = 'Con máximos aprobados, el tamaño va en USD';
+    else if (limits?.maxSizeUsd != null && Number(form.size) > limits.maxSizeUsd) e.size = `Máximo aprobado: ${formatUsd(limits.maxSizeUsd)}. ${MORE}`;
+    if (limits?.maxLeverage != null && Number(form.leverage) > limits.maxLeverage) e.leverage = `Máximo aprobado: x${limits.maxLeverage}. ${MORE}`;
     if (form.stopLossPct && !(Number(form.stopLossPct) > 0)) e.stopLossPct = 'Debe ser positivo';
     if (form.takeProfitPct && !(Number(form.takeProfitPct) > 0)) e.takeProfitPct = 'Debe ser positivo';
     try { JSON.parse(form.params); } catch { e.params = 'El JSON no es válido'; }
     setErrors(e);
     return Object.keys(e).length === 0;
-  }, [form, canUseAccount]);
+  }, [form, canUseAccount, selected]);
 
   const loadRuns = useCallback(async (botId, onError) => {
     try {
@@ -113,6 +126,7 @@ export function useBotForm({ bots, selectedAsset, defaultAccountId, canUseAccoun
     setErrors({});
     setActionError('');
     setIsConflict(false);
+    setGateBlock(null);
     setForm(next);
     setSaved(next);
     setRuns([]);
@@ -144,9 +158,11 @@ export function useBotForm({ bots, selectedAsset, defaultAccountId, canUseAccoun
 
   /**
    * Devuelve el id guardado, o null. Con `overwrite`, aunque se haya guardado otra cosa desde otro sitio.
-   * `acceptParity`: la persona aceptó pasarlo a la ejecución nueva.
+   * `acceptParity`: la persona aceptó pasarlo a la ejecución nueva. `waiverReason`: al
+   * crearlo, el motivo para saltarse los requisitos de prueba y sombra, con `password`
+   * (la de la persona, otra vez).
    */
-  const save = useCallback(async ({ overwrite = false, acceptParity = false } = {}) => {
+  const save = useCallback(async ({ overwrite = false, acceptParity = false, waiverReason = null, password = null } = {}) => {
     if (!validate()) return null;
     setIsSaving(true);
     setActionError('');
@@ -169,6 +185,7 @@ export function useBotForm({ bots, selectedAsset, defaultAccountId, canUseAccoun
         params: safeJsonParse(form.params, {}),
         ...(acceptParity && { acceptParity: true }),
         ...(!form.id && form.versionId && { strategyVersionId: form.versionId }),
+        ...(!form.id && waiverReason && { waiverReason, password }),
         ...(latest && { expectedUpdatedAt: latest.updatedAt }),
       };
       const result = form.id ? await botsApi.update(form.id, payload) : await botsApi.create(payload);
@@ -177,9 +194,11 @@ export function useBotForm({ bots, selectedAsset, defaultAccountId, canUseAccoun
       const unchanged = current.current.form === form;
       if (unchanged) select(result);
       addNotification('success', `Bot #${result.id} guardado`);
+      setGateBlock(null);
       return unchanged ? result.id : null;
     } catch (err) {
       setActionError(err.message);
+      if (!form.id && Array.isArray(err?.details?.gates)) setGateBlock({ kind: 'create', gates: err.details.gates, message: err.message });
       return null;
     } finally {
       setIsSaving(false);
@@ -210,8 +229,12 @@ export function useBotForm({ bots, selectedAsset, defaultAccountId, canUseAccoun
       }
       await onReload();
       addNotification('success', DONE[act](id, result));
+      if (act === 'activate') setGateBlock(null);
       return true;
     } catch (err) {
+      if (act === 'activate' && isOpen() && Array.isArray(err?.details?.gates)) {
+        setGateBlock({ kind: 'activate', gates: err.details.gates, message: err.message, updatedAt });
+      }
       if (isOpen()) setActionError(err.message);
       else addNotification('error', `Bot #${id}: ${err.message}`);
       await onReload(); // una pausa puede quedar pedida aunque falle
@@ -279,5 +302,6 @@ export function useBotForm({ bots, selectedAsset, defaultAccountId, canUseAccoun
   return {
     form, errors, selected, selectedId, runs, isDirty, isSaving, isActing, actionError, isConflict,
     copy, select, prefill, chooseStrategy, update, discard, save, validate, loadSaved, action, readSaved, refreshRuns,
+    gateBlock, clearGateBlock,
   };
 }

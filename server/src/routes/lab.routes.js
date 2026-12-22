@@ -1,11 +1,17 @@
 const { Router } = require('express');
 const { createLimiter } = require('../middleware/new-experiments-limit');
+const { gatesLimiter } = require('../middleware/lab-gates-limit');
 const abortable = require('../middleware/abortable');
 const asyncHandler = require('../middleware/async-handler');
-const { authenticate } = require('../middleware/auth.middleware');
+const { authenticate, requireSuperuser, requireWebSession } = require('../middleware/auth.middleware');
+const { requirePassword } = require('../middleware/confirm-password');
 const { respondWithBacktest } = require('../services/backtest-delivery');
 const chartSimulation = require('../services/lab/chart-simulation.service');
 const decisionsService = require('../services/lab/decisions.service');
+const gatesService = require('../services/lab/gates.service');
+const labPolicy = require('../services/lab/lab-policy.service');
+const liveRequests = require('../services/lab/live-requests.service');
+const shadowRuntime = require('../services/lab/shadow-runtime');
 const experimentsService = require('../services/lab/experiments.service');
 const experimentWorker = require('../services/lab/experiment-worker.service');
 const { respondWithRead } = require('../services/lab/result-reads');
@@ -91,6 +97,84 @@ router.get('/strategies/:id/decisions', asyncHandler(async (req, res) => {
 router.post('/strategies/:id/decisions', asyncHandler(async (req, res) => {
   const data = await decisionsService.recordDecision(req.user.userId, req.body, { strategyId: req.params.id });
   res.status(201).json({ success: true, data });
+}));
+
+// Requisitos para pasar a real: los lee cualquiera; solo un superuser los cambia
+// (lo comprueba también el servicio, que deja constancia de quién y qué).
+router.get('/policy', asyncHandler(async (_req, res) => {
+  res.json({ success: true, data: await labPolicy.getPolicy() });
+}));
+
+router.put('/policy', requireSuperuser, asyncHandler(async (req, res) => {
+  res.json({ success: true, data: await labPolicy.updatePolicy(req.user, req.body) });
+}));
+
+/** ?versionId&asset&timeframe&accountId: qué requisitos cumple esa versión para operar en real. */
+router.get('/gates', gatesLimiter, asyncHandler(async (req, res) => {
+  const { versionId, asset, timeframe, accountId } = req.query;
+  const data = await gatesService.evaluateGates(req.user.userId, { versionId, asset, timeframe, accountId });
+  res.json({ success: true, data });
+}));
+
+// Sombras: precios en vivo y dinero simulado, sin cuenta (shadow-runtime presentShadow).
+const { presentShadow } = shadowRuntime;
+
+/** ?strategyId&cursor&limit: { items, nextCursor, activeCount }, de la más nueva a la más antigua. */
+router.get('/shadows', asyncHandler(async (req, res) => {
+  const { items, nextCursor, activeCount } = await shadowRuntime.listShadows(req.user.userId, req.query);
+  res.json({ success: true, data: { items: items.map(presentShadow), nextCursor, activeCount } });
+}));
+
+router.post('/shadows', asyncHandler(async (req, res) => {
+  const data = await shadowRuntime.startShadow(req.user.userId, req.body);
+  res.status(201).json({ success: true, data: presentShadow(data) });
+}));
+
+router.get('/shadows/:id', asyncHandler(async (req, res) => {
+  res.json({ success: true, data: presentShadow(await shadowRuntime.getShadow(req.user.userId, req.params.id)) });
+}));
+
+router.post('/shadows/:id/stop', asyncHandler(async (req, res) => {
+  res.json({ success: true, data: presentShadow(await shadowRuntime.stopShadow(req.user.userId, req.params.id)) });
+}));
+
+// Archivar una detenida: solo la persona; una aplicación no oculta evidencia.
+router.post('/shadows/:id/archive', requireWebSession, asyncHandler(async (req, res) => {
+  res.json({ success: true, data: await shadowRuntime.archiveShadow(req.user.userId, req.params.id) });
+}));
+
+// Paso a real: pedirlo, verlo y rechazarlo; aprobarlo, solo con la sesión web.
+router.post('/live-requests', asyncHandler(async (req, res) => {
+  const data = await liveRequests.proposeLive(req.user.userId, req.body);
+  res.status(data.existing ? 200 : 201).json({ success: true, data });
+}));
+
+router.get('/live-requests', asyncHandler(async (req, res) => {
+  res.json({ success: true, data: await liveRequests.listRequests(req.user.userId, req.query) });
+}));
+
+router.get('/live-requests/:id', asyncHandler(async (req, res) => {
+  res.json({ success: true, data: await liveRequests.getRequest(req.user.userId, req.params.id) });
+}));
+
+// Aprobar pide además la contraseña de la persona (middleware/confirm-password.js).
+router.post('/live-requests/:id/approve', requireWebSession, requirePassword(), asyncHandler(async (req, res) => {
+  const data = await liveRequests.approveLive(req.user.userId, req.params.id, req.body, { actor: req.actor });
+  res.json({ success: true, data });
+}));
+
+// «Pedir más»: subir los máximos de un bot real es otra solicitud, solo de la persona;
+// aprobarla pide además su contraseña.
+router.post('/bots/:id/raise-requests', requireWebSession, asyncHandler(async (req, res) => {
+  res.status(201).json({ success: true, data: await liveRequests.proposeRaise(req.user.userId, req.params.id, req.body, { actor: req.actor }) });
+}));
+
+router.post('/live-requests/:id/approve-raise', requireWebSession, requirePassword(), asyncHandler(async (req, res) => {
+  res.json({ success: true, data: await liveRequests.approveRaise(req.user.userId, req.params.id, req.body, { actor: req.actor }) });
+}));
+
+router.post('/live-requests/:id/reject', asyncHandler(async (req, res) => {
+  res.json({ success: true, data: await liveRequests.rejectLive(req.user.userId, req.params.id, req.body?.reason) });
 }));
 
 router.post('/simulate', abortable(async (req, res, signal) => {

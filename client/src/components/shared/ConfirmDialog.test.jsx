@@ -37,4 +37,16 @@ describe('ConfirmDialog', () => {
     expect(document.activeElement).toBe(trigger);
     expect(onConfirm).not.toHaveBeenCalled();
   });
+
+  it('con askPassword no se confirma sin la contraseña y la pasa a onConfirm', async () => {
+    const onConfirm = vi.fn();
+    render(<ConfirmDialog open title="Activar bot" message="Dinero real" confirmLabel="Operar" askPassword onConfirm={onConfirm} onCancel={vi.fn()} />);
+    const field = screen.getByLabelText('Tu contraseña');
+    expect(field.type).toBe('password');
+    expect(document.activeElement).toBe(field);
+    const go = screen.getByRole('button', { name: 'Operar' });
+    expect(go.disabled).toBe(true);
+    await userEvent.type(field, 'secreta{Enter}');
+    expect(onConfirm).toHaveBeenCalledWith('secreta');
+  });
 });

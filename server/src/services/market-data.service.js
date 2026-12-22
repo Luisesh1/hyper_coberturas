@@ -133,6 +133,15 @@ async function getCandles(asset, timeframe, {
   return value;
 }
 
+/**
+ * Si en el cupo de `datasource` cabe `weight` más sin pasar de la parte de `lane`
+ * ('batch', 'interactive'). Las fuentes sin cupo propio siempre tienen sitio.
+ */
+function hasBudget(datasource, lane, weight = 0) {
+  const provider = PROVIDERS[normalizeDatasource(datasource)];
+  return typeof provider.hasBudget === 'function' ? provider.hasBudget(lane, weight) : true;
+}
+
 function getCachedCandles(asset, timeframe, { datasource, maxAgeMs = Infinity } = {}) {
   const normalizedDs = normalizeDatasource(datasource);
   const normalizedAsset = normalizeAsset(asset);
@@ -150,6 +159,7 @@ module.exports = {
   estimateCandles,
   getCandles,
   getCachedCandles,
+  hasBudget,
   normalizeAsset,
   normalizeTimeframe,
   normalizeDatasource,

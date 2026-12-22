@@ -8,7 +8,7 @@ import { formatAbsolute, formatDate, formatRelative } from '../../../utils/forma
 import { formatApiError } from '../../../utils/errorFormatter';
 import styles from './AgentAccessSection.module.css';
 
-const SCOPE_LABELS = { read: 'Ver', research: 'Investigar' };
+const SCOPE_LABELS = { read: 'Ver', research: 'Investigar', propose: 'Proponer pasar a real' };
 const SERVER_NAME = 'hypercover';
 
 const LOCAL_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]']);
