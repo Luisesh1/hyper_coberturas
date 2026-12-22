@@ -41,6 +41,30 @@ function mintedTokenFromReceipt(receipt, positionManagerAddress, walletAddress) 
   return null;
 }
 
+const POOL_MINT_TOPIC = ethers.id('Mint(address,address,int24,int24,uint128,uint256,uint256)');
+
+// Rango del mint según el evento Mint del pool en el mismo receipt (owner = el
+// PositionManager). Sirve cuando el NFT ya no existe y positions() revierte.
+function mintedRangeFromReceipt(receipt, positionManagerAddress) {
+  const npmTopic = ethers.zeroPadValue(positionManagerAddress.toLowerCase(), 32);
+  for (const log of receipt.logs || []) {
+    const [topic0, owner, lower, upper] = log.topics || [];
+    if (topic0 === POOL_MINT_TOPIC && String(owner).toLowerCase() === npmTopic && lower && upper) {
+      return {
+        tickLower: Number(BigInt.asIntN(256, BigInt(lower))),
+        tickUpper: Number(BigInt.asIntN(256, BigInt(upper))),
+      };
+    }
+  }
+  return null;
+}
+
+// El PositionManager v3 revierte positions() con "Invalid token ID" para un id
+// que no existe (o se quemó). Solo ese error: uno de red no prueba nada.
+function isInvalidTokenIdError(err) {
+  return err?.reason === 'Invalid token ID' || /Invalid token ID/.test(String(err?.shortMessage || err?.message || ''));
+}
+
 const samePool = (a, b) => String(a.token0).toLowerCase() === String(b.token0).toLowerCase()
   && String(a.token1).toLowerCase() === String(b.token1).toLowerCase()
   && Number(a.fee) === Number(b.fee);
@@ -75,7 +99,21 @@ async function detectMint(row, { provider, positionManager, positionManagerAddre
     const receipt = await provider.getTransactionReceipt(row.mintTxHash);
     if (receipt && Number(receipt.status) === 1) {
       const tokenId = mintedTokenFromReceipt(receipt, positionManagerAddress, wallet);
-      if (tokenId && await isRedeployMint(BigInt(tokenId))) return { status: 'minted', tokenId, txHash: row.mintTxHash };
+      if (tokenId) {
+        try {
+          if (await isRedeployMint(BigInt(tokenId))) return { status: 'minted', tokenId, txHash: row.mintTxHash };
+        } catch (err) {
+          // Minteado por este receipt y ya quemado (la persona lo cerró fuera
+          // de la app antes de que el finalize lo registrara). El rango sale
+          // del evento Mint del pool en el mismo receipt.
+          if (!isInvalidTokenIdError(err)) throw err;
+          const range = mintedRangeFromReceipt(receipt, positionManagerAddress);
+          if (BigInt(tokenId) > (floor ?? oldId) && range
+            && range.tickLower === row.tickLower && range.tickUpper === row.tickUpper) {
+            return { status: 'minted', tokenId, txHash: row.mintTxHash, burned: true };
+          }
+        }
+      }
     }
     if (!receipt && await provider.getTransaction(row.mintTxHash)) {
       return { status: 'pending', txHash: row.mintTxHash };

@@ -201,10 +201,16 @@ function createRedeployService({
    * Si falla, el redespliegue queda cerrado igual y se avisa (protectionMigrated
    * false); con el hash, el finalize del cliente lo vuelve a intentar.
    */
-  async function closeAsDone(row, { tokenId, txHash }) {
+  async function closeAsDone(row, { tokenId, txHash, burned = false }) {
     if (txHash && !row.mintTxHash) await repo.setMintTxHash(row.id, txHash, { now: now() });
     const finished = await repo.finish(row.id, { phase: 'done', newPositionIdentifier: String(tokenId), now: now() });
     if (!finished) return { row, protectionMigrated: null };
+    // NFT nuevo ya quemado: no hay LP al que mover la protección (queda en el
+    // viejo, vacío, como cualquier LP cerrado fuera de la app).
+    if (burned) {
+      emit('done', finished);
+      return { row: finished, protectionMigrated: null };
+    }
     let protectionMigrated = true;
     try {
       await migrateProtection({
@@ -240,6 +246,7 @@ function createRedeployService({
         protectionMigrated: closed.protectionMigrated,
         tokenId: String(found.tokenId),
         txHash: found.txHash || row.mintTxHash || null,
+        burned: found.burned === true,
       };
     }
     if (found.status === 'pending') {
@@ -268,7 +275,9 @@ function createRedeployService({
       // false: la protección sigue en el LP viejo y hay que volver a protegerla.
       protectionMigrated: settled.protectionMigrated,
       // Con el hash del mint, el finalize normal migra la protección.
-      finalize: settled.txHash ? { txHashes: [...row.withdrawTxHashes, settled.txHash] } : null,
+      // Sin finalize si el NFT nuevo ya no existe: migraría la protección a él.
+      finalize: settled.txHash && !settled.burned ? { txHashes: [...row.withdrawTxHashes, settled.txHash] } : null,
+      burned: settled.burned,
     };
   }
 
