@@ -8,6 +8,7 @@ import ui from '../../../styles/modal-controls.module.css';
 import styles from './PositionActionModal.module.css';
 import { ACTION_LABELS } from './position-action/constants';
 import { getInitialState, buildPayload } from './position-action/form-state';
+import RedeployPhase1Summary from './position-action/RedeployPhase1Summary';
 import ModifyRangeFields from './position-action/ModifyRangeFields';
 import CancelWalletWait from '../../../components/shared/CancelWalletWait/CancelWalletWait';
 
@@ -85,6 +86,7 @@ export default function PositionActionModal({
     canResume,
     redeploy,
     redeployOutcome,
+    newPositionIdentifier,
     handleContinueRedeploy,
     handleAbandonRedeploy,
   } = usePositionActionFlow({
@@ -100,9 +102,11 @@ export default function PositionActionModal({
     pendingRedeploy,
   });
   const [abandoning, setAbandoning] = useState(false);
+  // Dejar los fondos apaga la protección y cierra el hedge: se confirma antes.
+  const [confirmingAbandon, setConfirmingAbandon] = useState(false);
   const abandonRedeploy = useCallback(async () => {
     setAbandoning(true);
-    try { await handleAbandonRedeploy(); } finally { setAbandoning(false); }
+    try { await handleAbandonRedeploy(); } finally { setAbandoning(false); setConfirmingAbandon(false); }
   }, [handleAbandonRedeploy]);
   const continueRedeploy = useCallback(() => {
     handleContinueRedeploy().catch(() => {});
@@ -202,11 +206,21 @@ export default function PositionActionModal({
         </>
       );
     }
+    if (step === STEP.REDEPLOY_PENDING && confirmingAbandon) {
+      return (
+        <>
+          <button type="button" className={ui.btnSecondary} onClick={() => setConfirmingAbandon(false)} disabled={abandoning}>Volver</button>
+          <button type="button" className={ui.btnPrimary} onClick={abandonRedeploy} disabled={abandoning}>
+            {abandoning ? 'Cerrando…' : 'Sí, cerrar el hedge y dejar los fondos'}
+          </button>
+        </>
+      );
+    }
     if (step === STEP.REDEPLOY_PENDING) {
       return (
         <>
-          <button type="button" className={ui.btnSecondary} onClick={abandonRedeploy} disabled={abandoning}>
-            {abandoning ? 'Cerrando…' : 'Dejar los fondos en la wallet'}
+          <button type="button" className={ui.btnSecondary} onClick={() => setConfirmingAbandon(true)} disabled={abandoning}>
+            Dejar los fondos en la wallet
           </button>
           <button type="button" className={ui.btnPrimary} onClick={continueRedeploy} disabled={abandoning}>Continuar</button>
         </>
@@ -410,7 +424,9 @@ export default function PositionActionModal({
           <>
             <div className={ui.section}>
               <h3 className={ui.sectionTitle}>Resumen</h3>
-              <SummaryRows data={quoteSummary} />
+              {isRedeployPhase1
+                ? <RedeployPhase1Summary quoteSummary={quoteSummary} positionIdentifier={prepareData.positionIdentifier} />
+                : <SummaryRows data={quoteSummary} />}
             </div>
             {quoteSummary?.estimatedCosts && (
               <div className={ui.section}>
@@ -579,11 +595,23 @@ export default function PositionActionModal({
                 no generan comisiones hasta que crees la nueva.
               </p>
             </div>
-            <p className={ui.sectionHint}>
-              Continuar prepara la posición nueva con el precio de ahora; si no alcanza para todo, lo que sobre
-              se queda en la wallet. Si nadie lo retoma en 24 h, el redespliegue se cierra, la cobertura se
-              apaga y los fondos se quedan en la wallet.
-            </p>
+{confirmingAbandon ? (
+              <div className={`${ui.notice} ${ui.noticeWarn}`} role="alert">
+                <strong>¿Dejar los fondos en la wallet?</strong>
+                <p style={{ margin: '4px 0 0' }}>
+                  No se crea la posición nueva: se apaga la protección y se cierra el hedge de este LP.
+                </p>
+                <p style={{ margin: '4px 0 0' }}>Los fondos se quedan en tu wallet, sin posición: no se mueve nada.</p>
+              </div>
+            ) : (
+              <p className={ui.sectionHint}>
+                Continuar prepara la posición nueva con el precio de ahora; si no alcanza para todo, lo que sobre
+                se queda en la wallet.{' '}
+                {redeploy.abandonsAt
+                  ? `Si no lo continuás en 24 h (hasta el ${new Date(redeploy.abandonsAt).toLocaleString('es', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}), se da por abandonado: se apaga la protección y se cierra el hedge, y los fondos se quedan en la wallet.`
+                  : 'La protección sigue activa hasta que continúes o dejes los fondos en la wallet.'}
+              </p>
+            )}
           </div>
         )}
 
@@ -602,8 +630,11 @@ export default function PositionActionModal({
                   ? 'El LP se cerró y los fondos se convirtieron a USDC correctamente.'
                   : action === 'close-keep-assets'
                     ? 'El LP se cerró y los activos se devolvieron a la wallet correctamente.'
-                    : 'La acción se completó correctamente.'}
+                    : finalResult?.alreadyMinted
+                      ? `La posición nueva #${newPositionIdentifier} ya estaba creada: no hacía falta firmar nada.`
+                      : 'La acción se completó correctamente.'}
               </p>
+              {error && <p className={ui.errorBox}>{error}</p>}
               {finalResult?.positionChanges?.newPositionIdentifier && (
                 <p className={ui.sectionHint}>
                   Nueva posición detectada: #{finalResult.positionChanges.newPositionIdentifier}

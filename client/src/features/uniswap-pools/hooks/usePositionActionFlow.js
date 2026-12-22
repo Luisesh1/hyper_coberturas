@@ -202,13 +202,14 @@ export function usePositionActionFlow({
     let result = { status: 'done', alreadyMinted: true, newPositionIdentifier: data.newPositionIdentifier ?? null };
     if (data.finalize?.txHashes?.length) {
       try {
-        result = await uniswapApi.finalizePositionAction(data.action || action, {
+        const response = await uniswapApi.finalizePositionAction(data.action || action, {
           network: data.network,
           version: data.version,
           walletAddress: data.walletAddress,
           positionIdentifier: data.positionIdentifier,
           txHashes: data.finalize.txHashes,
         });
+        result = { ...response, alreadyMinted: true, newPositionIdentifier: data.newPositionIdentifier ?? null };
       } catch (err) {
         setError(`La posición nueva ya existe, pero no se pudo actualizar la protección (${err.message}). `
           + 'Revisala en la lista de pools.');
