@@ -7,6 +7,11 @@ const { formatPrice } = require('../utils/format');
 const { resolveHedgePriceRange } = require('./delta-neutral-math.service');
 
 const OPEN_HEDGE_STATUSES = new Set(['open', 'open_protected', 'entry_filled_pending_sl']);
+// Un fallo al aplicar el regimen (p. ej. Hyperliquid no deja cancelar el SL
+// viejo) se reintenta en pasadas posteriores, con una espera que dobla el
+// intervalo del lazo en cada fallo; al llegar al limite se pausa como antes.
+const RECONCILE_RETRY_LIMIT = 6;
+const RECONCILE_RETRY_MAX_DELAY_MS = 5 * 60_000;
 const PENDING_HEDGE_STATUSES = new Set(['waiting', 'entry_pending']);
 const SUPPORTED_PHASES = new Set([
   'neutral',
@@ -250,20 +255,23 @@ class ProtectedPoolDynamicService {
     return true;
   }
 
-  async _pauseWithProtection(protection, price, recoveryStatus, hedgeSvc, liveHedges = null) {
-    if (liveHedges) {
-      for (const hedge of [liveHedges.downside, liveHedges.upside]) {
-        try {
-          await this._ensureOpenHedgeProtected(hedgeSvc, hedge);
-        } catch (err) {
-          this.logger.warn('protected_pool_dynamic_pause_restore_failed', {
-            protectionId: protection.id,
-            hedgeId: hedge?.id || null,
-            error: err.message,
-          });
-        }
+  async _restoreOpenHedgesProtection(protection, hedgeSvc, liveHedges) {
+    if (!liveHedges) return;
+    for (const hedge of [liveHedges.downside, liveHedges.upside]) {
+      try {
+        await this._ensureOpenHedgeProtected(hedgeSvc, hedge);
+      } catch (err) {
+        this.logger.warn('protected_pool_dynamic_pause_restore_failed', {
+          protectionId: protection.id,
+          hedgeId: hedge?.id || null,
+          error: err.message,
+        });
       }
     }
+  }
+
+  async _pauseWithProtection(protection, price, recoveryStatus, hedgeSvc, liveHedges = null) {
+    await this._restoreOpenHedgesProtection(protection, hedgeSvc, liveHedges);
 
     const current = protection.dynamicState || {};
     await this._saveState(protection, this._buildState(protection, price, {
@@ -273,6 +281,42 @@ class ProtectedPoolDynamicService {
       recoveryStatus,
       transition: 'recovery_pending',
       lastTransitionAt: Date.now(),
+    }));
+  }
+
+  /**
+   * Aplicar el regimen fallo. Antes se pausaba a la primera, para siempre: un
+   * cancel rechazado una vez dejaba la proteccion sin gestionar. Ahora se
+   * guarda el fallo y la hora del siguiente intento (sin cambiar de fase) y la
+   * pasada que llegue despues de esa hora vuelve a aplicar el regimen; las
+   * operaciones son idempotentes (retarget/reanchor saltan lo ya alineado).
+   */
+  async _handleReconcileFailure(protection, price, err, hedgeSvc, liveHedges) {
+    if (err.message === 'unsupported_hedge_status') {
+      await this._pauseWithProtection(protection, price, 'unsupported_hedge_status', hedgeSvc, liveHedges);
+      return;
+    }
+    const failures = Number(protection.dynamicState?.reconcileFailures || 0) + 1;
+    if (failures >= RECONCILE_RETRY_LIMIT) {
+      this.logger.error('protected_pool_dynamic_reconcile_gave_up', {
+        protectionId: protection.id,
+        failures,
+        error: err.message,
+      });
+      await this._pauseWithProtection(protection, price, 'reconciliation_failed', hedgeSvc, liveHedges);
+      return;
+    }
+    const delayMs = Math.min(this.intervalMs * (2 ** (failures - 1)), RECONCILE_RETRY_MAX_DELAY_MS);
+    this.logger.warn('protected_pool_dynamic_reconcile_retry', {
+      protectionId: protection.id,
+      failures,
+      retryInMs: delayMs,
+      error: err.message,
+    });
+    await this._saveState(protection, this._buildState(protection, price, {
+      recoveryStatus: 'reconciliation_retry',
+      reconcileFailures: failures,
+      reconcileRetryAt: Date.now() + delayMs,
     }));
   }
 
@@ -479,12 +523,17 @@ class ProtectedPoolDynamicService {
       return;
     }
 
+    // Tras un fallo al aplicar el regimen, espera a la hora del reintento sin
+    // tocar los disparos (solo se asegura de que una cobertura abierta tenga SL).
+    if (Number(protection.dynamicState?.reconcileRetryAt || 0) > Date.now()) {
+      await this._restoreOpenHedgesProtection(protection, hedgeSvc, liveHedges);
+      return;
+    }
+
     try {
       await this._applyRegime(protection, hedgeSvc, liveHedges, resolvedState.regime);
     } catch (err) {
-      await this._pauseWithProtection(protection, price, err.message === 'unsupported_hedge_status'
-        ? 'unsupported_hedge_status'
-        : 'reconciliation_failed', hedgeSvc, liveHedges);
+      await this._handleReconcileFailure(protection, price, err, hedgeSvc, liveHedges);
       return;
     }
 
@@ -506,7 +555,7 @@ class ProtectedPoolDynamicService {
       try {
         await this._applyRegime(protection, hedgeSvc, liveHedges, targetRegime);
       } catch (err) {
-        await this._pauseWithProtection(protection, price, 'reconciliation_failed', hedgeSvc, liveHedges);
+        await this._handleReconcileFailure(protection, price, err, hedgeSvc, liveHedges);
         return;
       }
 
