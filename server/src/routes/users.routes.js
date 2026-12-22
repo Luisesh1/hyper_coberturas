@@ -4,7 +4,7 @@
  * GET    /api/users          → lista todos (superuser)
  * POST   /api/users          → crear usuario (superuser)
  * GET    /api/users/:id      → detalle (superuser: any; user: solo self)
- * PUT    /api/users/:id      → update (superuser: any; user: solo self)
+ * PUT    /api/users/:id      → update (superuser: any; user: solo self); la propia contraseña o el propio usuario piden `currentPassword`
  * PUT    /api/users/:id/active → activar/desactivar (superuser)
  * PUT    /api/users/:id/role   → cambiar rol (superuser)
  */
@@ -12,7 +12,8 @@
 const { Router } = require('express');
 const asyncHandler = require('../middleware/async-handler');
 const authService = require('../services/auth.service');
-const { authenticate, requireSuperuser, requireSelfOrSuper } = require('../middleware/auth.middleware');
+const { authenticate, requireSuperuser, requireSelfOrSuper, requireWebSession } = require('../middleware/auth.middleware');
+const { requirePassword } = require('../middleware/confirm-password');
 
 const router = Router();
 
@@ -34,7 +35,13 @@ router.get('/:id', requireSelfOrSuper, asyncHandler(async (req, res) => {
   res.json({ success: true, data: user });
 }));
 
-router.put('/:id', requireSelfOrSuper, asyncHandler(async (req, res) => {
+// Cambiar la propia contraseña o el propio usuario (con el que se entra) pide la
+// contraseña actual (`currentPassword`): con solo una sesión robada no se puede dejar
+// fuera a su dueño. Un superusuario que cambia los de otra persona no la necesita.
+const changesOwnCredentials = (req) => req.user.userId === parseInt(req.params.id, 10)
+  && (req.body?.password !== undefined || req.body?.username !== undefined);
+
+router.put('/:id', requireSelfOrSuper, requireWebSession, requirePassword({ field: 'currentPassword', when: changesOwnCredentials }), asyncHandler(async (req, res) => {
   const id = parseInt(req.params.id, 10);
   // Los usuarios normales no pueden cambiar su propio rol
   const body = { ...req.body };

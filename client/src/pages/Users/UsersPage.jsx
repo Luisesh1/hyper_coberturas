@@ -122,6 +122,7 @@ export default function UsersPage() {
     if (existingUser?.id) {
       const payload = { name: form.name.trim() };
       if (form.password) payload.password = form.password;
+      if (form.password && form.currentPassword) payload.currentPassword = form.currentPassword;
       const { sessionToken, ...updated } = await usersApi.update(existingUser.id, payload);
       // Cambiar la propia contraseña cierra todas las sesiones, también esta: sigue con la nueva.
       if (sessionToken) setSession({ token: sessionToken, user: readSession().user });
@@ -268,6 +269,7 @@ export default function UsersPage() {
       {modalUser !== undefined && (
         <UserFormModal
           user={modalUser}
+          askCurrentPassword={Boolean(modalUser?.id) && modalUser.id === currentUser?.userId}
           onSave={handleSave}
           onClose={() => setModalUser(undefined)}
         />

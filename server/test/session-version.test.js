@@ -41,8 +41,9 @@ async function start(t) {
 test('cambiar la contraseña cierra las sesiones de antes; quien la cambia sigue dentro con otra', { skip }, async (t) => {
   const { call, login, works } = await start(t);
   const [phone, laptop] = [await login('ana'), await login('ana')];
-  const { status, body } = await call('/users/1', laptop, { method: 'PUT', json: { password: 'clave-nueva-1' } });
-  assert.equal(status, 200);
+  // La propia contraseña se cambia dando la actual (users.routes.js).
+  const { status, body } = await call('/users/1', laptop, { method: 'PUT', json: { password: 'clave-nueva-1', currentPassword: 'clave-vieja' } });
+  assert.equal(status, 200, JSON.stringify(body));
   assert.equal(await works(phone), false, 'la otra sesión se cierra');
   assert.equal(await works(laptop), false, 'también el token con el que se cambió');
   assert.equal(await works(body.data.sessionToken), true, 'quien la cambia recibe otro');
