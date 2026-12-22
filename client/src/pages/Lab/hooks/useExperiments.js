@@ -6,6 +6,8 @@ import { labApi } from '../../../services/api';
 
 const POLL_MS = 15_000; // solo sin WebSocket
 const RELOAD_GAP_MS = 2_000;
+// Si falla el resumen de una que acaba de terminar, se vuelve a pedir: sin él no hay cifras.
+const REFRESH_RETRY_MS = [2_000, 5_000, 15_000, 30_000];
 const FINAL = new Set(['completed', 'failed', 'cancelled']);
 export const isActive = ({ status }) => status === 'pending' || status === 'running';
 
@@ -37,6 +39,7 @@ export function useExperiments(strategyId = null) {
   const known = useRef(state.items);
   known.current = state.items;
   const pending = useRef({ timer: null, at: 0, request: 0 });
+  const retries = useRef(new Set());
 
   const load = useCallback(async () => {
     pending.current.at = Date.now();
@@ -71,16 +74,27 @@ export function useExperiments(strategyId = null) {
     };
   }, [load]);
 
+  useEffect(() => {
+    const timers = retries.current;
+    return () => { timers.forEach(clearTimeout); timers.clear(); };
+  }, []);
+
   const put = useCallback((experiment) => {
     setState((prev) => ({ ...prev, items: upsert(prev.items, experiment) }));
   }, []);
 
-  const refresh = useCallback(async (id) => {
+  const refresh = useCallback(async (id, attempt = 0) => {
     try {
       const experiment = await labApi.getExperiment(id);
       if (isMounted.current) put(experiment);
     } catch {
-      if (isMounted.current) reload();
+      if (!isMounted.current) return;
+      reload();
+      const wait = REFRESH_RETRY_MS[attempt];
+      if (wait !== undefined) {
+        const timer = setTimeout(() => { retries.current.delete(timer); if (isMounted.current) refresh(id, attempt + 1); }, wait);
+        retries.current.add(timer);
+      }
     }
   }, [put, reload]);
 
