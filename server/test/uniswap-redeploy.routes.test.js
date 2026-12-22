@@ -88,3 +88,14 @@ test('POST /redeploys/:id/prepare-mint y /abandon pasan el id y el usuario', asy
   assert.deepEqual(abandon.calls[0].args, { userId: 1, id: 5 });
   assert.equal(abandon.json.data.phase, 'abandoned');
 });
+
+test('POST /redeploys/:id/prepare-mint acepta un slippage nuevo y rechaza uno fuera de rango', async () => {
+  const ok = await call('POST', '/redeploys/5/prepare-mint', { slippageBps: 300 }, { prepareMint: () => ({ txPlan: [] }) });
+  assert.equal(ok.status, 200);
+  assert.deepEqual(ok.calls[0].args, { userId: 1, id: 5, slippageBps: 300 });
+  for (const slippageBps of [0, 5001, 'x']) {
+    const bad = await call('POST', '/redeploys/5/prepare-mint', { slippageBps }, { prepareMint: () => ({}) });
+    assert.equal(bad.status, 400, String(slippageBps));
+    assert.equal(bad.calls.length, 0);
+  }
+});

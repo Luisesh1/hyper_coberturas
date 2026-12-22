@@ -167,6 +167,24 @@ test('la fase 2 mintea como mucho lo liberado aunque la wallet tenga más, con m
   assert.equal(plan.quoteSummary.redeploy.phase, 2);
 });
 
+test('tras un mint revertido la persona puede subir el slippage de la fase 2', async (t) => {
+  const { service, uninstall } = setup();
+  t.after(uninstall);
+  const { id } = await service.recordWithdrawn(WITHDRAWN);
+  const decode = (plan) => mintIface.decodeFunctionData('mint', plan.txPlan.find((tx) => tx.kind === 'mint_position').data)[0];
+
+  const base = await service.prepareMint({ userId: 1, id });
+  const wider = await service.prepareMint({ userId: 1, id, slippageBps: 500 });
+  assert.equal(base.quoteSummary.redeploy.slippageBps, WITHDRAWN.slippageBps);
+  assert.equal(wider.quoteSummary.redeploy.slippageBps, 500);
+  assert.ok(decode(wider).amount0Min < decode(base).amount0Min, 'banda más ancha, mínimos más bajos');
+  assert.ok(decode(wider).amount1Min < decode(base).amount1Min);
+
+  for (const bad of [0, 5001, 1.5, 'x']) {
+    await assert.rejects(service.prepareMint({ userId: 1, id, slippageBps: bad }), { name: 'ValidationError' });
+  }
+});
+
 test('si la wallet ya no tiene todo lo liberado, la fase 2 usa lo que hay', async (t) => {
   const { service, uninstall } = setup({ balances: { WETH: 3n * 10n ** 17n, USDC: 20_000_000_000n } });
   t.after(uninstall);
