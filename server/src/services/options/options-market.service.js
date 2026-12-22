@@ -21,6 +21,7 @@ const { createBinanceOptionsClient } = require('./binance-options.client');
 const { NotFoundError, ValidationError } = require('../../errors/app-error');
 const { hourlyAtr } = require('./options-take-profit');
 const { wilderAtrBands } = require('./options-atr-band-tp');
+const { num } = require('../../utils/num');
 
 const DEFAULT_TTL_MS = 30_000;
 const METADATA_TTL_MS = 10 * 60_000;
@@ -28,12 +29,6 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 const UNDERLYING_ORDER = ['BTC', 'ETH', 'BNB', 'SOL', 'XRP', 'DOGE'];
 const MONTHS_ES = ['ene', 'feb', 'mar', 'abr', 'may', 'jun', 'jul', 'ago', 'sep', 'oct', 'nov', 'dic'];
 const SYMBOL_REGEX = /^([A-Z0-9]+)-(\d{6})-(\d+(?:\.\d+)?)-([CP])$/;
-
-function num(value) {
-  if (value === null || value === undefined || value === '') return null;
-  const n = Number(value);
-  return Number.isFinite(n) ? n : null;
-}
 
 function positiveOrNull(value) {
   const n = num(value);
