@@ -103,7 +103,7 @@ describe('ProjectContractsPanel', () => {
       tx: { to: '0x4e59b44847b379578588920cA78FbF26c0B4956C', data: '0xabc', value: '0x0', chainId: 84532 },
     });
     wallet.sendTransaction.mockResolvedValue('0xhash');
-    wallet.waitForTransactionReceipt.mockResolvedValue({ status: 'success' });
+    wallet.waitForTransactionReceipt.mockResolvedValue({ transactionHash: '0xhash', status: normalizeReceiptStatus('success') });
 
     render(<ProjectContractsPanel />);
     fireEvent.click(await screen.findByRole('button', { name: /Desplegar y firmar/i }));
