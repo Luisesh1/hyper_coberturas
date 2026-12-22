@@ -117,12 +117,14 @@ test('si la red falla, lanza (quien llama decide)', async () => {
   await assert.rejects(detectMint(ROW, deps), /rpc caído/);
 });
 
-// Revisión 3 (m-A): el mint de la fase 2 se minó, el finalize falló y la
-// persona quemó el NFT nuevo fuera de la app. positions() revierte con
-// "Invalid token ID" para ese id: antes el detector lanzaba en cada intento y
-// el redespliegue quedaba atascado (409 siempre, sin vencimiento).
-const poolMintLog = (tickLower, tickUpper, owner = NPM) => ({
-  address: '0x4444444444444444444444444444444444444444',
+// Revisión 3 (m-A) y 4 (m-C): el mint de la fase 2 se minó, el finalize falló
+// y la persona quemó el NFT nuevo fuera de la app. "Invalid token ID" solo
+// prueba la quema si viene de una lectura fijada en un bloque igual o
+// posterior al del receipt: un nodo atrasado (RPC balanceado) también lo
+// responde para un NFT que existe.
+const POOL = '0x4444444444444444444444444444444444444444';
+const poolMintLog = (tickLower, tickUpper, { owner = NPM, pool = POOL } = {}) => ({
+  address: pool,
   topics: [
     ethers.id('Mint(address,address,int24,int24,uint128,uint256,uint256)'),
     ethers.zeroPadValue(owner.toLowerCase(), 32),
@@ -133,44 +135,66 @@ const poolMintLog = (tickLower, tickUpper, owner = NPM) => ({
 const invalidTokenId = () => Object.assign(new Error('execution reverted: "Invalid token ID"'), {
   code: 'CALL_EXCEPTION', reason: 'Invalid token ID',
 });
+const RECEIPT_BLOCK = 1000;
 
-test('un NFT del mint guardado que ya se quemó cuenta como minteado (y quemado), con el rango del receipt', async () => {
+// Cadena para el NFT 555 del receipt guardado. `atLatest` y `atBlock(tag)`
+// deciden qué responde positions(555) sin bloque fijo y con blockTag.
+function burnedChain({ logs = [poolMintLog(-600, 600), transferLog(555n)], latestBlock = RECEIPT_BLOCK + 3, atLatest, atBlock }) {
   const deps = chain({
-    receipts: { [MINT_HASH]: { status: 1, logs: [poolMintLog(-600, 600), transferLog(555n)] } },
+    receipts: { [MINT_HASH]: { status: 1, blockNumber: RECEIPT_BLOCK, logs } },
     positions: { 100: pos() },
   });
   const base = deps.positionManager.positions;
-  deps.positionManager.positions = async (id) => {
-    if (String(id) === '555') throw invalidTokenId();
-    return base(id);
+  const calls = [];
+  deps.provider.getBlockNumber = async () => latestBlock;
+  deps.poolAddressOf = async () => POOL;
+  deps.positionManager.positions = async (id, overrides) => {
+    if (String(id) !== '555') return base(id);
+    calls.push(overrides?.blockTag ?? 'latest');
+    if (overrides?.blockTag === undefined) return atLatest();
+    return atBlock(overrides.blockTag);
   };
+  return { deps, calls };
+}
+
+test('un NFT del mint guardado que no existe en un bloque fijo posterior al receipt está quemado', async () => {
+  const { deps, calls } = burnedChain({ atLatest: () => { throw invalidTokenId(); }, atBlock: () => { throw invalidTokenId(); } });
   assert.deepEqual(
     await detectMint({ ...ROW, mintTxHash: MINT_HASH }, deps),
     { status: 'minted', tokenId: '555', txHash: MINT_HASH, burned: true }
   );
+  assert.deepEqual(calls, ['latest', RECEIPT_BLOCK + 3], 'la quema se confirma en un bloque fijo');
 });
 
-test('quemado pero de otro rango, o por debajo del piso, no cuenta', async () => {
-  for (const [logs, tokenId] of [[[poolMintLog(-60, 600), transferLog(555n)], '555'], [[poolMintLog(-600, 600), transferLog(104n)], '104']]) {
-    const deps = chain({ receipts: { [MINT_HASH]: { status: 1, logs } }, positions: { 100: pos() } });
-    const base = deps.positionManager.positions;
-    deps.positionManager.positions = async (id) => {
-      if (String(id) === tokenId) throw invalidTokenId();
-      return base(id);
-    };
-    assert.deepEqual(await detectMint({ ...ROW, mintTxHash: MINT_HASH }, deps), { status: 'none' }, tokenId);
+test('un nodo atrasado que no ve el NFT no lo da por quemado: en el bloque fijo existe y es el LP nuevo', async () => {
+  const { deps } = burnedChain({ atLatest: () => { throw invalidTokenId(); }, atBlock: () => pos() });
+  assert.deepEqual(await detectMint({ ...ROW, mintTxHash: MINT_HASH }, deps), { status: 'minted', tokenId: '555', txHash: MINT_HASH });
+});
+
+test('si el último bloque conocido es anterior al receipt, o el nodo no tiene ese bloque, no se puede comprobar', async () => {
+  const behind = burnedChain({ latestBlock: RECEIPT_BLOCK - 1, atLatest: () => { throw invalidTokenId(); }, atBlock: () => { throw invalidTokenId(); } });
+  await assert.rejects(detectMint({ ...ROW, mintTxHash: MINT_HASH }, behind.deps), /no se puede comprobar/i);
+  const missing = burnedChain({
+    atLatest: () => { throw invalidTokenId(); },
+    atBlock: () => { throw Object.assign(new Error('header not found'), { code: 'UNKNOWN_ERROR' }); },
+  });
+  await assert.rejects(detectMint({ ...ROW, mintTxHash: MINT_HASH }, missing.deps), /header not found/);
+});
+
+test('quemado pero de otro rango, de otro pool o por debajo del piso, no cuenta', async () => {
+  const gone = { atLatest: () => { throw invalidTokenId(); }, atBlock: () => { throw invalidTokenId(); } };
+  for (const logs of [
+    [poolMintLog(-60, 600), transferLog(555n)],
+    [poolMintLog(-600, 600, { pool: '0x5555555555555555555555555555555555555555' }), transferLog(555n)],
+  ]) {
+    const { deps } = burnedChain({ logs, ...gone });
+    assert.deepEqual(await detectMint({ ...ROW, mintTxHash: MINT_HASH }, deps), { status: 'none' });
   }
+  const { deps } = burnedChain({ ...gone });
+  assert.deepEqual(await detectMint({ ...ROW, mintTxHash: MINT_HASH, mintTokenFloor: '600' }, deps), { status: 'none' });
 });
 
 test('cualquier otro error al leer el NFT del mint sigue lanzando (no se da por quemado)', async () => {
-  const deps = chain({
-    receipts: { [MINT_HASH]: { status: 1, logs: [poolMintLog(-600, 600), transferLog(555n)] } },
-    positions: { 100: pos() },
-  });
-  const base = deps.positionManager.positions;
-  deps.positionManager.positions = async (id) => {
-    if (String(id) === '555') throw Object.assign(new Error('timeout'), { code: 'TIMEOUT' });
-    return base(id);
-  };
+  const { deps } = burnedChain({ atLatest: () => { throw Object.assign(new Error('timeout'), { code: 'TIMEOUT' }); }, atBlock: () => pos() });
   await assert.rejects(detectMint({ ...ROW, mintTxHash: MINT_HASH }, deps), /timeout/);
 });

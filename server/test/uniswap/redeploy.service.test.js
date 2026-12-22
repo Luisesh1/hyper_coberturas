@@ -515,6 +515,8 @@ test('con el NFT nuevo quemado, el redespliegue se cierra sin migrar la protecci
   assert.equal(out.alreadyMinted, true);
   assert.equal(out.burned, true);
   assert.equal(out.finalize, null, 'un finalize migraría la protección a un NFT que ya no existe');
+  // Para el texto del modal: la protección sigue en el LP viejo (si la hay).
+  assert.equal(out.protectionOnOldLp, true);
   assert.equal(repo.rows[0].phase, 'done');
   assert.equal(migrations.length, 0);
   assert.deepEqual(events.map((e) => e.type), ['withdrawn', 'done']);
@@ -526,4 +528,14 @@ test('con el NFT nuevo quemado, el redespliegue se cierra sin migrar la protecci
   other.advance(REDEPLOY_ABANDON_MS + 1);
   assert.equal((await other.service.abandonExpired()).length, 1);
   assert.equal(other.repo.rows[0].phase, 'done');
+});
+
+test('con el NFT quemado y sin cobertura, no se habla de protección', async (t) => {
+  const { service, uninstall } = setup({
+    abandonEffect: 'none',
+    findMint: async () => ({ status: 'minted', tokenId: '999', txHash: `0x${'c3'.repeat(32)}`, burned: true }),
+  });
+  t.after(uninstall);
+  const { id } = await service.recordWithdrawn(WITHDRAWN);
+  assert.equal((await service.prepareMint({ userId: 1, id })).protectionOnOldLp, false);
 });
