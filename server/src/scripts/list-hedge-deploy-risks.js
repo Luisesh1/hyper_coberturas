@@ -227,6 +227,9 @@ async function main({ log = console.log, summary = process.env.HEDGE_RISKS_SUMMA
     client = await pool.connect();
     // Solo lectura tambien para Postgres: cualquier escritura fallaria.
     await client.query('BEGIN READ ONLY');
+    // Una consulta que espera (p. ej. a un candado de una migracion) no se
+    // queda colgada: se corta y el informe sale como no disponible.
+    await client.query("SET LOCAL statement_timeout = '15s'");
     const lines = await listRisks(client, resolveDeltaNeutralOrientation);
     await client.query('COMMIT');
     if (summary) {

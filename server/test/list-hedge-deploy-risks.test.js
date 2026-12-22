@@ -168,3 +168,21 @@ test('en resumen (log publico del despliegue) solo salen cuentas por categoria',
     total: 6,
   });
 });
+
+// Revision 2, m-15: una consulta que espera (p. ej. a un candado) no cuelga el informe.
+test('la lectura va con statement_timeout, dentro de la transaccion de solo lectura', async (t) => {
+  const { Pool } = require('pg');
+  const sent = [];
+  t.mock.method(Pool.prototype, 'connect', async () => ({
+    query: async (sql) => {
+      sent.push(String(sql).trim().split('\n')[0]);
+      return { rows: /EXISTS/.test(sql) ? [{ found: true }] : [] };
+    },
+    release() {},
+  }));
+  const { main } = require('../src/scripts/list-hedge-deploy-risks');
+  const out = [];
+  assert.equal(await main({ log: (l) => out.push(l), summary: true }), 0, out.join('\n'));
+  assert.equal(sent[0], 'BEGIN READ ONLY');
+  assert.equal(sent[1], "SET LOCAL statement_timeout = '15s'");
+});

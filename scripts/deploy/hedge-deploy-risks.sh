@@ -15,8 +15,16 @@
 set -u
 
 COMPOSE="${COMPOSE:-docker compose -f docker-compose.prod.yml}"
+# Nunca retiene el despliegue: pasado el plazo se corta y cuenta como no disponible.
+# La consulta tiene ademas su propio statement_timeout (15 s) en el script.
+TIMEOUT_SEC="${HEDGE_RISKS_TIMEOUT_SEC:-60}"
+if ! command -v timeout > /dev/null 2>&1; then
+  echo 'hedge_deploy_risks=unavailable'
+  echo '::warning::Sin la orden timeout en el servidor no se lanza el informe de coberturas (no para el despliegue).'
+  exit 0
+fi
 
-out="$($COMPOSE exec -T -e HEDGE_RISKS_SUMMARY=true server node - < server/src/scripts/list-hedge-deploy-risks.js 2>/dev/null)" || true
+out="$(timeout -k 5 "$TIMEOUT_SEC" $COMPOSE exec -T -e HEDGE_RISKS_SUMMARY=true server node - < server/src/scripts/list-hedge-deploy-risks.js 2>/dev/null)" || true
 # Solo las lineas de cuenta, aunque el script dijera otra cosa.
 counts="$(printf '%s\n' "$out" | grep -E '^hedge_deploy_risks_[a-z0-9_]+=[0-9]+$' || true)"
 if ! printf '%s\n' "$counts" | grep -q '^hedge_deploy_risks_total='; then
