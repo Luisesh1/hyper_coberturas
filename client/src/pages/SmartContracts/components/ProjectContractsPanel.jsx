@@ -101,7 +101,9 @@ export default function ProjectContractsPanel({ onAdopted }) {
       if (wallet.chainId !== plan.chainId) await wallet.switchChain(plan.chainId);
       const txHash = await wallet.sendTransaction(plan.tx);
       const receipt = await wallet.waitForTransactionReceipt(txHash, { chainId: plan.chainId });
-      if (receipt?.status && receipt.status !== 'success') {
+      // El hook entrega el estado normalizado: 1 = éxito, 0 = revertida,
+      // null = desconocido (el registro comprueba el código en cadena).
+      if (receipt?.status === 0) {
         throw new Error('La red rechazó la transacción de despliegue. No se ha registrado nada.');
       }
       await adopt(entry, txHash);
