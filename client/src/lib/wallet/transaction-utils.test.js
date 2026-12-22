@@ -516,6 +516,24 @@ describe('normalizeWalletError traduce los custom errors de v4', () => {
     expect(normalized.message).toBe('Execution reverted for an unknown reason.');
   });
 
+  // v3 NonfungiblePositionManager revierte con Error("Price slippage check")
+  // cuando el decrease o el mint dan menos que los mínimos del plan: el precio
+  // salió de la banda de slippage. La persona tiene que leerlo así, no crudo.
+  it('traduce el "Price slippage check" de v3, venga como revert data o como mensaje', () => {
+    // Error(string) ABI: selector 0x08c379a0 + offset + longitud + "Price slippage check".
+    const text = Buffer.from('Price slippage check').toString('hex');
+    const data = `0x08c379a0${'20'.padStart(64, '0')}${(20).toString(16).padStart(64, '0')}${text.padEnd(64, '0')}`;
+    const withData = Object.assign(new Error('execution reverted'), { cause: { data } });
+    const asText = new Error('execution reverted: Price slippage check');
+
+    for (const err of [withData, asText]) {
+      const normalized = normalizeWalletError(err, { phase: 'preflight' });
+      expect(normalized.code).toBe('price_moved_beyond_slippage');
+      expect(normalized.message).toMatch(/precio del pool se movió más que el slippage/);
+      expect(normalized.message).toMatch(/Volvé a preparar/);
+    }
+  });
+
   it('no confunde una address suelta con revert data', () => {
     const err = Object.assign(new Error('boom'), { data: `0x${'cd'.repeat(20)}` });
 
