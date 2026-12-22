@@ -125,6 +125,7 @@ function setup({
   otherOwner = false,
   timeoutAbandons,
   readFloor = async () => '424250',
+  migrateProtection = async () => ({ migratedCount: 0 }),
 } = {}) {
   const chain = buildChain({ balances });
   const uninstall = chain.install();
@@ -132,6 +133,7 @@ function setup({
   const events = [];
   let now = 1_000_000;
   const mintChecks = [];
+  const migrations = [];
   const service = createRedeployService({
     repo,
     loadReceipts: async (_network, hashes) => hashes.map((hash) => RECEIPTS[hash]),
@@ -140,8 +142,9 @@ function setup({
     findMint: async (row) => { mintChecks.push(row.id); return findMint(row); },
     ...(timeoutAbandons === undefined ? {} : { timeoutAbandons }),
     readFloor,
+    migrateProtection: async (args) => { migrations.push(args); return migrateProtection(args); },
   });
-  return { service, repo, events, uninstall, mintChecks, advance: (ms) => { now += ms; } };
+  return { service, repo, events, uninstall, mintChecks, migrations, advance: (ms) => { now += ms; } };
 }
 
 const WITHDRAWN = {
@@ -440,4 +443,50 @@ test('si no se puede leer la wallet para el piso, no se registra a medias (409, 
   await assert.rejects(service.recordWithdrawn(WITHDRAWN), (err) => err.status === 409 && err.code === 'REDEPLOY_WALLET_UNREAD');
   assert.equal(repo.rows.length, 0);
   assert.equal(events.length, 0);
+});
+
+test('si el LP nuevo aparece sin hash, el servidor migra la protección al LP nuevo', async (t) => {
+  const { service, migrations, uninstall } = setup({
+    findMint: async () => ({ status: 'minted', tokenId: '999', txHash: null }),
+  });
+  t.after(uninstall);
+  const { id } = await service.recordWithdrawn(WITHDRAWN);
+  const out = await service.prepareMint({ userId: 1, id });
+  assert.equal(out.finalize, null);
+  assert.equal(out.protectionMigrated, true);
+  assert.equal(migrations.length, 1);
+  assert.deepEqual(
+    { ...migrations[0], txHashes: undefined },
+    {
+      userId: 1, action: 'modify-range', network: 'arbitrum', version: 'v3', walletAddress: WALLET,
+      oldPositionIdentifier: TOKEN_ID, newPositionIdentifier: '999', txHashes: undefined, refreshedSnapshot: null,
+    }
+  );
+  // Una segunda vez (otra pestaña) no vuelve a migrar: la fila ya no está viva.
+  await assert.rejects(service.prepareMint({ userId: 1, id }), { name: 'ValidationError' });
+  assert.equal(migrations.length, 1);
+});
+
+test('el vencimiento que encuentra el LP nuevo también migra la protección', async (t) => {
+  const { service, migrations, uninstall, advance } = setup({
+    findMint: async () => ({ status: 'minted', tokenId: '999', txHash: `0x${'c3'.repeat(32)}` }),
+  });
+  t.after(uninstall);
+  await service.recordWithdrawn(WITHDRAWN);
+  advance(REDEPLOY_ABANDON_MS + 1);
+  await service.abandonExpired();
+  assert.equal(migrations.length, 1);
+  assert.equal(migrations[0].newPositionIdentifier, '999');
+});
+
+test('si migrar la protección falla, el redespliegue igual se cierra y se avisa que no se migró', async (t) => {
+  const { service, repo, uninstall } = setup({
+    findMint: async () => ({ status: 'minted', tokenId: '999', txHash: null }),
+    migrateProtection: async () => { throw new Error('db caída'); },
+  });
+  t.after(uninstall);
+  const { id } = await service.recordWithdrawn(WITHDRAWN);
+  const out = await service.prepareMint({ userId: 1, id });
+  assert.equal(repo.rows[0].phase, 'done');
+  assert.equal(out.protectionMigrated, false);
 });
