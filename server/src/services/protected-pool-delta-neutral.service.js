@@ -1308,11 +1308,13 @@ class ProtectedPoolDeltaNeutralService {
     this.deactivationRequests.add(protectionId);
     const session = this.twapSessions.get(protection.id);
     if (session) session.cancelRequested = true;
-    // Antes de esperar: si el proceso muere esperando, la siguiente
-    // evaluacion encuentra la peticion y desactiva.
-    const requestedAt = await this.repo.requestDeactivation(protection.userId, protection.id, Date.now());
+    let requestedAt = null;
     let finished = false;
     try {
+      // Antes de esperar: si el proceso muere esperando, la siguiente
+      // evaluacion encuentra la peticion y desactiva. Dentro del try: si no se
+      // guarda, la marca en memoria se borra y no bloquea subir el short.
+      requestedAt = await this.repo.requestDeactivation(protection.userId, protection.id, Date.now());
       const result = await this._runExclusive(protection, async () => {
         const current = (await this.repo.getById(protection.userId, protection.id)) || protection;
         // Otra desactivacion termino mientras se esperaba (doble clic, el boton
@@ -1386,10 +1388,12 @@ class ProtectedPoolDeltaNeutralService {
     const protectionId = Number(protection.id);
     const active = protection.status === 'active';
     if (active) this.deactivationRequests.add(protectionId);
-    // Activa: como desactivar, la peticion se guarda antes de esperar.
-    const requestedAt = await this.repo.requestDeactivation(protection.userId, protection.id, Date.now());
+    let requestedAt = null;
     let finished = false;
     try {
+      // Activa: como desactivar, la peticion se guarda antes de esperar (y si
+      // no se guarda, la marca en memoria se borra al salir).
+      requestedAt = await this.repo.requestDeactivation(protection.userId, protection.id, Date.now());
       // Releida con el candado: la evaluacion por la que se espero pudo
       // contabilizar fills que la copia de la ruta no tiene.
       const result = await this._runExclusive(protection, async () => this._forceCloseHedgeUnlocked(

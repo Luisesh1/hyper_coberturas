@@ -656,3 +656,20 @@ test('N-1: una accion que no cierra el LP no desactiva', async (t) => {
   assert.equal(ex.orders.some((o) => o.kind === 'close' && o.size >= 0.5), false, JSON.stringify(ex.orders));
 });
 
+// --- Revision 2, N-2: si no se puede guardar la peticion, no queda bloqueada la subida ---
+
+test('N-2: si guardar la peticion de desactivar falla, la proteccion no queda marcada en memoria', async (t) => {
+  t.mock.method(timeInRangeService, 'computeIncrementalRangeMetrics', async () => null);
+  const row = pool({ status: 'healthy' });
+  const ex = fakeExchange(0.5);
+  const svc = service(row, ex);
+  svc.repo.requestDeactivation = async () => { throw new Error('connection terminated'); };
+
+  await assert.rejects(svc.requestDeactivate(row), /connection terminated/);
+  assert.deepEqual([...svc.deactivationRequests], []);
+  assert.equal(svc._deactivationRequested(row), false);
+
+  await assert.rejects(svc.forceCloseHedge(row), /connection terminated/);
+  assert.deepEqual([...svc.deactivationRequests], []);
+  assert.equal(svc._deactivationRequested(row), false);
+});
