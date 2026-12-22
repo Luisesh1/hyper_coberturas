@@ -9,31 +9,34 @@
 
 const MACD_PARAMS = { fast: 12, slow: 26, signal: 9 };
 
-export const PRESETS = [
+const rsiCondition = (timeframe, operator, operand) => ({
+  indicatorType: 'rsi', indicatorParams: { length: 14 },
+  timeframe, operandSeries: 'line',
+  operator, operand,
+});
+
+const macdCondition = (timeframe, operator) => ({
+  indicatorType: 'macd', indicatorParams: { ...MACD_PARAMS },
+  timeframe, operandSeries: 'macd',
+  operator,
+  operand: { kind: 'series', indicatorType: 'macd', indicatorParams: { ...MACD_PARAMS }, timeframe, operandSeries: 'signal' },
+});
+
+/**
+ * Tabla de presets. Lo que cambia entre ellos es el nombre, el enfriamiento y la
+ * condición; el resto del payload lo pone `buildPayload`. `fixedTimeframe` fija el
+ * timeframe (y el preset ignora el que elija el usuario).
+ */
+const PRESET_SPECS = [
   {
     id: 'rsi_oversold',
     icon: '📉',
     title: 'RSI sobreventa',
     direction: 'bullish',
     description: 'Avisa cuando el RSI(14) baja de 30 en el timeframe elegido. Patrón clásico de rebote.',
-    build: ({ asset = 'BTCUSDT', timeframe = '15m' } = {}) => ({
-      name: `${asset} · RSI sobreventa`,
-      direction: 'bullish',
-      thresholdPercent: 100,
-      cooldownSeconds: 900,
-      telegramEnabled: true,
-      datasource: 'binance',
-      assetList: [asset],
-      rules: [{
-        weight: 1,
-        conditions: [{
-          indicatorType: 'rsi', indicatorParams: { length: 14 },
-          timeframe, operandSeries: 'line',
-          operator: '<', operand: { kind: 'constant', value: 30 },
-        }],
-        joiners: [],
-      }],
-    }),
+    alertName: 'RSI sobreventa',
+    cooldownSeconds: 900,
+    condition: (timeframe) => rsiCondition(timeframe, '<', { kind: 'constant', value: 30 }),
   },
   {
     id: 'rsi_overbought',
@@ -41,24 +44,9 @@ export const PRESETS = [
     title: 'RSI sobrecompra',
     direction: 'bearish',
     description: 'Avisa cuando el RSI(14) supera 70. Útil para tomar profits.',
-    build: ({ asset = 'BTCUSDT', timeframe = '15m' } = {}) => ({
-      name: `${asset} · RSI sobrecompra`,
-      direction: 'bearish',
-      thresholdPercent: 100,
-      cooldownSeconds: 900,
-      telegramEnabled: true,
-      datasource: 'binance',
-      assetList: [asset],
-      rules: [{
-        weight: 1,
-        conditions: [{
-          indicatorType: 'rsi', indicatorParams: { length: 14 },
-          timeframe, operandSeries: 'line',
-          operator: '>', operand: { kind: 'constant', value: 70 },
-        }],
-        joiners: [],
-      }],
-    }),
+    alertName: 'RSI sobrecompra',
+    cooldownSeconds: 900,
+    condition: (timeframe) => rsiCondition(timeframe, '>', { kind: 'constant', value: 70 }),
   },
   {
     id: 'macd_bull_cross',
@@ -66,25 +54,9 @@ export const PRESETS = [
     title: 'MACD cruce alcista',
     direction: 'bullish',
     description: 'La línea MACD cruza por encima de su señal. Posible inicio de tendencia alcista.',
-    build: ({ asset = 'BTCUSDT', timeframe = '15m' } = {}) => ({
-      name: `${asset} · MACD ↑`,
-      direction: 'bullish',
-      thresholdPercent: 100,
-      cooldownSeconds: 1800,
-      telegramEnabled: true,
-      datasource: 'binance',
-      assetList: [asset],
-      rules: [{
-        weight: 1,
-        conditions: [{
-          indicatorType: 'macd', indicatorParams: { ...MACD_PARAMS },
-          timeframe, operandSeries: 'macd',
-          operator: 'cross_up',
-          operand: { kind: 'series', indicatorType: 'macd', indicatorParams: { ...MACD_PARAMS }, timeframe, operandSeries: 'signal' },
-        }],
-        joiners: [],
-      }],
-    }),
+    alertName: 'MACD ↑',
+    cooldownSeconds: 1800,
+    condition: (timeframe) => macdCondition(timeframe, 'cross_up'),
   },
   {
     id: 'macd_bear_cross',
@@ -92,25 +64,9 @@ export const PRESETS = [
     title: 'MACD cruce bajista',
     direction: 'bearish',
     description: 'La línea MACD cruza por debajo de su señal. Posible inicio de tendencia bajista.',
-    build: ({ asset = 'BTCUSDT', timeframe = '15m' } = {}) => ({
-      name: `${asset} · MACD ↓`,
-      direction: 'bearish',
-      thresholdPercent: 100,
-      cooldownSeconds: 1800,
-      telegramEnabled: true,
-      datasource: 'binance',
-      assetList: [asset],
-      rules: [{
-        weight: 1,
-        conditions: [{
-          indicatorType: 'macd', indicatorParams: { ...MACD_PARAMS },
-          timeframe, operandSeries: 'macd',
-          operator: 'cross_down',
-          operand: { kind: 'series', indicatorType: 'macd', indicatorParams: { ...MACD_PARAMS }, timeframe, operandSeries: 'signal' },
-        }],
-        joiners: [],
-      }],
-    }),
+    alertName: 'MACD ↓',
+    cooldownSeconds: 1800,
+    condition: (timeframe) => macdCondition(timeframe, 'cross_down'),
   },
   {
     id: 'golden_cross',
@@ -118,24 +74,14 @@ export const PRESETS = [
     title: 'Golden Cross (EMA 50 ↑ EMA 200)',
     direction: 'bullish',
     description: 'EMA(50) cruza por encima de EMA(200) en 1h. Señal de largo plazo.',
-    build: ({ asset = 'BTCUSDT' } = {}) => ({
-      name: `${asset} · Golden Cross 1h`,
-      direction: 'bullish',
-      thresholdPercent: 100,
-      cooldownSeconds: 14400,
-      telegramEnabled: true,
-      datasource: 'binance',
-      assetList: [asset],
-      rules: [{
-        weight: 1,
-        conditions: [{
-          indicatorType: 'ema', indicatorParams: { length: 50 },
-          timeframe: '1h', operandSeries: 'line',
-          operator: 'cross_up',
-          operand: { kind: 'series', indicatorType: 'ema', indicatorParams: { length: 200 }, timeframe: '1h', operandSeries: 'line' },
-        }],
-        joiners: [],
-      }],
+    alertName: 'Golden Cross 1h',
+    cooldownSeconds: 14400,
+    fixedTimeframe: '1h',
+    condition: (timeframe) => ({
+      indicatorType: 'ema', indicatorParams: { length: 50 },
+      timeframe, operandSeries: 'line',
+      operator: 'cross_up',
+      operand: { kind: 'series', indicatorType: 'ema', indicatorParams: { length: 200 }, timeframe, operandSeries: 'line' },
     }),
   },
   {
@@ -144,23 +90,12 @@ export const PRESETS = [
     title: 'Squeeze release',
     direction: 'neutral',
     description: 'El Squeeze Momentum acaba de soltarse: posible movimiento direccional.',
-    build: ({ asset = 'BTCUSDT', timeframe = '15m' } = {}) => ({
-      name: `${asset} · Squeeze release`,
-      direction: 'neutral',
-      thresholdPercent: 100,
-      cooldownSeconds: 1800,
-      telegramEnabled: true,
-      datasource: 'binance',
-      assetList: [asset],
-      rules: [{
-        weight: 1,
-        conditions: [{
-          indicatorType: 'sqzmom', indicatorParams: { length: 20, mult: 2, lengthKC: 20, multKC: 1.5, useTrueRange: true },
-          timeframe, operandSeries: 'sqzMomentum',
-          operator: 'squeeze_off', operand: { kind: 'none' },
-        }],
-        joiners: [],
-      }],
+    alertName: 'Squeeze release',
+    cooldownSeconds: 1800,
+    condition: (timeframe) => ({
+      indicatorType: 'sqzmom', indicatorParams: { length: 20, mult: 2, lengthKC: 20, multKC: 1.5, useTrueRange: true },
+      timeframe, operandSeries: 'sqzMomentum',
+      operator: 'squeeze_off', operand: { kind: 'none' },
     }),
   },
   {
@@ -169,26 +104,37 @@ export const PRESETS = [
     title: 'RSI en zona neutra (40–60)',
     direction: 'neutral',
     description: 'RSI(14) entre 40 y 60. Útil para detectar rangos de acumulación.',
-    build: ({ asset = 'BTCUSDT', timeframe = '15m' } = {}) => ({
-      name: `${asset} · RSI 40-60`,
-      direction: 'neutral',
-      thresholdPercent: 100,
-      cooldownSeconds: 3600,
-      telegramEnabled: true,
-      datasource: 'binance',
-      assetList: [asset],
-      rules: [{
-        weight: 1,
-        conditions: [{
-          indicatorType: 'rsi', indicatorParams: { length: 14 },
-          timeframe, operandSeries: 'line',
-          operator: 'between', operand: { kind: 'between', lower: 40, upper: 60 },
-        }],
-        joiners: [],
-      }],
-    }),
+    alertName: 'RSI 40-60',
+    cooldownSeconds: 3600,
+    condition: (timeframe) => rsiCondition(timeframe, 'between', { kind: 'between', lower: 40, upper: 60 }),
   },
 ];
+
+function buildPayload(spec, { asset = 'BTCUSDT', timeframe = '15m' } = {}) {
+  return {
+    name: `${asset} · ${spec.alertName}`,
+    direction: spec.direction,
+    thresholdPercent: 100,
+    cooldownSeconds: spec.cooldownSeconds,
+    telegramEnabled: true,
+    datasource: 'binance',
+    assetList: [asset],
+    rules: [{
+      weight: 1,
+      conditions: [spec.condition(spec.fixedTimeframe || timeframe)],
+      joiners: [],
+    }],
+  };
+}
+
+export const PRESETS = PRESET_SPECS.map((spec) => ({
+  id: spec.id,
+  icon: spec.icon,
+  title: spec.title,
+  direction: spec.direction,
+  description: spec.description,
+  build: (options) => buildPayload(spec, options),
+}));
 
 export function presetById(id) {
   return PRESETS.find((p) => p.id === id) || null;
