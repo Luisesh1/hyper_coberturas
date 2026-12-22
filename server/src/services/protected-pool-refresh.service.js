@@ -4,6 +4,7 @@ const protectedPoolRepository = require('../repositories/protected-uniswap-pool.
 const timeInRangeService = require('./time-in-range.service');
 const { resolveProtectionLivePolicy } = require('./protected-pool-delta-neutral.helpers');
 const uniswapService = require('./uniswap.service');
+const { CLOSE_ACTIONS } = require('./uniswap/constants');
 const {
   computeSnapshotHash,
   normalizeProtectionSnapshot,
@@ -26,6 +27,9 @@ class ProtectedPoolRefreshService {
     this.timeInRangeService = deps.timeInRangeService || timeInRangeService;
     this.refreshIntervalMs = deps.refreshIntervalMs || config.intervals.protectedPoolRefreshMs;
     this.logger = deps.logger || logger;
+    // Perezoso: uniswap-protection.service tambien carga este modulo (finalize).
+    this.deactivateProtectedPool = deps.deactivateProtectedPool
+      || ((...args) => require('./uniswap-protection.service').deactivateProtectedPool(...args));
     this.interval = null;
     this.running = false;
   }
@@ -56,7 +60,7 @@ class ProtectedPoolRefreshService {
     const startedAt = Date.now();
 
     try {
-      const activePools = await this.repo.listActiveForRefresh();
+      const activePools = await this._retryClosedLpDeactivations(await this.repo.listActiveForRefresh());
       const groups = this._buildGroups(activePools);
       if (groups.size === 0) return;
 
@@ -118,6 +122,30 @@ class ProtectedPoolRefreshService {
     });
 
     return this.repo.getById(userId, protectionId);
+  }
+
+  /**
+   * Normal y dinamica activas con el LP ya cerrado desde la app: la
+   * desactivacion de `finalize` fallo (no se confirmo la cancelacion de sus
+   * stops). Se repite por el mismo camino que el boton y no se refrescan.
+   * Delta-neutral tiene su propio reintento (`deactivation_pending`).
+   */
+  async _retryClosedLpDeactivations(activePools) {
+    const remaining = [];
+    for (const item of activePools) {
+      if (item.protectionMode === 'delta_neutral' || !CLOSE_ACTIONS.has(item.lastOnchainAction)) {
+        remaining.push(item);
+        continue;
+      }
+      await this.deactivateProtectedPool(item.userId, item.id).catch((err) => {
+        this.logger.warn('protected_pool_closed_lp_deactivation_retry_failed', {
+          protectionId: item.id,
+          userId: item.userId,
+          error: err.message,
+        });
+      });
+    }
+    return remaining;
   }
 
   _buildGroups(activePools) {

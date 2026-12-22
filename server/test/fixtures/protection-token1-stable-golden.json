@@ -1,0 +1,202 @@
+{
+ "static": {
+  "sent": [
+   {
+    "action": {
+     "type": "updateLeverage",
+     "asset": 1,
+     "isCross": false,
+     "leverage": 5
+    },
+    "nonce": 1800000000000,
+    "signature": {
+     "r": "0x8ae424428f6ca83ec0194990844c527d0bc01de4eec9da824289cf18b5e09710",
+     "s": "0x0c3abac719f42e4e4242589d98dbbbad69a70475ce0fb0243ee5283681c4e7a8",
+     "v": 27
+    }
+   },
+   {
+    "action": {
+     "type": "order",
+     "orders": [
+      {
+       "a": 1,
+       "b": false,
+       "p": "3000",
+       "s": "1",
+       "r": false,
+       "t": {
+        "trigger": {
+         "isMarket": true,
+         "triggerPx": "3000",
+         "tpsl": "sl"
+        }
+       },
+       "c": "0x00000000000000000000000000000001"
+      }
+     ],
+     "grouping": "na"
+    },
+    "nonce": 1800000000001,
+    "signature": {
+     "r": "0x0bfc501c09f25224437e58f1cb509476ec4fa307f1c846cab15602818a7346f0",
+     "s": "0x350136c9500d0b5ebfeb3f8d1132eb240d9192d0070406b55689a7275b1b636f",
+     "v": 27
+    }
+   },
+   {
+    "action": {
+     "type": "updateLeverage",
+     "asset": 1,
+     "isCross": false,
+     "leverage": 5
+    },
+    "nonce": 1800000000002,
+    "signature": {
+     "r": "0x0475944e498704495efab3bdeb2a5f8997809a3dcaf5dc96800ceff65ea7c81b",
+     "s": "0x1b01066afa57f4c5015d7b755f10719f78af2ddcef98509cea0ff6dc8a6c78d5",
+     "v": 28
+    }
+   },
+   {
+    "action": {
+     "type": "order",
+     "orders": [
+      {
+       "a": 1,
+       "b": true,
+       "p": "3500",
+       "s": "1",
+       "r": false,
+       "t": {
+        "trigger": {
+         "isMarket": true,
+         "triggerPx": "3500",
+         "tpsl": "sl"
+        }
+       },
+       "c": "0x00000000000000000000000000000002"
+      }
+     ],
+     "grouping": "na"
+    },
+    "nonce": 1800000000003,
+    "signature": {
+     "r": "0x188dfe0773965594805944732b5c382abc6d805a1d0a7642fdec9cffc0bd5d5e",
+     "s": "0x5bf06cc05185c9af4f482d8b749b1d32ea1b93e8aed9b6913fa82c45456cf438",
+     "v": 27
+    }
+   }
+  ],
+  "dynamicState": null
+ },
+ "dynamic": {
+  "sent": [
+   {
+    "action": {
+     "type": "updateLeverage",
+     "asset": 1,
+     "isCross": false,
+     "leverage": 5
+    },
+    "nonce": 1800000000008,
+    "signature": {
+     "r": "0x036110583bca9fd9c9c17c200ac5c04e10a01814525feecef11d68791fe6447f",
+     "s": "0x3b049f36f8fc07257cbc1cf9e32a0fe613d9d0e9a5b21c5b71c40171ccaa1814",
+     "v": 28
+    }
+   },
+   {
+    "action": {
+     "type": "order",
+     "orders": [
+      {
+       "a": 1,
+       "b": false,
+       "p": "3000",
+       "s": "1",
+       "r": false,
+       "t": {
+        "trigger": {
+         "isMarket": true,
+         "triggerPx": "3000",
+         "tpsl": "sl"
+        }
+       },
+       "c": "0x00000000000000000000000000000001"
+      }
+     ],
+     "grouping": "na"
+    },
+    "nonce": 1800000000009,
+    "signature": {
+     "r": "0x0854bd8878a13465e20daeef7f2eb4c3e8ada59237196202bfc15125479e2479",
+     "s": "0x1c88b79e462a2590ac88bd40150525cf42d936df9a45bb484774ce22c5e7a8e2",
+     "v": 27
+    }
+   },
+   {
+    "action": {
+     "type": "updateLeverage",
+     "asset": 1,
+     "isCross": false,
+     "leverage": 5
+    },
+    "nonce": 1800000000010,
+    "signature": {
+     "r": "0xd246e01b1ebc0b038405b88bd80d55ecd6a3c403fd4475f658301a5f7271f540",
+     "s": "0x40c24a33b14a35e7ea6e1a949857ae35bf58d195eddc3a258a8504ff389e16e7",
+     "v": 28
+    }
+   },
+   {
+    "action": {
+     "type": "order",
+     "orders": [
+      {
+       "a": 1,
+       "b": true,
+       "p": "3500",
+       "s": "1",
+       "r": false,
+       "t": {
+        "trigger": {
+         "isMarket": true,
+         "triggerPx": "3500",
+         "tpsl": "sl"
+        }
+       },
+       "c": "0x00000000000000000000000000000002"
+      }
+     ],
+     "grouping": "na"
+    },
+    "nonce": 1800000000011,
+    "signature": {
+     "r": "0x87e0dd3e94121a37bcb29d8b0aebbe22a497d9d6aeeb6ce85aa67a64abdf3bdc",
+     "s": "0x58526e1312ea151d9bb7426968dcb736b139c3777f7fea2208a89a80ce47d775",
+     "v": 28
+    }
+   }
+  ],
+  "dynamicState": {
+   "phase": "neutral",
+   "regime": "neutral",
+   "activeSide": null,
+   "recoveryStatus": null,
+   "transition": null,
+   "reentryBufferPct": 0.01,
+   "breakoutConfirmDistancePct": 0.5,
+   "breakoutConfirmDurationSec": 600,
+   "upperReentryPrice": 3465,
+   "lowerReentryPrice": 3030,
+   "upperBreakoutConfirmPrice": 3517.4999999999995,
+   "lowerBreakoutConfirmPrice": 2985,
+   "pendingBreakoutEdge": null,
+   "pendingBreakoutSince": null,
+   "pendingBreakoutPrice": null,
+   "lastEvaluatedPrice": 3200,
+   "lastTransitionAt": 1800000000000
+  }
+ }
+}

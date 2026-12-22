@@ -7,19 +7,7 @@
 
 const { compactNumber } = require('./pool-math');
 
-const STABLE_SYMBOLS = new Set([
-  'USDC',
-  'USDC.E',
-  'USDBC',
-  'USDT',
-  'USDT0',
-  'USD₮0',
-  'DAI',
-  'LUSD',
-  'FDUSD',
-  'USDE',
-  'USDG',
-]);
+const { STABLE_SYMBOLS } = require('../delta-neutral-math.service');
 
 function isStableSymbol(symbol) {
   return STABLE_SYMBOLS.has(String(symbol || '').toUpperCase());

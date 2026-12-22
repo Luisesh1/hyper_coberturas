@@ -10,7 +10,7 @@ const OTHERS = [
 ];
 const ASYNC_START = ['alerts/alerts-scheduler', 'options/options-backtest'];
 
-function setup(t, { workerStart = () => {}, workerStop = async () => {} } = {}) {
+function setup(t, { workerStart = () => {}, workerStop = async () => {}, initSchema = async () => {} } = {}) {
   const calls = [];
   const services = Object.fromEntries([...HEDGE_LOOPS, ...OTHERS].map((name) => [name, require(`../src/services/${name}.service`)]));
   for (const [name, service] of Object.entries(services)) {
@@ -28,7 +28,7 @@ function setup(t, { workerStart = () => {}, workerStop = async () => {} } = {}) 
   t.mock.method(services['protected-pool-delta-neutral'], 'drain', async () => {});
   const db = require('../src/db');
   t.mock.method(db, 'ensureConnection', async () => {});
-  t.mock.method(db, 'initSchema', async () => {});
+  t.mock.method(db, 'initSchema', async () => { calls.push('migrated'); return initSchema(); });
   t.mock.method(require('../src/websocket/hyperliquidWs'), 'connect', () => {});
   t.mock.method(require('../src/services/wallet-purpose/notices'), 'sendPendingNotices', () => {});
   t.mock.method(require('../src/services/hedge.registry'), 'destroyAll', async () => { calls.push('hedges destroyed'); });
@@ -37,7 +37,7 @@ function setup(t, { workerStart = () => {}, workerStop = async () => {} } = {}) 
   t.mock.method(bots, 'destroyAll', async () => { calls.push('bots destroyed'); });
   const ws = require('../src/websocket/wsServer');
   const original = { ...ws };
-  Object.assign(ws, { createWsServer: () => ({}), loadActiveUsers: async () => {} });
+  Object.assign(ws, { createWsServer: () => { calls.push('ws'); return {}; }, loadActiveUsers: async () => {} });
   const path = require.resolve('../src/bootstrap/infra');
   delete require.cache[path];
   const { bootstrapInfra } = require(path);
@@ -92,4 +92,19 @@ test('las pruebas se devuelven antes de esperar al HTTP, y al final solo se agua
   finish();
   await done;
   assert.equal(calls.filter((call) => call === 'stop lab/experiment-worker').length, 1);
+});
+
+// Revision 2, N-1: el servidor migra al arrancar, antes de cualquier bucle o
+// socket, e index.js no escucha HTTP hasta que bootstrapInfra termina. El
+// `npm run migrate` del final del despliegue no aplica nada nuevo.
+test('migra antes de abrir el socket o arrancar ningun bucle', async (t) => {
+  const { bootstrapInfra, calls } = setup(t);
+  await bootstrapInfra({});
+  assert.equal(calls[0], 'migrated');
+});
+
+test('si la migracion falla, no arranca nada y el arranque falla', async (t) => {
+  const { bootstrapInfra, calls } = setup(t, { initSchema: async () => { throw new Error('lock timeout'); } });
+  await assert.rejects(bootstrapInfra({}), /lock timeout/);
+  assert.deepEqual(calls, ['migrated']);
 });

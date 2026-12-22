@@ -34,7 +34,14 @@ async function setup(t, rows) {
   }
   await runMigrations(pool, { dir });
   await pool.query(rows);
-  return { pool, migrate: () => runMigrations(pool) };
+  // `migrate()` aplica hasta la 053, la que se prueba: migraciones posteriores
+  // pueden anadir columnas a estas tablas sin que eso sea un cambio de la 053.
+  const through053 = fs.mkdtempSync(path.join(os.tmpdir(), 'hasta-053-'));
+  t.after(() => fs.rmSync(through053, { recursive: true, force: true }));
+  for (const file of fs.readdirSync(MIGRATIONS).filter((name) => Number.parseInt(name, 10) <= 53)) {
+    fs.symlinkSync(path.join(MIGRATIONS, file), path.join(through053, file));
+  }
+  return { pool, migrate: () => runMigrations(pool, { dir: through053 }) };
 }
 
 const USERS = `INSERT INTO users(id,username,password_hash,name,created_at,updated_at) VALUES (1,'u1','x','U1',1,1),(2,'u2','x','U2',1,1);

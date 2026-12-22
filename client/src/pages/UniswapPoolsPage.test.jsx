@@ -513,4 +513,20 @@ describe('UniswapPoolsPage', () => {
     expect(await screen.findByText('WETH / USDC')).toBeTruthy();
     expect(screen.getByText('○ Inactiva')).toBeTruthy();
   });
+  it('avisa cuando la desactivacion queda pedida porque hay una evaluacion en curso', async () => {
+    uniswapApi.deactivateProtectedPool.mockResolvedValue({
+      id: 1,
+      status: 'active',
+      deactivation: { state: 'requested', message: 'Desactivación pedida: hay una evaluación en curso.' },
+    });
+    render(<UniswapPoolsPage />);
+
+    await userEvent.click(await screen.findByRole('button', { name: /Protecciones/i }));
+    await userEvent.click(await screen.findByRole('button', { name: /Desactivar protección/i }));
+    const dialog = await screen.findByRole('dialog');
+    await userEvent.click(within(dialog).getByRole('button', { name: /Desactivar protección/i }));
+
+    expect(await screen.findByRole('status')).toHaveProperty('textContent', expect.stringMatching(/Desactivación pedida/));
+    expect(uniswapApi.deactivateProtectedPool).toHaveBeenCalledTimes(1);
+  });
 });

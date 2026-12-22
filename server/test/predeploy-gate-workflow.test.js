@@ -31,7 +31,7 @@ const HOST_OK = {
   security: '[name=seccomp,profile=builtin]', probeRc: { '0:1000': 0, '20000:20000': 0 }, health: 'healthy', runningParity: 'false', newParity: 'false', newAck: '', arch: 'x86_64',
 };
 
-function runDeploy({ gateRc = 0, gateOut = '', skip, host = {} }) {
+function runDeploy({ gateRc = 0, gateOut = '', skip, host = {}, risksRc = 0, risksOut = '', risksHang = false, risksTimeout }) {
   const h = { ...HOST_OK, ...host, probeRc: { ...HOST_OK.probeRc, ...host.probeRc } };
   // El temporal va a un TMPDIR propio para poder ver si queda algo.
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gate-'));
@@ -42,6 +42,8 @@ function runDeploy({ gateRc = 0, gateOut = '', skip, host = {} }) {
   fs.copyFileSync(path.join(ROOT, 'server/src/scripts/predeploy-db-check.js'), path.join(deploy, 'server/src/scripts/predeploy-db-check.js'));
   fs.mkdirSync(path.join(deploy, 'scripts/deploy'), { recursive: true });
   fs.copyFileSync(path.join(ROOT, 'scripts/deploy/strategy-runner-preflight.sh'), path.join(deploy, 'scripts/deploy/strategy-runner-preflight.sh'));
+  fs.copyFileSync(path.join(ROOT, 'scripts/deploy/hedge-deploy-risks.sh'), path.join(deploy, 'scripts/deploy/hedge-deploy-risks.sh'));
+  fs.copyFileSync(path.join(ROOT, 'server/src/scripts/list-hedge-deploy-risks.js'), path.join(deploy, 'server/src/scripts/list-hedge-deploy-risks.js'));
   const log = path.join(dir, 'docker.log');
   const write = (name, body) => fs.writeFileSync(path.join(bin, name), `#!/usr/bin/env bash\n${body}\n`, { mode: 0o755 });
   write('ssh', 'for last; do :; done; exec bash -c "$last"');
@@ -51,6 +53,7 @@ function runDeploy({ gateRc = 0, gateOut = '', skip, host = {} }) {
   write('docker', `echo "$*" >> "${log}"
 case "$*" in
   *"exec -T server node -"|*"-e PREDEPLOY_ONLY_BOTS=true server node -") cat > /dev/null; printf '%s' "$GATE_OUT"; exit "$GATE_RC";;
+  *"exec -T -e HEDGE_RISKS_SUMMARY=true server node -") cat > /dev/null; [ -n "$RISKS_HANG" ] && exec /bin/sleep 30; printf '%s' "$RISKS_OUT"; exit "$RISKS_RC";;
   "info --format"*) echo '${h.security}';;
   *"exec -T server printenv BOTS_PARITY_ENABLED") echo '${h.runningParity}';;
   *"exec -T server printenv BOTS_LIVE_ACTIVATION_ENABLED") echo 'false';;
@@ -65,7 +68,10 @@ exit 0`);
   fs.mkdirSync(tmp);
   const env = {
     TMPDIR: tmp, PATH: `${bin}:${process.env.PATH}`, DEPLOY_PATH: deploy, TARGET_SHA: 'abc123', GATE_RC: String(gateRc), GATE_OUT: gateOut,
+    RISKS_RC: String(risksRc), RISKS_OUT: risksOut,
   };
+  if (risksHang) env.RISKS_HANG = '1';
+  if (risksTimeout !== undefined) env.HEDGE_RISKS_TIMEOUT_SEC = String(risksTimeout);
   if (skip !== undefined) env.SKIP_DB_GATE = skip;
   const result = spawnSync('bash', ['-e', '-c', deployBlock()], { env, encoding: 'utf8' });
   const calls = fs.existsSync(log) ? fs.readFileSync(log, 'utf8').split('\n').filter(Boolean) : [];
@@ -279,4 +285,55 @@ test('los dos ejecutores se miran sanos antes de levantar el servidor', () => {
   assert.equal(inspected.length, 2);
   assert.ok(inspected.every((i) => i > firstUp(r.calls) && i < server), r.calls.join('\n'));
   assert.ok(r.calls.some((c) => / ps -q strategy-runner-live$/.test(c)));
+});
+
+// --- Informe de coberturas de fix/hedge-audit (scripts/deploy/hedge-deploy-risks.sh) ---
+
+const RISKS = [
+  'hedge_deploy_risks_dynamic_token0_stable=2',
+  'hedge_deploy_risks_static_token0_stable=1',
+  'hedge_deploy_risks_inactive_with_armed_hedges=0',
+  'hedge_deploy_risks_total=3',
+].join('\n');
+
+test('antes de sustituir nada, el log lleva solo las cuentas del informe de coberturas, sin detalle', () => {
+  // Aunque el script devolviera lineas con detalle, al log publico solo llegan las cuentas.
+  const risksOut = `legacy_orientation id=41 user=7 mode=dynamic asset=ETH pair=USDC/WETH phase=upper_regime_confirmed\n${RISKS}\n`;
+  const r = runDeploy({ gateRc: 0, gateOut: PASS, risksOut });
+  assert.equal(r.code, 0, r.out);
+  const report = r.calls.findIndex((c) => c.includes('exec -T -e HEDGE_RISKS_SUMMARY=true server node -'));
+  assert.ok(report >= 0 && report < firstUp(r.calls), r.calls.join('\n'));
+  assert.match(r.out, /^hedge_deploy_risks_dynamic_token0_stable=2$/m);
+  assert.match(r.out, /^hedge_deploy_risks_total=3$/m);
+  assert.match(r.out, /::warning::Hay 3 protecciones/);
+  for (const secret of ['id=41', 'user=7', 'ETH', 'USDC/WETH', 'upper_regime_confirmed', 'legacy_orientation']) {
+    assert.ok(!r.out.includes(secret), `no sale en el log: ${secret}`);
+  }
+});
+
+test('el informe de coberturas nunca para el despliegue: sin respuesta, avisa y sigue', () => {
+  for (const [risksRc, risksOut] of [[2, 'hedge_deploy_risks=unavailable\n'], [1, 'Error: connect ECONNREFUSED 10.0.0.5:5432 db=prod\n'], [0, '']]) {
+    const r = runDeploy({ gateRc: 0, gateOut: PASS, risksRc, risksOut });
+    assert.equal(r.code, 0, r.out);
+    assert.ok(ups(r.calls).length > 0, 'el despliegue sigue');
+    assert.match(r.out, /^hedge_deploy_risks=unavailable$/m);
+    assert.ok(!r.out.includes('10.0.0.5'), 'ni el texto del error');
+  }
+});
+
+test('sin nada que revisar, cuentas a 0 y sin aviso', () => {
+  const r = runDeploy({ gateRc: 0, gateOut: PASS, risksOut: 'hedge_deploy_risks_testnet_active=0\nhedge_deploy_risks_total=0\n' });
+  assert.equal(r.code, 0, r.out);
+  assert.match(r.out, /^hedge_deploy_risks_total=0$/m);
+  assert.doesNotMatch(r.out, /::warning::Hay/);
+});
+
+// Revision 2, m-15: un informe que se cuelga no puede retener el despliegue.
+test('si el informe de coberturas se cuelga, se corta a tiempo y el despliegue sigue', () => {
+  const started = Date.now();
+  const r = runDeploy({ gateRc: 0, gateOut: PASS, risksHang: true, risksTimeout: 1 });
+  assert.ok(Date.now() - started < 15_000, `tardo ${Date.now() - started} ms`);
+  assert.equal(r.code, 0, r.out);
+  assert.match(r.out, /^hedge_deploy_risks=unavailable$/m);
+  assert.ok(ups(r.calls).length > 0, 'el despliegue sigue');
 });
