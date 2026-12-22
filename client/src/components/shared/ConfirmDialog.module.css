@@ -49,6 +49,8 @@
   line-height: var(--lh-normal);
 }
 
+.form { display: flex; flex-direction: column; gap: var(--sp-3); margin: 0; }
+
 .actions {
   display: flex;
   gap: var(--sp-2);
@@ -92,6 +94,7 @@
 
 .confirmBtn:hover { transform: translateY(-1px); }
 .confirmBtn:active { transform: translateY(0); }
+.confirmBtn:disabled { opacity: 0.5; cursor: not-allowed; transform: none; }
 
 .danger {
   background: var(--red);

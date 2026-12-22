@@ -113,6 +113,20 @@ queda en `lab_policy_changes`, que solo admite añadir.
 - Comprobar requisitos (`GET /api/lab/gates` y `propose_live`) tiene un cupo de 30 por
   minuto y persona, común a la web y sus aplicaciones (429 `RATE_LIMITED`).
 
+### La contraseña, otra vez
+
+Aprobar el paso a real, activar un bot (también reanudarlo), crear un bot con el
+motivo de una excepción y subir los máximos de un bot piden la contraseña de la
+persona en esa misma petición (`password`; `server/src/middleware/confirm-password.js`).
+
+- Va después de `requireWebSession`: un token de aplicación da 401 antes de mirarla.
+- Sin ella, 400 `PASSWORD_REQUIRED`; mal, 403 `PASSWORD_WRONG` (no 401: la web
+  cerraría la sesión). 5 fallos en 15 min bloquean a esa persona 15 min (429
+  `PASSWORD_LOCKED`, con `retryAt`). El contador está en memoria: reiniciar el
+  servidor lo vacía.
+- Se quita del cuerpo antes de validar y no se anota en ningún log. En la web no se
+  guarda en los borradores.
+
 ## 4. Excepciones (waivers)
 
 - Si no se cumplen backtest o sombra, la persona puede aprobar o activar dando un

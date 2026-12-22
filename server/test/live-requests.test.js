@@ -303,16 +303,20 @@ test('confirmar con `confirm: true` literal y límites dentro de rango', { skip 
   assert.equal(bot.leverage, 20);
 });
 
-test('rutas: con una clave de aplicación aprobar da 401; con la sesión web, el bot; lo ajeno, 404', { skip }, async (t) => {
+test('rutas: con una clave de aplicación aprobar da 401 sin mirar la contraseña; con la sesión web y la contraseña, el bot; lo ajeno, 404', { skip }, async (t) => {
   const { pool, shadowId } = await setup(t);
   const authService = require('../src/services/auth.service');
   const { errorHandler } = require('../src/middleware/errorHandler');
   const labRoutes = require('../src/routes/lab.routes');
-  // «t<n>»: una sesión que dijera venir de una aplicación (tokenId). Las de verdad solo
-  // entran por /mcp (mcp-shadow-live.test.js); esto es la segunda barrera.
-  t.mock.method(authService, 'validateSessionToken', async (token) => (
-    token.startsWith('t') ? { userId: Number(token.slice(1)), role: 'user', active: true, tokenId: 7 } : { userId: Number(token), role: 'user', active: true }
-  ));
+  const { AuthError } = require('../src/errors/app-error');
+  require('../src/middleware/confirm-password')._forgetFailures();
+  // «t<n>»: la clave de una aplicación, que no es una sesión (como de verdad: las
+  // aplicaciones entran por /mcp, mcp-shadow-live.test.js).
+  t.mock.method(authService, 'validateSessionToken', async (token) => {
+    if (token.startsWith('t')) throw new AuthError('Sesión inválida');
+    return { userId: Number(token), role: 'user', active: true };
+  });
+  const checked = t.mock.method(authService, 'confirmPassword', async (_userId, password) => password === 'pw');
   const app = express();
   app.use(express.json());
   app.use('/api/lab', labRoutes);
@@ -329,20 +333,26 @@ test('rutas: con una clave de aplicación aprobar da 401; con la sesión web, el
   // Quién lo pide no lo dice el cuerpo; por la web, nunca queda una aplicación.
   assert.equal((await api(1, 'POST', '/live-requests', { shadowId, tokenId: 99 })).status, 400);
   assert.equal((await api(1, 'POST', '/shadows', { versionId: VERSION, config: { asset: 'BTC', timeframe: '1h', sizeUsd: 10 }, equityUsd: 100, tokenId: 99 })).status, 400);
-  const proposed = await api('t1', 'POST', '/live-requests', { shadowId });
+  const proposed = await api(1, 'POST', '/live-requests', { shadowId });
   assert.equal(proposed.status, 201);
   const { id } = proposed.body.data.request;
   assert.equal(proposed.body.data.request.createdByGrantId, null);
-  const byToken = await api('t1', 'POST', `/live-requests/${id}/approve`, APPROVAL);
+  const byToken = await api('t1', 'POST', `/live-requests/${id}/approve`, { ...APPROVAL, password: 'pw' });
   assert.equal(byToken.status, 401);
-  assert.match(byToken.body.error, /sesión en la web/);
+  assert.equal(checked.mock.callCount(), 0, 'una clave de aplicación no llega a la contraseña');
+  // Sin contraseña, 400; mal, 403 (no 401, que cerraría la sesión). Ninguna crea nada.
+  const missing = await api(1, 'POST', `/live-requests/${id}/approve`, APPROVAL);
+  assert.deepEqual([missing.status, missing.body.code], [400, 'PASSWORD_REQUIRED']);
+  const wrong = await api(1, 'POST', `/live-requests/${id}/approve`, { ...APPROVAL, password: 'mala' });
+  assert.deepEqual([wrong.status, wrong.body.code], [403, 'PASSWORD_WRONG']);
+  assert.equal(JSON.stringify(wrong.body).includes('mala'), false);
   assert.equal((await liveBots(pool)).length, 0);
   assert.equal((await api(2, 'GET', `/live-requests/${id}`)).status, 404);
-  assert.equal((await api(2, 'POST', `/live-requests/${id}/approve`, APPROVAL)).status, 404);
+  assert.equal((await api(2, 'POST', `/live-requests/${id}/approve`, { ...APPROVAL, password: 'pw' })).status, 404);
   assert.equal((await api(2, 'POST', `/live-requests/${id}/reject`, { reason: 'no es mía' })).status, 404);
   assert.equal((await api(2, 'POST', '/live-requests', { shadowId })).status, 404);
   assert.deepEqual((await api(2, 'GET', '/live-requests')).body.data.items, []);
-  const approved = await api(1, 'POST', `/live-requests/${id}/approve`, APPROVAL);
+  const approved = await api(1, 'POST', `/live-requests/${id}/approve`, { ...APPROVAL, password: 'pw' });
   assert.equal(approved.status, 200, JSON.stringify(approved.body));
   assert.equal(approved.body.data.status, 'draft');
   assert.equal((await api(1, 'GET', '/live-requests')).body.data.items[0].status, 'approved');
@@ -475,17 +485,22 @@ test('con velas de más de un día no se aprueba una pérdida diaria máxima, ni
   assert.equal((await liveBots(pool)).length, before);
 });
 
-test('rutas de Bots: con una clave de aplicación, crear, cambiar, duplicar y activar dan 401; pausar no', { skip }, async (t) => {
+test('rutas de Bots: con una clave de aplicación, crear, cambiar, duplicar y activar dan 401 sin mirar la contraseña; la persona activa con ella', { skip }, async (t) => {
   const { pool } = await setup(t, { evidence: false });
   const authService = require('../src/services/auth.service');
   const { errorHandler } = require('../src/middleware/errorHandler');
   const botsRoutes = require('../src/routes/bots.routes');
   const botsService = require('../src/services/bots.service');
   const botRegistry = require('../src/services/bot.registry');
+  const { AuthError } = require('../src/errors/app-error');
+  require('../src/middleware/confirm-password')._forgetFailures();
   t.after(() => botRegistry.destroyAll());
-  t.mock.method(authService, 'validateSessionToken', async (token) => (
-    token.startsWith('t') ? { userId: Number(token.slice(1)), role: 'user', active: true, tokenId: 7 } : { userId: Number(token), role: 'user', active: true }
-  ));
+  // «t<n>»: la clave de una aplicación, que no es una sesión (entran por /mcp).
+  t.mock.method(authService, 'validateSessionToken', async (token) => {
+    if (token.startsWith('t')) throw new AuthError('Sesión inválida');
+    return { userId: Number(token), role: 'user', active: true };
+  });
+  const checked = t.mock.method(authService, 'confirmPassword', async (_userId, password) => password === 'pw');
   const app = express();
   app.use(express.json());
   app.use('/api/bots', botsRoutes);
@@ -501,26 +516,30 @@ test('rutas de Bots: con una clave de aplicación, crear, cambiar, duplicar y ac
   };
   const bot = await botsService.createBot(1, INPUT);
   const calls = [
-    ['POST', '/', { ...INPUT, waiverReason: WAIVER }],
+    ['POST', '/', { ...INPUT, waiverReason: WAIVER, password: 'pw' }],
     ['PUT', `/${bot.id}`, { ...INPUT, sizeUsd: 90 }],
     ['POST', `/${bot.id}/duplicate`],
     ['POST', `/${bot.id}/update-version`, {}],
-    ['POST', `/${bot.id}/activate`, { waiverReason: WAIVER }],
+    ['POST', `/${bot.id}/activate`, { waiverReason: WAIVER, password: 'pw' }],
   ];
   for (const [method, url, body] of calls) {
     const response = await api('t1', method, url, body);
     assert.equal(response.status, 401, `${method} ${url}`);
-    assert.match(response.body.error, /sesión en la web/);
   }
+  assert.equal(checked.mock.callCount(), 0, 'una clave de aplicación no llega a la contraseña');
   assert.equal((await liveBots(pool)).length, 1, 'ni bot nuevo ni copia');
   assert.equal((await pool.query('SELECT 1 FROM strategy_decisions')).rowCount, 0, 'ni motivo anotado');
   const { rows: [row] } = await pool.query('SELECT status, size FROM bot_instances WHERE id = $1', [bot.id]);
   assert.deepEqual([row.status, Number(row.size)], ['draft', 100]);
-  // Con la sesión web, sí.
-  const activated = await api(1, 'POST', `/${bot.id}/activate`, { waiverReason: WAIVER });
+  // La persona: crear con excepción y activar piden la contraseña; sin ella o mal, nada.
+  assert.deepEqual((await api(1, 'POST', '/', { ...INPUT, waiverReason: WAIVER })).body.code, 'PASSWORD_REQUIRED');
+  assert.deepEqual((await api(1, 'POST', `/${bot.id}/activate`, { waiverReason: WAIVER, password: 'mala' })).status, 403);
+  assert.equal((await liveBots(pool)).length, 1);
+  assert.equal((await pool.query('SELECT 1 FROM strategy_decisions')).rowCount, 0);
+  const activated = await api(1, 'POST', `/${bot.id}/activate`, { waiverReason: WAIVER, password: 'pw' });
   assert.equal(activated.status, 200, JSON.stringify(activated.body));
-  // Pausar solo reduce: una aplicación puede.
-  assert.equal((await api('t1', 'POST', `/${bot.id}/pause`)).status, 200);
+  // Pausar solo reduce: no la pide.
+  assert.equal((await api(1, 'POST', `/${bot.id}/pause`)).status, 200);
 });
 
 // ── Bots anteriores al Laboratorio ───────────────────────────────────────────

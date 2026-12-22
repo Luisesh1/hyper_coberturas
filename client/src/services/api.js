@@ -501,7 +501,10 @@ export const botsApi = {
   updateVersion: (id, { strategyVersionId, acceptParity = false } = {}) => request('POST', `/bots/${id}/update-version`, { strategyVersionId, acceptParity }),
   // `updatedAt`: el del bot que se le enseñó al usuario; si ya cambió, el servidor lo rechaza.
   // `waiverReason`: sin cumplir los requisitos para operar en real, por qué se activa igualmente.
-  activate: (id, updatedAt, waiverReason) => request('POST', `/bots/${id}/activate`, { updatedAt, ...(waiverReason && { waiverReason }) }),
+  // `password`: la de la persona, otra vez (activar pone dinero real a operar).
+  activate: (id, updatedAt, { waiverReason, password } = {}) => request('POST', `/bots/${id}/activate`, {
+    updatedAt, ...(waiverReason && { waiverReason }), ...(password && { password }),
+  }),
   pause: (id) => request('POST', `/bots/${id}/pause`, {}),
   stop: (id) => request('POST', `/bots/${id}/stop`, {}),
   getRuns: (id) => request('GET', `/bots/${id}/runs`),
@@ -559,9 +562,10 @@ export const labApi = {
   proposeLive: ({ shadowId, config, note }) => request('POST', '/lab/live-requests', { shadowId, ...(config && { config }), ...(note && { note }) }),
   // Crea el bot real en borrador. `confirm: true` siempre: lo confirma la persona en la pantalla.
   // Margen, stop loss y take profit los confirma la persona; sin stop loss, `acceptNoStopLoss`.
-  approveLive: (id, { accountId, sizeUsd, leverage, maxDailyLossUsd, marginMode, stopLossPct, takeProfitPct, acceptNoStopLoss, waiverReason }) => request('POST', `/lab/live-requests/${id}/approve`, {
+  // `password`: la de la persona, otra vez.
+  approveLive: (id, { accountId, sizeUsd, leverage, maxDailyLossUsd, marginMode, stopLossPct, takeProfitPct, acceptNoStopLoss, waiverReason, password }) => request('POST', `/lab/live-requests/${id}/approve`, {
     accountId, sizeUsd, leverage, maxDailyLossUsd, marginMode, stopLossPct, takeProfitPct,
-    ...(acceptNoStopLoss === true && { acceptNoStopLoss }), ...(waiverReason && { waiverReason }), confirm: true,
+    ...(acceptNoStopLoss === true && { acceptNoStopLoss }), ...(waiverReason && { waiverReason }), ...(password && { password }), confirm: true,
   }),
   rejectLive: (id, reason) => request('POST', `/lab/live-requests/${id}/reject`, { reason }),
   // { versionId, config, params, overlays }. Una a la vez: al abortar `signal`, el servidor la para.

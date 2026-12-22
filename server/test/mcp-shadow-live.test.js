@@ -275,17 +275,21 @@ test('con todos los permisos, un token de aplicación no llega a un bot real por
     return response.status;
   };
   const reached = [];
+  const authService = require('../src/services/auth.service');
+  const passwordChecks = t.mock.method(authService, 'confirmPassword', async () => true);
   for (const { method, path } of listed) {
     if (PUBLIC.test(path)) continue;
     const status = await hit(method, path, token);
     if (status !== 401) reached.push(`${method} ${path} → ${status}`);
   }
   assert.deepEqual(reached, [], 'el token de una aplicación no es una sesión en ninguna ruta');
+  assert.equal(passwordChecks.mock.callCount(), 0, 'el token de una aplicación no llega a comprobar la contraseña');
+  passwordChecks.mock.restore();
 
   // Control: con las mismas URL y cuerpos, una sesión web de verdad sí llega a los
   // manejadores (no es 401), así que el recorrido de arriba prueba algo. Solo lecturas y
   // un rechazo, que no tocan el bot real. Una basura con forma de token, 401 como el de la app.
-  const { issueSession } = require('../src/services/auth.service');
+  const { issueSession } = authService;
   const session = await issueSession(ana);
   const SAMPLE = [['GET', '/api/bots'], ['GET', '/api/bots/:id'], ['GET', '/api/lab/shadows'], ['GET', '/api/lab/live-requests'],
     ['GET', '/api/lab/live-requests/:id'], ['GET', '/api/strategies']];

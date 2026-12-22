@@ -197,12 +197,14 @@ test('GET /api/bots/:id/runs devuelve historial con fecha y detalles estructurad
 
 test('POST /api/bots/:id/activate usa el registry y devuelve el bot actualizado', async () => {
   const originalValidateSessionToken = authService.validateSessionToken;
+  const originalConfirmPassword = authService.confirmPassword;
   const originalActivate = botRegistry.activate;
   const originalGetBot = botsService.getBot;
   let activatedBotId = null;
   let options = null;
 
   authService.validateSessionToken = async () => buildSessionUser();
+  authService.confirmPassword = async (userId, password) => userId === 1 && password === 'pw';
   botRegistry.activate = async (_userId, botId, given) => {
     activatedBotId = botId;
     options = given;
@@ -216,7 +218,7 @@ test('POST /api/bots/:id/activate usa el registry y devuelve el bot actualizado'
     const res = await fetch(`${baseUrl}/api/bots/21/activate`, {
       method: 'POST',
       headers: { Authorization: `Bearer ${buildToken()}`, 'content-type': 'application/json' },
-      body: JSON.stringify({ updatedAt: 1710000600000, waiverReason: 'Motivo de la excepción, bien explicado' }),
+      body: JSON.stringify({ updatedAt: 1710000600000, waiverReason: 'Motivo de la excepción, bien explicado', password: 'pw' }),
     });
     const json = await res.json();
 
@@ -228,8 +230,19 @@ test('POST /api/bots/:id/activate usa el registry y devuelve el bot actualizado'
     assert.ok(require('../src/services/session-actor').isWebPerson(actor, 1));
     assert.equal(json.data.status, 'active');
     assert.equal(json.data.runtime.state, 'healthy');
+
+    // Sin contraseña, 400; mal, 403 (no 401). Ninguna llega a activar.
+    activatedBotId = null;
+    const send = (body) => fetch(`${baseUrl}/api/bots/21/activate`, {
+      method: 'POST', headers: { Authorization: `Bearer ${buildToken()}`, 'content-type': 'application/json' }, body: JSON.stringify(body),
+    }).then(async (response) => [response.status, (await response.json()).code]);
+    assert.deepEqual(await send({ updatedAt: 1710000600000 }), [400, 'PASSWORD_REQUIRED']);
+    assert.deepEqual(await send({ updatedAt: 1710000600000, password: 'mala' }), [403, 'PASSWORD_WRONG']);
+    assert.equal(activatedBotId, null);
   } finally {
     authService.validateSessionToken = originalValidateSessionToken;
+    authService.confirmPassword = originalConfirmPassword;
+    require('../src/middleware/confirm-password')._forgetFailures();
     botRegistry.activate = originalActivate;
     botsService.getBot = originalGetBot;
     server.close();

@@ -238,9 +238,13 @@ for (const size of SIZES) {
         await shot(page, `real-confirmar-${id}`);
         await sheetShot(page, `real-confirmar-${id}`);
         await confirm.getByText('Entiendo que es dinero real').click();
+        await expect(confirm.getByRole('button', { name: 'Crear el bot real' })).toBeDisabled();
+        await confirm.getByLabel('Tu contraseña').fill('prueba-local');
+        await expectFits(page, size);
+        await sheetShot(page, `real-contrasena-${id}`);
         await confirm.getByRole('button', { name: 'Crear el bot real' }).click();
         await expect(confirm).toBeHidden();
-        expect(state.approvals).toEqual([{ accountId: 2, sizeUsd: 1000, leverage: 1, maxDailyLossUsd: 40, marginMode: 'isolated', stopLossPct: null, takeProfitPct: null, acceptNoStopLoss: true, waiverReason: WAIVER, confirm: true }]);
+        expect(state.approvals).toEqual([{ accountId: 2, sizeUsd: 1000, leverage: 1, maxDailyLossUsd: 40, marginMode: 'isolated', stopLossPct: null, takeProfitPct: null, acceptNoStopLoss: true, waiverReason: WAIVER, password: 'prueba-local', confirm: true }]);
         const approvedBot = state.bots.at(-1);
         expect(CONTRACT.bot.keys).toEqual(expect.arrayContaining(Object.keys(approvedBot)));
         for (const read of CONTRACT.bot.reads) expect(contractPaths(approvedBot)).toContain(read);
@@ -254,18 +258,20 @@ for (const size of SIZES) {
       test('bots: activar sin cumplir los requisitos pide un motivo', async () => {
         await page.goto('/laboratorio/bots?bot=12');
         await page.getByRole('button', { name: 'Reanudar' }).first().click();
+        await page.getByRole('dialog').getByLabel('Tu contraseña').fill('prueba-local');
         await page.getByRole('dialog').getByRole('button', { name: 'Operar con dinero real' }).click();
         const sheet = page.getByRole('dialog', { name: 'Activar sin cumplir los requisitos' });
         await expect(sheet.getByText('La última prueba válida tiene 12 operaciones; hacen falta 30.')).toBeVisible();
         await sheet.getByRole('button', { name: 'Activar con excepción' }).click();
         await expect(sheet.getByText(/20 caracteres como mínimo/)).toBeVisible();
         await sheet.getByLabel(/^Motivo/).fill(WAIVER);
+        await sheet.getByLabel('Tu contraseña').fill('prueba-local');
         await expectFits(page, size);
         await shot(page, `bots-excepcion-${id}`);
         await sheetShot(page, `bots-excepcion-${id}`);
         await sheet.getByRole('button', { name: 'Activar con excepción' }).click();
         await expect(sheet).toBeHidden();
-        expect(state.activations.map(({ waiverReason }) => waiverReason ?? null)).toEqual([null, WAIVER]);
+        expect(state.activations.map(({ waiverReason, password }) => [waiverReason ?? null, password])).toEqual([[null, 'prueba-local'], [WAIVER, 'prueba-local']]);
       });
     });
   }

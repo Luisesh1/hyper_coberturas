@@ -4,6 +4,7 @@ const { gatesLimiter } = require('../middleware/lab-gates-limit');
 const abortable = require('../middleware/abortable');
 const asyncHandler = require('../middleware/async-handler');
 const { authenticate, requireSuperuser, requireWebSession } = require('../middleware/auth.middleware');
+const { requirePassword } = require('../middleware/confirm-password');
 const { respondWithBacktest } = require('../services/backtest-delivery');
 const chartSimulation = require('../services/lab/chart-simulation.service');
 const decisionsService = require('../services/lab/decisions.service');
@@ -156,7 +157,8 @@ router.get('/live-requests/:id', asyncHandler(async (req, res) => {
   res.json({ success: true, data: await liveRequests.getRequest(req.user.userId, req.params.id) });
 }));
 
-router.post('/live-requests/:id/approve', requireWebSession, asyncHandler(async (req, res) => {
+// Aprobar pide además la contraseña de la persona (middleware/confirm-password.js).
+router.post('/live-requests/:id/approve', requireWebSession, requirePassword(), asyncHandler(async (req, res) => {
   const data = await liveRequests.approveLive(req.user.userId, req.params.id, req.body, { actor: req.actor });
   res.json({ success: true, data });
 }));

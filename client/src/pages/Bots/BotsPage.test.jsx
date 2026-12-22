@@ -106,8 +106,13 @@ describe('BotsPage', () => {
     await userEvent.click(screen.getByRole('button', { name: /#21 · BTC/i }));
 
     await userEvent.click(screen.getByRole('button', { name: 'Activar' }));
-    await userEvent.click(await screen.findByRole('button', { name: 'Operar con dinero real' }));
-    await waitFor(() => expect(botsApi.activate).toHaveBeenCalledWith(21, 1710000000000));
+    // Sin la contraseña no se puede confirmar; no se guarda en ningún sitio.
+    const go = await screen.findByRole('button', { name: 'Operar con dinero real' });
+    expect(go.disabled).toBe(true);
+    await userEvent.type(screen.getByLabelText('Tu contraseña'), 'secreta');
+    await userEvent.click(go);
+    await waitFor(() => expect(botsApi.activate).toHaveBeenCalledWith(21, 1710000000000, { password: 'secreta' }));
+    expect(JSON.stringify({ ...sessionStorage, ...localStorage })).not.toContain('secreta');
     expect(await screen.findByRole('button', { name: 'Pausar' })).toBeTruthy();
   });
 
@@ -459,8 +464,9 @@ describe('BotsPage', () => {
     const dialog = await screen.findByRole('dialog', { name: /Reanudar bot #21/ });
     for (const part of ['ETH', '$1,200', '5x', 'Cuenta Alpha', 'v2', 'dinero real']) expect(dialog.textContent).toContain(part);
     expect(botsApi.activate).not.toHaveBeenCalled();
+    await userEvent.type(within(dialog).getByLabelText('Tu contraseña'), 'secreta');
     await userEvent.click(within(dialog).getByRole('button', { name: 'Operar con dinero real' }));
-    await waitFor(() => expect(botsApi.activate).toHaveBeenCalledWith(21, 1710000000999));
+    await waitFor(() => expect(botsApi.activate).toHaveBeenCalledWith(21, 1710000000999, { password: 'secreta' }));
   });
 
   it('si al ir a activarlo ya estaba activo, no lo ofrece: recarga y lo dice', async () => {
@@ -620,6 +626,7 @@ describe('BotsPage', () => {
       renderPage();
       await openBot();
       await userEvent.click(screen.getByRole('button', { name: 'Activar' }));
+      await userEvent.type(await screen.findByLabelText('Tu contraseña'), 'secreta');
       await userEvent.click(await screen.findByRole('button', { name: 'Operar con dinero real' }));
       const sheet = await screen.findByRole('dialog', { name: 'Activar sin cumplir los requisitos' });
       expect(within(sheet).getByText(/tiene 12 operaciones y necesita 30/)).toBeTruthy();
@@ -639,8 +646,20 @@ describe('BotsPage', () => {
       expect(Object.keys(sessionStorage).filter((key) => /waiver:/.test(key))).toEqual([expect.stringMatching(/waiver:\w+:21:/)]);
       expect(botsApi.activate).toHaveBeenCalledTimes(1);
       await userEvent.type(within(sheet).getByLabelText(/Motivo/), ' pero ya lo he visto bien');
+      // La contraseña, otra vez: la del diálogo no se guarda.
       await userEvent.click(within(sheet).getByRole('button', { name: 'Activar con excepción' }));
-      await waitFor(() => expect(botsApi.activate).toHaveBeenLastCalledWith(21, 1710000000000, 'Muy corto pero ya lo he visto bien'));
+      expect(within(sheet).getByText('Escribe tu contraseña para confirmarlo')).toBeTruthy();
+      expect(botsApi.activate).toHaveBeenCalledTimes(1);
+      // Mal: lo dice en la hoja y deja volver a escribirla.
+      botsApi.activate.mockRejectedValueOnce(Object.assign(new Error('La contraseña no es correcta'), { status: 403, code: 'PASSWORD_WRONG' }));
+      await userEvent.type(within(sheet).getByLabelText('Tu contraseña'), 'mala');
+      await userEvent.click(within(sheet).getByRole('button', { name: 'Activar con excepción' }));
+      expect(await within(sheet).findByText(/La contraseña no es correcta/)).toBeTruthy();
+      expect(within(sheet).getByLabelText('Tu contraseña').value).toBe('');
+      await userEvent.type(within(sheet).getByLabelText('Tu contraseña'), 'secreta');
+      await userEvent.click(within(sheet).getByRole('button', { name: 'Activar con excepción' }));
+      await waitFor(() => expect(botsApi.activate).toHaveBeenLastCalledWith(21, 1710000000000, { waiverReason: 'Muy corto pero ya lo he visto bien', password: 'secreta' }));
+      expect(JSON.stringify({ ...sessionStorage })).not.toContain('secreta');
       await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Activar sin cumplir los requisitos' })).toBeNull());
       localStorage.removeItem('hl_user');
       sessionStorage.clear();
@@ -653,9 +672,11 @@ describe('BotsPage', () => {
       renderPage();
       await openBot();
       await userEvent.click(screen.getByRole('button', { name: 'Activar' }));
+      await userEvent.type(await screen.findByLabelText('Tu contraseña'), 'secreta');
       await userEvent.click(await screen.findByRole('button', { name: 'Operar con dinero real' }));
       const sheet = await screen.findByRole('dialog', { name: 'Activar sin cumplir los requisitos' });
       expect(within(sheet).getAllByText(/no admite excepción/).length).toBeGreaterThan(0);
+      expect(within(sheet).queryByLabelText('Tu contraseña')).toBeNull();
       expect(within(sheet).queryByLabelText(/Motivo/)).toBeNull();
       expect(within(sheet).queryByRole('button', { name: 'Activar con excepción' })).toBeNull();
       expect(within(sheet).getAllByRole('link', { name: 'Cuentas' })[0].getAttribute('href')).toBe('/config?section=accounts');
@@ -668,9 +689,11 @@ describe('BotsPage', () => {
       await userEvent.click(screen.getByRole('button', { name: 'Crear bot' }));
       const sheet = await screen.findByRole('dialog', { name: 'Crear sin cumplir los requisitos' });
       await userEvent.type(within(sheet).getByLabelText(/Motivo/), 'La he seguido a mano dos semanas');
+      await userEvent.type(within(sheet).getByLabelText('Tu contraseña'), 'secreta');
       await userEvent.click(within(sheet).getByRole('button', { name: 'Crear con excepción' }));
-      await waitFor(() => expect(botsApi.create).toHaveBeenLastCalledWith(expect.objectContaining({ strategyId: 11, waiverReason: 'La he seguido a mano dos semanas' })));
+      await waitFor(() => expect(botsApi.create).toHaveBeenLastCalledWith(expect.objectContaining({ strategyId: 11, waiverReason: 'La he seguido a mano dos semanas', password: 'secreta' })));
       expect(botsApi.create.mock.calls[0][0].waiverReason).toBeUndefined();
+      expect(botsApi.create.mock.calls[0][0].password).toBeUndefined();
     });
 
     it('un bot anterior al Laboratorio sin versión no se presenta como listo para activar', async () => {

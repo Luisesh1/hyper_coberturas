@@ -228,14 +228,34 @@ describe('pasar a real', () => {
     expect(within(row('Take profit')).getByText('Sin take profit')).toBeTruthy();
     expect(within(dialog).getByText(/Este bot usará dinero real/)).toBeTruthy();
     expect(within(dialog).getByText(/no copia la de la sombra/)).toBeTruthy();
-    // Hasta marcar «Entiendo que es dinero real», no se puede.
+    // Hasta marcar «Entiendo que es dinero real» y escribir la contraseña, no se puede.
     const create = within(dialog).getByRole('button', { name: 'Crear el bot real' });
     expect(create.disabled).toBe(true);
     await userEvent.click(within(dialog).getByLabelText(/Entiendo que es dinero real/));
+    expect(create.disabled).toBe(true);
+    await userEvent.type(within(dialog).getByLabelText('Tu contraseña'), 'secreta');
     await userEvent.click(create);
     await waitFor(() => expect(onDone).toHaveBeenCalledWith({ id: 31, status: 'draft' }));
     expect(labApi.proposeLive).toHaveBeenCalledWith({ shadowId: 5, config: { accountId: 1, sizeUsd: 100, leverage: 2, maxDailyLossUsd: 20 } });
-    expect(labApi.approveLive).toHaveBeenCalledWith(70, { accountId: 1, sizeUsd: 100, leverage: 2, maxDailyLossUsd: 20, marginMode: 'isolated', stopLossPct: 5, takeProfitPct: null });
+    expect(labApi.approveLive).toHaveBeenCalledWith(70, { accountId: 1, sizeUsd: 100, leverage: 2, maxDailyLossUsd: 20, marginMode: 'isolated', stopLossPct: 5, takeProfitPct: null, password: 'secreta' });
+    expect(JSON.stringify({ ...sessionStorage })).not.toContain('secreta');
+  });
+
+  it('con la contraseña mal se queda en la confirmación y deja volver a escribirla', async () => {
+    labApi.getGates.mockResolvedValue({ ready: true, gates: [backtest({ passed: true }), shadowGate(), accountGate()] });
+    labApi.proposeLive.mockResolvedValue({ request: { id: 70 } });
+    labApi.approveLive.mockRejectedValueOnce(Object.assign(new Error('La contraseña no es correcta'), { status: 403, code: 'PASSWORD_WRONG' }));
+    open();
+    await screen.findByText('Cuenta para bots libre en BTC');
+    await userEvent.type(screen.getByLabelText(/^Pérdida máxima al día, USD/), '20');
+    await userEvent.click(screen.getByRole('button', { name: 'Revisar' }));
+    const dialog = (await screen.findByRole('heading', { name: 'Confirmar paso a real' })).closest('[role="dialog"]');
+    await userEvent.click(within(dialog).getByLabelText(/Entiendo que es dinero real/));
+    await userEvent.type(within(dialog).getByLabelText('Tu contraseña'), 'mala');
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Crear el bot real' }));
+    expect(await within(dialog).findByText('La contraseña no es correcta')).toBeTruthy();
+    expect(screen.getByRole('heading', { name: 'Confirmar paso a real' })).toBeTruthy();
+    expect(within(dialog).getByLabelText('Tu contraseña').value).toBe('');
   });
 
   it('margen, stop loss y take profit se ven y se confirman; sin stop loss, aviso y otra casilla', async () => {
@@ -264,9 +284,10 @@ describe('pasar a real', () => {
     expect(within(row('Stop loss')).getByText('Sin stop loss')).toBeTruthy();
     expect(within(row('Take profit')).getByText('12 %')).toBeTruthy();
     await userEvent.click(within(dialog).getByLabelText(/Entiendo que es dinero real/));
+    await userEvent.type(within(dialog).getByLabelText('Tu contraseña'), 'secreta');
     await userEvent.click(within(dialog).getByRole('button', { name: 'Crear el bot real' }));
     await waitFor(() => expect(labApi.approveLive).toHaveBeenCalledWith(70, {
-      accountId: 1, sizeUsd: 100, leverage: 2, maxDailyLossUsd: 20, marginMode: 'cross', stopLossPct: null, takeProfitPct: 12, acceptNoStopLoss: true,
+      accountId: 1, sizeUsd: 100, leverage: 2, maxDailyLossUsd: 20, marginMode: 'cross', stopLossPct: null, takeProfitPct: 12, acceptNoStopLoss: true, password: 'secreta',
     }));
     // Lo que se pide no lleva lo de la protección: eso se confirma al aprobar.
     expect(labApi.proposeLive).toHaveBeenCalledWith({ shadowId: 5, config: { accountId: 1, sizeUsd: 100, leverage: 2, maxDailyLossUsd: 20 } });
@@ -352,6 +373,7 @@ describe('pasar a real', () => {
     await userEvent.type(screen.getByLabelText(/^Pérdida máxima al día, USD/), '20');
     await userEvent.click(screen.getByRole('button', { name: 'Revisar' }));
     await userEvent.click(await screen.findByLabelText(/Entiendo que es dinero real/));
+    await userEvent.type(screen.getByLabelText('Tu contraseña'), 'secreta');
     await userEvent.click(screen.getByRole('button', { name: 'Crear el bot real' }));
     expect(await screen.findByText('La sombra #5 se paró.')).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Revisar' })).toBeTruthy();

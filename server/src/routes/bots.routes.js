@@ -2,6 +2,7 @@ const { Router } = require('express');
 const rateLimit = require('express-rate-limit');
 const asyncHandler = require('../middleware/async-handler');
 const { authenticate, requireWebSession } = require('../middleware/auth.middleware');
+const { requirePassword } = require('../middleware/confirm-password');
 const botsService = require('../services/bots.service');
 const botRegistry = require('../services/bot.registry');
 const botOperations = require('../services/lab/bot-operations.service');
@@ -46,7 +47,11 @@ router.get('/:id', asyncHandler(async (req, res) => {
 // sesión web (requireWebSession; con una clave de aplicación, 401): lo pasa a la
 // ejecución nueva (resolveProfile en bots.service.js) y solo ella escribe el motivo
 // de una excepción. Pausar, detener y archivar solo reducen: no lo piden.
-router.post('/', requireWebSession, asyncHandler(async (req, res) => {
+// Activar, y crear con el motivo de una excepción, piden además la contraseña
+// (middleware/confirm-password.js).
+const hasWaiver = (req) => req.body?.waiverReason != null && req.body.waiverReason !== '';
+
+router.post('/', requireWebSession, requirePassword({ when: hasWaiver }), asyncHandler(async (req, res) => {
   const data = await botsService.createBot(req.user.userId, req.body, { actor: req.actor });
   res.status(201).json({ success: true, data });
 }));
@@ -74,7 +79,7 @@ router.post('/:id/update-version', requireWebSession, botLifecycleLimiter, async
   res.json({ success: true, data });
 }));
 
-router.post('/:id/activate', requireWebSession, botLifecycleLimiter, asyncHandler(async (req, res) => {
+router.post('/:id/activate', requireWebSession, botLifecycleLimiter, requirePassword(), asyncHandler(async (req, res) => {
   await botRegistry.activate(req.user.userId, Number(req.params.id), {
     updatedAt: req.body?.updatedAt, waiverReason: req.body?.waiverReason, actor: req.actor,
   });

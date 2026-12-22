@@ -32,7 +32,8 @@ function fromApi(bot) {
 const sameSettings = (bot, form) => JSON.stringify(fromApi(bot)) === JSON.stringify(form);
 
 const ACTIONS = {
-  activate: (id, updatedAt, options) => (options?.waiverReason ? botsApi.activate(id, updatedAt, options.waiverReason) : botsApi.activate(id, updatedAt)),
+  // { waiverReason, password }: la contraseña siempre; el motivo, con excepción.
+  activate: (id, updatedAt, { waiverReason, password } = {}) => botsApi.activate(id, updatedAt, { ...(waiverReason && { waiverReason }), password }),
   pause: (id) => botsApi.pause(id),
   stop: (id) => botsApi.stop(id),
   duplicate: (id) => botsApi.duplicate(id),
@@ -150,9 +151,10 @@ export function useBotForm({ bots, selectedAsset, defaultAccountId, canUseAccoun
   /**
    * Devuelve el id guardado, o null. Con `overwrite`, aunque se haya guardado otra cosa desde otro sitio.
    * `acceptParity`: la persona aceptó pasarlo a la ejecución nueva. `waiverReason`: al
-   * crearlo, el motivo para saltarse los requisitos de prueba y sombra.
+   * crearlo, el motivo para saltarse los requisitos de prueba y sombra, con `password`
+   * (la de la persona, otra vez).
    */
-  const save = useCallback(async ({ overwrite = false, acceptParity = false, waiverReason = null } = {}) => {
+  const save = useCallback(async ({ overwrite = false, acceptParity = false, waiverReason = null, password = null } = {}) => {
     if (!validate()) return null;
     setIsSaving(true);
     setActionError('');
@@ -175,7 +177,7 @@ export function useBotForm({ bots, selectedAsset, defaultAccountId, canUseAccoun
         params: safeJsonParse(form.params, {}),
         ...(acceptParity && { acceptParity: true }),
         ...(!form.id && form.versionId && { strategyVersionId: form.versionId }),
-        ...(!form.id && waiverReason && { waiverReason }),
+        ...(!form.id && waiverReason && { waiverReason, password }),
         ...(latest && { expectedUpdatedAt: latest.updatedAt }),
       };
       const result = form.id ? await botsApi.update(form.id, payload) : await botsApi.create(payload);

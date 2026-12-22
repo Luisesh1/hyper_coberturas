@@ -3,6 +3,7 @@ import { useSessionDraft } from '../../../hooks/useSessionDraft';
 import { Link } from 'react-router-dom';
 import ModalShell from '../../../components/shared/ModalShell/ModalShell';
 import { Notice } from '../../../components/shared/Notice';
+import { PASSWORD_REQUIRED, PasswordField } from '../../../components/shared/PasswordField';
 import { GateList } from '../../Lab/components/GateList';
 import { MIN_WAIVER, failedAccount, visibleLength, waivableMissing, waiverProblem } from '../../Lab/lib/deploy';
 import styles from './GateWaiverSheet.module.css';
@@ -13,16 +14,20 @@ const ACCOUNTS = '/config?section=accounts';
  * Crear o activar un bot real que no cumple los requisitos para operar con dinero
  * real. Dice cuáles faltan y por qué. Si falla el de cuenta no hay excepción posible:
  * se dice cómo arreglarlo. Si solo faltan la prueba o la sombra, la persona puede
- * seguir escribiendo el motivo (al menos MIN_WAIVER caracteres), que queda anotado.
- * `onSubmit(reason)` devuelve si se hizo.
+ * seguir escribiendo el motivo (al menos MIN_WAIVER caracteres), que queda anotado, y
+ * su contraseña otra vez (no se guarda en el borrador). `onSubmit(reason, password)`
+ * devuelve si se hizo; si no, se enseña `error` (el motivo del fallo) en la hoja.
  */
-export function GateWaiverSheet({ block, asset, botId = null, onSubmit, onClose }) {
+export function GateWaiverSheet({ block, asset, botId = null, error = '', onSubmit, onClose }) {
   // El motivo sobrevive a que caduque la sesión a mitad (un 401 la cierra).
   const [draft, setDraft, clearDraft] = useSessionDraft(`waiver:${block.kind}:${botId ?? 'nuevo'}:${asset}`, { reason: '' }); // de cada bot, el suyo
   const { reason } = draft;
   const setReason = (text) => setDraft({ reason: text });
   const close = () => { clearDraft(); onClose(); };
   const [problem, setProblem] = useState(null);
+  const [password, setPassword] = useState('');
+  const [passwordProblem, setPasswordProblem] = useState(null);
+  const [failed, setFailed] = useState(false);
   const [isSending, setIsSending] = useState(false);
   const account = failedAccount(block.gates);
   const missing = waivableMissing(block.gates);
@@ -33,11 +38,17 @@ export function GateWaiverSheet({ block, asset, botId = null, onSubmit, onClose 
     event.preventDefault();
     const issue = waiverProblem(reason);
     setProblem(issue);
-    if (issue) return;
+    setPasswordProblem(password ? null : PASSWORD_REQUIRED);
+    if (issue || !password) return;
     setIsSending(true);
-    const done = await onSubmit(reason.trim());
+    setFailed(false);
+    const done = await onSubmit(reason.trim(), password);
     if (done) clearDraft();
-    else setIsSending(false);
+    else {
+      setPassword('');
+      setFailed(true);
+      setIsSending(false);
+    }
   };
 
   return (
@@ -73,6 +84,8 @@ export function GateWaiverSheet({ block, asset, botId = null, onSubmit, onClose 
                 {problem || `${visibleLength(reason)} de ${MIN_WAIVER} caracteres como mínimo. Por qué no esperas a cumplirlos.`}
               </small>
             </label>
+            <PasswordField value={password} onChange={(text) => { setPassword(text); setPasswordProblem(null); }} error={passwordProblem} />
+            {failed && error && <p className={styles.error} role="alert">⚠ {error}</p>}
           </>
         )}
       </form>

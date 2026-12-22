@@ -48,6 +48,7 @@ function describeActivation(bot) {
     title: `${START_LABEL[bot.status] || 'Activar'} bot #${bot.id}`,
     message: `Operará ${bot.asset} con dinero real: ${amount} por operación a ${bot.leverage}x en la cuenta «${bot.account.alias}», con «${bot.strategyName}» ${versionLabel(bot)}.${cap}`,
     confirmLabel: 'Operar con dinero real',
+    askPassword: true,
   };
 }
 
@@ -222,8 +223,11 @@ function BotsPage({ selectedAsset }) {
     }
     const toParity = act === 'updateVersion' && needsParityConsent(selected);
     if (toParity) question = describeParity(selected, 'Actualizar');
-    if (question && !(await confirm(question))) return;
-    await botForm.action(act, updatedAt, toParity ? { acceptParity: true } : undefined);
+    const answer = question ? await confirm(question) : true;
+    if (!answer) return;
+    // Activar: `answer` es la contraseña escrita en el diálogo.
+    const options = act === 'activate' ? { password: answer } : toParity ? { acceptParity: true } : undefined;
+    await botForm.action(act, updatedAt, options);
   };
 
   const selectedStrategy = strategies.find((s) => Number(s.id) === Number(botForm.form.strategyId)) || null;
@@ -253,15 +257,15 @@ function BotsPage({ selectedAsset }) {
     if (id) guard.allow(() => route.open(id));
   };
 
-  /** Reintenta crear o activar con el motivo de la excepción; devuelve si se hizo. */
-  const waive = async (waiverReason) => {
+  /** Reintenta crear o activar con el motivo de la excepción y la contraseña; devuelve si se hizo. */
+  const waive = async (waiverReason, password) => {
     const block = botForm.gateBlock;
     if (block.kind === 'create') {
-      const id = await botForm.save({ acceptParity: needsParityConsent(selected), waiverReason });
+      const id = await botForm.save({ acceptParity: needsParityConsent(selected), waiverReason, password });
       if (id) guard.allow(() => route.open(id));
       return Boolean(id);
     }
-    return botForm.action('activate', block.updatedAt, { waiverReason });
+    return botForm.action('activate', block.updatedAt, { waiverReason, password });
   };
 
   const { form, errors, update } = botForm;
@@ -483,7 +487,7 @@ function BotsPage({ selectedAsset }) {
           key={`${botForm.gateBlock.kind}:${botForm.gateBlock.message}`}
           block={botForm.gateBlock} asset={botForm.gateBlock.kind === 'create' ? form.asset : selected?.asset}
           botId={botForm.gateBlock.kind === 'create' ? null : selected?.id}
-          onSubmit={waive} onClose={botForm.clearGateBlock}
+          onSubmit={waive} onClose={botForm.clearGateBlock} error={botForm.actionError}
         />
       )}
       <ConfirmDialog {...(guard.dialog.open ? guard.dialog : dialog)} />

@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import ModalShell from '../../../components/shared/ModalShell/ModalShell';
 import { Notice } from '../../../components/shared/Notice';
+import { PasswordField, isPasswordError } from '../../../components/shared/PasswordField';
 import { useSessionDraft } from '../../../hooks/useSessionDraft';
 import { labApi } from '../../../services/api';
 import { formatUsd } from '../../../utils/hyperliquidAccounts';
@@ -55,6 +56,8 @@ export function LiveRequestSheet({ version, asset, timeframe, shadow, request = 
   const [isSure, setIsSure] = useState(false);
   // Las casillas de aceptar no se guardan en el borrador: se marcan cada vez.
   const [acceptNoStopLoss, setAcceptNoStopLoss] = useState(false);
+  // La contraseña, otra vez: solo en memoria, nunca en el borrador.
+  const [password, setPassword] = useState('');
   const [isSending, setIsSending] = useState(false);
   const latest = useRef(0);
 
@@ -92,6 +95,7 @@ export function LiveRequestSheet({ version, asset, timeframe, shadow, request = 
     if (Object.keys(problems).length || !gates || account) return;
     setError(null);
     setIsSure(false);
+    setPassword('');
     setStep(2);
   };
 
@@ -100,10 +104,17 @@ export function LiveRequestSheet({ version, asset, timeframe, shadow, request = 
     setError(null);
     try {
       const target = request || (await labApi.proposeLive({ shadowId: shadow.id, config: values })).request;
-      const bot = await labApi.approveLive(target.id, { ...values, ...protection, ...(missing.length && { waiverReason: form.waiverReason.trim() }) });
+      const bot = await labApi.approveLive(target.id, { ...values, ...protection, ...(missing.length && { waiverReason: form.waiverReason.trim() }), password });
       clearDraft();
       onDone(bot);
     } catch (err) {
+      setPassword('');
+      // La contraseña: se queda en la confirmación para volver a escribirla.
+      if (isPasswordError(err)) {
+        setError(err);
+        setIsSending(false);
+        return;
+      }
       // Los requisitos cambiaron desde que se cargaron: se enseñan los de ahora, tal cual. Sin
       // mezclar con los de antes, o sus cifras contradirían el texto nuevo.
       if (Array.isArray(err?.details?.gates)) setGates(err.details.gates);
@@ -124,7 +135,7 @@ export function LiveRequestSheet({ version, asset, timeframe, shadow, request = 
   ) : (
     <>
       <button type="button" className="btn btn-ghost" onClick={() => setStep(1)} disabled={isSending}>Atrás</button>
-      <button type="button" className={`btn ${styles.real}`} onClick={approve} disabled={!isSure || isSending}>{isSending ? 'Creando…' : 'Crear el bot real'}</button>
+      <button type="button" className={`btn ${styles.real}`} onClick={approve} disabled={!isSure || !password || isSending}>{isSending ? 'Creando…' : 'Crear el bot real'}</button>
     </>
   );
 
@@ -229,6 +240,7 @@ export function LiveRequestSheet({ version, asset, timeframe, shadow, request = 
           {missing.length > 0 && <p className={ui.muted}>Con excepción: «{form.waiverReason.trim()}»</p>}
           <p className={ui.muted}>{LIMITS_NOTE}</p>
           <Option type="checkbox" title="Entiendo que es dinero real" text="Puedo pausar el bot cuando quiera." checked={isSure} onChange={(event) => setIsSure(event.target.checked)} />
+          <PasswordField value={password} onChange={(text) => { setPassword(text); setError(null); }} error={isPasswordError(error) ? describeLabError(error) : null} />
         </div>
       )}
     </ModalShell>

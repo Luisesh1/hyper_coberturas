@@ -118,7 +118,7 @@ const CASES = {
   'GET /lab/live-requests/:id': { path: ({ liveRequest }) => `/lab/live-requests/${liveRequest}` },
   'POST /lab/live-requests/:id/approve': {
     path: ({ liveRequest }) => `/lab/live-requests/${liveRequest}/approve`,
-    body: () => ({ accountId: 1, sizeUsd: 100, leverage: 1, maxDailyLossUsd: 10, marginMode: 'cross', stopLossPct: 5, takeProfitPct: null, confirm: true }),
+    body: () => ({ accountId: 1, sizeUsd: 100, leverage: 1, maxDailyLossUsd: 10, marginMode: 'cross', stopLossPct: 5, takeProfitPct: null, confirm: true, password: 'pw' }),
   },
   'POST /lab/live-requests/:id/reject': { path: ({ liveRequest }) => `/lab/live-requests/${liveRequest}/reject`, body: () => ({ reason: 'no la quiero' }) },
 
@@ -133,7 +133,7 @@ const CASES = {
   ],
   'POST /bots/:id/duplicate': { path: ({ bot }) => `/bots/${bot}/duplicate` },
   'POST /bots/:id/update-version': { path: ({ bot }) => `/bots/${bot}/update-version` },
-  'POST /bots/:id/activate': { path: ({ bot }) => `/bots/${bot}/activate` },
+  'POST /bots/:id/activate': { path: ({ bot }) => `/bots/${bot}/activate`, body: () => ({ password: 'pw' }) },
   'POST /bots/:id/pause': { path: ({ bot }) => `/bots/${bot}/pause` },
   'POST /bots/:id/stop': { path: ({ bot }) => `/bots/${bot}/stop` },
   'DELETE /bots/:id': { path: ({ bot }) => `/bots/${bot}` },
@@ -175,6 +175,8 @@ async function setup(t, role) {
     const { userId } = jwt.verify(token, config.jwt.secret);
     return { userId, username: `u${userId}`, role: userId === other ? role : 'user', active: true };
   };
+  // La contraseña de quien aprueba o activa (middleware/confirm-password.js): «pw».
+  t.mock.method(authService, 'confirmPassword', async (_userId, password) => password === 'pw');
   const server = http.createServer(app);
   await new Promise((resolve) => { server.listen(0, '127.0.0.1', resolve); });
   t.after(async () => {
