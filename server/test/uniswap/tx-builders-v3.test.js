@@ -38,6 +38,10 @@ test('buildV3DecreaseAndCollectTx empaqueta decrease + collect en un multicall',
     networkConfig: {
       chainId: 42161,
     },
+    // Precio y rango: los mínimos del decrease salen de ellos.
+    sqrtPriceX96: '4339580607350357073330176',
+    currentTick: -196256,
+    position: { tickLower: -197000, tickUpper: -195500 },
   };
   const recipient = '0x00000000000000000000000000000000000000bb';
 
@@ -67,4 +71,16 @@ test('buildV3DecreaseAndCollectTx empaqueta decrease + collect en un multicall',
   assert.equal(decreaseDecoded[0].liquidity.toString(), '500');
   assert.equal(collectDecoded[0].tokenId.toString(), '123');
   assert.equal(collectDecoded[0].recipient, ethers.getAddress(recipient));
+});
+
+test('buildV3DecreaseAndCollectTx no firma un decrease sin precio del pool (no hay mínimos que poner)', () => {
+  const ctx = {
+    tokenId: '123',
+    positionManagerAddress: '0x00000000000000000000000000000000000000AA',
+    networkConfig: { chainId: 42161 },
+  };
+  assert.throws(
+    () => buildV3DecreaseAndCollectTx(ctx, { liquidityDelta: 500n, recipient: '0x00000000000000000000000000000000000000bb' }),
+    /sin precio del pool/,
+  );
 });

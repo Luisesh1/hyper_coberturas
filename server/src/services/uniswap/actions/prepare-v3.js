@@ -64,7 +64,6 @@ const {
   appendFundingSwapTransactions,
   quoteV3SwapOutRaw,
   loadV3PositionContext,
-  loadV3DecreaseLiquidityContext,
 } = require('./helpers');
 
 /**
@@ -310,7 +309,8 @@ async function prepareIncreaseLiquidity(payload) {
 }
 
 async function prepareDecreaseLiquidity(payload) {
-  const ctx = await loadV3DecreaseLiquidityContext(payload);
+  // Contexto completo: los mínimos del decrease salen del precio actual del pool.
+  const ctx = await loadV3PositionContext(payload);
   const percent = Number(payload.liquidityPercent ?? 100);
   if (!Number.isFinite(percent) || percent <= 0 || percent > 100) {
     throw new ValidationError('liquidityPercent debe estar entre 0 y 100');
