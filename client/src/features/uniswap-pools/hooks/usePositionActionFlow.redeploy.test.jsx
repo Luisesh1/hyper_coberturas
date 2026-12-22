@@ -15,6 +15,7 @@ const { uniswapApi } = vi.hoisted(() => ({
     recordRedeployWithdrawn: vi.fn(),
     prepareRedeployMint: vi.fn(),
     abandonRedeploy: vi.fn(),
+    markRedeployMintSent: vi.fn(),
   },
 }));
 
@@ -102,6 +103,7 @@ describe('usePositionActionFlow · redespliegue v3 en dos fases', () => {
     uniswapApi.recordRedeployWithdrawn.mockResolvedValue(REDEPLOY_ROW);
     uniswapApi.prepareRedeployMint.mockResolvedValue(PHASE2_PLAN);
     uniswapApi.abandonRedeploy.mockResolvedValue({ ...REDEPLOY_ROW, phase: 'abandoned', abandonReason: 'user' });
+    uniswapApi.markRedeployMintSent.mockResolvedValue({ ...REDEPLOY_ROW, mintTxHash: MINT_HASH });
   });
 
   it('la fase 1 minada se registra en el servidor y deja el redespliegue pendiente', async () => {
@@ -225,5 +227,67 @@ describe('usePositionActionFlow · redespliegue v3 en dos fases', () => {
     await act(async () => { await result.current.handleExecute(); });
     await waitFor(() => expect(result.current.step).toBe(POSITION_ACTION_STEP.ERROR));
     expect(result.current.error).toMatch(/wallet/);
+  });
+
+  // ---- Revisión de B: nunca un segundo mint ----
+
+  it('el hash del mint se registra en el servidor en cuanto la wallet lo devuelve, antes de minarse', async () => {
+    const { result } = renderFlow({ prefilledPrepareResult: null, pendingRedeploy: REDEPLOY_ROW });
+    await act(async () => { await result.current.handleContinueRedeploy(); });
+    let recordedBeforeReceipt = false;
+    walletMock.submitTransactionDetailed
+      .mockResolvedValueOnce({ hash: MINT_APPROVE_HASH })
+      .mockResolvedValueOnce({ hash: MINT_HASH });
+    walletMock.waitForTransactionReceipt
+      .mockResolvedValueOnce({ status: 1, transactionHash: MINT_APPROVE_HASH })
+      .mockImplementationOnce(async () => {
+        recordedBeforeReceipt = uniswapApi.markRedeployMintSent.mock.calls.length === 1;
+        return { status: 1, transactionHash: MINT_HASH };
+      });
+    await act(async () => { await result.current.handleExecute(); });
+    expect(uniswapApi.markRedeployMintSent).toHaveBeenCalledTimes(1);
+    expect(uniswapApi.markRedeployMintSent).toHaveBeenCalledWith(5, MINT_HASH);
+    expect(recordedBeforeReceipt).toBe(true);
+  });
+
+  it('si el mint se minó y el finalize falló, Reintentar no prepara otro mint: termina con el que ya existe', async () => {
+    const onFinalized = vi.fn();
+    const { result } = renderFlow({ prefilledPrepareResult: null, pendingRedeploy: REDEPLOY_ROW, onFinalized });
+    await act(async () => { await result.current.handleContinueRedeploy(); });
+    mineAll(MINT_APPROVE_HASH, MINT_HASH);
+    uniswapApi.finalizePositionAction.mockRejectedValueOnce(new Error('red caída'));
+    await act(async () => { await result.current.handleExecute(); });
+    await waitFor(() => expect(result.current.step).toBe(POSITION_ACTION_STEP.ERROR));
+    expect(result.current.canResume).toBe(true);
+
+    const ALL = [DECREASE_HASH, APPROVE_HASH, SWAP_HASH, MINT_HASH];
+    uniswapApi.prepareRedeployMint.mockResolvedValueOnce({
+      alreadyMinted: true, newPositionIdentifier: '888', action: 'modify-range', network: 'arbitrum', version: 'v3',
+      walletAddress: walletMock.address, positionIdentifier: '777',
+      redeploy: { ...REDEPLOY_ROW, phase: 'done', newPositionIdentifier: '888' },
+      finalize: { txHashes: ALL },
+    });
+    const signedBefore = walletMock.submitTransactionDetailed.mock.calls.length;
+    await act(async () => { await result.current.handlePrepare(); });
+
+    expect(walletMock.submitTransactionDetailed.mock.calls.length).toBe(signedBefore);
+    expect(uniswapApi.finalizePositionAction).toHaveBeenLastCalledWith('modify-range', {
+      network: 'arbitrum', version: 'v3', walletAddress: walletMock.address, positionIdentifier: '777', txHashes: ALL,
+    });
+    expect(result.current.step).toBe(POSITION_ACTION_STEP.DONE);
+    expect(result.current.redeployOutcome).toBe('redeployed');
+    expect(result.current.newPositionIdentifier).toBe('888');
+    expect(onFinalized).toHaveBeenCalledTimes(1);
+  });
+
+  it('dejar los fondos cuando el LP nuevo ya existe termina como redesplegado, no como abandonado', async () => {
+    uniswapApi.abandonRedeploy.mockResolvedValueOnce({
+      ...REDEPLOY_ROW, phase: 'done', newPositionIdentifier: '888', alreadyMinted: true, finalize: null,
+    });
+    const { result } = renderFlow({ prefilledPrepareResult: null, pendingRedeploy: REDEPLOY_ROW });
+    await act(async () => { await result.current.handleAbandonRedeploy(); });
+    expect(result.current.step).toBe(POSITION_ACTION_STEP.DONE);
+    expect(result.current.redeployOutcome).toBe('redeployed');
+    expect(result.current.newPositionIdentifier).toBe('888');
   });
 });
