@@ -34,7 +34,7 @@ function gatesFor(state, { versionId, asset, accountId }) {
   const gates = [
     {
       id: 'backtest', passed: false, waivable: true,
-      current: { runId: 9, trades: 12, periodDays: 75, ageDays: 3, reservedNetPnl: 18.5, validRuns: 4, validRunsLast7Days: 3 },
+      current: { runId: 9, trades: 12, periodDays: 75, ageDays: 3, reservedNetPnl: 18.5, reservedMarked: false, markedNetPnl: null, validRuns: 4, validRunsLast7Days: 3 },
       required: { trades: figures.trades, reservedPct: figures.reservedPct, reservedNetPnlAbove: 0, minPeriodDays: figures.minPeriodDays, maxAgeDays: figures.maxAgeDays },
       detail: `La última prueba válida tiene 12 operaciones; hacen falta ${figures.trades}.`,
     },
@@ -59,9 +59,9 @@ function fakeShadow({ id, version, sizeUsd, leverage, equityUsd, lastCandleAt, c
     createdByGrantId: null, status: 'active', lastError: null, lastCandleAt, lastEvaluatedAt: lastCandleAt, createdAt, updatedAt: createdAt,
     runtime: { state: 'healthy', consecutiveFailures: 0, systemPauseReason: null, nextRetryAt: null },
     shadow: {
-      equityUsd, realizedPnl, position: null, startedAt: createdAt, stoppedAt: null, gaps, warning: null, lastStep: null, processedCandles: 10,
+      equityUsd, realizedPnl, position: null, startedAt: createdAt, stoppedAt: null, stoppedBy: null, gaps, warning: null, lastStep: null, processedCandles: 10,
       costs: { feeBps: 4.5, slippageBps: 2 }, funding: { complete: evidence.fundingComplete, incompleteFrom: evidence.fundingComplete ? null : createdAt },
-      dropped: { count: 0, evidence: 0, pnl: 0, evidencePnl: 0 }, droppedTrades: 0,
+      dropped: { count: 0, evidence: 0, pnl: 0, evidencePnl: 0 }, droppedTrades: 0, closedTrades: 0,
     },
     evidence,
   };
@@ -123,7 +123,7 @@ async function mockDeploy(page, state) {
       const version = state.versions.find(({ id }) => id === live.versionId);
       const bot = {
         ...state.bots[0], id: 31, status: 'draft', asset: live.asset, timeframe: live.timeframe, accountId: body.accountId, account: state.accounts.find(({ id }) => id === body.accountId),
-        sizeUsd: body.sizeUsd, size: body.sizeUsd, leverage: body.leverage, version: { id: version.id, number: version.number }, mode: 'live', strategyId: 11,
+        sizeUsd: body.sizeUsd, size: body.sizeUsd, leverage: body.leverage, version: { id: version.id, number: version.number, contract: 'v2' }, mode: 'live', strategyId: 11,
         maxSizeUsd: body.sizeUsd, maxLeverage: body.leverage, maxDailyLossUsd: body.maxDailyLossUsd, gateExemptReason: 'excepcion', hasPendingChanges: false, sourceShadowId: live.shadowId,
       };
       state.bots.push(bot);
