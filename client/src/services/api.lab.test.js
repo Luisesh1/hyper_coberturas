@@ -20,6 +20,10 @@ it.each([
   [() => labApi.listDecisions(3, { cursor: 8 }), 'GET', '/lab/strategies/3/decisions?cursor=8'],
   [() => labApi.recordDecision(3, { versionId: 1, decision: 'continuar', reason: 'bien' }), 'POST', '/lab/strategies/3/decisions', { versionId: 1, decision: 'continuar', reason: 'bien' }],
   [() => labApi.simulate({ versionId: 1, config: CONFIG }), 'POST', '/lab/simulate', { versionId: 1, config: CONFIG }],
+  [() => labApi.approveLive(7, { accountId: 1, sizeUsd: 100, leverage: 2, maxDailyLossUsd: 20, marginMode: 'cross', stopLossPct: null, takeProfitPct: 12, acceptNoStopLoss: true, extra: 1 }), 'POST', '/lab/live-requests/7/approve',
+    { accountId: 1, sizeUsd: 100, leverage: 2, maxDailyLossUsd: 20, marginMode: 'cross', stopLossPct: null, takeProfitPct: 12, acceptNoStopLoss: true, confirm: true }],
+  [() => labApi.approveLive(7, { accountId: 1, sizeUsd: 100, leverage: 2, maxDailyLossUsd: 20, marginMode: 'isolated', stopLossPct: 5, takeProfitPct: null, waiverReason: 'motivo' }), 'POST', '/lab/live-requests/7/approve',
+    { accountId: 1, sizeUsd: 100, leverage: 2, maxDailyLossUsd: 20, marginMode: 'isolated', stopLossPct: 5, takeProfitPct: null, waiverReason: 'motivo', confirm: true }],
 ])('%s', async (call, method, path, body) => {
   expect(await call()).toBe('ok');
   const [url, options] = global.fetch.mock.calls[0];

@@ -558,8 +558,10 @@ export const labApi = {
   listLiveRequests: () => request('GET', '/lab/live-requests'),
   proposeLive: ({ shadowId, config, note }) => request('POST', '/lab/live-requests', { shadowId, ...(config && { config }), ...(note && { note }) }),
   // Crea el bot real en borrador. `confirm: true` siempre: lo confirma la persona en la pantalla.
-  approveLive: (id, { accountId, sizeUsd, leverage, maxDailyLossUsd, waiverReason }) => request('POST', `/lab/live-requests/${id}/approve`, {
-    accountId, sizeUsd, leverage, maxDailyLossUsd, ...(waiverReason && { waiverReason }), confirm: true,
+  // Margen, stop loss y take profit los confirma la persona; sin stop loss, `acceptNoStopLoss`.
+  approveLive: (id, { accountId, sizeUsd, leverage, maxDailyLossUsd, marginMode, stopLossPct, takeProfitPct, acceptNoStopLoss, waiverReason }) => request('POST', `/lab/live-requests/${id}/approve`, {
+    accountId, sizeUsd, leverage, maxDailyLossUsd, marginMode, stopLossPct, takeProfitPct,
+    ...(acceptNoStopLoss === true && { acceptNoStopLoss }), ...(waiverReason && { waiverReason }), confirm: true,
   }),
   rejectLive: (id, reason) => request('POST', `/lab/live-requests/${id}/reject`, { reason }),
   // { versionId, config, params, overlays }. Una a la vez: al abortar `signal`, el servidor la para.
