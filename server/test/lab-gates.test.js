@@ -542,3 +542,15 @@ test('backtest: dice cuántas pruebas válidas hay de la versión en ese activo 
   assert.deepEqual([gate.current.validRuns, gate.current.validRunsLast7Days], [3, 2]);
   assert.match(gate.detail, /Hay 3 pruebas válidas de esta versión en BTC 1h, 2 de ellas en los últimos 7 días: cuenta solo la última/);
 });
+
+test('backtest: los barridos más recientes no tapan la última prueba simple válida', { skip }, async (t) => {
+  const { pool, gates } = await setup(t);
+  const single = await backtest(pool);
+  // Más pruebas de barrido que las que se miran: ninguna cuenta ni desplaza a la simple.
+  for (let i = 0; i < 55; i += 1) await backtest(pool, { kind: 'sweep', params: { rapida: i } });
+  const gate = gateOf(await evaluate(gates), 'backtest');
+  assert.equal(gate.passed, true);
+  const { rows: [run] } = await pool.query('SELECT id FROM experiment_runs WHERE experiment_id = $1', [single]);
+  assert.equal(gate.current.runId, run.id);
+  assert.doesNotMatch(gate.detail, /barrido/);
+});

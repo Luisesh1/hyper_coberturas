@@ -72,7 +72,6 @@ function parseInput({ versionId, asset, timeframe, accountId } = {}) {
 /** Por qué una prueba no vale, o null. */
 function backtestFlaw(run) {
   const { config_json: config, metrics_json: metrics } = run;
-  if (run.kind !== 'single') return 'sweep';
   if (config.datasource !== 'hyperliquid') return 'datasource';
   if (Object.keys(run.params_json ?? {}).length) return 'params';
   if (run.partial) return 'partial';
@@ -82,7 +81,6 @@ function backtestFlaw(run) {
 }
 
 const FLAWS = {
-  sweep: ['barrido o walk-forward', 'barridos o walk-forward'],
   datasource: ['con velas que no son de Hyperliquid', 'con velas que no son de Hyperliquid'],
   params: ['con otros parámetros', 'con otros parámetros'],
   partial: ['con datos incompletos', 'con datos incompletos'],
@@ -166,7 +164,7 @@ async function backtestGate(userId, { versionId, asset, timeframe }, policy, now
             jsonb_typeof(r.operations_json) = 'array' AS has_operations
        FROM experiment_runs r
        JOIN experiments e ON e.user_id = r.user_id AND e.id = r.experiment_id
-      WHERE r.user_id = $1 AND e.strategy_version_id = $2 AND r.status = 'completed'
+      WHERE r.user_id = $1 AND e.strategy_version_id = $2 AND r.status = 'completed' AND e.kind = 'single'
         AND e.config_json ->> 'asset' = $3 AND e.config_json ->> 'timeframe' = $4
       ORDER BY r.id DESC
       LIMIT $5`,
