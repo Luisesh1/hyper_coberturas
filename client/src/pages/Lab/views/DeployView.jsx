@@ -25,6 +25,8 @@ import { LoadError } from '../components/LoadError';
 import { ShadowCard, StartShadowSheet } from '../components/ShadowPanel';
 import styles from './DeployView.module.css';
 
+const PARITY_OFF_REASON = 'La ejecución nueva de los bots está apagada en este servidor: por ahora no se puede pasar a real.';
+
 /** Los activos que se pueden elegir: los de la estrategia, sin el comodín «*». */
 const assetsOf = (strategy) => (strategy.assetUniverse || []).filter((asset) => asset && asset !== '*');
 
@@ -55,6 +57,9 @@ export function DeployView({ strategy, versions, bots, allBots, experiments, dec
   const requests = useRequest(useCallback(() => labApi.listLiveRequests(), []));
   // El máximo de sombras a la vez lo pone el servidor; sin saberlo no se bloquea aquí (lo comprueba él).
   const policy = useRequest(useCallback(() => labApi.getPolicy(), []));
+  // Con la ejecución nueva apagada el servidor no crea el bot real: se dice antes de pedir nada.
+  const botConfig = useRequest(useCallback(() => botsApi.getConfig(), []));
+  const parityOff = botConfig.data?.parityEnabled === false;
   const maxShadows = policy.data?.maxActiveShadows ?? null;
   const hasBotsAccount = accounts.some(({ purpose }) => purpose === 'bots');
   const mine = (shadows.data || []).filter(({ strategyId }) => Number(strategyId) === Number(strategy.id));
@@ -154,8 +159,9 @@ export function DeployView({ strategy, versions, bots, allBots, experiments, dec
   };
   const shadowOf = (request) => mine.find(({ id }) => id === request.shadowId) || null;
   const liveReason = !version ? null
-    : !source ? `Inicia antes una sombra de la v${version.number} en ${asset} ${timeframe}: el paso a real sale de ella.`
-      : null;
+    : parityOff ? PARITY_OFF_REASON
+      : !source ? `Inicia antes una sombra de la v${version.number} en ${asset} ${timeframe}: el paso a real sale de ella.`
+        : null;
   const shadowReason = maxShadows != null && activeShadows >= maxShadows ? `Ya tienes ${maxShadows} ${maxShadows === 1 ? 'sombra' : 'sombras'} en uso: detén una para iniciar otra.` : null;
 
   return (
@@ -188,6 +194,11 @@ export function DeployView({ strategy, versions, bots, allBots, experiments, dec
               {gates.isLoading && <SkeletonCardList count={1} height={90} />}
               {gates.error && <LoadError what="No se han podido comprobar los requisitos" error={gates.error} onRetry={gates.retry} />}
               {gates.data && <GateList gates={shadowGates} asset={asset} />}
+              {parityOff && (
+                <Notice tone="warn">
+                  <strong>La ejecución nueva de los bots está apagada en este servidor.</strong> Por ahora no se puede pasar a real ni aprobar solicitudes: los bots reales que salen de una sombra la necesitan. Las sombras siguen funcionando.
+                </Notice>
+              )}
               {/* El de la cuenta se comprueba al aprobar, con la elegida; aquí solo si no hay ninguna posible. */}
               {!hasBotsAccount && (
                 <Notice tone="warn">
@@ -201,7 +212,7 @@ export function DeployView({ strategy, versions, bots, allBots, experiments, dec
               {pending.map((request) => (
                 <Notice key={request.id} tone="warn" actions={(
                   <>
-                    <button type="button" className="btn btn-primary" onClick={() => setSheet({ kind: 'live', request })} disabled={!shadowOf(request) || !list.some(({ id }) => id === request.versionId)}>Revisar y aprobar</button>
+                    <button type="button" className="btn btn-primary" onClick={() => setSheet({ kind: 'live', request })} disabled={parityOff || !shadowOf(request) || !list.some(({ id }) => id === request.versionId)}>Revisar y aprobar</button>
                     <button type="button" className="btn btn-secondary" onClick={() => setSheet({ kind: 'reject', request })}>Rechazar</button>
                   </>
                 )}>

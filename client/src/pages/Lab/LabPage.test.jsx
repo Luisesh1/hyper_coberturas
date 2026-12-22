@@ -550,6 +550,21 @@ describe('despliegue', () => {
     await waitFor(() => expect(botsApi.updateVersion).toHaveBeenCalledWith(12, { strategyVersionId: 42, acceptParity: true }));
   });
 
+  it('con la ejecución nueva apagada lo dice antes y no deja pedir ni aprobar el paso a real', async () => {
+    botsApi.getConfig.mockResolvedValue({ parityEnabled: false });
+    labApi.listShadows.mockResolvedValue([{ id: 5, strategyId: 7, version: { id: 42, number: 2 }, asset: 'BTC', timeframe: '1h', status: 'active', sizeUsd: 100, leverage: 2, shadow: {}, evidence: {} }]);
+    labApi.listLiveRequests.mockResolvedValue(page([{ id: 70, strategyId: 7, shadowId: 5, versionId: 42, asset: 'BTC', timeframe: '1h', status: 'pending', createdByGrantId: 3, config: {} }]));
+    renderLab('/laboratorio/7/despliegue?version=42');
+    const deploy = await screen.findByRole('region', { name: 'Pasar a real' });
+    await waitFor(() => expect(deploy.textContent).toMatch(/La ejecución nueva de los bots está apagada en este servidor/));
+    const live = within(deploy).getByRole('button', { name: 'Pasar a real…' });
+    expect(live.disabled).toBe(true);
+    expect(within(deploy).getByRole('button', { name: 'Revisar y aprobar' }).disabled).toBe(true);
+    // La sombra sí.
+    expect(within(deploy).getByRole('button', { name: 'Iniciar sombra' }).disabled).toBe(false);
+    expect(labApi.proposeLive).not.toHaveBeenCalled();
+  });
+
   it('con un bot activo no se puede archivar y dice cuál es', async () => {
     botsApi.list.mockResolvedValue([{ id: 12, strategyId: 7, status: 'active', version: { id: 42, number: 2 }, account: { alias: 'Bots' }, asset: 'BTC', timeframe: '1h', leverage: 3, sizeUsd: 10 }]);
     renderLab('/laboratorio/7/despliegue');
