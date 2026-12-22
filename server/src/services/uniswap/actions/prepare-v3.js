@@ -433,6 +433,32 @@ async function prepareReinvestFees(payload) {
   };
 }
 
+/**
+ * Redespliegue v3 en dos fases: lo que la fase 1 le dice al cliente para que,
+ * cuando el retiro y el swap se minen, registre el redespliegue y prepare la
+ * fase 2 (el mint) con ese rango y ese slippage.
+ */
+function redeployPhase1Summary({ tickLower, tickUpper, slippageBps }) {
+  return {
+    phase: 1,
+    phases: 2,
+    tickLower,
+    tickUpper,
+    slippageBps: Number(slippageBps ?? DEFAULT_SLIPPAGE_BPS),
+  };
+}
+
+/** Aprobaciones y mint de la fase 2, solo para estimar su gas en la fase 1. */
+function buildRedeployMintPreview(ctx, { tickLower, tickUpper, amount0Desired, amount1Desired }) {
+  const preview = [];
+  if (amount0Desired > 0n) preview.push(maybeBuildApprovalTx(ctx.token0, ctx.positionManagerAddress, amount0Desired, ctx.networkConfig.chainId));
+  if (amount1Desired > 0n) preview.push(maybeBuildApprovalTx(ctx.token1, ctx.positionManagerAddress, amount1Desired, ctx.networkConfig.chainId));
+  preview.push(buildV3MintTx(ctx, {
+    tickLower, tickUpper, amount0Desired, amount1Desired, recipient: ctx.normalizedWallet, amount0Min: 0n, amount1Min: 0n,
+  }));
+  return preview.filter(Boolean);
+}
+
 async function prepareModifyRange(payload) {
   const ctx = await loadV3PositionContext(payload);
   const { lowerPrice, upperPrice } = validatePriceRange(payload.rangeLowerPrice, payload.rangeUpperPrice);
@@ -443,26 +469,14 @@ async function prepareModifyRange(payload) {
   const amount0Current = toBigIntAmount(ctx.currentAmounts.amount0 || 0, ctx.token0.decimals, 'amount0Current');
   const amount1Current = toBigIntAmount(ctx.currentAmounts.amount1 || 0, ctx.token1.decimals, 'amount1Current');
 
-  // If position was already emptied (e.g. from a prior failed modify-range), use wallet balances
-  const provider = getProvider(ctx.networkConfig);
-  let amount0Available, amount1Available;
+  // Una posición ya vacía no se redespliega desde aquí: si una fase 1 la
+  // retiró, su redespliegue sigue vivo y la fase 2 mintea solo lo que liberó
+  // (redeploy.service). Antes se tomaba el saldo entero de la wallet.
   if (positionLiquidity === 0n && amount0Current === 0n && amount1Current === 0n && tokensOwed0 === 0n && tokensOwed1 === 0n) {
-    const [bal0, bal1] = await getBalancesAndAllowancesBatch({
-      provider,
-      networkConfig: ctx.networkConfig,
-      tokens: [ctx.token0, ctx.token1],
-      walletAddress: ctx.normalizedWallet,
-      spender: ctx.positionManagerAddress,
-    });
-    amount0Available = bal0.balance;
-    amount1Available = bal1.balance;
-    if (amount0Available === 0n && amount1Available === 0n) {
-      throw new ValidationError('La posicion no tiene liquidez ni hay tokens en la wallet para crear una nueva.');
-    }
-  } else {
-    amount0Available = amount0Current + tokensOwed0;
-    amount1Available = amount1Current + tokensOwed1;
+    throw new ValidationError('La posición está vacía. Si quedó a medio redesplegar, continuá desde el redespliegue pendiente.');
   }
+  const amount0Available = amount0Current + tokensOwed0;
+  const amount1Available = amount1Current + tokensOwed1;
 
   const tickLower = priceToNearestTick(lowerPrice, ctx.token0.decimals, ctx.token1.decimals, ctx.tickSpacing, 'down');
   const tickUpper = priceToNearestTick(upperPrice, ctx.token0.decimals, ctx.token1.decimals, ctx.tickSpacing, 'up');
@@ -505,28 +519,12 @@ async function prepareModifyRange(payload) {
     txPlan.push(buildV3SwapTx(ctx, swap));
   }
 
-  if (amount0Desired > 0n) {
-    requiresApproval.push(buildApprovalRequirement(ctx.token0, ctx.positionManagerAddress, amount0Desired));
-    txPlan.push(maybeBuildApprovalTx(ctx.token0, ctx.positionManagerAddress, amount0Desired, ctx.networkConfig.chainId));
-  }
-  if (amount1Desired > 0n) {
-    requiresApproval.push(buildApprovalRequirement(ctx.token1, ctx.positionManagerAddress, amount1Desired));
-    txPlan.push(maybeBuildApprovalTx(ctx.token1, ctx.positionManagerAddress, amount1Desired, ctx.networkConfig.chainId));
-  }
-
-  txPlan.push(buildV3MintTx(ctx, {
-    tickLower,
-    tickUpper,
-    amount0Desired,
-    amount1Desired,
-    slippageBps: payload.slippageBps,
-    recipient: ctx.normalizedWallet,
-    amount0Min: 0n,
-    amount1Min: 0n,
-  }));
-
+  // Fase 1: retiro y swap. El mint (fase 2) se prepara cuando estos ya se
+  // minaron, con el precio de ese momento y lo que liberaron
+  // (redeploy.service). Aquí solo se estima su gas para el costo total.
+  const phase2Preview = buildRedeployMintPreview(ctx, { tickLower, tickUpper, amount0Desired, amount1Desired });
   const slippageCostUsd = estimateSwapValueUsd(ctx, swap) * (Number(payload.slippageBps ?? DEFAULT_SLIPPAGE_BPS) / 10_000);
-  const estimatedCosts = await buildEstimatedCosts(ctx, txPlan, { slippageCostUsd });
+  const estimatedCosts = await buildEstimatedCosts(ctx, [...txPlan, ...phase2Preview], { slippageCostUsd });
 
   return {
     action: 'modify-range',
@@ -559,6 +557,7 @@ async function prepareModifyRange(payload) {
         amount0: ethers.formatUnits(amount0Desired, ctx.token0.decimals),
         amount1: ethers.formatUnits(amount1Desired, ctx.token1.decimals),
       },
+      redeploy: redeployPhase1Summary({ tickLower, tickUpper, slippageBps: payload.slippageBps }),
       estimatedCosts,
     },
     requiresApproval,
@@ -611,22 +610,7 @@ async function prepareRebalance(payload) {
 
   const finalAmount0 = swap?.postAmount0 ?? amount0Available;
   const finalAmount1 = swap?.postAmount1 ?? amount1Available;
-  if (finalAmount0 > 0n) {
-    requiresApproval.push(buildApprovalRequirement(ctx.token0, ctx.positionManagerAddress, finalAmount0));
-    txPlan.push(maybeBuildApprovalTx(ctx.token0, ctx.positionManagerAddress, finalAmount0, ctx.networkConfig.chainId));
-  }
-  if (finalAmount1 > 0n) {
-    requiresApproval.push(buildApprovalRequirement(ctx.token1, ctx.positionManagerAddress, finalAmount1));
-    txPlan.push(maybeBuildApprovalTx(ctx.token1, ctx.positionManagerAddress, finalAmount1, ctx.networkConfig.chainId));
-  }
-  txPlan.push(buildV3MintTx(ctx, {
-    tickLower,
-    tickUpper,
-    amount0Desired: finalAmount0,
-    amount1Desired: finalAmount1,
-    slippageBps: payload.slippageBps,
-    recipient: ctx.normalizedWallet,
-  }));
+  // Fase 1: retiro y swap; el mint se prepara después (redeploy.service).
 
   return {
     action: 'rebalance',
@@ -651,6 +635,7 @@ async function prepareRebalance(payload) {
         rangeLowerPrice: lowerPrice,
         rangeUpperPrice: upperPrice,
       },
+      redeploy: redeployPhase1Summary({ tickLower, tickUpper, slippageBps: payload.slippageBps }),
     },
     requiresApproval,
     txPlan: txPlan.filter(Boolean),
