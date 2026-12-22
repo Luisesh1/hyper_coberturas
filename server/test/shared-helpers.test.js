@@ -4,11 +4,10 @@ const fs = require('node:fs');
 const path = require('node:path');
 const acorn = require('acorn');
 
-// Antes de unificar copias de parseJson / escapeHtml / num hay que probar que
-// se comportan igual. Cada copia es privada de su módulo, así que se extrae su
-// texto del fuente y se evalúa aislada (todas son puras, sin dependencias) y se
-// le pasa la misma tabla de casos límite. La tabla es la especificación: si una
-// copia difiere, falla aquí y no se toca.
+// Especificación de parseJson / escapeHtml / num. Los helpers compartidos se
+// prueban directamente; las copias privadas que siguen en su módulo se extraen
+// del fuente y se evalúan aisladas (son puras), para que sus diferencias queden
+// escritas y nadie las unifique sin darse cuenta.
 
 const SRC = path.join(__dirname, '..', 'src');
 
@@ -94,18 +93,10 @@ function checkNum(label, fn, cases = NUM_CASES) {
   });
 }
 
-// --- Copias que se unifican -------------------------------------------------
-
-for (const file of [
-  'routes/options.routes.js',
-  'services/options/options-account.service.js',
-  'services/options/options-market.service.js',
-]) {
-  checkNum(file, extract(file, 'num'));
-}
-
 // --- Helpers compartidos ----------------------------------------------------
-// Se llaman como los llaman los módulos: `parseJson(columna, fallback)`.
+// Sustituyen a las copias idénticas que había en 11 (parseJson), 3 (escapeHtml)
+// y 3 (num) módulos; la tabla es la misma que fijó su comportamiento antes del
+// cambio. Se llaman como los llaman esos módulos: `parseJson(columna, fallback)`.
 
 const { parseJson } = require('../src/utils/json');
 const { escapeHtml } = require('../src/utils/html');
