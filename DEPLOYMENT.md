@@ -449,6 +449,12 @@ volver a la version anterior (seccion 6.7).
 
 ### 3.8.5 Migraciones
 
+El servidor aplica las migraciones al arrancar (`initSchema` en
+`server/src/bootstrap/infra.js`), antes de abrir el WebSocket, arrancar ningun
+bucle o escuchar HTTP; si una falla, el proceso sale sin servir nada. Asi el
+codigo nuevo nunca corre sobre el esquema viejo. El `npm run migrate` del final
+del despliegue solo lo confirma: no deberia aplicar nada.
+
 `npm run migrate` corre en cada deploy. Las migraciones del proyecto son
 aditivas (ver convencion en columnas nuevas / tablas nuevas, nunca se
 reescriben migraciones ya aplicadas), asi que es seguro correrlas sin

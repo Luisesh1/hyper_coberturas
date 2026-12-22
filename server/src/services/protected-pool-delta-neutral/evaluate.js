@@ -40,6 +40,7 @@ const {
 } = require('../net-profit-policy.service');
 const { RANGE_EXIT_V1, decideRangeExitV1 } = require('../range-exit-policy.service');
 const { accumulateFundingUsd } = require('../../utils/hl-funding');
+const { CLOSE_ACTIONS } = require('../uniswap/constants');
 const {
   TERMINAL_RANGE_V1,
   buildLpValuation,
@@ -99,7 +100,10 @@ const evaluateMethods = {
     // llegar a _continueDeactivation y la proteccion no se cerraba nunca.
     // `deactivationRequestedAt` se guarda antes de esperar al candado: sobrevive
     // a un reinicio y a que una evaluacion reescriba el estado.
+    // El LP cerrado tambien cuenta como peticion (si su escritura se perdio):
+    // cerrar el LP siempre desactiva, y reactivar o migrar borra la marca.
     if (current.deactivationRequestedAt != null
+      || CLOSE_ACTIONS.has(current.lastOnchainAction)
       || strategyState.status === 'deactivating' || strategyState.status === 'deactivation_pending') {
       return this._continueDeactivation({ ...current, strategyState });
     }

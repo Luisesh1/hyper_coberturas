@@ -629,3 +629,30 @@ test('m-3: si pg_advisory_unlock falla, la conexion se destruye en vez de volver
   assert.equal(row.status, 'inactive');
   assert.deepEqual(releases, [true], 'release(true): pg destruye el cliente y con el su candado');
 });
+
+// --- Revision 2, N-1: una fila activa con el LP cerrado se desactiva siempre ---
+
+test('N-1: una delta-neutral activa con el LP cerrado y sin peticion guardada cierra el short y se desactiva', async (t) => {
+  t.mock.method(timeInRangeService, 'computeIncrementalRangeMetrics', async () => null);
+  // Peticion perdida (p. ej. su escritura fallo): solo queda la marca del cierre.
+  const row = { ...pool({ status: 'healthy' }), lastOnchainAction: 'close-keep-assets', deactivationRequestedAt: null };
+  const ex = fakeExchange(0.5);
+
+  await service(row, ex).evaluateProtection(row);
+
+  assert.deepEqual(ex.orders.map((o) => o.kind), ['close'], JSON.stringify(ex.orders));
+  assert.equal(ex.szi, 0);
+  assert.equal(row.status, 'inactive');
+});
+
+test('N-1: una accion que no cierra el LP no desactiva', async (t) => {
+  t.mock.method(timeInRangeService, 'computeIncrementalRangeMetrics', async () => null);
+  const row = { ...pool({ status: 'healthy' }), lastOnchainAction: 'rebalance', deactivationRequestedAt: null };
+  const ex = fakeExchange(0.5);
+
+  await service(row, ex).evaluateProtection(row);
+
+  assert.equal(row.status, 'active');
+  assert.equal(ex.orders.some((o) => o.kind === 'close' && o.size >= 0.5), false, JSON.stringify(ex.orders));
+});
+
