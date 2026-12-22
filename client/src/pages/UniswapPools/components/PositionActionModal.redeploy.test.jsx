@@ -88,10 +88,15 @@ describe('PositionActionModal · redespliegue v3 entre fases', () => {
     expect(hint.textContent).toMatch(/los fondos se quedan en la wallet/);
   });
 
-  it('sin plazo (política desactivada) no promete un cierre que no va a pasar', () => {
-    render(<PositionActionModal action="modify-range" pool={pool} wallet={walletState} pendingRedeploy={{ ...REDEPLOY_ROW, abandonsAt: null }} onClose={vi.fn()} />);
-    expect(screen.queryByText(/24 h/)).toBeNull();
-    expect(screen.getByText(/La protección sigue activa hasta que continúes o dejes los fondos/)).toBeTruthy();
+  it('sin plazo (decisión de la persona) dice que el hedge sigue abierto hasta continuar o dejar los fondos', () => {
+    const { container } = render(<PositionActionModal action="modify-range" pool={pool} wallet={walletState} pendingRedeploy={{ ...REDEPLOY_ROW, abandonsAt: null }} onClose={vi.fn()} />);
+    expect(container.textContent).not.toMatch(/24 h|se da por abandonado|se cerrará/);
+    expect(screen.getByText(/El hedge sigue abierto \(paga funding y no se reajusta\) hasta que continúes o dejes los fondos en la wallet/)).toBeTruthy();
+  });
+
+  it('sin plazo y con una protección sin orquestador, también dice que el hedge sigue abierto', () => {
+    render(<PositionActionModal action="modify-range" pool={pool} wallet={walletState} pendingRedeploy={{ ...REDEPLOY_ROW, abandonsAt: null, abandonEffect: 'protection_stays' }} onClose={vi.fn()} />);
+    expect(screen.getByText(/El hedge sigue abierto/)).toBeTruthy();
   });
 
   it('si el LP nuevo ya existía, Continuar no pide firmar: dice que ya está creado', async () => {
