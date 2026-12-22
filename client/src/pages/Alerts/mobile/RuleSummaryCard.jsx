@@ -12,7 +12,10 @@ export default function RuleSummaryCard({ index, rule, onOpen }) {
   return (
     <button type="button" className={styles.ruleCard} onClick={() => onOpen(index)}>
       <span className={styles.ruleNum}>
-        <span className={styles.srOnly}>Regla </span>{index + 1}
+        {/* El nombre entero va en un solo nodo: dentro del flex, «Regla » y el número
+            se leerían pegados («Regla1»). */}
+        <span className={styles.srOnly}>{`Regla ${index + 1}`}</span>
+        <span aria-hidden="true">{index + 1}</span>
       </span>
       <span className={styles.ruleBody}>
         <span className={styles.ruleSummary}>
