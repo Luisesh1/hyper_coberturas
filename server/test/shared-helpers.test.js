@@ -29,6 +29,24 @@ function extract(relFile, name) {
   throw new Error(`${name} no está definida al nivel superior de ${relFile}`);
 }
 
+// Como extract, pero para una constante declarada dentro de una función de
+// nivel superior (p. ej. el `num` local de mapActiveSegment).
+function extractInner(relFile, outerName, name) {
+  const source = fs.readFileSync(path.join(SRC, relFile), 'utf8');
+  const ast = acorn.parse(source, { ecmaVersion: 'latest', sourceType: 'script', allowHashBang: true });
+  const outer = ast.body.find((node) => node.type === 'FunctionDeclaration' && node.id.name === outerName);
+  if (!outer) throw new Error(`${outerName} no está definida al nivel superior de ${relFile}`);
+  for (const node of outer.body.body) {
+    if (node.type !== 'VariableDeclaration') continue;
+    for (const decl of node.declarations) {
+      if (decl.id.name === name && decl.init) {
+        return new Function(`return (${source.slice(decl.init.start, decl.init.end)});`)();
+      }
+    }
+  }
+  throw new Error(`${name} no está definida dentro de ${outerName} en ${relFile}`);
+}
+
 const FB = Object.freeze({ fallback: true });
 const OBJ = { a: 1 };
 const ARR = [1];
@@ -52,10 +70,10 @@ function checkParseJson(label, fn, { defaultFallback }) {
     // devuelven tal cual, la misma referencia.
     assert.equal(fn(OBJ, FB), OBJ);
     assert.equal(fn(ARR, FB), ARR);
-    if (defaultFallback !== undefined) {
-      assert.equal(fn(null), defaultFallback, `${label}(null) sin fallback`);
-      assert.equal(fn('bad'), defaultFallback, `${label}('bad') sin fallback`);
-    }
+    // Sin fallback: null en los helpers que lo traen por defecto, undefined en
+    // las copias que no tienen valor por defecto.
+    assert.equal(fn(null), defaultFallback, `${label}(null) sin fallback`);
+    assert.equal(fn('bad'), defaultFallback, `${label}('bad') sin fallback`);
   });
 }
 
@@ -149,3 +167,62 @@ for (const file of ['services/lp-orchestrator/accounting.js', 'services/lp-orche
 // Finito o fallback (null por defecto): Number(null) y Number('') son 0.
 checkNum('services/lp-orchestrator/verifier.js (difiere)', extract('services/lp-orchestrator/verifier.js', 'num'),
   withOverrides(NUM_CASES, [[null, 0], ['', 0]]));
+
+// --- parseJson: copias que siguen en su módulo ------------------------------
+
+// Mismo resultado que utils/json con fallback explícito, pero sin valor por
+// defecto: sin fallback devuelven undefined, no null.
+for (const file of ['services/bot.service.js', 'services/bots.service.js', 'services/strategies.service.js']) {
+  checkParseJson(`${file} (sin fallback por defecto)`, extract(file, 'parseJson'), { defaultFallback: undefined });
+}
+
+// No acepta fallback: todo lo ausente o ilegible es null.
+{
+  const fn = extract('scripts/backfill-orchestrator-segments.js', 'parseJson');
+  test('parseJson [scripts/backfill-orchestrator-segments.js (difiere)] cumple la tabla', () => {
+    const cases = PARSE_JSON_CASES.map(([input, expected]) => [input, expected === FB ? null : expected]);
+    for (const [input, expected] of cases) {
+      assert.deepEqual(fn(input, FB), expected, `backfill(${String(input)})`);
+    }
+    assert.equal(fn(OBJ), OBJ);
+  });
+}
+
+// Otro contrato: { ok, value }, para distinguir «vacío» de «ilegible».
+{
+  const fn = extract('services/wallet-purpose/usage.js', 'parseJson');
+  test('parseJson [services/wallet-purpose/usage.js (difiere: { ok, value })] cumple la tabla', () => {
+    const cases = [
+      [null, { ok: true, value: null }], [undefined, { ok: true, value: null }],
+      ['null', { ok: true, value: null }], ['{"a":1}', { ok: true, value: { a: 1 } }], ['42', { ok: true, value: 42 }],
+      ['', { ok: false, value: null }], ['invalid{', { ok: false, value: null }],
+      // Un objeto ya parseado no se devuelve tal cual: JSON.parse('[object Object]') falla.
+      [OBJ, { ok: false, value: null }],
+    ];
+    for (const [input, expected] of cases) {
+      assert.deepEqual(fn(input), expected, `usage(${String(input)})`);
+    }
+  });
+}
+
+// Solo objetos (no arrays): cualquier otra cosa es el fallback, {} por defecto.
+{
+  const fn = extract('services/backtest-execution.js', 'parseJsonObject');
+  test('parseJsonObject [services/backtest-execution.js (difiere: solo objetos)] cumple la tabla', () => {
+    const objectsOnly = PARSE_JSON_CASES.map(([input, expected]) => [
+      input, expected !== null && typeof expected === 'object' && !Array.isArray(expected) ? expected : FB,
+    ]);
+    for (const [input, expected] of objectsOnly) {
+      assert.deepEqual(fn(input, FB), expected, `parseJsonObject(${String(input)})`);
+    }
+    assert.equal(fn(OBJ, FB), OBJ);
+    assert.equal(fn(ARR, FB), FB);
+    assert.deepEqual(fn(null), {});
+    assert.deepEqual(fn('bad'), {});
+  });
+}
+
+// El `num` local de mapActiveSegment: la misma variante que lp-orchestrator-segment.
+checkNum('repositories/lp-orchestrator.repository.js#mapActiveSegment.num (difiere)',
+  extractInner('repositories/lp-orchestrator.repository.js', 'mapActiveSegment', 'num'),
+  withOverrides(NUM_CASES, [['', 0], ['abc', NaN], [NaN, NaN], [Infinity, Infinity], [EMPTY, NaN]]));
