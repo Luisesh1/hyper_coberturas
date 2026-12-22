@@ -503,3 +503,27 @@ test('cada redespliegue vivo dice qué pasa al dejar los fondos según quién ge
     assert.equal(live.abandonEffect, effect);
   }
 });
+
+test('con el NFT nuevo quemado, el redespliegue se cierra sin migrar la protección ni pedir finalize', async (t) => {
+  const MINT = `0x${'c3'.repeat(32)}`;
+  const { service, repo, events, migrations, uninstall } = setup({
+    findMint: async () => ({ status: 'minted', tokenId: '999', txHash: MINT, burned: true }),
+  });
+  t.after(uninstall);
+  const { id } = await service.recordWithdrawn(WITHDRAWN);
+  const out = await service.prepareMint({ userId: 1, id });
+  assert.equal(out.alreadyMinted, true);
+  assert.equal(out.burned, true);
+  assert.equal(out.finalize, null, 'un finalize migraría la protección a un NFT que ya no existe');
+  assert.equal(repo.rows[0].phase, 'done');
+  assert.equal(migrations.length, 0);
+  assert.deepEqual(events.map((e) => e.type), ['withdrawn', 'done']);
+
+  // El vencimiento tampoco queda atascado.
+  const other = setup({ findMint: async () => ({ status: 'minted', tokenId: '999', txHash: MINT, burned: true }) });
+  t.after(other.uninstall);
+  await other.service.recordWithdrawn(WITHDRAWN);
+  other.advance(REDEPLOY_ABANDON_MS + 1);
+  assert.equal((await other.service.abandonExpired()).length, 1);
+  assert.equal(other.repo.rows[0].phase, 'done');
+});

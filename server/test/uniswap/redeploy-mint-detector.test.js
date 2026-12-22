@@ -116,3 +116,61 @@ test('si la red falla, lanza (quien llama decide)', async () => {
   deps.listOwned = async () => { throw new Error('rpc caído'); };
   await assert.rejects(detectMint(ROW, deps), /rpc caído/);
 });
+
+// Revisión 3 (m-A): el mint de la fase 2 se minó, el finalize falló y la
+// persona quemó el NFT nuevo fuera de la app. positions() revierte con
+// "Invalid token ID" para ese id: antes el detector lanzaba en cada intento y
+// el redespliegue quedaba atascado (409 siempre, sin vencimiento).
+const poolMintLog = (tickLower, tickUpper, owner = NPM) => ({
+  address: '0x4444444444444444444444444444444444444444',
+  topics: [
+    ethers.id('Mint(address,address,int24,int24,uint128,uint256,uint256)'),
+    ethers.zeroPadValue(owner.toLowerCase(), 32),
+    ethers.toBeHex(BigInt.asUintN(256, BigInt(tickLower)), 32),
+    ethers.toBeHex(BigInt.asUintN(256, BigInt(tickUpper)), 32),
+  ],
+});
+const invalidTokenId = () => Object.assign(new Error('execution reverted: "Invalid token ID"'), {
+  code: 'CALL_EXCEPTION', reason: 'Invalid token ID',
+});
+
+test('un NFT del mint guardado que ya se quemó cuenta como minteado (y quemado), con el rango del receipt', async () => {
+  const deps = chain({
+    receipts: { [MINT_HASH]: { status: 1, logs: [poolMintLog(-600, 600), transferLog(555n)] } },
+    positions: { 100: pos() },
+  });
+  const base = deps.positionManager.positions;
+  deps.positionManager.positions = async (id) => {
+    if (String(id) === '555') throw invalidTokenId();
+    return base(id);
+  };
+  assert.deepEqual(
+    await detectMint({ ...ROW, mintTxHash: MINT_HASH }, deps),
+    { status: 'minted', tokenId: '555', txHash: MINT_HASH, burned: true }
+  );
+});
+
+test('quemado pero de otro rango, o por debajo del piso, no cuenta', async () => {
+  for (const [logs, tokenId] of [[[poolMintLog(-60, 600), transferLog(555n)], '555'], [[poolMintLog(-600, 600), transferLog(104n)], '104']]) {
+    const deps = chain({ receipts: { [MINT_HASH]: { status: 1, logs } }, positions: { 100: pos() } });
+    const base = deps.positionManager.positions;
+    deps.positionManager.positions = async (id) => {
+      if (String(id) === tokenId) throw invalidTokenId();
+      return base(id);
+    };
+    assert.deepEqual(await detectMint({ ...ROW, mintTxHash: MINT_HASH }, deps), { status: 'none' }, tokenId);
+  }
+});
+
+test('cualquier otro error al leer el NFT del mint sigue lanzando (no se da por quemado)', async () => {
+  const deps = chain({
+    receipts: { [MINT_HASH]: { status: 1, logs: [poolMintLog(-600, 600), transferLog(555n)] } },
+    positions: { 100: pos() },
+  });
+  const base = deps.positionManager.positions;
+  deps.positionManager.positions = async (id) => {
+    if (String(id) === '555') throw Object.assign(new Error('timeout'), { code: 'TIMEOUT' });
+    return base(id);
+  };
+  await assert.rejects(detectMint({ ...ROW, mintTxHash: MINT_HASH }, deps), /timeout/);
+});
