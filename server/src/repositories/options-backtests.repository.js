@@ -4,16 +4,7 @@
  */
 
 const defaultDb = require('../db');
-
-function parseJson(value, fallback) {
-  if (value == null) return fallback;
-  if (typeof value === 'object') return value;
-  try {
-    return JSON.parse(value);
-  } catch {
-    return fallback;
-  }
-}
+const { parseJson } = require('../utils/json');
 
 function mapBacktest(row, { withResult = true } = {}) {
   const out = {

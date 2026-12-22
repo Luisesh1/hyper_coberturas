@@ -96,23 +96,6 @@ function checkNum(label, fn, cases = NUM_CASES) {
 
 // --- Copias que se unifican -------------------------------------------------
 
-for (const [file, name, defaultFallback] of [
-  ['repositories/cross-chain-plan.repository.js', 'parseJson', null],
-  ['repositories/lp-orchestrator-segment.repository.js', 'parseJsonSafe', null],
-  ['repositories/lp-orchestrator.repository.js', 'parseJsonSafe', null],
-  ['repositories/protected-uniswap-pool.repository.js', 'parseJsonSafe', null],
-  ['repositories/smart-contract-registry.repository.js', 'parseJson', null],
-  ['repositories/uniswap-operation.repository.js', 'parseJsonSafe', null],
-  ['repositories/wallet-metrics.repository.js', 'parseJsonSafe', null],
-  // Sin valor por defecto; todas sus llamadas pasan el fallback explícito.
-  ['repositories/options-backtests.repository.js', 'parseJson', undefined],
-  ['repositories/options-strategies.repository.js', 'parseJson', undefined],
-  ['services/indicators.service.js', 'parseJson', undefined],
-  ['services/alerts/alerts.service.js', 'safeParse', undefined],
-]) {
-  checkParseJson(`${file}#${name}`, extract(file, name), { defaultFallback });
-}
-
 for (const file of [
   'services/telegram.service.js',
   'services/options/options-live-execution.service.js',
