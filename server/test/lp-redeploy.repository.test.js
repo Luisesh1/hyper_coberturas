@@ -1,0 +1,85 @@
+/**
+ * (a) mapRow: unitario.
+ * (b) Integración contra Postgres real (REDEPLOY_TEST_DATABASE_URL o
+ *     TEST_DATABASE_URL): aplica todas las migraciones en un esquema temporal
+ *     (nunca toca public) y lo borra al terminar.
+ */
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('fs');
+const path = require('path');
+
+const repoModule = require('../src/repositories/lp-redeploy.repository');
+
+const DATABASE_URL = process.env.REDEPLOY_TEST_DATABASE_URL || process.env.TEST_DATABASE_URL;
+const skip = !DATABASE_URL && 'REDEPLOY_TEST_DATABASE_URL / TEST_DATABASE_URL no definido';
+
+test('mapRow del redespliegue convierte importes a BigInt y JSON', () => {
+  const row = repoModule.mapRow({
+    id: '3', user_id: '1', action: 'modify-range', network: 'arbitrum', version: 'v3',
+    wallet_address: '0xW', position_identifier: '77', tick_lower: '-200', tick_upper: '200',
+    slippage_bps: '100', withdraw_tx_hashes_json: '["0xa","0xb"]',
+    released_amount0_raw: '1000000000000000000000000', released_amount1_raw: '5',
+    phase: 'redeploying', abandon_reason: null, new_position_identifier: null,
+    created_at: '10', updated_at: '11', finished_at: null,
+  });
+  assert.equal(row.id, 3);
+  assert.equal(row.tickLower, -200);
+  assert.deepEqual(row.withdrawTxHashes, ['0xa', '0xb']);
+  assert.equal(row.released.amount0Raw, 10n ** 24n);
+  assert.equal(row.finishedAt, null);
+  assert.equal(repoModule.mapRow(null), null);
+});
+
+test('repositorio de redespliegues contra Postgres', { skip }, async (t) => {
+  const { Pool } = require('pg');
+  const schema = `redeploy_test_${process.pid}_${Date.now()}`;
+  const admin = new Pool({ connectionString: DATABASE_URL });
+  await admin.query(`CREATE SCHEMA ${schema}`);
+  await admin.end();
+  const scoped = new Pool({ connectionString: DATABASE_URL, options: `-c search_path=${schema}` });
+  t.after(async () => {
+    await scoped.query(`DROP SCHEMA ${schema} CASCADE`);
+    await scoped.end();
+  });
+  const dir = path.join(__dirname, '../src/db/migrations');
+  for (const f of fs.readdirSync(dir).filter((name) => /^\d+_.*\.sql$/.test(name)).sort()) {
+    await scoped.query(fs.readFileSync(path.join(dir, f), 'utf8'));
+  }
+  const { rows: [user] } = await scoped.query(
+    `INSERT INTO users (username, password_hash, name, created_at, updated_at)
+     VALUES ('redeploy_t', 'x', 'r', 1, 1) RETURNING id`
+  );
+
+  const record = {
+    userId: Number(user.id), action: 'modify-range', network: 'arbitrum', walletAddress: '0xWallet',
+    positionIdentifier: '77', tickLower: -200, tickUpper: 200, slippageBps: 100,
+    withdrawTxHashes: ['0xAA', '0xbb'], released: { amount0Raw: 10n ** 18n, amount1Raw: 3_000_000_000n }, now: 1000,
+  };
+  const created = await repoModule.createRedeploying(record, scoped);
+  assert.equal(created.phase, 'redeploying');
+  assert.equal(created.released.amount0Raw, 10n ** 18n);
+
+  // La misma fase 1 otra vez: devuelve la misma fila, no crea otra.
+  const again = await repoModule.createRedeploying({ ...record, now: 2000 }, scoped);
+  assert.equal(again.id, created.id);
+
+  // Otra fase 1 para la misma posición mientras la primera sigue viva: no.
+  await assert.rejects(
+    repoModule.createRedeploying({ ...record, withdrawTxHashes: ['0xcc'] }, scoped),
+    /lp_redeploys_one_live/
+  );
+
+  assert.equal((await repoModule.listLiveForUser(record.userId, { walletAddress: '0xwallet' }, scoped)).length, 1);
+  assert.equal((await repoModule.findLiveForPosition({ network: 'arbitrum', walletAddress: '0xWALLET', positionIdentifier: '77' }, scoped)).id, created.id);
+  assert.equal((await repoModule.listLiveCreatedBefore(999, scoped)).length, 0);
+  assert.equal((await repoModule.listLiveCreatedBefore(1000, scoped)).length, 1);
+  assert.equal((await repoModule.getForUser(record.userId + 1, created.id, scoped)), null);
+
+  const done = await repoModule.finish(created.id, { phase: 'done', newPositionIdentifier: '78', now: 3000 }, scoped);
+  assert.equal(done.phase, 'done');
+  assert.equal(done.newPositionIdentifier, '78');
+  // Ya no está viva: un segundo cierre no hace nada.
+  assert.equal(await repoModule.finish(created.id, { phase: 'abandoned', abandonReason: 'timeout' }, scoped), null);
+  assert.equal((await repoModule.listLiveForUser(record.userId, {}, scoped)).length, 0);
+});
