@@ -101,6 +101,10 @@ function createRedeployService({
     }
     const bps = Number(normalizeSlippageBps(slippageBps, 100));
     const ctx = await loadV3PositionContext({ network, walletAddress, positionIdentifier });
+    const spacing = Number(ctx.tickSpacing) || 1;
+    if (tickLower % spacing !== 0 || tickUpper % spacing !== 0 || tickLower < -887272 || tickUpper > 887272) {
+      throw new ValidationError(`Rango de ticks inválido para este pool (tick spacing ${spacing})`);
+    }
     // La wallet no está firmada por la cuenta: si otra cuenta orquesta o
     // protege esta posición, esta no puede registrar su retiro (ni bloquear su
     // fase 2 ni hacer que su orquestador espere).
