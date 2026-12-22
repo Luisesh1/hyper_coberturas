@@ -402,6 +402,11 @@ test('los avisos dicen sin rodeos que los fondos están en la wallet sin LP', as
   assert.match(sent[0], /#3 · RD/);
   assert.match(sent[0], /LP #777 están en tu wallet, sin posición/);
   assert.match(sent[0], /Continuá el redespliegue/);
+  // Dónde seguir, el plazo y qué pasa con la cobertura cuando vence.
+  assert.match(sent[0], /Pools de Uniswap/);
+  assert.match(sent[0], /24 h/);
+  assert.match(sent[0], /se cierra el hedge/);
+  assert.match(sent[0], /fondos siguen en la wallet/);
 
   await notifier.redeployAbandoned(orch, redeployRow({ phase: 'abandoned', abandonReason: 'timeout' }));
   assert.match(sent[1], /Nadie lo retomó a tiempo/);

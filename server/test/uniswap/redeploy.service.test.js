@@ -123,6 +123,7 @@ function setup({
   balances = { WETH: 5n * 10n ** 18n, USDC: 20_000_000_000n },
   findMint = async () => ({ status: 'none' }),
   otherOwner = false,
+  timeoutAbandons,
 } = {}) {
   const chain = buildChain({ balances });
   const uninstall = chain.install();
@@ -136,6 +137,7 @@ function setup({
     now: () => now,
     onEvent: (event) => events.push(event),
     findMint: async (row) => { mintChecks.push(row.id); return findMint(row); },
+    ...(timeoutAbandons === undefined ? {} : { timeoutAbandons }),
   });
   return { service, repo, events, uninstall, mintChecks, advance: (ms) => { now += ms; } };
 }
@@ -380,4 +382,33 @@ test('sin liquidez posible al precio de ahora, la fase 2 no arma un mint que rev
   t.after(uninstall);
   const { id } = await service.recordWithdrawn(WITHDRAWN);
   await assert.rejects(service.prepareMint({ userId: 1, id }), { name: 'ValidationError', message: /no alcanza/ });
+});
+
+test('el vencimiento que cierra la cobertura es un único interruptor', async (t) => {
+  const { REDEPLOY_TIMEOUT_ABANDONS } = require('../../src/services/uniswap/redeploy.service');
+  // Hoy: pasado el plazo se abandona y el orquestador cierra el hedge.
+  assert.equal(REDEPLOY_TIMEOUT_ABANDONS, true);
+
+  const { service, repo, events, uninstall, advance } = setup({ timeoutAbandons: false });
+  t.after(uninstall);
+  await service.recordWithdrawn(WITHDRAWN);
+  advance(REDEPLOY_ABANDON_MS * 3);
+  assert.deepEqual(await service.abandonExpired(), []);
+  assert.equal(repo.rows[0].phase, 'redeploying', 'sin vencimiento, espera a la persona');
+  assert.deepEqual(events.map((e) => e.type), ['withdrawn']);
+});
+
+test('cada redespliegue vivo dice cuándo se da por abandonado (y nada si no hay plazo)', async (t) => {
+  const { service, uninstall, advance } = setup();
+  t.after(uninstall);
+  const row = await service.recordWithdrawn(WITHDRAWN);
+  assert.equal(row.abandonsAt, row.updatedAt + REDEPLOY_ABANDON_MS);
+  advance(1000);
+  await service.prepareMint({ userId: 1, id: row.id });
+  const [live] = await service.listLive({ userId: 1 });
+  assert.equal(live.abandonsAt, row.updatedAt + 1000 + REDEPLOY_ABANDON_MS, 'preparar reinicia el plazo');
+
+  const other = setup({ timeoutAbandons: false });
+  t.after(other.uninstall);
+  assert.equal((await other.service.recordWithdrawn(WITHDRAWN)).abandonsAt, null);
 });
