@@ -235,6 +235,20 @@ export function normalizeBot(raw = {}) {
   };
 }
 
+// «4 d 7 h»: tiempo desde que se creó el bot, con las dos unidades mayores.
+// null si no hay fecha válida o está en el futuro.
+export function uptimeText(createdAt, now = Date.now()) {
+  const start = toMs(createdAt);
+  if (start === null || start > now) return null;
+  const min = Math.floor((now - start) / 60_000);
+  if (min < 1) return 'menos de 1 min';
+  const d = Math.floor(min / 1440);
+  const h = Math.floor((min % 1440) / 60);
+  const m = min % 60;
+  const parts = d > 0 ? [[d, 'd'], [h, 'h']] : [[h, 'h'], [m, 'min']];
+  return parts.filter(([n]) => n > 0).map(([n, u]) => `${n} ${u}`).join(' ');
+}
+
 // P&L de la tarjeta: el real si el bot está en real; si no, la sombra.
 export const cardPnl = (b) => (b.mode === 'live' && Number.isFinite(b.pnlLive) ? b.pnlLive : b.pnlShadow);
 

@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
-import { formatUsdt } from '../strategies/common/format';
+import { formatDateTime, formatUsdt } from '../strategies/common/format';
 import { CloseIcon, PencilIcon } from '../strategies/common/icons';
 import { Pnl } from '../strategies/StrategyList';
 import DirectionChip from './DirectionChip';
-import { BOT_MODE_LABEL, STRUCTURE_INFO, activeOps, botDirections, budgetSummary, cardPnl, formatCountdown } from './botView';
+import { BOT_MODE_LABEL, STRUCTURE_INFO, activeOps, botDirections, budgetSummary, cardPnl, formatCountdown, uptimeText } from './botView';
 import Sparkline from './visual/Sparkline';
 import { useNow } from './visual/useNow';
 import { relativeTime } from './visual/visualModel';
@@ -13,12 +13,15 @@ import v from './visual/visual.module.css';
 const underlyingsText = (b) => (b.underlyings?.length ? b.underlyings : [b.underlying]).join(' · ');
 
 // «Presupuesto 1.000 USDT · Entrada 250 USDT»: con qué trabaja el bot.
-function BudgetLine({ bot }) {
+// «Activo 4 d 7 h»: tiempo desde que se creó el bot.
+function BudgetLine({ bot, now }) {
   const { budget, perEntry } = budgetSummary(bot);
+  const uptime = uptimeText(bot.createdAt, now);
   return (
     <span className={styles.cardBudget}>
       <span>Presupuesto <b>{budget}</b></span>
       <span>Entrada <b>{perEntry}</b></span>
+      {uptime && <span title={`Creado el ${formatDateTime(bot.createdAt)}`}>Activo <b>{uptime}</b></span>}
     </span>
   );
 }
@@ -142,7 +145,7 @@ function DesktopCard({ bot: b, selected, onSelect, onRename, now }) {
         </span>
         <Sparkline values={b.pnlSeries} />
       </span>
-      <BudgetLine bot={b} />
+      <BudgetLine bot={b} now={now} />
       <span className={styles.cardRow}>
         <span className={styles.chips}>
           {dirs.length
@@ -172,7 +175,7 @@ function MobileCard({ bot: b, onSelect, onRename, now }) {
         </span>
         <Sparkline values={b.pnlSeries} width={70} height={22} />
       </span>
-      <BudgetLine bot={b} />
+      <BudgetLine bot={b} now={now} />
       <span className={styles.cardRow}>
         <span className={styles.cardMeta}>Comisiones {b.feesUsdt !== null ? formatUsdt(b.feesUsdt) : '—'}</span>
         <span className={styles.cardEnd}>
