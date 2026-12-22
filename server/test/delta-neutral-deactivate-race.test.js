@@ -673,3 +673,34 @@ test('N-2: si guardar la peticion de desactivar falla, la proteccion no queda ma
   assert.deepEqual([...svc.deactivationRequests], []);
   assert.equal(svc._deactivationRequested(row), false);
 });
+
+// --- Revision 2, N-4: una peticion pendiente se reintenta con la cadencia normal ---
+
+test('N-4: una desactivacion pendiente que no se cumple se reintenta cada 30 s, no en cada tick', async (t) => {
+  const row = { ...pool({ status: 'healthy' }), deactivationRequestedAt: 1 };
+  const svc = service(row, fakeExchange(0.5), { fullEvalMs: 30_000 });
+  let now = 1_800_000_000_000;
+  t.mock.method(Date, 'now', () => now);
+
+  assert.ok(await svc._tickProtection(row), 'la primera vuelta (p. ej. tras un reinicio) la evalua');
+  now += 2_000;
+  assert.equal(await svc._tickProtection(row), null, 'a los 2 s no vuelve a mandar el cierre');
+  now += 28_000;
+  assert.ok(await svc._tickProtection(row), 'a los 30 s lo reintenta');
+});
+
+test('N-4: con el precio en el borde tampoco se reintenta en cada tick', async (t) => {
+  // 2995 en un rango 2000-3000: zona de borde, el camino urgente evaluaria cada 2 s.
+  const row = { ...pool({ status: 'healthy' }), priceCurrent: 2995, deactivationRequestedAt: 1 };
+  row.poolSnapshot = { ...row.poolSnapshot, priceCurrent: 2995 };
+  const svc = service(row, fakeExchange(0.5), { fullEvalMs: 30_000 });
+  let now = 1_800_000_000_000;
+  t.mock.method(Date, 'now', () => now);
+
+  assert.ok(await svc._tickProtection(row));
+  now += 2_000;
+  assert.equal(await svc._tickProtection(row), null);
+  // Control: sin peticion, la misma fila en el borde si se evalua a los 2 s.
+  const live = { ...row, deactivationRequestedAt: null };
+  assert.ok(await svc._tickProtection(live));
+});

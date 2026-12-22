@@ -1524,9 +1524,10 @@ class ProtectedPoolDeltaNeutralService {
       || strategyState.truthPending === true
       // Una senal forzada esperando a que venza el min-dwell no puede quedarse
       // a merced de la cadencia larga: es capital descubierto.
-      || strategyState.pendingForceReason != null
-      // Desactivacion pedida y aun sin cumplir (p. ej. tras un reinicio).
-      || protection.deactivationRequestedAt != null;
+      || strategyState.pendingForceReason != null;
+    // Una desactivacion pedida y sin cumplir va con la cadencia normal: tras un
+    // reinicio entra en la primera vuelta (lastEvalAt vacio) y, si el cierre
+    // falla en Hyperliquid, se reintenta cada fullEvalMs y no cada 2 s.
 
     // Estar en el borde solo saltea el throttle un rato.
     //
@@ -1548,7 +1549,9 @@ class ProtectedPoolDeltaNeutralService {
     const nearBoundaryFresh = nearBoundary
       && (now - (this.nearBoundarySince.get(protection.id) || now)) <= NEAR_BOUNDARY_URGENCY_MS;
 
-    if (!evalDue && !crossedBoundary && !nearBoundaryFresh) return null;
+    // Lo mismo con el precio en el borde: desactivar no depende del rango.
+    const pendingDeactivation = protection.deactivationRequestedAt != null;
+    if (!evalDue && (pendingDeactivation || (!crossedBoundary && !nearBoundaryFresh))) return null;
 
     this._recordHybridStat('marketTicks');
     this.lastEvalAt.set(protection.id, now);
