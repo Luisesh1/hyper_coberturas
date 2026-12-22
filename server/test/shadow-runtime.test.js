@@ -180,8 +180,8 @@ test('una sombra opera sin llamar nunca a getTradingService ni firmar nada', { s
   await assert.rejects(botsService.updateBot(1, bot.id, { sizeUsd: 5 }), { status: 404 });
   assert.equal((await botsService.listBots(1)).length, 0);
   assert.deepEqual(world.trading, []);
-  // Las atrasadas ceden la máquina; la recién cerrada va con los bots. Nunca el de la pantalla.
-  assert.deepEqual(world.evaluated.map(({ lane }) => lane), ['batch', 'batch', 'batch', 'batch', 'batch', 'live']);
+  // Poniéndose al día cede la máquina, también en la última vela. Nunca el de la pantalla.
+  assert.deepEqual(world.evaluated.map(({ lane }) => lane), ['batch', 'batch', 'batch', 'batch', 'batch', 'batch']);
   assert.equal(world.lanes.has('interactive'), false);
 
   const operations = shadows.operationsFromShadow(await shadows.getShadow(1, bot.id));
@@ -488,8 +488,8 @@ test('las velas atrasadas van por el carril batch y la cola del historial, con t
   assert.ok(world.fetches.every(({ lane }) => lane === 'batch'), 'las lecturas de las atrasadas esperan su turno');
   await pass();
   assert.equal(world.evaluated.length, 160);
-  // La última de cada una, la recién cerrada, ya va con los bots.
-  assert.deepEqual(world.evaluated.filter(({ lane }) => lane === 'live').map(({ index }) => index), [79, 79]);
+  // También la última de cada una, la recién cerrada: aún se estaba poniendo al día.
+  assert.deepEqual(world.evaluated.filter(({ lane }) => lane === 'live'), []);
 
   // Ya al día: la siguiente vela, por el carril live y sin cola, pidiendo solo lo nuevo.
   world.fetches = [];
@@ -497,6 +497,36 @@ test('las velas atrasadas van por el carril batch y la cola del historial, con t
   await pass();
   assert.deepEqual(world.evaluated.slice(160).map(({ index, lane }) => [index, lane]), [[80, 'live'], [80, 'live']]);
   assert.ok(world.fetches.every(({ lane, startTime }) => lane === null && startTime >= BASE + (80 * HOUR)));
+  // Hasta la última vela cerrada, no hasta ahora: la misma petición para las dos.
+  assert.deepEqual([...new Set(world.fetches.map(({ endTime }) => endTime))], [BASE + (80 * HOUR)]);
+});
+
+test('al día, una sombra espera al siguiente repaso si el cupo de Hyperliquid pasa de la parte del historial', { skip }, async (t) => {
+  const { world, shadows, pass } = await setup(t);
+  const marketDataService = require('../src/services/market-data.service');
+  let hasBudget = true;
+  const asked = [];
+  t.mock.method(marketDataService, 'hasBudget', (datasource, lane) => {
+    asked.push([datasource, lane]);
+    return hasBudget;
+  });
+  world.candles = series(20);
+  await startOne(shadows);
+  world.now = BASE + (3 * HOUR) + MINUTE;
+  await pass();
+  const counted = world.evaluated.length;
+  assert.ok(counted > 0);
+  hasBudget = false;
+  world.fetches = [];
+  world.now += HOUR;
+  await pass();
+  assert.equal(world.evaluated.length, counted, 'sin cupo no cuenta la vela');
+  assert.deepEqual(world.fetches, [], 'ni pide velas');
+  assert.deepEqual(asked.at(-1), ['hyperliquid', 'batch']);
+  hasBudget = true;
+  await pass();
+  assert.equal(world.evaluated.length, counted + 1);
+  assert.equal(world.evaluated.at(-1).lane, 'live');
 });
 
 test('una sombra que se pone al día no retrasa a las que están al día', { skip }, async (t) => {

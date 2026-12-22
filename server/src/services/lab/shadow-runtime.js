@@ -13,10 +13,13 @@
  * Dos repasos, para que una sombra que se pone al día no retrase a nadie:
  *   - Al día (runOnce, cada botEvalMs): las sombras a las que solo les falta la vela
  *     recién cerrada y ya tienen sus velas en memoria. Esa vela va por el carril
- *     `live` del ejecutor, como un bot, y solo pide las velas nuevas.
+ *     `live` del ejecutor, como un bot, y solo pide las velas nuevas, por la caché de
+ *     velas y hasta la última cerrada (la misma petición para todas las del activo).
+ *     Si el cupo de Hyperliquid pasa de la parte del historial, espera al siguiente
+ *     repaso: las coberturas van antes.
  *   - Atrasadas (catchUp, en paralelo y de una en una): tras una caída, una sombra
- *     nueva o sin velas en memoria. Sus velas atrasadas van por el carril `batch`,
- *     que cede la máquina (governor.js), y las lecturas de velas por la cola y el
+ *     nueva o sin velas en memoria. Todas sus velas, también la última, van por el
+ *     carril `batch`, que cede la máquina (governor.js), y las lecturas por la cola y el
  *     cupo del historial de Hyperliquid, que dejan paso a coberturas y bots. Como
  *     mucho MAX_BACKLOG_CANDLES_PER_PASS velas entre todas por repaso.
  *
@@ -465,7 +468,8 @@ async function loadDefinition(version, { lane, signal }) {
 
 /**
  * Velas que abren entre `from` y `to`, en las páginas que hagan falta. Sin `turn`,
- * una petición directa como la de un bot; con `turn`, en la cola y el cupo del historial.
+ * por la caché de velas, como un bot (quien llama mira antes el cupo); con `turn`, en
+ * la cola y el cupo del historial.
  */
 function fetchRange(asset, timeframe, from, to, turn) {
   if (from > to) return [];
@@ -501,7 +505,9 @@ async function loadSeries(series, { asset, timeframe, from, now, turn }) {
   const known = series && series.from <= from && series.candles.length ? series : null;
   const lastReal = known && [...known.candles].reverse().find((candle) => !known.synthetic.has(candle.time));
   const fetchFrom = lastReal ? lastReal.time + interval : from;
-  const fresh = (await fetchRange(asset, timeframe, fetchFrom, now, turn)).filter((candle) => isClosed(candle, now));
+  // Hasta la última vela que ya se puede contar, no hasta `now`: la misma petición
+  // durante toda la vela, así que las sombras del mismo activo comparten la caché.
+  const fresh = (await fetchRange(asset, timeframe, fetchFrom, newestDueOpen(now, interval), turn)).filter((candle) => isClosed(candle, now));
   const byTime = new Map((known?.candles ?? []).map((candle) => [candle.time, candle]));
   const synthetic = new Set(known?.synthetic ?? []);
   for (const candle of fresh) {
@@ -848,6 +854,10 @@ async function advance({ userId, id }, { catchUp, maxCandles, signal }) {
   const newest = newestDueOpen(now, interval);
   if (expected > newest) return 0;
 
+  // Al día, sus lecturas no esperan turno: si el cupo de Hyperliquid pasa de la parte
+  // del historial, la vela espera al siguiente repaso y deja sitio a las coberturas.
+  if (!catchUp && !marketDataService.hasBudget('hyperliquid', 'batch')) return 0;
+  // Todas las velas de una que se pone al día ceden la máquina, también la última.
   const lane = catchUp ? 'batch' : 'live';
   const turn = catchUp ? { lane: 'batch', userId, deadline: now + BACKLOG_FETCH_WAIT_MS, signal } : null;
   const version = await loadVersion(userId, row.strategy_version_id);
@@ -930,9 +940,7 @@ async function advance({ userId, id }, { catchUp, maxCandles, signal }) {
     let decision;
     try {
       decision = await evaluate({
-        row, version, definition, simulator, visible, candle, state, extra, signal,
-        // Solo la vela recién cerrada va con los bots; las atrasadas ceden la máquina.
-        lane: candle.time === newest ? 'live' : 'batch',
+        row, version, definition, simulator, visible, candle, state, extra, signal, lane,
       });
     } catch (error) {
       if (isWaiting(error)) {

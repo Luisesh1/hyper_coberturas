@@ -174,8 +174,12 @@ De menos a más:
   Sin bots reales nuevos que nadie haya aprobado.
 - Las sombras activas avanzan: `last_candle_at` reciente en las de 1m–1h.
 - Los logs de coberturas no muestran errores nuevos y el presupuesto de peso de
-  Hyperliquid (`hl-weight-budget`) no estrangula las coberturas. Las sombras usan el
-  carril `batch` y la cuota de historial, que ceden ante las coberturas.
+  Hyperliquid (`hl-weight-budget`) no estrangula las coberturas. Una sombra que se
+  pone al día lee velas por la cola y la cuota del historial y evalúa en el carril
+  `batch`, también su última vela. Una al día evalúa su vela en el carril `live`,
+  como un bot, y la lee por la caché de velas (hasta la última cerrada, la misma
+  petición para todas las del activo); si el peso usado pasa del 40 % del límite,
+  esa vela espera al siguiente repaso y deja sitio a las coberturas.
 - En la web, como persona: Despliegue de una estrategia muestra requisitos, sombras
   y solicitudes; Bots no ofrece «% del capital» con el interruptor apagado.
 - Si hay aplicaciones conectadas: `strategy-lab-mcp.md` § 7.
