@@ -1503,6 +1503,423 @@ function buildSelectedFundingAssetsMap(assets, fundingSelections = []) {
   return result;
 }
 
+/**
+ * Lo que aporta un activo de la wallet al plan: directo a un lado del LP o
+ * como fuente de un swap.
+ */
+function fundingAssetUse(asset, amountRaw, usdValueUsed, fundingRole) {
+  return {
+    assetId: asset.id,
+    address: asset.address,
+    symbol: asset.symbol,
+    isNative: asset.isNative === true,
+    balance: asset.balance,
+    balanceRaw: asset.balanceRaw,
+    useAmount: ethers.formatUnits(amountRaw, asset.decimals),
+    useAmountRaw: amountRaw.toString(),
+    usdValueUsed,
+    fundingRole,
+  };
+}
+
+/**
+ * Primera pasada: lo que ya es token0 o token1 (o el nativo cuando su wrapped
+ * es uno de los lados) va directo al LP hasta cubrir el objetivo de ese lado.
+ * Deja en cada entrada `remainingRaw`, lo que sobra para usar en swaps.
+ */
+function allocateDirectFunding(ledger, selectedAssets, { planToken0, planToken1, wrappedNative, token0, token1, token0UsdPrice, token1UsdPrice }) {
+  for (const entry of selectedAssets) {
+    const { asset } = entry;
+    let availableRaw = BigInt(entry.requestedRaw);
+    if (availableRaw <= 0n) continue;
+
+    const directToken0 = asset.address.toLowerCase() === planToken0.address.toLowerCase()
+      || (asset.isNative && wrappedNative && wrappedNative.address.toLowerCase() === planToken0.address.toLowerCase());
+    const directToken1 = asset.address.toLowerCase() === planToken1.address.toLowerCase()
+      || (asset.isNative && wrappedNative && wrappedNative.address.toLowerCase() === planToken1.address.toLowerCase());
+
+    if (directToken0 && ledger.remaining0 > 0n) {
+      const directRaw = availableRaw > ledger.remaining0 ? ledger.remaining0 : availableRaw;
+      const usdValue = rawToAmount(directRaw, token0.decimals) * token0UsdPrice;
+      ledger.finalAmount0Raw += directRaw;
+      ledger.remaining0 -= directRaw;
+      availableRaw -= directRaw;
+      ledger.directValueUsd += usdValue;
+      ledger.selectedFundingAssets.push(fundingAssetUse(asset, directRaw, usdValue, 'direct_token0'));
+    }
+
+    if (directToken1 && availableRaw > 0n && ledger.remaining1 > 0n) {
+      const directRaw = availableRaw > ledger.remaining1 ? ledger.remaining1 : availableRaw;
+      const usdValue = rawToAmount(directRaw, token1.decimals) * token1UsdPrice;
+      ledger.finalAmount1Raw += directRaw;
+      ledger.remaining1 -= directRaw;
+      availableRaw -= directRaw;
+      ledger.directValueUsd += usdValue;
+      ledger.selectedFundingAssets.push(fundingAssetUse(asset, directRaw, usdValue, 'direct_token1'));
+    }
+
+    entry.remainingRaw = availableRaw;
+  }
+}
+
+/**
+ * Cada hop es una tx exactInputSingle independiente. El primer hop arranca
+ * con el amountIn del asset y los siguientes usan el minOut del anterior
+ * como input (conservador: cualquier excedente queda en la wallet).
+ */
+function buildSwapPlanEntries({ route, asset, targetToken, planToken0, wrappedNative, maxSlippageBps }) {
+  return route.hops.map((hop, hopIndex) => {
+    const isFirstHop = hopIndex === 0;
+    const isLastHop = hopIndex === route.hops.length - 1;
+    return {
+      sourceAssetId: asset.id,
+      sourceSymbol: asset.symbol,
+      requiresWrapNative: isFirstHop && asset.isNative === true,
+      tokenIn: {
+        address: hop.tokenIn.address,
+        symbol: hop.tokenIn.symbol,
+        decimals: hop.tokenIn.decimals,
+      },
+      tokenOut: {
+        address: hop.tokenOut.address,
+        symbol: hop.tokenOut.symbol,
+        decimals: hop.tokenOut.decimals,
+      },
+      fee: hop.fee,
+      routePoolAddress: hop.poolAddress,
+      amountIn: ethers.formatUnits(hop.amountInRaw, hop.tokenIn.decimals),
+      amountInRaw: hop.amountInRaw.toString(),
+      estimatedAmountOut: hop.expectedOut,
+      estimatedAmountOutRaw: hop.expectedOutRaw.toString(),
+      amountOutMinimum: ethers.formatUnits(hop.amountOutMinimumRaw, hop.tokenOut.decimals),
+      amountOutMinimumRaw: hop.amountOutMinimumRaw.toString(),
+      estimatedSlippageBps: Number(maxSlippageBps),
+      direction: isLastHop && targetToken.address.toLowerCase() === planToken0.address.toLowerCase() ? 'to_token0' : isLastHop ? 'to_token1' : 'hop',
+      currentPrice: hop.currentPrice,
+      wrapToken: isFirstHop && asset.isNative && wrappedNative ? wrappedNative : null,
+      hopIndex,
+      hopCount: route.hops.length,
+    };
+  });
+}
+
+/**
+ * Segunda pasada: con lo que sobró de cada activo se cubre el déficit de cada
+ * lado con swaps. Las rutas las da `findRoute`; el resto es aritmética.
+ */
+async function planDeficitSwaps(ledger, selectedAssets, { planToken0, planToken1, wrappedNative, token0UsdPrice, token1UsdPrice, maxSlippageBps, findRoute }) {
+  // Iteración del swap planner: para CADA asset, intentamos drenarlo
+  // mientras quede balance Y haya deficit en algún lado. Antes hacíamos
+  // una sola pasada por asset (un swap target por iteración), lo cual
+  // causaba que un asset con balance grande (ej. USDT $43) solo cubriera
+  // UN lado del LP y dejara el otro sin fuente. Ahora el mismo asset
+  // puede generar dos swaps: USDT → WETH (token0) + USDT → USDT0 (token1)
+  // en secuencia, hasta agotar el balance o cubrir ambos lados.
+  //
+  // Límite de seguridad: máximo 4 iteraciones por asset (cubre el caso
+  // más complejo: 2 sides × 2 hops cada uno). Más que eso indicaría un
+  // bug de bookkeeping y queremos detectarlo.
+  const MAX_ITERATIONS_PER_ASSET = 4;
+  for (const entry of selectedAssets) {
+    if (ledger.remaining0 <= 0n && ledger.remaining1 <= 0n) break;
+    const { asset } = entry;
+
+    const sourceToken = asset.isNative ? wrappedNative : asset;
+    if (!sourceToken?.address) {
+      if (BigInt(entry.remainingRaw || 0n) > 0n) {
+        ledger.warnings.push(`No se pudo usar ${asset.symbol} como fuente de capital`);
+      }
+      continue;
+    }
+
+    const sourceUsdPrice = asset.address.toLowerCase() === planToken0.address.toLowerCase()
+      ? token0UsdPrice
+      : asset.address.toLowerCase() === planToken1.address.toLowerCase()
+        ? token1UsdPrice
+        : asset.usdPrice;
+    if (!Number.isFinite(sourceUsdPrice) || sourceUsdPrice <= 0) {
+      if (BigInt(entry.remainingRaw || 0n) > 0n) {
+        ledger.warnings.push(`No se pudo valorar ${asset.symbol} en USD para planear swaps`);
+      }
+      continue;
+    }
+
+    const exhaustedTargets = new Set();
+    let iterations = 0;
+    while (iterations < MAX_ITERATIONS_PER_ASSET) {
+      iterations += 1;
+      const availableRaw = BigInt(entry.remainingRaw || 0n);
+      if (availableRaw <= 0n) break;
+      if (ledger.remaining0 <= 0n && ledger.remaining1 <= 0n) break;
+
+      // Elegimos el lado con mayor déficit que NO hayamos descartado
+      // antes (ej. una ruta no encontrada para este asset → ese target
+      // queda fuera para los próximos intentos del mismo asset).
+      const candidateTarget = pickTargetTokenByUsdDeficit({
+        remaining0Raw: exhaustedTargets.has(planToken0.address.toLowerCase()) ? 0n : ledger.remaining0,
+        remaining1Raw: exhaustedTargets.has(planToken1.address.toLowerCase()) ? 0n : ledger.remaining1,
+        token0: planToken0,
+        token1: planToken1,
+        token0UsdPrice,
+        token1UsdPrice,
+      });
+      const candidateRemainingRaw = candidateTarget.address.toLowerCase() === planToken0.address.toLowerCase() ? ledger.remaining0 : ledger.remaining1;
+      // Si el candidato elegido tiene deficit 0 (porque el otro lado está
+      // lleno y este lado fue marcado exhausted), salimos.
+      if (candidateRemainingRaw <= 0n || exhaustedTargets.has(candidateTarget.address.toLowerCase())) break;
+
+      const targetToken = candidateTarget;
+      const targetUsdPrice = targetToken.address.toLowerCase() === planToken0.address.toLowerCase() ? token0UsdPrice : token1UsdPrice;
+      const deficitRaw = candidateRemainingRaw;
+      const deficitUsd = rawToAmount(deficitRaw, targetToken.decimals) * targetUsdPrice;
+      const availableUsd = rawToAmount(availableRaw, asset.decimals) * sourceUsdPrice;
+      const useUsd = Math.min(deficitUsd, availableUsd);
+      // Skip dust swaps: si el valor del swap es menor que MIN_SWAP_USD,
+      // los costos de gas + slippage del approve+swap superan el beneficio.
+      // Aceptamos el sub-déficit y dejamos el dust en la wallet para que
+      // el txPlan tenga menos firmas manuales.
+      if (useUsd < MIN_SWAP_USD) {
+        // Marcamos este target como exhausted para que la próxima
+        // iteración intente con el otro lado en vez de quedarse loopeando.
+        exhaustedTargets.add(targetToken.address.toLowerCase());
+        if (exhaustedTargets.size >= 2) break;
+        continue;
+      }
+      const amountInRaw = toRawAmount(useUsd / sourceUsdPrice, asset.decimals);
+      if (amountInRaw <= 0n) break;
+
+      const pivotTokens = wrappedNative ? [wrappedNative] : [];
+      const route = await findRoute({
+        tokenIn: sourceToken,
+        tokenOut: targetToken,
+        amountInRaw,
+        pivotTokens,
+      });
+      if (!route || !route.hops?.length) {
+        // Este asset no tiene ruta a ESTE target. Marcamos el target
+        // como exhausted PARA ESTE ASSET y reintentamos con el otro
+        // lado (si todavía tiene déficit). NO incrementamos
+        // missingRouteCount inmediatamente — solo lo hacemos si después
+        // de agotar todos los targets el asset no aportó nada.
+        exhaustedTargets.add(targetToken.address.toLowerCase());
+        if (exhaustedTargets.size >= 2) {
+          // Ambos targets fallaron para este asset. Solo entonces
+          // reportamos missingRoute.
+          ledger.missingRouteCount += 1;
+          ledger.warnings.push(`No se encontro ruta de ${sourceToken.symbol} a ${targetToken.symbol} (probamos directo${pivotTokens.length ? ' y por ' + pivotTokens.map((p) => p.symbol).join('/') : ''})`);
+          break;
+        }
+        continue;
+      }
+
+      ledger.swapPlan.push(...buildSwapPlanEntries({ route, asset, targetToken, planToken0, wrappedNative, maxSlippageBps }));
+
+      // Creditamos sólo el minOut del último hop al lado correspondiente del LP.
+      const lastHop = route.hops[route.hops.length - 1];
+      const creditedOutRaw = lastHop.amountOutMinimumRaw > 0n ? lastHop.amountOutMinimumRaw : lastHop.expectedOutRaw;
+
+      if (targetToken.address.toLowerCase() === planToken0.address.toLowerCase()) {
+        ledger.finalAmount0Raw += creditedOutRaw;
+        ledger.remaining0 = ledger.remaining0 > creditedOutRaw ? ledger.remaining0 - creditedOutRaw : 0n;
+      } else {
+        ledger.finalAmount1Raw += creditedOutRaw;
+        ledger.remaining1 = ledger.remaining1 > creditedOutRaw ? ledger.remaining1 - creditedOutRaw : 0n;
+      }
+      ledger.swapValueUsd += useUsd;
+      entry.remainingRaw = availableRaw > amountInRaw ? availableRaw - amountInRaw : 0n;
+      ledger.selectedFundingAssets.push(fundingAssetUse(asset, amountInRaw, useUsd, 'swap_source'));
+      // Si este asset todavía tiene balance Y todavía hay deficit en
+      // algún lado, el while loop hace una iteración más para drenarlo.
+      // El target del próximo iter se elige con pickTargetTokenByUsdDeficit
+      // teniendo en cuenta los `exhaustedTargets` de este asset.
+    }
+  }
+}
+
+/**
+ * Por qué un plan que no llega al objetivo no se puede firmar, del motivo más
+ * de fondo (no hay capital) al más concreto. `null` si el plan alcanza.
+ *
+ * Threshold de aceptación del plan: 0.93 (= aceptamos hasta 7% bajo el
+ * target). Esto da margen para que el dust skipping (MIN_SWAP_USD) +
+ * slippage real durante los swaps no haga fallar el plan en wallets
+ * donde el balance es solo marginalmente superior al target.
+ * Antes era 0.98 que era demasiado estricto y throwaba en casos válidos.
+ */
+function diagnoseFundingShortfall({
+  networkConfig,
+  walletAddress,
+  fundingUniverse,
+  selectedAssets,
+  totalUsdTarget,
+  finalValueUsd,
+  finalAmount0Raw,
+  finalAmount1Raw,
+  missingRouteCount,
+  warnings,
+}) {
+  if (!(finalValueUsd < (Number(totalUsdTarget) * 0.93) || finalAmount0Raw <= 0n || finalAmount1Raw <= 0n)) return null;
+
+  const diagnostics = summarizeFundingDiagnostics({
+    network: networkConfig.id,
+    fundingUniverse,
+    availableFundingAssets: fundingUniverse.assets,
+    totalUsdTarget,
+    deployableUsd: finalValueUsd,
+    selectedUsd: sumSelectedFundingUsd(selectedAssets),
+    warnings,
+  });
+  const hasFundingAssets = (fundingUniverse.assets || []).some((asset) => BigInt(asset.usableBalanceRaw || asset.balanceRaw || '0') > 0n);
+  const hasUsableNative = BigInt(fundingUniverse.gasReserve?.usableNativeRaw || '0') > 0n;
+  const hasAnyDirectFunding = finalAmount0Raw > 0n || finalAmount1Raw > 0n;
+  const log = {
+    network: networkConfig.id,
+    walletAddress,
+    totalUsdTarget: Number(totalUsdTarget),
+    deployableUsd: Number(finalValueUsd.toFixed(2)),
+  };
+
+  if (!hasFundingAssets) {
+    return {
+      code: 'INSUFFICIENT_SAME_NETWORK_BALANCE',
+      message: `No hay capital suficiente en ${networkConfig.label} para fondear esta posición.`,
+      diagnostics,
+      log,
+    };
+  }
+
+  if (!hasUsableNative && (fundingUniverse.assets || []).filter((asset) => asset.isNative).length > 0 && (fundingUniverse.assets || []).length <= 1) {
+    return {
+      code: 'INSUFFICIENT_BALANCE_AFTER_GAS_RESERVE',
+      message: `No hay capital suficiente en ${networkConfig.label} después de reservar ${fundingUniverse.gasReserve?.reservedAmount || '0'} ${fundingUniverse.gasReserve?.symbol || ''} para gas.`,
+      diagnostics,
+      log,
+    };
+  }
+
+  if (missingRouteCount > 0 && !hasAnyDirectFunding) {
+    return {
+      code: 'NO_SUPPORTED_SWAP_ROUTE',
+      message: `No se encontró una ruta de swap soportada para completar el fondeo en ${networkConfig.label}.`,
+      diagnostics,
+      log: { ...log, missingRouteCount },
+    };
+  }
+
+  // El planner solo puede usar los activos que vinieron seleccionados. Si la
+  // wallet tiene de sobra pero lo seleccionado no llega, el problema es la
+  // seleccion y no el capital: decirlo con ese nombre evita mandar al
+  // usuario a buscar fondos que ya tiene.
+  const minimoAceptable = Number(totalUsdTarget) * 0.93;
+  if (diagnostics.selectedUsd != null
+    && diagnostics.selectedUsd < minimoAceptable
+    && diagnostics.usableFundingUsd >= minimoAceptable) {
+    return {
+      code: 'INSUFFICIENT_SELECTED_FUNDING',
+      message: `Seleccionaste $${diagnostics.selectedUsd.toFixed(2)} de los `
+        + `$${diagnostics.usableFundingUsd.toFixed(2)} que tenés en ${networkConfig.label}. `
+        + `Habilitá más activos en la lista de fondeo o bajá el objetivo a $${diagnostics.selectedUsd.toFixed(2)}.`,
+      diagnostics,
+      log: { ...log, selectedUsd: diagnostics.selectedUsd, usableFundingUsd: diagnostics.usableFundingUsd },
+    };
+  }
+
+  return {
+    code: 'INSUFFICIENT_DIRECT_OR_SWAP_OUTPUT',
+    message: `No se pudo fondear el LP en ${networkConfig.label} respetando la reserva de gas, el slippage y las rutas soportadas.`,
+    diagnostics,
+    log: { ...log, selectedUsd: diagnostics.selectedUsd, missingRouteCount },
+  };
+}
+
+/**
+ * Planner del fondeo de un LP. Con el pool, los precios y los activos de la
+ * wallet ya leídos, decide cuánto va directo a cada lado y qué swaps hacen
+ * falta. No lee la cadena: las rutas se las pide a `findRoute` (en producción
+ * `resolveBestRoute`). Si el plan no alcanza devuelve `shortfall` con el
+ * motivo, para que quien lo llama lo registre y lo lance.
+ */
+async function planFunding({
+  fundingUniverse,
+  selectedAssets,
+  token0,
+  token1,
+  planToken0,
+  planToken1,
+  wrappedNative,
+  nativeSide,
+  nativeSymbol,
+  token0UsdPrice,
+  token1UsdPrice,
+  totalUsdTarget,
+  targetWeightToken0Pct,
+  maxSlippageBps,
+  networkConfig,
+  walletAddress,
+  findRoute,
+}) {
+  const targetAmounts = computeAmountsFromWeight(
+    Number(targetWeightToken0Pct),
+    resolveEffectiveFundingTargetUsd({
+      totalUsdTarget,
+      selectedUsd: sumSelectedFundingUsd(selectedAssets),
+    }),
+    token0UsdPrice,
+    token1UsdPrice,
+    token0.decimals,
+    token1.decimals
+  );
+
+  const ledger = {
+    warnings: [],
+    swapPlan: [],
+    selectedFundingAssets: [],
+    remaining0: BigInt(targetAmounts.amount0DesiredRaw),
+    remaining1: BigInt(targetAmounts.amount1DesiredRaw),
+    finalAmount0Raw: 0n,
+    finalAmount1Raw: 0n,
+    directValueUsd: 0,
+    swapValueUsd: 0,
+    missingRouteCount: 0,
+  };
+  const sides = { planToken0, planToken1, wrappedNative, token0, token1, token0UsdPrice, token1UsdPrice };
+  allocateDirectFunding(ledger, selectedAssets, sides);
+  await planDeficitSwaps(ledger, selectedAssets, { ...sides, maxSlippageBps, findRoute });
+
+  const finalValueUsd =
+    (rawToAmount(ledger.finalAmount0Raw, token0.decimals) * token0UsdPrice)
+    + (rawToAmount(ledger.finalAmount1Raw, token1.decimals) * token1UsdPrice);
+
+  // Todo lo que aterriza en el lado nativo aterriza como wrapped: el aporte
+  // directo del ETH de la wallet se envuelve junto con el resto (lo hace el
+  // prepare, igual que para un pool WETH), y despues se desenvuelve el total
+  // de una sola vez. Un solo wrap y un solo unwrap en vez de uno por fuente.
+  const nativeSettlement = nativeSide
+    ? {
+      side: nativeSide,
+      symbol: nativeSymbol,
+      wrappedAddress: wrappedNative.address,
+      wrappedSymbol: wrappedNative.symbol,
+      unwrapRaw: (nativeSide === 'token0' ? ledger.finalAmount0Raw : ledger.finalAmount1Raw).toString(),
+    }
+    : null;
+
+  const shortfall = diagnoseFundingShortfall({
+    networkConfig,
+    walletAddress,
+    fundingUniverse,
+    selectedAssets,
+    totalUsdTarget,
+    finalValueUsd,
+    finalAmount0Raw: ledger.finalAmount0Raw,
+    finalAmount1Raw: ledger.finalAmount1Raw,
+    missingRouteCount: ledger.missingRouteCount,
+    warnings: ledger.warnings,
+  });
+
+  return { ...ledger, finalValueUsd, nativeSettlement, shortfall };
+}
+
 async function buildFundingPlan({
   network,
   version,
@@ -1595,378 +2012,49 @@ async function buildFundingPlan({
       : optimalSelectionResult.selection
   );
 
-  const targetAmounts = computeAmountsFromWeight(
-    Number(targetWeightToken0Pct),
-    resolveEffectiveFundingTargetUsd({
-      totalUsdTarget,
-      selectedUsd: sumSelectedFundingUsd(selectedAssets),
-    }),
+  const planned = await planFunding({
+    fundingUniverse,
+    selectedAssets,
+    token0,
+    token1,
+    planToken0,
+    planToken1,
+    wrappedNative,
+    nativeSide,
+    nativeSymbol: networkConfigForTokens.nativeSymbol,
     token0UsdPrice,
     token1UsdPrice,
-    token0.decimals,
-    token1.decimals
-  );
-
-  const warnings = [];
-  const swapPlan = [];
-  const selectedFundingAssets = [];
-  let remaining0 = BigInt(targetAmounts.amount0DesiredRaw);
-  let remaining1 = BigInt(targetAmounts.amount1DesiredRaw);
-  let finalAmount0Raw = 0n;
-  let finalAmount1Raw = 0n;
-  let directValueUsd = 0;
-  let swapValueUsd = 0;
-  let missingRouteCount = 0;
-
-  for (const entry of selectedAssets) {
-    const { asset } = entry;
-    let availableRaw = BigInt(entry.requestedRaw);
-    if (availableRaw <= 0n) continue;
-
-    const directToken0 = asset.address.toLowerCase() === planToken0.address.toLowerCase()
-      || (asset.isNative && wrappedNative && wrappedNative.address.toLowerCase() === planToken0.address.toLowerCase());
-    const directToken1 = asset.address.toLowerCase() === planToken1.address.toLowerCase()
-      || (asset.isNative && wrappedNative && wrappedNative.address.toLowerCase() === planToken1.address.toLowerCase());
-
-    if (directToken0 && remaining0 > 0n) {
-      const directRaw = availableRaw > remaining0 ? remaining0 : availableRaw;
-      finalAmount0Raw += directRaw;
-      remaining0 -= directRaw;
-      availableRaw -= directRaw;
-      directValueUsd += rawToAmount(directRaw, token0.decimals) * token0UsdPrice;
-      selectedFundingAssets.push({
-        assetId: asset.id,
-        address: asset.address,
-        symbol: asset.symbol,
-        isNative: asset.isNative === true,
-        balance: asset.balance,
-        balanceRaw: asset.balanceRaw,
-        useAmount: ethers.formatUnits(directRaw, asset.decimals),
-        useAmountRaw: directRaw.toString(),
-        usdValueUsed: rawToAmount(directRaw, token0.decimals) * token0UsdPrice,
-        fundingRole: 'direct_token0',
-      });
-    }
-
-    if (directToken1 && availableRaw > 0n && remaining1 > 0n) {
-      const directRaw = availableRaw > remaining1 ? remaining1 : availableRaw;
-      finalAmount1Raw += directRaw;
-      remaining1 -= directRaw;
-      availableRaw -= directRaw;
-      directValueUsd += rawToAmount(directRaw, token1.decimals) * token1UsdPrice;
-      selectedFundingAssets.push({
-        assetId: asset.id,
-        address: asset.address,
-        symbol: asset.symbol,
-        isNative: asset.isNative === true,
-        balance: asset.balance,
-        balanceRaw: asset.balanceRaw,
-        useAmount: ethers.formatUnits(directRaw, asset.decimals),
-        useAmountRaw: directRaw.toString(),
-        usdValueUsed: rawToAmount(directRaw, token1.decimals) * token1UsdPrice,
-        fundingRole: 'direct_token1',
-      });
-    }
-
-    entry.remainingRaw = availableRaw;
+    totalUsdTarget,
+    targetWeightToken0Pct,
+    maxSlippageBps,
+    networkConfig: poolContext.networkConfig,
+    walletAddress: normalizedWallet,
+    findRoute: ({ tokenIn, tokenOut, amountInRaw, pivotTokens }) => resolveBestRoute({
+      provider,
+      networkConfig: poolContext.networkConfig,
+      tokenIn,
+      tokenOut,
+      amountInRaw,
+      maxSlippageBps,
+      pivotTokens,
+    }),
+  });
+  if (planned.shortfall) {
+    const { code, message, diagnostics, log } = planned.shortfall;
+    logFundingFailure(code, log);
+    throw buildFundingDomainError(code, message, diagnostics);
   }
-
-  // Iteración del swap planner: para CADA asset, intentamos drenarlo
-  // mientras quede balance Y haya deficit en algún lado. Antes hacíamos
-  // una sola pasada por asset (un swap target por iteración), lo cual
-  // causaba que un asset con balance grande (ej. USDT $43) solo cubriera
-  // UN lado del LP y dejara el otro sin fuente. Ahora el mismo asset
-  // puede generar dos swaps: USDT → WETH (token0) + USDT → USDT0 (token1)
-  // en secuencia, hasta agotar el balance o cubrir ambos lados.
-  //
-  // Límite de seguridad: máximo 4 iteraciones por asset (cubre el caso
-  // más complejo: 2 sides × 2 hops cada uno). Más que eso indicaría un
-  // bug de bookkeeping y queremos detectarlo.
-  const MAX_ITERATIONS_PER_ASSET = 4;
-  for (const entry of selectedAssets) {
-    if (remaining0 <= 0n && remaining1 <= 0n) break;
-    const { asset } = entry;
-
-    const sourceToken = asset.isNative ? wrappedNative : asset;
-    if (!sourceToken?.address) {
-      if (BigInt(entry.remainingRaw || 0n) > 0n) {
-        warnings.push(`No se pudo usar ${asset.symbol} como fuente de capital`);
-      }
-      continue;
-    }
-
-    const sourceUsdPrice = asset.address.toLowerCase() === planToken0.address.toLowerCase()
-      ? token0UsdPrice
-      : asset.address.toLowerCase() === planToken1.address.toLowerCase()
-        ? token1UsdPrice
-        : asset.usdPrice;
-    if (!Number.isFinite(sourceUsdPrice) || sourceUsdPrice <= 0) {
-      if (BigInt(entry.remainingRaw || 0n) > 0n) {
-        warnings.push(`No se pudo valorar ${asset.symbol} en USD para planear swaps`);
-      }
-      continue;
-    }
-
-    let exhaustedTargets = new Set();
-    let iterations = 0;
-    while (iterations < MAX_ITERATIONS_PER_ASSET) {
-      iterations += 1;
-      let availableRaw = BigInt(entry.remainingRaw || 0n);
-      if (availableRaw <= 0n) break;
-      if (remaining0 <= 0n && remaining1 <= 0n) break;
-
-      // Elegimos el lado con mayor déficit que NO hayamos descartado
-      // antes (ej. una ruta no encontrada para este asset → ese target
-      // queda fuera para los próximos intentos del mismo asset).
-      let candidateTarget = pickTargetTokenByUsdDeficit({
-        remaining0Raw: exhaustedTargets.has(planToken0.address.toLowerCase()) ? 0n : remaining0,
-        remaining1Raw: exhaustedTargets.has(planToken1.address.toLowerCase()) ? 0n : remaining1,
-        token0: planToken0,
-        token1: planToken1,
-        token0UsdPrice,
-        token1UsdPrice,
-      });
-      const candidateRemainingRaw = candidateTarget.address.toLowerCase() === planToken0.address.toLowerCase() ? remaining0 : remaining1;
-      // Si el candidato elegido tiene deficit 0 (porque el otro lado está
-      // lleno y este lado fue marcado exhausted), salimos.
-      if (candidateRemainingRaw <= 0n || exhaustedTargets.has(candidateTarget.address.toLowerCase())) break;
-
-      const targetToken = candidateTarget;
-      const targetUsdPrice = targetToken.address.toLowerCase() === planToken0.address.toLowerCase() ? token0UsdPrice : token1UsdPrice;
-      const deficitRaw = candidateRemainingRaw;
-      const deficitUsd = rawToAmount(deficitRaw, targetToken.decimals) * targetUsdPrice;
-      const availableUsd = rawToAmount(availableRaw, asset.decimals) * sourceUsdPrice;
-      const useUsd = Math.min(deficitUsd, availableUsd);
-      // Skip dust swaps: si el valor del swap es menor que MIN_SWAP_USD,
-      // los costos de gas + slippage del approve+swap superan el beneficio.
-      // Aceptamos el sub-déficit y dejamos el dust en la wallet para que
-      // el txPlan tenga menos firmas manuales.
-      if (useUsd < MIN_SWAP_USD) {
-        // Marcamos este target como exhausted para que la próxima
-        // iteración intente con el otro lado en vez de quedarse loopeando.
-        exhaustedTargets.add(targetToken.address.toLowerCase());
-        if (exhaustedTargets.size >= 2) break;
-        continue;
-      }
-      const amountInRaw = toRawAmount(useUsd / sourceUsdPrice, asset.decimals);
-      if (amountInRaw <= 0n) break;
-
-      const pivotTokens = wrappedNative ? [wrappedNative] : [];
-      const route = await resolveBestRoute({
-        provider,
-        networkConfig: poolContext.networkConfig,
-        tokenIn: sourceToken,
-        tokenOut: targetToken,
-        amountInRaw,
-        maxSlippageBps,
-        pivotTokens,
-      });
-      if (!route || !route.hops?.length) {
-        // Este asset no tiene ruta a ESTE target. Marcamos el target
-        // como exhausted PARA ESTE ASSET y reintentamos con el otro
-        // lado (si todavía tiene déficit). NO incrementamos
-        // missingRouteCount inmediatamente — solo lo hacemos si después
-        // de agotar todos los targets el asset no aportó nada.
-        exhaustedTargets.add(targetToken.address.toLowerCase());
-        if (exhaustedTargets.size >= 2) {
-          // Ambos targets fallaron para este asset. Solo entonces
-          // reportamos missingRoute.
-          missingRouteCount += 1;
-          warnings.push(`No se encontro ruta de ${sourceToken.symbol} a ${targetToken.symbol} (probamos directo${pivotTokens.length ? ' y por ' + pivotTokens.map((p) => p.symbol).join('/') : ''})`);
-          break;
-        }
-        continue;
-      }
-
-    // Cada hop es una tx exactInputSingle independiente. El primer hop arranca
-    // con el amountIn del asset y los siguientes usan el minOut del anterior
-    // como input (conservador: cualquier excedente queda en la wallet).
-    for (let hopIndex = 0; hopIndex < route.hops.length; hopIndex += 1) {
-      const hop = route.hops[hopIndex];
-      const isFirstHop = hopIndex === 0;
-      const isLastHop = hopIndex === route.hops.length - 1;
-      swapPlan.push({
-        sourceAssetId: asset.id,
-        sourceSymbol: asset.symbol,
-        requiresWrapNative: isFirstHop && asset.isNative === true,
-        tokenIn: {
-          address: hop.tokenIn.address,
-          symbol: hop.tokenIn.symbol,
-          decimals: hop.tokenIn.decimals,
-        },
-        tokenOut: {
-          address: hop.tokenOut.address,
-          symbol: hop.tokenOut.symbol,
-          decimals: hop.tokenOut.decimals,
-        },
-        fee: hop.fee,
-        routePoolAddress: hop.poolAddress,
-        amountIn: ethers.formatUnits(hop.amountInRaw, hop.tokenIn.decimals),
-        amountInRaw: hop.amountInRaw.toString(),
-        estimatedAmountOut: hop.expectedOut,
-        estimatedAmountOutRaw: hop.expectedOutRaw.toString(),
-        amountOutMinimum: ethers.formatUnits(hop.amountOutMinimumRaw, hop.tokenOut.decimals),
-        amountOutMinimumRaw: hop.amountOutMinimumRaw.toString(),
-        estimatedSlippageBps: Number(maxSlippageBps),
-        direction: isLastHop && targetToken.address.toLowerCase() === planToken0.address.toLowerCase() ? 'to_token0' : isLastHop ? 'to_token1' : 'hop',
-        currentPrice: hop.currentPrice,
-        wrapToken: isFirstHop && asset.isNative && wrappedNative ? wrappedNative : null,
-        hopIndex,
-        hopCount: route.hops.length,
-      });
-    }
-
-    // Creditamos sólo el minOut del último hop al lado correspondiente del LP.
-    const lastHop = route.hops[route.hops.length - 1];
-    const creditedOutRaw = lastHop.amountOutMinimumRaw > 0n ? lastHop.amountOutMinimumRaw : lastHop.expectedOutRaw;
-
-    if (targetToken.address.toLowerCase() === planToken0.address.toLowerCase()) {
-      finalAmount0Raw += creditedOutRaw;
-      remaining0 = remaining0 > creditedOutRaw ? remaining0 - creditedOutRaw : 0n;
-    } else {
-      finalAmount1Raw += creditedOutRaw;
-      remaining1 = remaining1 > creditedOutRaw ? remaining1 - creditedOutRaw : 0n;
-    }
-    swapValueUsd += useUsd;
-    entry.remainingRaw = availableRaw > amountInRaw ? availableRaw - amountInRaw : 0n;
-    selectedFundingAssets.push({
-      assetId: asset.id,
-      address: asset.address,
-      symbol: asset.symbol,
-      isNative: asset.isNative === true,
-      balance: asset.balance,
-      balanceRaw: asset.balanceRaw,
-      useAmount: ethers.formatUnits(amountInRaw, asset.decimals),
-      useAmountRaw: amountInRaw.toString(),
-      usdValueUsed: useUsd,
-      fundingRole: 'swap_source',
-    });
-    // Si este asset todavía tiene balance Y todavía hay deficit en
-    // algún lado, el while loop hace una iteración más para drenarlo.
-    // El target del próximo iter se elige con pickTargetTokenByUsdDeficit
-    // teniendo en cuenta los `exhaustedTargets` de este asset.
-    } // ← cierra el while (MAX_ITERATIONS_PER_ASSET)
-  }
-
-  const finalValueUsd =
-    (rawToAmount(finalAmount0Raw, token0.decimals) * token0UsdPrice)
-    + (rawToAmount(finalAmount1Raw, token1.decimals) * token1UsdPrice);
-
-  // Todo lo que aterriza en el lado nativo aterriza como wrapped: el aporte
-  // directo del ETH de la wallet se envuelve junto con el resto (lo hace el
-  // prepare, igual que para un pool WETH), y despues se desenvuelve el total
-  // de una sola vez. Un solo wrap y un solo unwrap en vez de uno por fuente.
-  const nativeSettlement = nativeSide
-    ? {
-      side: nativeSide,
-      symbol: networkConfigForTokens.nativeSymbol,
-      wrappedAddress: wrappedNative.address,
-      wrappedSymbol: wrappedNative.symbol,
-      unwrapRaw: (nativeSide === 'token0' ? finalAmount0Raw : finalAmount1Raw).toString(),
-    }
-    : null;
-
-  // Threshold de aceptación del plan: 0.93 (= aceptamos hasta 7% bajo el
-  // target). Esto da margen para que el dust skipping (MIN_SWAP_USD) +
-  // slippage real durante los swaps no haga fallar el plan en wallets
-  // donde el balance es solo marginalmente superior al target.
-  // Antes era 0.98 que era demasiado estricto y throwaba en casos válidos.
-  if (finalValueUsd < (Number(totalUsdTarget) * 0.93) || finalAmount0Raw <= 0n || finalAmount1Raw <= 0n) {
-    const diagnostics = summarizeFundingDiagnostics({
-      network: poolContext.networkConfig.id,
-      fundingUniverse,
-      availableFundingAssets: fundingUniverse.assets,
-      totalUsdTarget,
-      deployableUsd: finalValueUsd,
-      selectedUsd: sumSelectedFundingUsd(selectedAssets),
-      warnings,
-    });
-    const hasFundingAssets = (fundingUniverse.assets || []).some((asset) => BigInt(asset.usableBalanceRaw || asset.balanceRaw || '0') > 0n);
-    const hasUsableNative = BigInt(fundingUniverse.gasReserve?.usableNativeRaw || '0') > 0n;
-    const hasAnyDirectFunding = finalAmount0Raw > 0n || finalAmount1Raw > 0n;
-
-    if (!hasFundingAssets) {
-      logFundingFailure('INSUFFICIENT_SAME_NETWORK_BALANCE', {
-        network: poolContext.networkConfig.id,
-        walletAddress: normalizedWallet,
-        totalUsdTarget: Number(totalUsdTarget),
-        deployableUsd: Number(finalValueUsd.toFixed(2)),
-      });
-      throw buildFundingDomainError(
-        'INSUFFICIENT_SAME_NETWORK_BALANCE',
-        `No hay capital suficiente en ${poolContext.networkConfig.label} para fondear esta posición.`,
-        diagnostics
-      );
-    }
-
-    if (!hasUsableNative && (fundingUniverse.assets || []).filter((asset) => asset.isNative).length > 0 && (fundingUniverse.assets || []).length <= 1) {
-      logFundingFailure('INSUFFICIENT_BALANCE_AFTER_GAS_RESERVE', {
-        network: poolContext.networkConfig.id,
-        walletAddress: normalizedWallet,
-        totalUsdTarget: Number(totalUsdTarget),
-        deployableUsd: Number(finalValueUsd.toFixed(2)),
-      });
-      throw buildFundingDomainError(
-        'INSUFFICIENT_BALANCE_AFTER_GAS_RESERVE',
-        `No hay capital suficiente en ${poolContext.networkConfig.label} después de reservar ${fundingUniverse.gasReserve?.reservedAmount || '0'} ${fundingUniverse.gasReserve?.symbol || ''} para gas.`,
-        diagnostics
-      );
-    }
-
-    if (missingRouteCount > 0 && !hasAnyDirectFunding) {
-      logFundingFailure('NO_SUPPORTED_SWAP_ROUTE', {
-        network: poolContext.networkConfig.id,
-        walletAddress: normalizedWallet,
-        totalUsdTarget: Number(totalUsdTarget),
-        deployableUsd: Number(finalValueUsd.toFixed(2)),
-        missingRouteCount,
-      });
-      throw buildFundingDomainError(
-        'NO_SUPPORTED_SWAP_ROUTE',
-        `No se encontró una ruta de swap soportada para completar el fondeo en ${poolContext.networkConfig.label}.`,
-        diagnostics
-      );
-    }
-
-    // El planner solo puede usar los activos que vinieron seleccionados. Si la
-    // wallet tiene de sobra pero lo seleccionado no llega, el problema es la
-    // seleccion y no el capital: decirlo con ese nombre evita mandar al
-    // usuario a buscar fondos que ya tiene.
-    const minimoAceptable = Number(totalUsdTarget) * 0.93;
-    if (diagnostics.selectedUsd != null
-      && diagnostics.selectedUsd < minimoAceptable
-      && diagnostics.usableFundingUsd >= minimoAceptable) {
-      logFundingFailure('INSUFFICIENT_SELECTED_FUNDING', {
-        network: poolContext.networkConfig.id,
-        walletAddress: normalizedWallet,
-        totalUsdTarget: Number(totalUsdTarget),
-        deployableUsd: Number(finalValueUsd.toFixed(2)),
-        selectedUsd: diagnostics.selectedUsd,
-        usableFundingUsd: diagnostics.usableFundingUsd,
-      });
-      throw buildFundingDomainError(
-        'INSUFFICIENT_SELECTED_FUNDING',
-        `Seleccionaste $${diagnostics.selectedUsd.toFixed(2)} de los `
-        + `$${diagnostics.usableFundingUsd.toFixed(2)} que tenés en ${poolContext.networkConfig.label}. `
-        + `Habilitá más activos en la lista de fondeo o bajá el objetivo a $${diagnostics.selectedUsd.toFixed(2)}.`,
-        diagnostics
-      );
-    }
-
-    logFundingFailure('INSUFFICIENT_DIRECT_OR_SWAP_OUTPUT', {
-      network: poolContext.networkConfig.id,
-      walletAddress: normalizedWallet,
-      totalUsdTarget: Number(totalUsdTarget),
-      deployableUsd: Number(finalValueUsd.toFixed(2)),
-      selectedUsd: diagnostics.selectedUsd,
-      missingRouteCount,
-    });
-    throw buildFundingDomainError(
-      'INSUFFICIENT_DIRECT_OR_SWAP_OUTPUT',
-      `No se pudo fondear el LP en ${poolContext.networkConfig.label} respetando la reserva de gas, el slippage y las rutas soportadas.`,
-      diagnostics
-    );
-  }
+  const {
+    selectedFundingAssets,
+    swapPlan,
+    warnings,
+    finalAmount0Raw,
+    finalAmount1Raw,
+    directValueUsd,
+    swapValueUsd,
+    finalValueUsd,
+    nativeSettlement,
+  } = planned;
 
   // Antes de devolver un plan firmable: lo que queda de nativo después del
   // fondeo tiene que cubrir el gas de las txs. Falla acá, con el usuario
