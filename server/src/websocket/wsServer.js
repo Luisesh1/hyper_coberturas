@@ -32,6 +32,10 @@ const HL_MAX_USERS = 10;                // direcciones distintas que admite Hype
 const CLIENT_PING_INTERVAL_MS = 20_000;
 const WS_AUTH_TIMEOUT_MS = 5_000;       // tiempo máximo para autenticar tras conexión
 const WS_MAX_MSG_PER_MIN = 60;          // rate limit por conexión
+// Lo mas grande que manda el cliente es `auth` con su token: unos 1,7 KB con usuario
+// y nombre al maximo de la tabla. Un frame mayor cierra esa conexion con 1009 antes
+// de leerlo entero (la libreria `ws` admite 100 MiB por defecto).
+const WS_MAX_PAYLOAD_BYTES = 16 * 1024;
 // Hyperliquid admite 10 direcciones distintas por IP en las suscripciones de
 // usuario. Los bots usan pocas y solo si sobran: las coberturas van primero, y las
 // ejecuciones de un bot sin suscripción las recoge el repaso por HTTP.
@@ -169,7 +173,7 @@ async function loadActiveUsers(wss) {
 }
 
 function createWsServer(httpServer) {
-  const wss = new WebSocket.Server({ server: httpServer, path: '/ws' });
+  const wss = new WebSocket.Server({ server: httpServer, path: '/ws', maxPayload: WS_MAX_PAYLOAD_BYTES });
   const hedgeServicesByAsset = new Map();
   const hedgeFeeds = new Map(); // dirección suscrita -> cuentas con coberturas
   const liveBots = new Map(); // runtime -> { address, userId, accountId }
