@@ -7,6 +7,13 @@ function errorMessage(err) {
   return err?.normalizedError?.message || err?.message || String(err);
 }
 
+// `waitForTransactionReceipt` entrega el estado normalizado: 1 = confirmada,
+// 0 = revertida, null = desconocido (lo sigue el servidor). Solo una
+// reversión confirmada detiene el flujo.
+function isReverted(receipt) {
+  return receipt?.status === 0;
+}
+
 /**
  * Ejecuta un plan de fondeo cross-chain paso a paso con la wallet.
  *
@@ -61,7 +68,10 @@ export default function useBringFunds({ planId, wallet, api = crossChainApi, pol
     if (!hash) throw new Error('La wallet no devolvió el hash de la transacción.');
     if (tx.kind === 'approval') {
       await api.submitStep(planId, order, { kind: 'approval', txHash: hash });
-      await wallet.waitForTransactionReceipt(hash, { chainId });
+      const receipt = await wallet.waitForTransactionReceipt(hash, { chainId });
+      if (isReverted(receipt)) {
+        throw new Error(`La red rechazó la aprobación (tx ${hash}): revirtió y no se envió el bridge. Revisa la wallet y vuelve a intentarlo.`);
+      }
       return hash;
     }
     let nonce = tx.nonce ?? null;
@@ -112,7 +122,12 @@ export default function useBringFunds({ planId, wallet, api = crossChainApi, pol
         }
         current = await refresh();
         const moreHere = current.steps.some((step) => step.status === 'pending' && step.sourceNetwork === next.sourceNetwork);
-        if (moreHere && bridge) await wallet.waitForTransactionReceipt(bridge.hash, { chainId: bridge.chainId });
+        if (moreHere && bridge) {
+          const receipt = await wallet.waitForTransactionReceipt(bridge.hash, { chainId: bridge.chainId });
+          if (isReverted(receipt)) {
+            throw new Error(`La red rechazó el envío del bridge (tx ${bridge.hash}): revirtió. Se detuvo antes del siguiente envío en esa red.`);
+          }
+        }
       }
     } catch (err) {
       setError(errorMessage(err));
