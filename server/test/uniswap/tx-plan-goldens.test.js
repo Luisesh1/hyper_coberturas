@@ -232,10 +232,11 @@ if (UPDATE_GOLDEN) {
 //
 // La auditoría encontró que el decrease v3, el mint del modify-range v3 y todo
 // decrease v4 se firmaban con mínimos CERO, ignorando el slippage elegido.
-// Regla correcta (la del SDK de Uniswap): la tx revierte si y solo si el precio
-// del pool sale de ±s alrededor del precio con el que se construyó. Cada mínimo
-// es lo que llegaría de ese token en el borde de la banda que menos le da:
-// token0 en P·(1+s), token1 en P·(1−s). No es "lo esperado menos s": en
+// Aquí se corrigen los decrease; el mint del redespliegue v3 sigue en cero.
+// Regla correcta para un decrease (la del SDK de Uniswap): la tx revierte si y
+// solo si el precio del pool sale de ±s alrededor del precio con el que se
+// construyó. Cada mínimo es lo que llegaría de ese token en el borde de la
+// banda que menos le da: token0 en P·(1+s), token1 en P·(1−s). No es "lo esperado menos s": en
 // liquidez concentrada el reparto entre tokens se mueve mucho más que el precio.
 //
 // Aquí se recalcula en coma flotante, aparte de la aritmética exacta del
@@ -243,7 +244,6 @@ if (UPDATE_GOLDEN) {
 // Solo cuenta el principal: el escenario tiene fees pendientes (tokensOwed en
 // v3, fees sin cobrar en v4) y no deben entrar en los mínimos.
 
-const TODO = 'mínimos en cero: ignora el slippage elegido (auditoría); pendiente de corregir los builders';
 const FLOAT_TOLERANCE = 1e-9; // relativo; la aritmética exacta y la float coinciden mucho más
 
 const sqrtAtTick = (tick) => Math.sqrt(1.0001 ** tick);
@@ -263,17 +263,6 @@ function amountsAt(sqrtP, liquidity, tickLower = TICK_LOWER, tickUpper = TICK_UP
 function decreaseBand(liquidity) {
   const l = Number(liquidity);
   return { amount0: amountsAt(BAND.upper, l).amount0, amount1: amountsAt(BAND.lower, l).amount1, expected: amountsAt(CURRENT_SQRT, l) };
-}
-
-/** Mint con los deseados fijos: en cada borde, la liquidez que dan y lo que esa liquidez usa. */
-function mintBand(desired0, desired1, tickLower, tickUpper) {
-  const lower = sqrtAtTick(tickLower);
-  const upper = sqrtAtTick(tickUpper);
-  const usedAt = (p) => {
-    const liquidity = Math.min(desired0 * (p * upper) / (upper - p), desired1 / (p - lower));
-    return amountsAt(p, liquidity, tickLower, tickUpper);
-  };
-  return { amount0: usedAt(BAND.upper).amount0, amount1: usedAt(BAND.lower).amount1 };
 }
 
 function assertBandMinimum(label, min, band, ceiling) {
@@ -307,13 +296,16 @@ test('v3 close-keep-assets: los mínimos del decrease salen de la banda y no cue
   assertDecreaseMinimums('decrease', tx.call.calls.find((c) => c.fn === 'decreaseLiquidity').args.params, V3_LIQUIDITY);
 });
 
-test('v3 modify-range: el decrease y el mint respetan la banda ±slippage', { todo: TODO }, async () => {
+test('v3 modify-range: el decrease respeta la banda ±slippage; el mint sigue sin mínimos', async () => {
   const signed = signedOf(await run('v3 modify-range 2800-3400'));
   assertDecreaseMinimums('decrease', signed[0].call.calls.find((c) => c.fn === 'decreaseLiquidity').args.params, V3_LIQUIDITY);
+  // El mint del redespliegue v3 se firma todavía con mínimos 0, como en main:
+  // su regla (redondeo, deseados fuera de proporción, precio tras el swap) se
+  // corrige aparte (fix/lp-slippage-minimums). Si esto cambia, que sea a
+  // propósito.
   const mint = signed.find((tx) => tx.call.fn === 'mint').call.args.params;
-  const band = mintBand(Number(mint.amount0Desired), Number(mint.amount1Desired), Number(mint.tickLower), Number(mint.tickUpper));
-  assertBandMinimum('mint amount0Min', mint.amount0Min, band.amount0, Number(mint.amount0Desired));
-  assertBandMinimum('mint amount1Min', mint.amount1Min, band.amount1, Number(mint.amount1Desired));
+  assert.equal(String(mint.amount0Min), '0');
+  assert.equal(String(mint.amount1Min), '0');
 });
 
 for (const [name, liquidity] of [['v4 decrease-liquidity 50%', V4_LIQUIDITY / 2n], ['v4 close-keep-assets', V4_LIQUIDITY]]) {
