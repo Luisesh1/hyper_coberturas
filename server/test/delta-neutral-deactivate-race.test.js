@@ -1119,6 +1119,54 @@ test('4e bug 1: una evaluacion normal con la lectura fallando no abre nada ni da
   assert.equal(row.strategyState.positionMissingConsecutiveCount ?? 0, 0);
 });
 
+// Revision I-1: la posicion ilegible no pone la fila en el lazo rapido. Solo la
+// posicion esta en duda, no el LP: sin `truthPending` la fila sigue en la
+// cadencia normal (fullEvalMs) y no pide una relectura urgente del LP en cada
+// vuelta mientras dure la caida de Hyperliquid.
+test('I-1: con la posicion ilegible la evaluacion espera sin marcar truthPending (cadencia normal)', async (t) => {
+  t.mock.method(timeInRangeService, 'computeIncrementalRangeMetrics', async () => null);
+  const row = pool({ status: 'healthy', lastActualQty: 0.5, pendingForceReason: 'segment_opened', executionIntent: 'live', policyVersion: 'net_profit_v2' });
+  const ex = fakeExchange(0.5);
+  const svc = service(row, ex);
+  unreadable(svc, ex);
+  const truthReasons = [];
+  svc._refreshProtectionTruth = async (_p, opts = {}) => { truthReasons.push(opts.reason); return null; };
+
+  for (let i = 0; i < 3; i += 1) await svc.evaluateProtection(row).catch(() => null);
+
+  assert.deepEqual(ex.orders, []);
+  assert.equal(row.strategyState.status, 'reconciling');
+  assert.equal(row.strategyState.lastDecisionReason, 'position_unconfirmed');
+  assert.notEqual(row.strategyState.truthPending, true, 'la posicion ilegible no es una duda del LP');
+  assert.ok(!truthReasons.some((r) => String(r).startsWith('truth_pending')), `sin relectura urgente por truthPending: ${truthReasons.join(',')}`);
+
+  // El gate del tick: recien evaluada, la fila no vuelve a tocar hasta fullEvalMs.
+  // (Sin la senal forzada del tramo, que tiene su propio motivo para ir rapido.)
+  svc.lastEvalAt.set(row.id, Date.now());
+  svc._getHybridMarketContext = async () => null;
+  const settled = { ...row, strategyState: { ...row.strategyState, pendingForceReason: null } };
+  assert.equal(await svc._tickProtection(settled), null, 'no entra en el lazo de 2 s');
+});
+
+test('I-1: una ausencia limpia sin confirmar si sigue pidiendo la relectura rapida', async (t) => {
+  t.mock.method(timeInRangeService, 'computeIncrementalRangeMetrics', async () => null);
+  const row = pool({ status: 'healthy', lastActualQty: 0.5, pendingForceReason: 'segment_opened', executionIntent: 'live', policyVersion: 'net_profit_v2' });
+  const ex = fakeExchange(0);
+  const svc = service(row, ex);
+  svc._refreshProtectionTruth = async () => null;
+  const real = ex.hl.getPosition;
+  let reads = 0;
+  // Primera lectura vacia y limpia; la relectura del mismo tick, tambien. La
+  // confirmacion necesita dos evaluaciones: en la primera queda sin confirmar.
+  ex.hl.getPosition = async (...args) => { reads += 1; return real(...args); };
+
+  await svc.evaluateProtection(row).catch(() => null);
+
+  assert.ok(reads > 0);
+  assert.equal(row.strategyState.positionMissingConsecutiveCount, 1);
+  assert.equal(row.strategyState.truthPending, true, 'el camino de siempre no cambia');
+});
+
 test('4e: con la cantidad ya leida (contexto de la evaluacion) cierra esa cantidad sin releer antes', async (t) => {
   t.mock.method(timeInRangeService, 'computeIncrementalRangeMetrics', async () => null);
   const row = pool({ status: 'healthy' });
