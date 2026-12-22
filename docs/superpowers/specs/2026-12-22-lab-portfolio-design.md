@@ -8,7 +8,7 @@ Hoy una prueba del Laboratorio corre una estrategia sobre **un** activo, sin cue
 
 ## Objetivos
 
-1. Lanzar desde la pestaña Pruebas una prueba de **cartera**: misma versión de estrategia, mismos parámetros, mismo timeframe y periodo, **de 2 a 8 activos** de Hyperliquid (incluye mercados `dex:ACTIVO` como los índices).
+1. Lanzar desde la pestaña Pruebas una prueba de **cartera**: misma versión de estrategia, mismos parámetros, mismo timeframe y periodo, **de 2 a 12 activos** de Hyperliquid (incluye mercados `dex:ACTIVO` como los índices).
 2. Ver el **desempeño combinado** de una cuenta compartida: resultado neto, peor caída, ganadas, operaciones, ganado por dólar perdido, media por operación, curva de la cuenta, y el aporte de cada activo.
 3. Que el resultado respete lo que una cuenta cross permite: una entrada sin margen libre no se abre, y se avisa si la cuenta se habría liquidado.
 4. Disponible también para aplicaciones externas por MCP.
@@ -36,8 +36,13 @@ Hoy una prueba del Laboratorio corre una estrategia sobre **un** activo, sin cue
 
 ### Petición
 
-- Nuevo tipo de experimento `portfolio`. `config` lleva `assets` (lista de 2 a 8, sin repetidos; la misma validación de nombre que `asset`) en lugar de `asset`; el resto de campos son los de una prueba normal (`timeframe`, `from`, `to`, `sizingMode`, `sizeUsd`, `pctEquity`, `leverage`, `marginMode`, SL/TP, comisión, deslizamiento).
-- `sizeUsd` es el **capital inicial de la cuenta compartida** en modo `pct_equity` (igual que hoy), o el tamaño fijo por operación en modo `usd`. En modo `usd` el capital inicial de la cuenta es un campo nuevo `accountUsd` (obligatorio en cartera con modo `usd`). **(decisión propia)**
+- Nuevo tipo de experimento `portfolio`. `config` lleva `assets` (lista de 2 a 12, sin repetidos; la misma validación de nombre que `asset`) en lugar de `asset`; el resto de campos son los de una prueba normal (`timeframe`, `from`, `to`, `sizingMode`, `sizeUsd`, `pctEquity`, `leverage`, `marginMode`, SL/TP, comisión, deslizamiento).
+- **Monto de la entrada** (cambio pedido por la persona dueña tras ver la maqueta, 2026-12-22), dos modos:
+  - `pct_equity`: **porcentaje del valor realizado de la cuenta** = capital inicial + PnL realizado de lo ya cerrado (comisiones y funding incluidos; una salida parcial ya cobrada cuenta como realizada), **sin** el PnL no realizado de las posiciones abiertas. `sizeUsd` es el capital inicial de la cuenta compartida (igual que hoy).
+  - `usd`: **valor fijo** por entrada en `sizeUsd`; el capital inicial de la cuenta es el campo nuevo `accountUsd` (obligatorio en cartera con modo `usd`).
+  - El monto es el **nocional** de la posición; margen requerido = nocional / `leverage` (como en una prueba de un activo, donde el apalancamiento no multiplica el tamaño). El margen y la liquidación sí usan el patrimonio completo (con lo no realizado).
+- **Límites** (opcionales, enteros ≥ 1): `maxOpenTrades`, máximo de posiciones abiertas a la vez en toda la cuenta; `maxRiskTrades` (≤ `maxOpenTrades` si van los dos), máximo de posiciones **en riesgo**. Una posición está en riesgo mientras su stop actual no ha pasado su precio de entrada: largo con SL < entrada, corto con SL > entrada, o sin SL. Con el SL en la entrada o más allá (largo SL ≥ entrada; corto SL ≤ entrada) deja de contar y libera un hueco desde ese momento. Un stop fijo de la configuración (`stopLossPct`) nunca pasa la entrada: esas operaciones siguen en riesgo hasta cerrarse. Una entrada que superaría un límite se rechaza (no se encola ni se abre después). El historial del stop sale de las operaciones del tramo (`stop: [{ from, to, price }]`, ya guardado).
+- Una posición por activo a la vez, como en el motor: el límite de abiertas cuenta posiciones de activos distintos.
 - `marginMode` en cartera solo admite `cross`. **(decisión propia)**
 - Límite de velas: la suma de las velas de todos los tramos cuenta contra el límite existente por experimento; si se excede, error claro que dice cuántos activos o qué periodo caben.
 
@@ -52,8 +57,8 @@ Hoy una prueba del Laboratorio corre una estrategia sobre **un** activo, sin cue
 
 1. Línea de tiempo: unión ordenada de las marcas de vela de todos los tramos, en el **periodo común** (intersección de lo que cada activo realmente cubre). Si un activo cubre menos que lo pedido, el combinado usa el periodo común y lo dice ("ADA solo tiene datos desde …"). Si un activo no tiene datos en el periodo, error con su nombre. **(decisión propia)**
 2. Patrimonio = capital inicial + PnL realizado + PnL no realizado de las posiciones abiertas (escalado), en cada marca.
-3. Entrada: tamaño = `pctEquity` × patrimonio de ese instante (modo `pct_equity`) o `sizeUsd` (modo `usd`). Margen requerido = nocional / `leverage`. Si margen requerido > margen libre (patrimonio − margen en uso), la entrada **se rechaza**: esa operación no existe en el combinado y se cuenta en "entradas rechazadas por margen". No se reduce el tamaño. **(decisión propia)**
-4. Varias entradas en la misma marca: orden estable y documentado (por orden de `assets` en la petición).
+3. Entrada: tamaño = `pctEquity` × valor realizado de la cuenta (modo `pct_equity`) o `sizeUsd` (modo `usd`). Margen requerido = nocional / `leverage`. Comprobaciones, en este orden: máximo de abiertas, máximo en riesgo (la nueva se evalúa con su SL inicial), y margen: si margen requerido > margen libre (patrimonio − margen en uso), **se rechaza**. Una rechazada no existe en el combinado y se cuenta por motivo: margen, límite de operaciones abiertas o límite de operaciones en riesgo. No se reduce el tamaño. **(decisión propia, salvo los límites)**
+4. En cada marca: primero los cambios de stop y los cierres de esa marca (liberan huecos), después las entradas, en orden estable y documentado (por orden de `assets` en la petición).
 5. Cada operación aceptada escala PnL, comisiones y funding por (tamaño combinado / tamaño de referencia del tramo).
 6. Liquidación: en cada marca, si patrimonio ≤ margen de mantenimiento total (por posición: nocional / (2 × apalancamiento máximo del activo), con el apalancamiento máximo del universo de Hyperliquid), la cuenta se da por **liquidada**: todas las posiciones se cierran con el patrimonio en 0, no hay más entradas, y el resultado lo dice con la fecha. Es una aproximación con cierres de vela y así se rotula. **(decisión propia)**
 7. Dinero: aritmética determinista; redondeo solo al presentar.
@@ -61,14 +66,14 @@ Hoy una prueba del Laboratorio corre una estrategia sobre **un** activo, sin cue
 ### Resultado combinado
 
 - Métricas con las mismas definiciones que una prueba normal (resultado neto, peor caída, ganadas, operaciones, ganado por dólar perdido, media por operación, patrimonio final), calculadas sobre la cuenta compartida.
-- Propias de la cartera: pico de uso de margen (% del patrimonio), entradas rechazadas por margen, liquidación (sí/no y fecha), periodo común y cobertura por activo, máximo de posiciones simultáneas.
+- Propias de la cartera: pico de uso de margen (% del patrimonio), entradas rechazadas por motivo (margen, límite de abiertas, límite en riesgo), pico de posiciones abiertas a la vez y pico de posiciones en riesgo a la vez, liquidación (sí/no y fecha), periodo común y cobertura por activo, máximo de posiciones simultáneas.
 - Por activo: operaciones, ganadas, resultado neto aportado, y enlace a su tramo.
 - Curva de la cuenta (valor de la cuenta, no solo PnL) y lista de operaciones combinada con su activo.
 - Comparación honesta: junto al combinado, la suma simple de los tramos independientes, rotulada como tal, para ver la diferencia.
 
 ### Interfaz (pestaña Pruebas)
 
-- "Nueva prueba" ofrece "Un activo" (por defecto, sin cambios) y "Varios activos (cartera)": selector múltiple de 2 a 8 activos con buscador, incluidos los mercados `dex:`.
+- "Nueva prueba" ofrece "Un activo" (por defecto, sin cambios) y "Varios activos (cartera)": selector múltiple de 2 a 12 activos con buscador, incluidos los mercados `dex:`. Sección «Monto de la entrada» con «% del valor realizado» | «Valor fijo (USD)» y su campo; «Apalancamiento»; sección «Límites» con «Máximo de operaciones abiertas» y «Máximo de operaciones en riesgo» y la ayuda «Una operación deja de contar como de riesgo cuando su stop pasa el precio de entrada». Igual en el teléfono. La ayuda dice que hay una posición por activo a la vez.
 - En la lista: "Cartera N · v1" con los activos y el resultado combinado; estado y progreso "2 de 4 activos".
 - Detalle: franja de métricas combinadas, avisos (periodo común, rechazos por margen, liquidación, aproximación), curva de la cuenta, tabla por activo (cada fila abre su tramo), y operaciones.
 - Móvil diseñado explícitamente: selector de activos usable con el pulgar, tabla por activo como tarjetas, sin desbordes a 390 y 320 px.
@@ -76,7 +81,7 @@ Hoy una prueba del Laboratorio corre una estrategia sobre **un** activo, sin cue
 
 ### MCP
 
-- La herramienta de experimentos acepta el modo cartera (`assets`), con los mismos límites; `get_experiment` devuelve el combinado.
+- La herramienta de experimentos acepta el modo cartera (`assets`, `accountUsd`, `maxOpenTrades`, `maxRiskTrades`), con los mismos límites; `get_experiment` devuelve el combinado.
 
 ### Arreglo incluido (fallo visto en la captura de la persona)
 
