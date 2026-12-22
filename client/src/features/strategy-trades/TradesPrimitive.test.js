@@ -73,8 +73,8 @@ describe('layoutTrades', () => {
     const short = entry('y', 20, { position: 'aboveBar', shape: 'arrowDown', text: 'Corto', barPrice: 52 });
     const { arrows, labels } = layoutTrades({ layers: [layer('v7', { color: '#3b82f6', markers: [entry('x', 10), short], links: [], riskLines: [] })], ...view });
     expect(arrows.map(({ direction, color }) => [direction, color])).toEqual([[1, '#4ade80'], [-1, '#f87171']]);
-    expect(labels.find((l) => l.text === 'Largo').color).toBe('#4ade80');
-    expect(labels.find((l) => l.text === 'Corto').color).toBe('#f87171');
+    expect(labels.find((l) => l.text === 'v7 Largo').color).toBe('#4ade80');
+    expect(labels.find((l) => l.text === 'v7 Corto').color).toBe('#f87171');
   });
 
   it('las de un bot dicen siempre si son «Real» o «Sombra», y sus flechas tienen otra forma', () => {
