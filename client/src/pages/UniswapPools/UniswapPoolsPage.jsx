@@ -15,6 +15,7 @@ import PoolCard from './components/PoolCard';
 import ProtectedPoolCard from './components/ProtectedPoolCard';
 import ApplyProtectionModal from './components/ApplyProtectionModal';
 import PositionActionModal from './components/PositionActionModal';
+import PendingRedeploysBanner from './components/PendingRedeploysBanner';
 import UnifiedLpWizard from '../../features/lp-wizard/UnifiedLpWizard';
 import SkeletonCard from './components/SkeletonCard';
 import WalletConnectSetupModal from '../../components/shared/WalletConnectSetupModal';
@@ -65,6 +66,8 @@ export default function UniswapPoolsPage() {
   const [activeTab, setActiveTab] = useState('results');
   const [showInactiveProtected, setShowInactiveProtected] = useState(false);
   const [activeAction, setActiveAction] = useState(null);
+  // Al cerrar el modal se vuelven a pedir los redespliegues pendientes.
+  const [redeployRefreshKey, setRedeployRefreshKey] = useState(0);
   const [showSmartCreate, setShowSmartCreate] = useState(false);
   const { dialog, confirm } = useConfirmAction();
   const walletConn = useWalletConnection() || EMPTY_WALLET_CONNECTION;
@@ -337,6 +340,21 @@ export default function UniswapPoolsPage() {
     setActiveAction({ action, pool });
   }, []);
 
+  // Redespliegue v3 entre fases: el LP viejo ya está vacío, así que el modal
+  // abre con una posición mínima y directo en "falta crear la posición nueva".
+  const handleContinueRedeploy = useCallback((row) => {
+    setActiveAction({
+      action: row.action,
+      pool: { identifier: row.positionIdentifier, network: row.network, version: row.version, owner: row.walletAddress },
+      pendingRedeploy: row,
+    });
+  }, []);
+
+  const handleCloseAction = useCallback(() => {
+    setActiveAction(null);
+    setRedeployRefreshKey((key) => key + 1);
+  }, []);
+
   const handleClaimFinalized = useCallback(() => {
     refreshVisibleData().catch(() => {});
   }, [refreshVisibleData]);
@@ -427,6 +445,7 @@ export default function UniswapPoolsPage() {
       {result?.warnings?.length > 0 && (
         <div className={styles.notice}>{result.warnings.join(' · ')}</div>
       )}
+      <PendingRedeploysBanner onContinue={handleContinueRedeploy} refreshKey={redeployRefreshKey} />
 
       {/* Tabs */}
       <div className={styles.tabBar}>
@@ -585,7 +604,9 @@ export default function UniswapPoolsPage() {
           sendTransaction={walletConn.sendTransaction}
           waitForTransactionReceipt={walletConn.waitForTransactionReceipt}
           defaults={positionActionDefaults}
-          onClose={() => setActiveAction(null)}
+          pendingRedeploy={activeAction.pendingRedeploy || null}
+          ownerAddress={activeAction.pendingRedeploy?.walletAddress || null}
+          onClose={handleCloseAction}
           onFinalized={handleClaimFinalized}
         />
       )}
