@@ -247,6 +247,8 @@ function createRedeployService({
         tokenId: String(found.tokenId),
         txHash: found.txHash || row.mintTxHash || null,
         burned: found.burned === true,
+        // NFT nuevo quemado: la protección (si la hay) quedó en el LP viejo.
+        protectionOnOldLp: found.burned === true ? (await withAbandonEffect(row)).abandonEffect !== 'none' : null,
       };
     }
     if (found.status === 'pending') {
@@ -278,6 +280,7 @@ function createRedeployService({
       // Sin finalize si el NFT nuevo ya no existe: migraría la protección a él.
       finalize: settled.txHash && !settled.burned ? { txHashes: [...row.withdrawTxHashes, settled.txHash] } : null,
       burned: settled.burned,
+      protectionOnOldLp: settled.protectionOnOldLp,
     };
   }
 
