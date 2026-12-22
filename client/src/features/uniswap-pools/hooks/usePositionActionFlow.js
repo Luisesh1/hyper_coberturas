@@ -199,7 +199,15 @@ export function usePositionActionFlow({
     setRedeploy(null);
     setRedeployOutcome('redeployed');
     setNewPositionIdentifier(data.newPositionIdentifier ?? data.redeploy?.newPositionIdentifier ?? null);
-    let result = { status: 'done', alreadyMinted: true, newPositionIdentifier: data.newPositionIdentifier ?? null };
+    const base = {
+      alreadyMinted: true,
+      newPositionIdentifier: data.newPositionIdentifier ?? null,
+      oldPositionIdentifier: data.positionIdentifier ?? null,
+      // El servidor ya movió la protección al LP nuevo (o no pudo: false).
+      protectionMigrated: data.protectionMigrated ?? null,
+    };
+    let result = { status: 'done', ...base };
+    let finalized = false;
     if (data.finalize?.txHashes?.length) {
       try {
         const response = await uniswapApi.finalizePositionAction(data.action || action, {
@@ -209,14 +217,20 @@ export function usePositionActionFlow({
           positionIdentifier: data.positionIdentifier,
           txHashes: data.finalize.txHashes,
         });
-        result = { ...response, alreadyMinted: true, newPositionIdentifier: data.newPositionIdentifier ?? null };
+        result = { ...response, ...base };
+        finalized = true;
       } catch (err) {
-        setError(`La posición nueva ya existe, pero no se pudo actualizar la protección (${err.message}). `
-          + 'Revisala en la lista de pools.');
+        // Solo importa si el servidor tampoco movió la protección.
+        if (data.protectionMigrated === false) {
+          result = { ...result, protectionMigrated: false };
+        }
+        console.warn('finalize del LP ya creado falló', err);
       }
     }
     setFinalResult(result);
-    onFinalized?.(result);
+    // Sin finalize no hay resultado que registrar (el orquestador lo
+    // reconcilia solo); avisarlo daría una verificación falsa.
+    if (finalized) onFinalized?.(result);
     setStep(POSITION_ACTION_STEP.DONE);
     return result;
   }, [action, onFinalized]);

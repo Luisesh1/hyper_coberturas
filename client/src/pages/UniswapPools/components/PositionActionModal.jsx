@@ -18,6 +18,29 @@ function humanizeKey(key) {
   return key.replace(/([a-z0-9])([A-Z])/g, '$1 $2');
 }
 
+// Qué pasa con la cobertura al dejar los fondos, según quién gestiona el LP
+// (abandonEffect del servidor).
+const ABANDON_TEXT = {
+  closes_hedge: {
+    confirm: 'No se crea la posición nueva: se apaga la protección y se cierra el hedge de este LP.',
+    confirmButton: 'Sí, cerrar el hedge y dejar los fondos',
+    deadline: 'se apaga la protección y se cierra el hedge',
+    noDeadline: 'La protección sigue activa hasta que continúes o dejes los fondos en la wallet.',
+  },
+  protection_stays: {
+    confirm: 'No se crea la posición nueva. La protección de este LP no se toca: el hedge sigue abierto. Si ya no lo querés, desactivala desde la protección.',
+    confirmButton: 'Sí, dejar los fondos en la wallet',
+    deadline: 'la protección no se toca y el hedge sigue abierto',
+    noDeadline: 'La protección sigue activa hasta que continúes o dejes los fondos en la wallet.',
+  },
+  none: {
+    confirm: 'No se crea la posición nueva.',
+    confirmButton: 'Sí, dejar los fondos en la wallet',
+    deadline: 'se cierra sin crear la posición nueva',
+    noDeadline: 'Queda pendiente hasta que continúes o dejes los fondos en la wallet.',
+  },
+};
+
 function SummaryRows({ data }) {
   if (!data) return null;
 
@@ -112,6 +135,8 @@ export default function PositionActionModal({
     handleContinueRedeploy().catch(() => {});
   }, [handleContinueRedeploy]);
   const isRedeployPhase1 = prepareData?.quoteSummary?.redeploy?.phase === 1;
+  // Sin dato (fila de antes) se avisa de lo peor: que se cierra el hedge.
+  const abandonEffect = ABANDON_TEXT[redeploy?.abandonEffect] ? redeploy.abandonEffect : 'closes_hedge';
 
   // Si conocemos la dueña de la posición, el prepare SIEMPRE va contra ella:
   // pisarla con la wallet conectada hacía que "Reintentar" pidiera el LP a una
@@ -210,8 +235,13 @@ export default function PositionActionModal({
       return (
         <>
           <button type="button" className={ui.btnSecondary} onClick={() => setConfirmingAbandon(false)} disabled={abandoning}>Volver</button>
-          <button type="button" className={ui.btnPrimary} onClick={abandonRedeploy} disabled={abandoning}>
-            {abandoning ? 'Cerrando…' : 'Sí, cerrar el hedge y dejar los fondos'}
+          <button
+            type="button"
+            className={abandonEffect === 'closes_hedge' ? ui.btnDanger : ui.btnPrimary}
+            onClick={abandonRedeploy}
+            disabled={abandoning}
+          >
+            {abandoning ? 'Cerrando…' : ABANDON_TEXT[abandonEffect].confirmButton}
           </button>
         </>
       );
@@ -598,9 +628,7 @@ export default function PositionActionModal({
 {confirmingAbandon ? (
               <div className={`${ui.notice} ${ui.noticeWarn}`} role="alert">
                 <strong>¿Dejar los fondos en la wallet?</strong>
-                <p style={{ margin: '4px 0 0' }}>
-                  No se crea la posición nueva: se apaga la protección y se cierra el hedge de este LP.
-                </p>
+                <p style={{ margin: '4px 0 0' }}>{ABANDON_TEXT[abandonEffect].confirm}</p>
                 <p style={{ margin: '4px 0 0' }}>Los fondos se quedan en tu wallet, sin posición: no se mueve nada.</p>
               </div>
             ) : (
@@ -608,8 +636,8 @@ export default function PositionActionModal({
                 Continuar prepara la posición nueva con el precio de ahora; si no alcanza para todo, lo que sobre
                 se queda en la wallet.{' '}
                 {redeploy.abandonsAt
-                  ? `Si no lo continuás en 24 h (hasta el ${new Date(redeploy.abandonsAt).toLocaleString('es', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}), se da por abandonado: se apaga la protección y se cierra el hedge, y los fondos se quedan en la wallet.`
-                  : 'La protección sigue activa hasta que continúes o dejes los fondos en la wallet.'}
+                  ? `Si no lo continuás en 24 h (hasta el ${new Date(redeploy.abandonsAt).toLocaleString('es', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}), se da por abandonado: ${ABANDON_TEXT[abandonEffect].deadline}, y los fondos se quedan en la wallet.`
+                  : ABANDON_TEXT[abandonEffect].noDeadline}
               </p>
             )}
           </div>
@@ -634,6 +662,12 @@ export default function PositionActionModal({
                       ? `La posición nueva #${newPositionIdentifier} ya estaba creada: no hacía falta firmar nada.`
                       : 'La acción se completó correctamente.'}
               </p>
+              {finalResult?.alreadyMinted && finalResult.protectionMigrated === false && (
+                <p className={`${ui.notice} ${ui.noticeWarn}`}>
+                  La protección sigue en el LP viejo #{finalResult.oldPositionIdentifier}, que está vacío: su hedge
+                  no se ajusta. Abrí la protección y volvé a protegerla sobre #{newPositionIdentifier}.
+                </p>
+              )}
               {error && <p className={ui.errorBox}>{error}</p>}
               {finalResult?.positionChanges?.newPositionIdentifier && (
                 <p className={ui.sectionHint}>
