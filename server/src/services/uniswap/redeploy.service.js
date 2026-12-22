@@ -37,7 +37,7 @@ const {
   normalizeAddress,
 } = require('./actions/helpers');
 const onChainManager = require('../onchain-manager.service');
-const { findRedeployMint } = require('./redeploy-mint-detector');
+const { findRedeployMint, readMintTokenFloor } = require('./redeploy-mint-detector');
 const logger = require('../logger.service');
 
 // El plazo y si el vencimiento abandona (y así cierra el hedge) viven en
@@ -77,6 +77,7 @@ function createRedeployService({
   now = () => Date.now(),
   onEvent = () => {},
   findMint = findRedeployMint,
+  readFloor = readMintTokenFloor,
   timeoutAbandons = REDEPLOY_TIMEOUT_ABANDONS,
 } = {}) {
   const toDto = (row) => serialize(row, { timeoutAbandons });
@@ -124,6 +125,23 @@ function createRedeployService({
       token1: ctx.token1,
     });
     const before = await repo.findByWithdrawTxHash(userId, txHashes[0]);
+    // Piso del mint (ver redeploy-mint-detector): se lee aquí, después de
+    // minada la fase 1 y antes de que exista la fila, así que el mint de la
+    // fase 2 (que necesita la fila) siempre queda por encima. Un LP creado a
+    // mano entre el retiro y este registro queda por debajo: nunca se toma por
+    // el nuevo. Sin piso no se registra: la fila no podría distinguirlos.
+    let mintTokenFloor = before?.mintTokenFloor ?? null;
+    if (!before) {
+      try {
+        mintTokenFloor = await readFloor({
+          network: ctx.networkConfig.id, walletAddress: ctx.normalizedWallet, positionIdentifier: ctx.tokenId,
+        });
+      } catch (err) {
+        throw new ConflictError('No se pudieron leer las posiciones de la wallet para registrar el redespliegue. Reintentá en un momento: los fondos siguen en tu wallet.', {
+          code: 'REDEPLOY_WALLET_UNREAD', details: { error: err.message },
+        });
+      }
+    }
     const row = await repo.createRedeploying({
       userId,
       action,
@@ -136,6 +154,7 @@ function createRedeployService({
       withdrawTxHashes: txHashes,
       released,
       withdrawBlock: receipts[0]?.blockNumber ?? null,
+      mintTokenFloor,
       now: now(),
     });
     if (!before) emit('withdrawn', row);

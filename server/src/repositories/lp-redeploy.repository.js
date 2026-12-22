@@ -35,6 +35,7 @@ function mapRow(row) {
     newPositionIdentifier: row.new_position_identifier || null,
     mintTxHash: row.mint_tx_hash || null,
     withdrawBlock: row.withdraw_block != null ? Number(row.withdraw_block) : null,
+    mintTokenFloor: row.mint_token_floor ?? null,
     createdAt: Number(row.created_at),
     updatedAt: Number(row.updated_at),
     finishedAt: row.finished_at != null ? Number(row.finished_at) : null,
@@ -55,9 +56,10 @@ async function createRedeploying(record, executor) {
       `INSERT INTO lp_redeploys (
          user_id, action, network, version, wallet_address, position_identifier,
          tick_lower, tick_upper, slippage_bps, withdraw_tx_hashes_json, withdraw_tx_hash,
-         released_amount0_raw, released_amount1_raw, phase, created_at, updated_at, withdraw_block
+         released_amount0_raw, released_amount1_raw, phase, created_at, updated_at, withdraw_block,
+         mint_token_floor
        )
-       VALUES ($1, $2, $3, 'v3', $4, $5, $6, $7, $8, $9, $10, $11, $12, 'redeploying', $13, $13, $14)
+       VALUES ($1, $2, $3, 'v3', $4, $5, $6, $7, $8, $9, $10, $11, $12, 'redeploying', $13, $13, $14, $15)
        ON CONFLICT (user_id, withdraw_tx_hash) DO NOTHING
        RETURNING *`,
       [
@@ -66,6 +68,7 @@ async function createRedeploying(record, executor) {
         JSON.stringify(record.withdrawTxHashes), String(record.withdrawTxHashes[0]).toLowerCase(),
         String(record.released.amount0Raw), String(record.released.amount1Raw), now,
         record.withdrawBlock ?? null,
+        record.mintTokenFloor != null ? String(record.mintTokenFloor) : null,
       ]
     ));
   } catch (err) {

@@ -10,10 +10,16 @@
  * | { status: 'none' }. Si la red falla, lanza: quien llama decide (una acción
  * de la persona responde 409; el vencimiento lo deja para la próxima vuelta).
  *
- * Primero el hash del mint, si el cliente lo registró al enviarlo. Si no hay
- * hash (o la tx desapareció o revirtió), se miran las últimas posiciones de la
- * wallet: un NFT más nuevo que el viejo, del mismo pool, con los ticks de la
- * fila y liquidez. No se usa getLogs: los RPC limitan el rango de bloques.
+ * El piso (mint_token_floor) es el mayor tokenId de la wallet al registrar la
+ * fase 1. Los tokenId del PositionManager solo crecen y el mint de la fase 2
+ * solo se prepara después del registro: queda por encima del piso, y un LP que
+ * la wallet ya tenía (aunque sea del mismo pool y rango) por debajo.
+ *
+ * Primero el hash del mint, si el cliente lo registró al enviarlo; el NFT que
+ * creó tiene que ser de este pool, con este rango y por encima del piso. Si no
+ * hay hash (o la tx desapareció o revirtió), se miran todos los NFT de la
+ * wallet por encima del piso. No se usa getLogs: los RPC limitan el rango.
+ * Sin piso (filas de antes de que existiera) solo cuenta el hash.
  */
 const { ethers } = require('ethers');
 const { V3_POSITION_MANAGER_ABI } = require('./abis');
@@ -22,7 +28,6 @@ const onChainManager = require('../onchain-manager.service');
 
 const TRANSFER_TOPIC = ethers.id('Transfer(address,address,uint256)');
 const ZERO_TOPIC = ethers.zeroPadValue('0x', 32);
-const MAX_SCAN = 10;
 
 function mintedTokenFromReceipt(receipt, positionManagerAddress, walletAddress) {
   const walletTopic = ethers.zeroPadValue(walletAddress.toLowerCase(), 32);
@@ -40,43 +45,96 @@ const samePool = (a, b) => String(a.token0).toLowerCase() === String(b.token0).t
   && String(a.token1).toLowerCase() === String(b.token1).toLowerCase()
   && Number(a.fee) === Number(b.fee);
 
-async function detectMint(row, { provider, positionManager, positionManagerAddress, maxScan = MAX_SCAN }) {
+/** Mayor tokenId de la wallet; nunca menos que el LP retirado. */
+function tokenFloorOf(ownedIds, oldTokenId) {
+  let floor = BigInt(oldTokenId);
+  for (const id of ownedIds) if (BigInt(id) > floor) floor = BigInt(id);
+  return floor.toString();
+}
+
+async function detectMint(row, { provider, positionManager, positionManagerAddress, listOwned }) {
   const wallet = row.walletAddress;
+  const oldId = BigInt(row.positionIdentifier);
+  const floor = row.mintTokenFloor != null ? BigInt(row.mintTokenFloor) : null;
+  let old;
+  const oldPosition = async () => {
+    if (old === undefined) old = await positionManager.positions(oldId).catch(() => null);
+    return old;
+  };
+  // Del mismo pool que el LP retirado, con el rango de la fila y nuevo. La
+  // liquidez no importa: un LP nuevo vaciado después igual se minteó.
+  const isRedeployMint = async (tokenId) => {
+    if (tokenId <= (floor ?? oldId)) return false;
+    const position = await positionManager.positions(tokenId);
+    if (Number(position.tickLower) !== row.tickLower || Number(position.tickUpper) !== row.tickUpper) return false;
+    const previous = await oldPosition();
+    return !previous || samePool(previous, position);
+  };
+
   if (row.mintTxHash) {
     const receipt = await provider.getTransactionReceipt(row.mintTxHash);
     if (receipt && Number(receipt.status) === 1) {
       const tokenId = mintedTokenFromReceipt(receipt, positionManagerAddress, wallet);
-      if (tokenId) return { status: 'minted', tokenId, txHash: row.mintTxHash };
+      if (tokenId && await isRedeployMint(BigInt(tokenId))) return { status: 'minted', tokenId, txHash: row.mintTxHash };
     }
     if (!receipt && await provider.getTransaction(row.mintTxHash)) {
       return { status: 'pending', txHash: row.mintTxHash };
     }
   }
 
-  const oldId = BigInt(row.positionIdentifier);
-  const old = await positionManager.positions(oldId).catch(() => null);
-  const balance = BigInt(await positionManager.balanceOf(wallet));
-  const lowest = balance > BigInt(maxScan) ? balance - BigInt(maxScan) : 0n;
-  for (let index = balance - 1n; index >= lowest; index -= 1n) {
-    const tokenId = BigInt(await positionManager.tokenOfOwnerByIndex(wallet, index));
-    if (tokenId <= oldId) continue;
-    const position = await positionManager.positions(tokenId);
-    if (Number(position.tickLower) !== row.tickLower || Number(position.tickUpper) !== row.tickUpper) continue;
-    if (BigInt(position.liquidity) === 0n) continue;
-    if (old && !samePool(old, position)) continue;
-    return { status: 'minted', tokenId: tokenId.toString(), txHash: null };
+  if (floor === null) return { status: 'none' };
+  const candidates = (await listOwned(wallet))
+    .map((id) => BigInt(id))
+    .filter((id) => id > floor)
+    .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+  for (const tokenId of candidates) {
+    if (await isRedeployMint(tokenId)) return { status: 'minted', tokenId: tokenId.toString(), txHash: null };
   }
   return { status: 'none' };
 }
 
-async function findRedeployMint(row) {
-  const networkConfig = getNetworkConfig(row.network);
+// Todos los tokenId de la wallet, en lotes de Multicall3: el orden del índice
+// no sirve (al quemar o transferir un NFT, ERC721Enumerable lo reordena).
+async function listOwnedTokenIds({ networkConfig, positionManager, positionManagerAddress, wallet }) {
+  const balance = Number(await positionManager.balanceOf(wallet));
+  const ids = [];
+  for (let start = 0; start < balance; start += 100) {
+    const calls = [];
+    for (let index = start; index < Math.min(balance, start + 100); index += 1) {
+      calls.push({ target: positionManagerAddress, abi: V3_POSITION_MANAGER_ABI, method: 'tokenOfOwnerByIndex', args: [wallet, index] });
+    }
+    const results = await onChainManager.aggregate({ networkConfig, calls, scope: 'uniswap-redeploy' });
+    for (const result of results) {
+      if (!result.success) throw new Error('No se pudo leer un NFT de la wallet');
+      ids.push(BigInt(result.value));
+    }
+  }
+  return ids;
+}
+
+function chainDeps(network) {
+  const networkConfig = getNetworkConfig(network);
   const provider = getProvider(networkConfig);
   const positionManagerAddress = normalizeAddress(networkConfig.deployments.v3.positionManager, 'positionManager');
   const positionManager = onChainManager.getContract({
     runner: provider, address: positionManagerAddress, abi: V3_POSITION_MANAGER_ABI,
   });
-  return detectMint(row, { provider, positionManager, positionManagerAddress });
+  return {
+    provider,
+    positionManager,
+    positionManagerAddress,
+    listOwned: (wallet) => listOwnedTokenIds({ networkConfig, positionManager, positionManagerAddress, wallet }),
+  };
 }
 
-module.exports = { findRedeployMint, detectMint, mintedTokenFromReceipt };
+async function findRedeployMint(row) {
+  return detectMint(row, chainDeps(row.network));
+}
+
+/** Piso del mint: el mayor tokenId de la wallet al registrar la fase 1. */
+async function readMintTokenFloor({ network, walletAddress, positionIdentifier }) {
+  const { listOwned } = chainDeps(network);
+  return tokenFloorOf(await listOwned(walletAddress), positionIdentifier);
+}
+
+module.exports = { findRedeployMint, readMintTokenFloor, detectMint, tokenFloorOf, mintedTokenFromReceipt };
