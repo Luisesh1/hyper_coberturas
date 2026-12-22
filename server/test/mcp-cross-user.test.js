@@ -89,7 +89,7 @@ test('cada herramienta del registro, con lo de otra persona: como si no existier
   const stranger = await connect(beto, ['read', 'research', 'propose']);
   // Otra conexión de Beto para las sombras y el paso a real: con una sola se pasaría de las 60 por minuto.
   const second = await connect(beto, ['read', 'research', 'propose']);
-  const LATER = ['start_shadow', 'stop_shadow', 'propose_live'];
+  const LATER = ['start_shadow', 'stop_shadow', 'propose_live', 'get_shadows'];
   const run = await stranger.ok('run_experiment', { versionId: 1002, idempotencyKey: 'de-beto', config: PERIOD });
   const betoRun = await finish(run.experimentId);
 
@@ -121,6 +121,7 @@ test('cada herramienta del registro, con lo de otra persona: como si no existier
     // Una versión, una sombra o un bot real de Ana: igual que lo que no existe.
     start_shadow: [[{ versionId: 1001, idempotencyKey: 'sombra', ...SHADOW }, { versionId: MISSING, idempotencyKey: 'sombra', ...SHADOW }]],
     stop_shadow: [[{ shadowId: a.shadow }, { shadowId: MISSING }], [{ shadowId: 1 }, { shadowId: MISSING }]],
+    get_shadows: [[{ shadowId: a.shadow }, { shadowId: MISSING }], [{ shadowId: 1 }, { shadowId: MISSING }]],
     propose_live: [[{ shadowId: a.shadow }, { shadowId: MISSING }], [{ shadowId: 1 }, { shadowId: MISSING }]],
     record_decision: [
       [{ versionId: 1001, decision: 'descartar', reason: 'porque sí' }, { versionId: MISSING, decision: 'descartar', reason: 'porque sí' }],
@@ -147,6 +148,11 @@ test('cada herramienta del registro, con lo de otra persona: como si no existier
     get_bot_status: async () => {
       const result = await stranger.call('get_bot_status');
       assert.deepEqual(result.data.items, []);
+      return result;
+    },
+    get_shadows: async () => {
+      const result = await second.call('get_shadows');
+      assert.deepEqual(result.data.items, [], 'las sombras de Ana no aparecen');
       return result;
     },
     create_strategy: async () => {

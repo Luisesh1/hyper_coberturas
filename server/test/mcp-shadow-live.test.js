@@ -67,8 +67,23 @@ test('start_shadow, propose_live y stop_shadow: dinero simulado y una solicitud 
   const { rows: [request] } = await pool.query('SELECT status, bot_id, decision_id, created_by_grant_id FROM live_requests WHERE id = $1', [proposed.requestId]);
   assert.deepEqual(request, { status: 'pending', bot_id: null, decision_id: null, created_by_grant_id: grantId });
 
+  // get_shadows: la lista de la persona y una sola, con estado, huecos y evidencia.
+  const listed = await ok('get_shadows');
+  assert.deepEqual(listed.items.map(({ shadowId, status }) => [shadowId, status]), [[shadow.shadowId, 'active']]);
+  const one = (await ok('get_shadows', { shadowId: shadow.shadowId })).items[0];
+  assert.deepEqual(one.gaps, { count: 0, hours: 0, reasons: [] });
+  assert.deepEqual(Object.keys(one.evidence).sort(), ['activeDays', 'closedOperations', 'fundingComplete', 'gapHours']);
+  assert.equal(one.stoppedByApp, false);
+  const gap = (from, hours, reason) => ({ from, to: from + (hours * 3_600_000), missingCandles: hours, reason, detectedAt: from });
+  await pool.query(`UPDATE bot_instances SET shadow_state_json = jsonb_set(shadow_state_json, '{gaps}', $2::jsonb) WHERE id = $1`,
+    [shadow.shadowId, JSON.stringify([gap(1_000, 2, 'market_silent'), gap(90_000_000, 1, 'source_missing'), gap(99_000_000, 1, 'market_silent')])]);
+  assert.deepEqual((await ok('get_shadows', { shadowId: shadow.shadowId })).items[0].gaps, { count: 3, hours: 4, reasons: ['market_silent', 'source_missing'] });
+  assert.doesNotMatch(JSON.stringify(listed), /Cuenta de Ana|0x1|accountId/);
+  assert.equal((await fails('get_shadows', { shadowId: 1 })).code, 'NOT_FOUND', 'un bot real no es una sombra');
+
   const stopped = await ok('stop_shadow', { shadowId: shadow.shadowId });
   assert.equal(stopped.status, 'stopped');
+  assert.equal(stopped.stoppedByApp, true);
   assert.equal((await ok('stop_shadow', { shadowId: shadow.shadowId })).status, 'stopped', 'repetirla no cambia nada');
   const { rows: [byApp] } = await pool.query(
     `SELECT b.shadow_state_json->'stoppedBy' AS by, g.client_name FROM bot_instances b JOIN agent_grants g ON g.id = $2 WHERE b.id = $1`,
@@ -198,7 +213,7 @@ test('con todos los permisos, un token de aplicación no llega a un bot real por
     run_sweep: { versionId: 1001, idempotencyKey: 's', kind: 'sweep', ranges: { period: { values: [10, 20] } }, config: PERIOD },
     cancel_experiment: { experimentId: 1 }, record_decision: { versionId: 1001, decision: 'continuar', reason: 'sigue' },
     start_shadow: { versionId: 1001, idempotencyKey: 'otra', ...SHADOW },
-    stop_shadow: { shadowId: 1 }, propose_live: { shadowId: 1 },
+    stop_shadow: { shadowId: 1 }, propose_live: { shadowId: 1 }, get_shadows: { shadowId: 1 },
   };
   assert.deepEqual(Object.keys(args).sort(), CATALOG.map(({ name }) => name).sort(), 'cada herramienta del registro necesita su caso aquí');
   for (const [name, input] of Object.entries(args)) await call(name, input);

@@ -172,6 +172,15 @@ const deployUrl = ({ strategyId, strategyVersionId, versionId, asset }) => `${co
   + `?version=${strategyVersionId ?? versionId}&activo=${encodeURIComponent(asset)}`;
 
 /** Una sombra: sin cuenta (no tiene) y con lo que cuenta como evidencia para pasar a real. */
+function summarizeGaps(gaps) {
+  const ms = gaps.reduce((total, gap) => total + Math.max(0, Number(gap.to) - Number(gap.from)), 0);
+  return {
+    count: gaps.length,
+    hours: Math.round((ms / 3_600_000) * 100) / 100,
+    reasons: [...new Set(gaps.map(({ reason }) => String(reason ?? 'unknown').slice(0, 40)))].slice(0, 10),
+  };
+}
+
 function presentShadowFor(bot) {
   const { evidence } = shadowRuntime.presentShadow(bot);
   return {
@@ -192,9 +201,13 @@ function presentShadowFor(bot) {
       closedOperations: evidence.closedOperations,
       fundingComplete: evidence.fundingComplete,
     },
+    // Periodos sin velas: no cuentan como evidencia. Los motivos, sin repetir.
+    gaps: summarizeGaps(bot.shadow.gaps ?? []),
     hasError: bot.lastError !== null,
     startedAt: iso(bot.shadow.startedAt),
     stoppedAt: iso(bot.shadow.stoppedAt),
+    // La detuvo una aplicación (esta u otra), no la persona.
+    stoppedByApp: bot.shadow.stoppedBy != null,
     lastCandleAt: iso(bot.lastCandleAt),
     labUrl: deployUrl(bot),
   };
@@ -444,6 +457,12 @@ async function startShadow({ userId, grantId }, { idempotencyKey, ...input }) {
   return presentShadowFor(await shadowRuntime.startShadow(userId, input, { agent: { grantId, idempotencyKey } }));
 }
 
+/** Las sombras de la persona, o una con shadowId (ajena o inexistente, NOT_FOUND). */
+async function getShadows({ userId }, { shadowId, cursor: from }) {
+  const shadows = shadowId ? [await shadowRuntime.getShadow(userId, shadowId)] : await shadowRuntime.listShadows(userId);
+  return pageItems(shadows, from, presentShadowFor);
+}
+
 async function stopShadow({ userId, grantId }, { shadowId }) {
   return presentShadowFor(await shadowRuntime.stopShadow(userId, shadowId, { agent: { grantId } }));
 }
@@ -528,6 +547,12 @@ const TOOLS = {
     description: 'Estado de los bots de la persona, o de uno con botId. Solo se consulta: no incluye cuenta, saldo ni tamaño.',
     input: z.strictObject({ botId: id('Id del bot.').optional(), cursor }),
     run: getBotStatus,
+  },
+  get_shadows: {
+    title: 'Ver las sombras', scope: 'read', hints: READ,
+    description: 'Las sombras de la persona (las suyas y las de sus aplicaciones), o una con shadowId: estado, periodos sin velas (gaps) y la evidencia que cuenta para pasar a real (días activos, operaciones cerradas, funding completo). Dinero simulado: sin cuenta ni órdenes.',
+    input: z.strictObject({ shadowId: id('Id de la sombra.').optional(), cursor }),
+    run: getShadows,
   },
   create_strategy: {
     title: 'Crear una estrategia', scope: 'research', hints: WRITE, audited: true,
