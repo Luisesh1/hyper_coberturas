@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef } from 'react';
+import { useState, useEffect } from 'react';
 import { useAuth } from '../../context/AuthContext';
 import { formatAccountIdentity, formatUsd } from '../../utils/hyperliquidAccounts';
 import { AccountAutocomplete } from '../shared/AccountAutocomplete';
@@ -37,7 +37,6 @@ export function HedgeForm({
   const [autoExitPct, setAutoExitPct] = useState(() => loadPct(user?.username));
   const [showPctModal, setShowPctModal] = useState(false);
   const [pctInput, setPctInput]     = useState('');
-  const pctInputRef                 = useRef(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
 
   const isLong = direction === 'long';
@@ -47,13 +46,12 @@ export function HedgeForm({
     setAutoExitPct(loadPct(user?.username));
   }, [user?.username]);
 
-  // Focus input when modal opens
-  useEffect(() => {
-    if (showPctModal) {
-      setPctInput(autoExitPct.toString());
-      setTimeout(() => pctInputRef.current?.select(), 50);
-    }
-  }, [showPctModal, autoExitPct]);
+  // El valor se carga al abrir y el campo se selecciona al montarse (onFocus):
+  // seleccionarlo con un temporizador borraba lo que se tecleaba antes de que saltara.
+  const openPctModal = () => {
+    setPctInput(autoExitPct.toString());
+    setShowPctModal(true);
+  };
 
   // Cuando autoExit esta activo, recalcula exitPrice como +/-X% del entryPrice
   useEffect(() => {
@@ -209,7 +207,7 @@ export function HedgeForm({
                 <button
                   type="button"
                   className={styles.pctEditBtn}
-                  onClick={() => setShowPctModal(true)}
+                  onClick={openPctModal}
                   title="Editar porcentaje"
                   aria-label="Editar porcentaje de auto-exit"
                 >✎</button>
@@ -362,7 +360,8 @@ export function HedgeForm({
               <label className={styles.modalLabel}>Porcentaje (%)</label>
               <div className={styles.modalInputGroup}>
                 <input
-                  ref={pctInputRef}
+                  autoFocus
+                  onFocus={(e) => e.target.select()}
                   className={styles.modalInput}
                   type="number"
                   step="0.01"
