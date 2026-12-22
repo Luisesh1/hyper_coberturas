@@ -11,13 +11,19 @@
  * mínimos son los de la banda ±slippage (mintMinimums), así que un mint
  * fallido se reintenta recalculándolos.
  *
+ * El hash del mint se guarda en cuanto se envía (markMintSent). Antes de armar
+ * otro mint o de abandonar, se mira la cadena (findMint): si el LP nuevo ya
+ * existe, el redespliegue se cierra como 'done' en vez de mintear dos veces o
+ * de cerrar la cobertura con el LP nuevo vivo.
+ *
  * Salidas: el finalize del mint lo cierra como 'done'; la persona puede dejar
  * los fondos en la wallet ('abandoned', motivo 'user'); y si nadie vuelve en
- * REDEPLOY_ABANDON_MS, abandonExpired lo cierra con motivo 'timeout'. Cada
+ * REDEPLOY_ABANDON_MS desde la última actividad, abandonExpired lo cierra con
+ * motivo 'timeout'. Cada
  * cambio se avisa con onEvent({ type, redeploy }) para que el orquestador (y,
  * a través suyo, la cobertura) sepa en qué estado está el LP.
  */
-const { ValidationError, NotFoundError } = require('../../errors/app-error');
+const { ValidationError, NotFoundError, ForbiddenError, ConflictError } = require('../../errors/app-error');
 const { getV3SwapRouterAddress } = require('./constants');
 const { buildApprovalRequirement, maybeBuildApprovalTx } = require('./tx-encoders');
 const { buildV3MintTx } = require('./tx-builders-v3');
@@ -31,6 +37,8 @@ const {
   normalizeAddress,
 } = require('./actions/helpers');
 const onChainManager = require('../onchain-manager.service');
+const { findRedeployMint } = require('./redeploy-mint-detector');
+const logger = require('../logger.service');
 
 // DECISIÓN (pendiente de confirmar por la persona): si nadie prepara la fase 2
 // en 24 h, el redespliegue se da por abandonado. Los fondos no se tocan (nada
@@ -66,6 +74,7 @@ function createRedeployService({
   loadReceipts = loadReceiptsFromChain,
   now = () => Date.now(),
   onEvent = () => {},
+  findMint = findRedeployMint,
 } = {}) {
   const listeners = [onEvent];
   const emit = (type, row) => {
@@ -88,6 +97,14 @@ function createRedeployService({
     }
     const bps = Number(normalizeSlippageBps(slippageBps, 100));
     const ctx = await loadV3PositionContext({ network, walletAddress, positionIdentifier });
+    // La wallet no está firmada por la cuenta: si otra cuenta orquesta o
+    // protege esta posición, esta no puede registrar su retiro (ni bloquear su
+    // fase 2 ni hacer que su orquestador espere).
+    if (await repo.hasOtherOwner({
+      userId, network: ctx.networkConfig.id, walletAddress: ctx.normalizedWallet, positionIdentifier: ctx.tokenId,
+    })) {
+      throw new ForbiddenError('Esta posición la gestiona otra cuenta de la app: no se puede registrar su redespliegue desde aquí');
+    }
     const receipts = await loadReceipts(ctx.networkConfig.id, txHashes);
     const released = releasedFromWithdrawReceipts({
       receipts,
@@ -98,7 +115,7 @@ function createRedeployService({
       token0: ctx.token0,
       token1: ctx.token1,
     });
-    const before = await repo.findByWithdrawTxHash(txHashes[0]);
+    const before = await repo.findByWithdrawTxHash(userId, txHashes[0]);
     const row = await repo.createRedeploying({
       userId,
       action,
@@ -110,6 +127,7 @@ function createRedeployService({
       slippageBps: bps,
       withdrawTxHashes: txHashes,
       released,
+      withdrawBlock: receipts[0]?.blockNumber ?? null,
       now: now(),
     });
     if (!before) emit('withdrawn', row);
@@ -121,6 +139,67 @@ function createRedeployService({
     if (!row) throw new NotFoundError('Redespliegue no encontrado');
     if (row.phase !== 'redeploying') throw new ValidationError(`Este redespliegue ya está ${row.phase === 'done' ? 'terminado' : 'abandonado'}`);
     return row;
+  }
+
+  async function checkChain(row) {
+    try {
+      return await findMint(row);
+    } catch (err) {
+      logger.warn('uniswap_redeploy_mint_check_failed', { redeployId: row.id, error: err.message });
+      return { status: 'unknown', error: err };
+    }
+  }
+
+  async function closeAsDone(row, { tokenId, txHash }) {
+    if (txHash && !row.mintTxHash) await repo.setMintTxHash(row.id, txHash, { now: now() });
+    const finished = await repo.finish(row.id, { phase: 'done', newPositionIdentifier: String(tokenId), now: now() });
+    if (finished) emit('done', finished);
+    return finished || row;
+  }
+
+  /**
+   * Antes de armar otro mint o de abandonar: si el LP nuevo ya está en cadena
+   * lo cierra como 'done' y lo devuelve; si hay un mint en vuelo o no se pudo
+   * mirar la cadena, 409. Con 'none', null.
+   */
+  async function settleFromChain(row) {
+    const found = await checkChain(row);
+    if (found.status === 'minted') {
+      return { row: await closeAsDone(row, found), tokenId: String(found.tokenId), txHash: found.txHash || row.mintTxHash || null };
+    }
+    if (found.status === 'pending') {
+      throw new ConflictError('El mint de la posición nueva está enviado y todavía no se confirmó. Esperá a que se mine antes de volver a intentarlo.', {
+        code: 'REDEPLOY_MINT_PENDING', details: { redeployId: row.id, mintTxHash: found.txHash },
+      });
+    }
+    if (found.status === 'unknown') {
+      throw new ConflictError('No se pudo comprobar en la red si la posición nueva ya existe. Probá de nuevo en un momento.', {
+        code: 'REDEPLOY_CHAIN_UNCHECKED', details: { redeployId: row.id },
+      });
+    }
+    return null;
+  }
+
+  function alreadyMintedResult(row, settled) {
+    return {
+      alreadyMinted: true,
+      action: row.action,
+      network: row.network,
+      version: 'v3',
+      positionIdentifier: row.positionIdentifier,
+      walletAddress: row.walletAddress,
+      newPositionIdentifier: settled.tokenId,
+      redeploy: serialize(settled.row),
+      // Con el hash del mint, el finalize normal migra la protección.
+      finalize: settled.txHash ? { txHashes: [...row.withdrawTxHashes, settled.txHash] } : null,
+    };
+  }
+
+  async function markMintSent({ userId, id, txHash }) {
+    if (typeof txHash !== 'string' || !/^0x[0-9a-fA-F]{64}$/.test(txHash)) throw new ValidationError('Hash de transacción inválido');
+    const row = await loadLive(userId, id);
+    const updated = await repo.setMintTxHash(row.id, txHash, { now: now() });
+    return serialize(updated || row);
   }
 
   // Tras un mint revertido la persona puede pedir otra banda: el slippage de
@@ -136,6 +215,10 @@ function createRedeployService({
   async function prepareMint({ userId, id, slippageBps: slippageOverride }) {
     const row = await loadLive(userId, id);
     const slippageBps = resolveSlippageBps(row, slippageOverride);
+    const settled = await settleFromChain(row);
+    if (settled) return alreadyMintedResult(row, settled);
+    // Preparar es actividad: el plazo de abandono cuenta desde aquí.
+    await repo.touch(row.id, { now: now() });
     const ctx = await loadV3PositionContext({
       network: row.network, walletAddress: row.walletAddress, positionIdentifier: row.positionIdentifier,
     });
@@ -161,6 +244,9 @@ function createRedeployService({
       amount1Desired: available.amount1Raw,
       slippageBps: BigInt(slippageBps),
     });
+    if (minimums.liquidity === 0n) {
+      throw new ValidationError('Con el precio de ahora, lo que hay no alcanza para crear liquidez en este rango. Probá con otro rango o dejá los fondos en la wallet.');
+    }
 
     const txPlan = [];
     const requiresApproval = [];
@@ -216,15 +302,17 @@ function createRedeployService({
 
   async function abandon({ userId, id, reason = 'user' }) {
     const row = await loadLive(userId, id);
+    const settled = await settleFromChain(row);
+    if (settled) return { ...alreadyMintedResult(row, settled), ...serialize(settled.row) };
     const finished = await repo.finish(row.id, { phase: 'abandoned', abandonReason: reason, now: now() });
     if (finished) emit('abandoned', finished);
     return serialize(finished || row);
   }
 
   /** El finalize de la fase 2 trae los hashes de la fase 1 delante (priorTxHashes). */
-  async function markDoneFromFinalize({ txHashes, newPositionIdentifier }) {
+  async function markDoneFromFinalize({ userId, txHashes, newPositionIdentifier }) {
     if (!Array.isArray(txHashes) || txHashes.length === 0 || !newPositionIdentifier) return null;
-    const row = await repo.findByWithdrawTxHash(txHashes[0]);
+    const row = await repo.findByWithdrawTxHash(userId, txHashes[0]);
     if (!row || row.phase !== 'redeploying') return null;
     const finished = await repo.finish(row.id, { phase: 'done', newPositionIdentifier: String(newPositionIdentifier), now: now() });
     if (finished) emit('done', finished);
@@ -237,9 +325,17 @@ function createRedeployService({
   }
 
   async function abandonExpired() {
-    const expired = await repo.listLiveCreatedBefore(now() - REDEPLOY_ABANDON_MS);
+    const expired = await repo.listLiveIdleBefore(now() - REDEPLOY_ABANDON_MS);
     const closed = [];
     for (const row of expired) {
+      // Nunca se abandona sin mirar la cadena: con el LP nuevo vivo se cierra
+      // como terminado; con un mint en vuelo o la red caída, a la próxima vuelta.
+      const found = await checkChain(row);
+      if (found.status === 'minted') {
+        closed.push(serialize(await closeAsDone(row, found)));
+        continue;
+      }
+      if (found.status !== 'none') continue;
       const finished = await repo.finish(row.id, { phase: 'abandoned', abandonReason: 'timeout', now: now() });
       if (finished) {
         emit('abandoned', finished);
@@ -252,6 +348,7 @@ function createRedeployService({
   return {
     recordWithdrawn,
     prepareMint,
+    markMintSent,
     abandon,
     markDoneFromFinalize,
     listLive,

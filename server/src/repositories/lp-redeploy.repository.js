@@ -6,6 +6,8 @@
 const db = require('../db');
 const { parseJson } = require('../utils/json');
 
+const { ConflictError } = require('../errors/app-error');
+
 function exec(executor) {
   return executor || db;
 }
@@ -31,6 +33,8 @@ function mapRow(row) {
     phase: row.phase,
     abandonReason: row.abandon_reason || null,
     newPositionIdentifier: row.new_position_identifier || null,
+    mintTxHash: row.mint_tx_hash || null,
+    withdrawBlock: row.withdraw_block != null ? Number(row.withdraw_block) : null,
     createdAt: Number(row.created_at),
     updatedAt: Number(row.updated_at),
     finishedAt: row.finished_at != null ? Number(row.finished_at) : null,
@@ -38,35 +42,55 @@ function mapRow(row) {
 }
 
 /**
- * Registra una fase 1 minada. Idempotente por el hash del retiro: repetir la
- * misma fase 1 devuelve la fila que ya existe.
+ * Registra una fase 1 minada. Idempotente por (usuario, hash del retiro):
+ * repetir la misma fase 1 devuelve la fila que ya existe. Una segunda fase 1
+ * viva de la misma persona para la misma posición es un 409 con el id de la
+ * que ya está en curso.
  */
 async function createRedeploying(record, executor) {
   const now = record.now ?? Date.now();
-  const { rows } = await exec(executor).query(
-    `INSERT INTO lp_redeploys (
-       user_id, action, network, version, wallet_address, position_identifier,
-       tick_lower, tick_upper, slippage_bps, withdraw_tx_hashes_json, withdraw_tx_hash,
-       released_amount0_raw, released_amount1_raw, phase, created_at, updated_at
-     )
-     VALUES ($1, $2, $3, 'v3', $4, $5, $6, $7, $8, $9, $10, $11, $12, 'redeploying', $13, $13)
-     ON CONFLICT (withdraw_tx_hash) DO NOTHING
-     RETURNING *`,
-    [
-      record.userId, record.action, record.network, record.walletAddress, String(record.positionIdentifier),
-      record.tickLower, record.tickUpper, record.slippageBps,
-      JSON.stringify(record.withdrawTxHashes), String(record.withdrawTxHashes[0]).toLowerCase(),
-      String(record.released.amount0Raw), String(record.released.amount1Raw), now,
-    ]
-  );
+  let rows;
+  try {
+    ({ rows } = await exec(executor).query(
+      `INSERT INTO lp_redeploys (
+         user_id, action, network, version, wallet_address, position_identifier,
+         tick_lower, tick_upper, slippage_bps, withdraw_tx_hashes_json, withdraw_tx_hash,
+         released_amount0_raw, released_amount1_raw, phase, created_at, updated_at, withdraw_block
+       )
+       VALUES ($1, $2, $3, 'v3', $4, $5, $6, $7, $8, $9, $10, $11, $12, 'redeploying', $13, $13, $14)
+       ON CONFLICT (user_id, withdraw_tx_hash) DO NOTHING
+       RETURNING *`,
+      [
+        record.userId, record.action, record.network, record.walletAddress, String(record.positionIdentifier),
+        record.tickLower, record.tickUpper, record.slippageBps,
+        JSON.stringify(record.withdrawTxHashes), String(record.withdrawTxHashes[0]).toLowerCase(),
+        String(record.released.amount0Raw), String(record.released.amount1Raw), now,
+        record.withdrawBlock ?? null,
+      ]
+    ));
+  } catch (err) {
+    if (err.code === '23505' && String(err.constraint || '').startsWith('lp_redeploys_one_live')) {
+      const live = await findLiveForPosition({
+        userId: record.userId,
+        network: record.network,
+        walletAddress: record.walletAddress,
+        positionIdentifier: record.positionIdentifier,
+      }, executor);
+      throw new ConflictError(
+        'Ya hay un redespliegue en curso para esta posición. Continuá ese o dejalo antes de empezar otro.',
+        { code: 'REDEPLOY_ALREADY_LIVE', details: { redeployId: live?.id ?? null } }
+      );
+    }
+    throw err;
+  }
   if (rows[0]) return mapRow(rows[0]);
-  return findByWithdrawTxHash(record.withdrawTxHashes[0], executor);
+  return findByWithdrawTxHash(record.userId, record.withdrawTxHashes[0], executor);
 }
 
-async function findByWithdrawTxHash(txHash, executor) {
+async function findByWithdrawTxHash(userId, txHash, executor) {
   const { rows } = await exec(executor).query(
-    'SELECT * FROM lp_redeploys WHERE withdraw_tx_hash = $1',
-    [String(txHash).toLowerCase()]
+    'SELECT * FROM lp_redeploys WHERE user_id = $1 AND withdraw_tx_hash = $2',
+    [userId, String(txHash).toLowerCase()]
   );
   return mapRow(rows[0]);
 }
@@ -90,22 +114,61 @@ async function listLiveForUser(userId, { walletAddress = null } = {}, executor) 
   return rows.map(mapRow);
 }
 
-async function findLiveForPosition({ network, walletAddress, positionIdentifier }, executor) {
+async function findLiveForPosition({ userId, network, walletAddress, positionIdentifier }, executor) {
   const { rows } = await exec(executor).query(
     `SELECT * FROM lp_redeploys
-      WHERE network = $1 AND lower(wallet_address) = lower($2) AND position_identifier = $3
+      WHERE user_id = $1 AND network = $2 AND lower(wallet_address) = lower($3) AND position_identifier = $4
         AND phase = 'redeploying'`,
-    [network, walletAddress, String(positionIdentifier)]
+    [userId, network, walletAddress, String(positionIdentifier)]
   );
   return mapRow(rows[0]);
 }
 
-async function listLiveCreatedBefore(cutoff, executor) {
+/** Vivas sin actividad (registro, preparar el mint, mint enviado) desde `cutoff`. */
+async function listLiveIdleBefore(cutoff, executor) {
   const { rows } = await exec(executor).query(
-    `SELECT * FROM lp_redeploys WHERE phase = 'redeploying' AND created_at <= $1 ORDER BY created_at ASC`,
+    `SELECT * FROM lp_redeploys WHERE phase = 'redeploying' AND updated_at <= $1 ORDER BY updated_at ASC`,
     [cutoff]
   );
   return rows.map(mapRow);
+}
+
+/** Actividad en una fila viva: el plazo de abandono vuelve a contar desde aquí. */
+async function touch(id, { now = Date.now() } = {}, executor) {
+  const { rows } = await exec(executor).query(
+    `UPDATE lp_redeploys SET updated_at = $2 WHERE id = $1 AND phase = 'redeploying' RETURNING *`,
+    [id, now]
+  );
+  return mapRow(rows[0]);
+}
+
+/** Hash del mint de la fase 2, guardado en cuanto la wallet lo envía. */
+async function setMintTxHash(id, txHash, { now = Date.now() } = {}, executor) {
+  const { rows } = await exec(executor).query(
+    `UPDATE lp_redeploys SET mint_tx_hash = $2, updated_at = $3
+      WHERE id = $1 AND phase = 'redeploying' RETURNING *`,
+    [id, String(txHash).toLowerCase(), now]
+  );
+  return mapRow(rows[0]);
+}
+
+/**
+ * ¿Hay otro usuario del que esta wallet+posición sea un LP orquestado o
+ * protegido? Es la única pertenencia que la app conoce para una wallet EVM.
+ */
+async function hasOtherOwner({ userId, network, walletAddress, positionIdentifier }, executor) {
+  const { rows } = await exec(executor).query(
+    `SELECT 1 FROM lp_orchestrators
+      WHERE user_id <> $1 AND status = 'active' AND network = $2
+        AND lower(wallet_address) = lower($3) AND active_position_identifier = $4
+     UNION ALL
+     SELECT 1 FROM protected_uniswap_pools
+      WHERE user_id <> $1 AND status = 'active' AND network = $2
+        AND lower(wallet_address) = lower($3) AND position_identifier = $4
+     LIMIT 1`,
+    [userId, network, walletAddress, String(positionIdentifier)]
+  );
+  return rows.length > 0;
 }
 
 /** Pasa una fila viva a done o abandoned. Devuelve null si ya no estaba viva. */
@@ -128,6 +191,9 @@ module.exports = {
   getForUser,
   listLiveForUser,
   findLiveForPosition,
-  listLiveCreatedBefore,
+  listLiveIdleBefore,
+  touch,
+  setMintTxHash,
+  hasOtherOwner,
   finish,
 };

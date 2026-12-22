@@ -225,6 +225,11 @@ const redeployPrepareMintSchema = z.object({
   slippageBps: z.number().int().min(1).max(5000).optional(),
 });
 
+// Fase 2: el hash del mint se guarda en cuanto se envía, antes de minarse.
+const redeployMintSentSchema = z.object({
+  txHash: z.string().regex(/^0x[0-9a-fA-F]{64}$/),
+});
+
 const positionActionFinalizeSchema = z.object({
   network: z.string().min(1),
   version: z.enum(['v3', 'v4']),
@@ -277,6 +282,7 @@ module.exports = {
   slippageBpsField,
   redeployWithdrawnSchema,
   redeployPrepareMintSchema,
+  redeployMintSentSchema,
   createProtectedPoolSchema,
   scanPoolsSchema,
   claimFeesPrepareSchema,

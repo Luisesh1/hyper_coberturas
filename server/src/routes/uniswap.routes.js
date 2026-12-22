@@ -30,6 +30,7 @@ const {
   smartCreateFundingPlanSchema,
   redeployWithdrawnSchema,
   redeployPrepareMintSchema,
+  redeployMintSentSchema,
 } = require('../schemas/uniswap.schema');
 const claimFeesService = require('../services/uniswap-claim-fees.service');
 const positionActionsService = require('../services/uniswap-position-actions.service');
@@ -256,6 +257,15 @@ router.post('/redeploys/:id/prepare-mint', validate(redeployPrepareMintSchema), 
   const args = { userId: req.user.userId, id: requireIntParam(req, 'id') };
   if (req.body?.slippageBps !== undefined) args.slippageBps = req.body.slippageBps;
   const data = await redeployService.prepareMint(args);
+  res.json({ success: true, data });
+}));
+
+// El cliente lo llama en cuanto la wallet devuelve el hash del mint: así un
+// "Reintentar" tras un finalize fallido nunca prepara un segundo mint.
+router.post('/redeploys/:id/mint-sent', validate(redeployMintSentSchema), asyncHandler(async (req, res) => {
+  const data = await redeployService.markMintSent({
+    userId: req.user.userId, id: requireIntParam(req, 'id'), txHash: req.body.txHash,
+  });
   res.json({ success: true, data });
 }));
 

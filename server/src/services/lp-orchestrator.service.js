@@ -2904,6 +2904,7 @@ class LpOrchestratorService {
   async _findLiveRedeploy(orch) {
     try {
       return await this.redeployRepo.findLiveForPosition({
+        userId: orch.userId,
         network: orch.network,
         walletAddress: orch.walletAddress,
         positionIdentifier: String(orch.activePositionIdentifier),
