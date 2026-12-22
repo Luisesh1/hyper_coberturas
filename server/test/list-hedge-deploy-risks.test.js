@@ -14,9 +14,9 @@ const skip = !DATABASE_URL && 'TEST_DATABASE_URL no definido';
 const SERVER = path.resolve(__dirname, '..');
 const SCRIPT = path.join(SERVER, 'src/scripts/list-hedge-deploy-risks.js');
 
-function runScript(url) {
+function runScript(url, env = {}) {
   return new Promise((resolve) => {
-    const child = spawn(process.execPath, ['-'], { cwd: SERVER, env: { PATH: process.env.PATH, DATABASE_URL: url } });
+    const child = spawn(process.execPath, ['-'], { cwd: SERVER, env: { PATH: process.env.PATH, DATABASE_URL: url, ...env } });
     let out = '';
     child.stdout.on('data', (d) => { out += d; });
     child.stderr.on('data', (d) => { out += d; });
@@ -139,4 +139,27 @@ test('funciona sobre el esquema de antes del despliegue (sin las columnas nuevas
     out,
   );
   assert.deepEqual(idsIn(out, 'dn_deactivation_pending'), [], out);
+});
+
+test('en resumen (log publico del despliegue) solo salen cuentas por categoria', { skip }, async (t) => {
+  const { url, db } = await withMigratedDatabase(t);
+  await seed(db);
+
+  const { code, out } = await runScript(url, { HEDGE_RISKS_SUMMARY: 'true' });
+
+  assert.equal(code, 0, out);
+  const lines = out.trim().split('\n');
+  assert.ok(lines.every((l) => /^hedge_deploy_risks_[a-z0-9_]+=\d+$/.test(l)), out);
+  const counts = Object.fromEntries(lines.map((l) => l.replace('hedge_deploy_risks_', '').split('=')).map(([k, v]) => [k, Number(v)]));
+  assert.deepEqual(counts, {
+    dynamic_token0_stable: 1,
+    static_token0_stable: 0,
+    dynamic_no_stable_pair: 0,
+    static_no_stable_pair: 1,
+    inactive_with_armed_hedges: 1,
+    dn_inactive_with_short_hint: 1,
+    dn_deactivation_pending: 1,
+    testnet_active: 1,
+    total: 6,
+  });
 });

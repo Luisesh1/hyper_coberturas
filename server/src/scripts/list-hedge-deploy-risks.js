@@ -28,6 +28,11 @@
  *   docker compose -f docker-compose.prod.yml exec -T server node - < server/src/scripts/list-hedge-deploy-risks.js
  *
  * o, ya desplegado: `node src/scripts/list-hedge-deploy-risks.js`.
+ *
+ * Con HEDGE_RISKS_SUMMARY=true imprime SOLO cuentas por categoria
+ * (`hedge_deploy_risks_dynamic_token0_stable=2`, ...): es lo que el despliegue
+ * deja en el log de Actions, que es publico (scripts/deploy/hedge-deploy-risks.sh).
+ * La lista con ids solo se saca a mano en el servidor.
  * Salida: `hedge_deploy_risks_total=N` al final. Codigo 0 si ha podido listar
  * (haya o no filas), 2 si no.
  */
@@ -192,7 +197,29 @@ async function listRisks(client, resolveDeltaNeutralOrientation) {
   return out;
 }
 
-async function main({ log = console.log } = {}) {
+// Categorias del resumen, siempre todas (tambien a 0).
+const SUMMARY_CATEGORIES = [
+  'dynamic_token0_stable', 'static_token0_stable', 'dynamic_no_stable_pair', 'static_no_stable_pair',
+  'inactive_with_armed_hedges', 'dn_inactive_with_short_hint', 'dn_deactivation_pending', 'testnet_active',
+];
+
+/** Solo cuentas por categoria: para logs que no pueden llevar detalle (Actions es publico). */
+function summarize(lines) {
+  const counts = Object.fromEntries(SUMMARY_CATEGORIES.map((key) => [key, 0]));
+  for (const l of lines) {
+    const section = l.split(' ')[0];
+    let key = section;
+    if (section === 'legacy_orientation') {
+      const mode = (l.match(/ mode=(\w+)/) || [])[1];
+      const reason = (l.match(/ reason=(\w+)/) || [])[1];
+      key = `${mode}_${reason === 'stable_token0' ? 'token0_stable' : 'no_stable_pair'}`;
+    }
+    if (key in counts) counts[key] += 1;
+  }
+  return counts;
+}
+
+async function main({ log = console.log, summary = process.env.HEDGE_RISKS_SUMMARY === 'true' } = {}) {
   const pool = new Pool({ connectionString: process.env.DATABASE_URL, max: 1, connectionTimeoutMillis: 10_000 });
   let client;
   try {
@@ -202,11 +229,16 @@ async function main({ log = console.log } = {}) {
     await client.query('BEGIN READ ONLY');
     const lines = await listRisks(client, resolveDeltaNeutralOrientation);
     await client.query('COMMIT');
-    lines.forEach((l) => log(l));
+    if (summary) {
+      for (const [key, count] of Object.entries(summarize(lines))) log(`hedge_deploy_risks_${key}=${count}`);
+    } else {
+      lines.forEach((l) => log(l));
+    }
     log(`hedge_deploy_risks_total=${lines.length}`);
     return 0;
   } catch (err) {
-    log(`hedge_deploy_risks_error=${String(err.message).replace(/\s+/g, '_').slice(0, 200)}`);
+    // En resumen, ni el texto del error: puede llevar nombres de la base.
+    log(summary ? 'hedge_deploy_risks=unavailable' : `hedge_deploy_risks_error=${String(err.message).replace(/\s+/g, '_').slice(0, 200)}`);
     return 2;
   } finally {
     client?.release();
@@ -215,8 +247,8 @@ async function main({ log = console.log } = {}) {
 }
 
 // Con `node -` (stdin) no hay require.main.
-if (require.main === module || !require.main) {
+if (require.main === module || module.id === '[stdin]') {
   main().then((code) => process.exit(code));
 }
 
-module.exports = { listRisks, main };
+module.exports = { listRisks, main, summarize, SUMMARY_CATEGORIES };
