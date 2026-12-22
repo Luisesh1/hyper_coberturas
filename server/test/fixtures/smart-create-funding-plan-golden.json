@@ -1,0 +1,2040 @@
+{
+  "v3 50/50 con WETH y USDC suficientes": {
+    "status": 200,
+    "json": {
+      "success": true,
+      "data": {
+        "network": "arbitrum",
+        "version": "v3",
+        "walletAddress": "0x00000000000000000000000000000000a11cE000",
+        "token0": {
+          "address": "0x82aF49447D8a07e3bd95BD0d56f35241523fBab1",
+          "symbol": "WETH",
+          "decimals": 18
+        },
+        "token1": {
+          "address": "0xaf88d065e77c8cC2239327C5EDb3A432268e5831",
+          "symbol": "USDC",
+          "decimals": 6
+        },
+        "currentPrice": 3000.10429,
+        "sqrtPriceX96": null,
+        "poolExists": true,
+        "initialTick": null,
+        "poolAddress": "0xC6962004f452bE9203591991D15f6b388e09E8D0",
+        "poolId": null,
+        "poolToken0Address": "0x82aF49447D8a07e3bd95BD0d56f35241523fBab1",
+        "poolToken1Address": "0xaf88d065e77c8cC2239327C5EDb3A432268e5831",
+        "requestedTokenOrderReversed": false,
+        "tickSpacing": 10,
+        "hooks": "0x0000000000000000000000000000000000000000",
+        "fee": 500,
+        "rangeLowerPrice": 2800,
+        "rangeUpperPrice": 3400,
+        "targetWeightToken0Pct": 50,
+        "gasReserve": {
+          "symbol": "ETH",
+          "reservedAmount": "0.002",
+          "reservedRaw": "2000000000000000",
+          "nativeBalanceRaw": "100000000000000000",
+          "nativeBalance": "0.1",
+          "usableNativeRaw": "98000000000000000",
+          "usableNative": "0.098"
+        },
+        "availableFundingAssets": [
+          {
+            "id": "0x82af49447d8a07e3bd95bd0d56f35241523fbab1",
+            "address": "0x82aF49447D8a07e3bd95BD0d56f35241523fBab1",
+            "symbol": "WETH",
+            "decimals": 18,
+            "balance": "1.0",
+            "balanceRaw": "1000000000000000000",
+            "usdPrice": 3000,
+            "usdValue": 3000,
+            "isNative": false,
+            "isWrappedNative": true,
+            "isStable": false,
+            "canUseForFunding": true,
+            "usableBalanceRaw": "1000000000000000000",
+            "usableBalance": "1.0"
+          },
+          {
+            "id": "0xaf88d065e77c8cc2239327c5edb3a432268e5831",
+            "address": "0xaf88d065e77c8cC2239327C5EDb3A432268e5831",
+            "symbol": "USDC",
+            "decimals": 6,
+            "balance": "3000.0",
+            "balanceRaw": "3000000000",
+            "usdPrice": 1,
+            "usdValue": 3000,
+            "isNative": false,
+            "isWrappedNative": false,
+            "isStable": true,
+            "canUseForFunding": true,
+            "usableBalanceRaw": "3000000000",
+            "usableBalance": "3000.0"
+          },
+          {
+            "id": "native",
+            "address": "native",
+            "symbol": "ETH",
+            "decimals": 18,
+            "balanceRaw": "100000000000000000",
+            "balance": "0.1",
+            "isNative": true,
+            "canUseForFunding": true,
+            "usdPrice": 3000,
+            "usdValue": 300,
+            "usableBalanceRaw": "98000000000000000",
+            "usableBalance": "0.098"
+          }
+        ],
+        "usableFundingUsd": 6300,
+        "selectedFundingAssets": [
+          {
+            "assetId": "0x82af49447d8a07e3bd95bd0d56f35241523fbab1",
+            "address": "0x82aF49447D8a07e3bd95BD0d56f35241523fBab1",
+            "symbol": "WETH",
+            "isNative": false,
+            "balance": "1.0",
+            "balanceRaw": "1000000000000000000",
+            "useAmount": "0.333333333333",
+            "useAmountRaw": "333333333333000000",
+            "usdValueUsed": 999.9999999990001,
+            "fundingRole": "direct_token0"
+          },
+          {
+            "assetId": "0xaf88d065e77c8cc2239327c5edb3a432268e5831",
+            "address": "0xaf88d065e77c8cC2239327C5EDb3A432268e5831",
+            "symbol": "USDC",
+            "isNative": false,
+            "balance": "3000.0",
+            "balanceRaw": "3000000000",
+            "useAmount": "1000.0",
+            "useAmountRaw": "1000000000",
+            "usdValueUsed": 1000,
+            "fundingRole": "direct_token1"
+          }
+        ],
+        "fundingPlan": {
+          "totalUsdTarget": 2000,
+          "deployableUsd": 2000,
+          "directValueUsd": 2000,
+          "swapValueUsd": 0,
+          "estimatedPoolValueUsd": 2000,
+          "swapCount": 0
+        },
+        "recommendedFundingSelection": [
+          {
+            "assetId": "0x82af49447d8a07e3bd95bd0d56f35241523fbab1",
+            "enabled": true
+          },
+          {
+            "assetId": "0xaf88d065e77c8cc2239327c5edb3a432268e5831",
+            "enabled": true
+          }
+        ],
+        "recommendedSwapCount": 0,
+        "wrappedNativeAddress": "0x82aF49447D8a07e3bd95BD0d56f35241523fBab1",
+        "nativeSettlement": null,
+        "swapPlan": [],
+        "expectedPostSwapBalances": {
+          "amount0": "0.333333333333",
+          "amount0Raw": "333333333333000000",
+          "amount1": "1000.0",
+          "amount1Raw": "1000000000"
+        },
+        "warnings": []
+      }
+    },
+    "undeclaredReads": []
+  },
+  "v3 70/30 solo con USDC: swap a WETH": {
+    "status": 200,
+    "json": {
+      "success": true,
+      "data": {
+        "network": "arbitrum",
+        "version": "v3",
+        "walletAddress": "0x00000000000000000000000000000000a11cE000",
+        "token0": {
+          "address": "0x82aF49447D8a07e3bd95BD0d56f35241523fBab1",
+          "symbol": "WETH",
+          "decimals": 18
+        },
+        "token1": {
+          "address": "0xaf88d065e77c8cC2239327C5EDb3A432268e5831",
+          "symbol": "USDC",
+          "decimals": 6
+        },
+        "currentPrice": 3000.10429,
+        "sqrtPriceX96": null,
+        "poolExists": true,
+        "initialTick": null,
+        "poolAddress": "0xC6962004f452bE9203591991D15f6b388e09E8D0",
+        "poolId": null,
+        "poolToken0Address": "0x82aF49447D8a07e3bd95BD0d56f35241523fBab1",
+        "poolToken1Address": "0xaf88d065e77c8cC2239327C5EDb3A432268e5831",
+        "requestedTokenOrderReversed": false,
+        "tickSpacing": 10,
+        "hooks": "0x0000000000000000000000000000000000000000",
+        "fee": 500,
+        "rangeLowerPrice": 2800,
+        "rangeUpperPrice": 3400,
+        "targetWeightToken0Pct": 70,
+        "gasReserve": {
+          "symbol": "ETH",
+          "reservedAmount": "0.002",
+          "reservedRaw": "2000000000000000",
+          "nativeBalanceRaw": "10000000000000000",
+          "nativeBalance": "0.01",
+          "usableNativeRaw": "8000000000000000",
+          "usableNative": "0.008"
+        },
+        "availableFundingAssets": [
+          {
+            "id": "0xaf88d065e77c8cc2239327c5edb3a432268e5831",
+            "address": "0xaf88d065e77c8cC2239327C5EDb3A432268e5831",
+            "symbol": "USDC",
+            "decimals": 6,
+            "balance": "5000.0",
+            "balanceRaw": "5000000000",
+            "usdPrice": 1,
+            "usdValue": 5000,
+            "isNative": false,
+            "isWrappedNative": false,
+            "isStable": true,
+            "canUseForFunding": true,
+            "usableBalanceRaw": "5000000000",
+            "usableBalance": "5000.0"
+          },
+          {
+            "id": "native",
+            "address": "native",
+            "symbol": "ETH",
+            "decimals": 18,
+            "balanceRaw": "10000000000000000",
+            "balance": "0.01",
+            "isNative": true,
+            "canUseForFunding": true,
+            "usdPrice": 3000,
+            "usdValue": 30,
+            "usableBalanceRaw": "8000000000000000",
+            "usableBalance": "0.008"
+          }
+        ],
+        "usableFundingUsd": 5030,
+        "selectedFundingAssets": [
+          {
+            "assetId": "0xaf88d065e77c8cc2239327c5edb3a432268e5831",
+            "address": "0xaf88d065e77c8cC2239327C5EDb3A432268e5831",
+            "symbol": "USDC",
+            "isNative": false,
+            "balance": "5000.0",
+            "balanceRaw": "5000000000",
+            "useAmount": "600.0",
+            "useAmountRaw": "600000000",
+            "usdValueUsed": 600,
+            "fundingRole": "direct_token1"
+          },
+          {
+            "assetId": "0xaf88d065e77c8cc2239327c5edb3a432268e5831",
+            "address": "0xaf88d065e77c8cC2239327C5EDb3A432268e5831",
+            "symbol": "USDC",
+            "isNative": false,
+            "balance": "5000.0",
+            "balanceRaw": "5000000000",
+            "useAmount": "1400.0",
+            "useAmountRaw": "1400000000",
+            "usdValueUsed": 1400.000000001,
+            "fundingRole": "swap_source"
+          },
+          {
+            "assetId": "0xaf88d065e77c8cc2239327c5edb3a432268e5831",
+            "address": "0xaf88d065e77c8cC2239327C5EDb3A432268e5831",
+            "symbol": "USDC",
+            "isNative": false,
+            "balance": "5000.0",
+            "balanceRaw": "5000000000",
+            "useAmount": "7.696501",
+            "useAmountRaw": "7696501",
+            "usdValueUsed": 7.6965013933035005,
+            "fundingRole": "swap_source"
+          }
+        ],
+        "fundingPlan": {
+          "totalUsdTarget": 2000,
+          "deployableUsd": 1999.96,
+          "directValueUsd": 600,
+          "swapValueUsd": 1407.7,
+          "estimatedPoolValueUsd": 1999.96,
+          "swapCount": 2
+        },
+        "recommendedFundingSelection": [
+          {
+            "assetId": "0xaf88d065e77c8cc2239327c5edb3a432268e5831",
+            "enabled": true
+          }
+        ],
+        "recommendedSwapCount": 1,
+        "wrappedNativeAddress": "0x82aF49447D8a07e3bd95BD0d56f35241523fBab1",
+        "nativeSettlement": null,
+        "swapPlan": [
+          {
+            "sourceAssetId": "0xaf88d065e77c8cc2239327c5edb3a432268e5831",
+            "sourceSymbol": "USDC",
+            "requiresWrapNative": false,
+            "tokenIn": {
+              "address": "0xaf88d065e77c8cC2239327C5EDb3A432268e5831",
+              "symbol": "USDC",
+              "decimals": 6
+            },
+            "tokenOut": {
+              "address": "0x82aF49447D8a07e3bd95BD0d56f35241523fBab1",
+              "symbol": "WETH",
+              "decimals": 18
+            },
+            "fee": 500,
+            "routePoolAddress": "0xC6962004f452bE9203591991D15f6b388e09E8D0",
+            "amountIn": "1400.0",
+            "amountInRaw": "1400000000",
+            "estimatedAmountOut": "0.4664333328669",
+            "estimatedAmountOutRaw": "466433332866900000",
+            "amountOutMinimum": "0.4641011662025655",
+            "amountOutMinimumRaw": "464101166202565500",
+            "estimatedSlippageBps": 50,
+            "direction": "to_token0",
+            "currentPrice": 3000.10429,
+            "wrapToken": null,
+            "hopIndex": 0,
+            "hopCount": 1
+          },
+          {
+            "sourceAssetId": "0xaf88d065e77c8cc2239327c5edb3a432268e5831",
+            "sourceSymbol": "USDC",
+            "requiresWrapNative": false,
+            "tokenIn": {
+              "address": "0xaf88d065e77c8cC2239327C5EDb3A432268e5831",
+              "symbol": "USDC",
+              "decimals": 6
+            },
+            "tokenOut": {
+              "address": "0x82aF49447D8a07e3bd95BD0d56f35241523fBab1",
+              "symbol": "WETH",
+              "decimals": 18
+            },
+            "fee": 500,
+            "routePoolAddress": "0xC6962004f452bE9203591991D15f6b388e09E8D0",
+            "amountIn": "7.696501",
+            "amountInRaw": "7696501",
+            "estimatedAmountOut": "0.002564217330769116",
+            "estimatedAmountOutRaw": "2564217330769116",
+            "amountOutMinimum": "0.002551396244115271",
+            "amountOutMinimumRaw": "2551396244115271",
+            "estimatedSlippageBps": 50,
+            "direction": "to_token0",
+            "currentPrice": 3000.10429,
+            "wrapToken": null,
+            "hopIndex": 0,
+            "hopCount": 1
+          }
+        ],
+        "expectedPostSwapBalances": {
+          "amount0": "0.466652562446680771",
+          "amount0Raw": "466652562446680771",
+          "amount1": "600.0",
+          "amount1Raw": "600000000"
+        },
+        "warnings": []
+      }
+    },
+    "undeclaredReads": []
+  },
+  "v3 con ETH nativo: wrap y swap": {
+    "status": 200,
+    "json": {
+      "success": true,
+      "data": {
+        "network": "arbitrum",
+        "version": "v3",
+        "walletAddress": "0x00000000000000000000000000000000a11cE000",
+        "token0": {
+          "address": "0x82aF49447D8a07e3bd95BD0d56f35241523fBab1",
+          "symbol": "WETH",
+          "decimals": 18
+        },
+        "token1": {
+          "address": "0xaf88d065e77c8cC2239327C5EDb3A432268e5831",
+          "symbol": "USDC",
+          "decimals": 6
+        },
+        "currentPrice": 3000.10429,
+        "sqrtPriceX96": null,
+        "poolExists": true,
+        "initialTick": null,
+        "poolAddress": "0xC6962004f452bE9203591991D15f6b388e09E8D0",
+        "poolId": null,
+        "poolToken0Address": "0x82aF49447D8a07e3bd95BD0d56f35241523fBab1",
+        "poolToken1Address": "0xaf88d065e77c8cC2239327C5EDb3A432268e5831",
+        "requestedTokenOrderReversed": false,
+        "tickSpacing": 10,
+        "hooks": "0x0000000000000000000000000000000000000000",
+        "fee": 500,
+        "rangeLowerPrice": 2800,
+        "rangeUpperPrice": 3400,
+        "targetWeightToken0Pct": 50,
+        "gasReserve": {
+          "symbol": "ETH",
+          "reservedAmount": "0.002",
+          "reservedRaw": "2000000000000000",
+          "nativeBalanceRaw": "2000000000000000000",
+          "nativeBalance": "2.0",
+          "usableNativeRaw": "1998000000000000000",
+          "usableNative": "1.998"
+        },
+        "availableFundingAssets": [
+          {
+            "id": "native",
+            "address": "native",
+            "symbol": "ETH",
+            "decimals": 18,
+            "balanceRaw": "2000000000000000000",
+            "balance": "2.0",
+            "isNative": true,
+            "canUseForFunding": true,
+            "usdPrice": 3000,
+            "usdValue": 6000,
+            "usableBalanceRaw": "1998000000000000000",
+            "usableBalance": "1.998"
+          },
+          {
+            "id": "0xaf88d065e77c8cc2239327c5edb3a432268e5831",
+            "address": "0xaf88d065e77c8cC2239327C5EDb3A432268e5831",
+            "symbol": "USDC",
+            "decimals": 6,
+            "balance": "200.0",
+            "balanceRaw": "200000000",
+            "usdPrice": 1,
+            "usdValue": 200,
+            "isNative": false,
+            "isWrappedNative": false,
+            "isStable": true,
+            "canUseForFunding": true,
+            "usableBalanceRaw": "200000000",
+            "usableBalance": "200.0"
+          }
+        ],
+        "usableFundingUsd": 6200,
+        "selectedFundingAssets": [
+          {
+            "assetId": "0xaf88d065e77c8cc2239327c5edb3a432268e5831",
+            "address": "0xaf88d065e77c8cC2239327C5EDb3A432268e5831",
+            "symbol": "USDC",
+            "isNative": false,
+            "balance": "200.0",
+            "balanceRaw": "200000000",
+            "useAmount": "200.0",
+            "useAmountRaw": "200000000",
+            "usdValueUsed": 200,
+            "fundingRole": "direct_token1"
+          },
+          {
+            "assetId": "native",
+            "address": "native",
+            "symbol": "ETH",
+            "isNative": true,
+            "balance": "2.0",
+            "balanceRaw": "2000000000000000000",
+            "useAmount": "0.416666666667",
+            "useAmountRaw": "416666666667000000",
+            "usdValueUsed": 1250.000000001,
+            "fundingRole": "direct_token0"
+          },
+          {
+            "assetId": "native",
+            "address": "native",
+            "symbol": "ETH",
+            "isNative": true,
+            "balance": "2.0",
+            "balanceRaw": "2000000000000000000",
+            "useAmount": "0.35",
+            "useAmountRaw": "350000000000000000",
+            "usdValueUsed": 1050,
+            "fundingRole": "swap_source"
+          },
+          {
+            "assetId": "native",
+            "address": "native",
+            "symbol": "ETH",
+            "isNative": true,
+            "balance": "2.0",
+            "balanceRaw": "2000000000000000000",
+            "useAmount": "0.001924125",
+            "useAmountRaw": "1924125000000000",
+            "usdValueUsed": 5.772375,
+            "fundingRole": "swap_source"
+          }
+        ],
+        "fundingPlan": {
+          "totalUsdTarget": 2500,
+          "deployableUsd": 2499.97,
+          "directValueUsd": 1450,
+          "swapValueUsd": 1055.77,
+          "estimatedPoolValueUsd": 2499.97,
+          "swapCount": 2
+        },
+        "recommendedFundingSelection": [
+          {
+            "assetId": "0xaf88d065e77c8cc2239327c5edb3a432268e5831",
+            "enabled": true
+          },
+          {
+            "assetId": "native",
+            "enabled": true
+          }
+        ],
+        "recommendedSwapCount": 1,
+        "wrappedNativeAddress": "0x82aF49447D8a07e3bd95BD0d56f35241523fBab1",
+        "nativeSettlement": null,
+        "swapPlan": [
+          {
+            "sourceAssetId": "native",
+            "sourceSymbol": "ETH",
+            "requiresWrapNative": true,
+            "tokenIn": {
+              "address": "0x82aF49447D8a07e3bd95BD0d56f35241523fBab1",
+              "symbol": "WETH",
+              "decimals": 18
+            },
+            "tokenOut": {
+              "address": "0xaf88d065e77c8cC2239327C5EDb3A432268e5831",
+              "symbol": "USDC",
+              "decimals": 6
+            },
+            "fee": 500,
+            "routePoolAddress": "0xC6962004f452bE9203591991D15f6b388e09E8D0",
+            "amountIn": "0.35",
+            "amountInRaw": "350000000000000000",
+            "estimatedAmountOut": "1049.475",
+            "estimatedAmountOutRaw": "1049475000",
+            "amountOutMinimum": "1044.227625",
+            "amountOutMinimumRaw": "1044227625",
+            "estimatedSlippageBps": 50,
+            "direction": "to_token1",
+            "currentPrice": 3000.10429,
+            "wrapToken": {
+              "symbol": "WETH",
+              "address": "0x82aF49447D8a07e3bd95BD0d56f35241523fBab1",
+              "decimals": 18,
+              "isWrappedNative": true
+            },
+            "hopIndex": 0,
+            "hopCount": 1
+          },
+          {
+            "sourceAssetId": "native",
+            "sourceSymbol": "ETH",
+            "requiresWrapNative": true,
+            "tokenIn": {
+              "address": "0x82aF49447D8a07e3bd95BD0d56f35241523fBab1",
+              "symbol": "WETH",
+              "decimals": 18
+            },
+            "tokenOut": {
+              "address": "0xaf88d065e77c8cC2239327C5EDb3A432268e5831",
+              "symbol": "USDC",
+              "decimals": 6
+            },
+            "fee": 500,
+            "routePoolAddress": "0xC6962004f452bE9203591991D15f6b388e09E8D0",
+            "amountIn": "0.001924125",
+            "amountInRaw": "1924125000000000",
+            "estimatedAmountOut": "5.769488",
+            "estimatedAmountOutRaw": "5769488",
+            "amountOutMinimum": "5.740641",
+            "amountOutMinimumRaw": "5740641",
+            "estimatedSlippageBps": 50,
+            "direction": "to_token1",
+            "currentPrice": 3000.10429,
+            "wrapToken": {
+              "symbol": "WETH",
+              "address": "0x82aF49447D8a07e3bd95BD0d56f35241523fBab1",
+              "decimals": 18,
+              "isWrappedNative": true
+            },
+            "hopIndex": 0,
+            "hopCount": 1
+          }
+        ],
+        "expectedPostSwapBalances": {
+          "amount0": "0.416666666667",
+          "amount0Raw": "416666666667000000",
+          "amount1": "1249.968266",
+          "amount1Raw": "1249968266"
+        },
+        "warnings": []
+      }
+    },
+    "undeclaredReads": []
+  },
+  "v3 ARB por WETH: ruta de dos saltos": {
+    "status": 200,
+    "json": {
+      "success": true,
+      "data": {
+        "network": "arbitrum",
+        "version": "v3",
+        "walletAddress": "0x00000000000000000000000000000000a11cE000",
+        "token0": {
+          "address": "0x82aF49447D8a07e3bd95BD0d56f35241523fBab1",
+          "symbol": "WETH",
+          "decimals": 18
+        },
+        "token1": {
+          "address": "0xaf88d065e77c8cC2239327C5EDb3A432268e5831",
+          "symbol": "USDC",
+          "decimals": 6
+        },
+        "currentPrice": 3000.10429,
+        "sqrtPriceX96": null,
+        "poolExists": true,
+        "initialTick": null,
+        "poolAddress": "0xC6962004f452bE9203591991D15f6b388e09E8D0",
+        "poolId": null,
+        "poolToken0Address": "0x82aF49447D8a07e3bd95BD0d56f35241523fBab1",
+        "poolToken1Address": "0xaf88d065e77c8cC2239327C5EDb3A432268e5831",
+        "requestedTokenOrderReversed": false,
+        "tickSpacing": 10,
+        "hooks": "0x0000000000000000000000000000000000000000",
+        "fee": 500,
+        "rangeLowerPrice": 2800,
+        "rangeUpperPrice": 3400,
+        "targetWeightToken0Pct": 50,
+        "gasReserve": {
+          "symbol": "ETH",
+          "reservedAmount": "0.002",
+          "reservedRaw": "2000000000000000",
+          "nativeBalanceRaw": "10000000000000000",
+          "nativeBalance": "0.01",
+          "usableNativeRaw": "8000000000000000",
+          "usableNative": "0.008"
+        },
+        "availableFundingAssets": [
+          {
+            "id": "0x912ce59144191c1204e64559fe8253a0e49e6548",
+            "address": "0x912CE59144191C1204E64559FE8253a0e49E6548",
+            "symbol": "ARB",
+            "decimals": 18,
+            "balance": "6000.0",
+            "balanceRaw": "6000000000000000000000",
+            "usdPrice": 0.5,
+            "usdValue": 3000,
+            "isNative": false,
+            "isWrappedNative": false,
+            "isStable": false,
+            "canUseForFunding": true,
+            "usableBalanceRaw": "6000000000000000000000",
+            "usableBalance": "6000.0"
+          },
+          {
+            "id": "native",
+            "address": "native",
+            "symbol": "ETH",
+            "decimals": 18,
+            "balanceRaw": "10000000000000000",
+            "balance": "0.01",
+            "isNative": true,
+            "canUseForFunding": true,
+            "usdPrice": 3000,
+            "usdValue": 30,
+            "usableBalanceRaw": "8000000000000000",
+            "usableBalance": "0.008"
+          }
+        ],
+        "usableFundingUsd": 3030,
+        "selectedFundingAssets": [
+          {
+            "assetId": "0x912ce59144191c1204e64559fe8253a0e49e6548",
+            "address": "0x912CE59144191C1204E64559FE8253a0e49E6548",
+            "symbol": "ARB",
+            "isNative": false,
+            "balance": "6000.0",
+            "balanceRaw": "6000000000000000000000",
+            "useAmount": "2000.0",
+            "useAmountRaw": "2000000000000000000000",
+            "usdValueUsed": 1000,
+            "fundingRole": "swap_source"
+          },
+          {
+            "assetId": "0x912ce59144191c1204e64559fe8253a0e49e6548",
+            "address": "0x912CE59144191C1204E64559FE8253a0e49E6548",
+            "symbol": "ARB",
+            "isNative": false,
+            "balance": "6000.0",
+            "balanceRaw": "6000000000000000000000",
+            "useAmount": "1999.999999998",
+            "useAmountRaw": "1999999999998000000000",
+            "usdValueUsed": 999.9999999990001,
+            "fundingRole": "swap_source"
+          },
+          {
+            "assetId": "0x912ce59144191c1204e64559fe8253a0e49e6548",
+            "address": "0x912CE59144191C1204E64559FE8253a0e49E6548",
+            "symbol": "ARB",
+            "isNative": false,
+            "balance": "6000.0",
+            "balanceRaw": "6000000000000000000000",
+            "useAmount": "26.8772",
+            "useAmountRaw": "26877200000000000000",
+            "usdValueUsed": 13.4386,
+            "fundingRole": "swap_source"
+          },
+          {
+            "assetId": "0x912ce59144191c1204e64559fe8253a0e49e6548",
+            "address": "0x912CE59144191C1204E64559FE8253a0e49E6548",
+            "symbol": "ARB",
+            "isNative": false,
+            "balance": "6000.0",
+            "balanceRaw": "6000000000000000000000",
+            "useAmount": "15.969996031924",
+            "useAmountRaw": "15969996031924000000",
+            "usdValueUsed": 7.984998015962016,
+            "fundingRole": "swap_source"
+          }
+        ],
+        "fundingPlan": {
+          "totalUsdTarget": 2000,
+          "deployableUsd": 1999.76,
+          "directValueUsd": 0,
+          "swapValueUsd": 2021.42,
+          "estimatedPoolValueUsd": 1999.76,
+          "swapCount": 6
+        },
+        "recommendedFundingSelection": [
+          {
+            "assetId": "0x912ce59144191c1204e64559fe8253a0e49e6548",
+            "enabled": true
+          }
+        ],
+        "recommendedSwapCount": 2,
+        "wrappedNativeAddress": "0x82aF49447D8a07e3bd95BD0d56f35241523fBab1",
+        "nativeSettlement": null,
+        "swapPlan": [
+          {
+            "sourceAssetId": "0x912ce59144191c1204e64559fe8253a0e49e6548",
+            "sourceSymbol": "ARB",
+            "requiresWrapNative": false,
+            "tokenIn": {
+              "address": "0x912CE59144191C1204E64559FE8253a0e49E6548",
+              "symbol": "ARB",
+              "decimals": 18
+            },
+            "tokenOut": {
+              "address": "0x82aF49447D8a07e3bd95BD0d56f35241523fBab1",
+              "symbol": "WETH",
+              "decimals": 18
+            },
+            "fee": 3000,
+            "routePoolAddress": "0x92c63d0e701CAAe670C9415d91C474F686298f00",
+            "amountIn": "2000.0",
+            "amountInRaw": "2000000000000000000000",
+            "estimatedAmountOut": "0.332333333998",
+            "estimatedAmountOutRaw": "332333333998000000",
+            "amountOutMinimum": "0.33067166732801",
+            "amountOutMinimumRaw": "330671667328010000",
+            "estimatedSlippageBps": 50,
+            "direction": "hop",
+            "currentPrice": 0,
+            "wrapToken": null,
+            "hopIndex": 0,
+            "hopCount": 2
+          },
+          {
+            "sourceAssetId": "0x912ce59144191c1204e64559fe8253a0e49e6548",
+            "sourceSymbol": "ARB",
+            "requiresWrapNative": false,
+            "tokenIn": {
+              "address": "0x82aF49447D8a07e3bd95BD0d56f35241523fBab1",
+              "symbol": "WETH",
+              "decimals": 18
+            },
+            "tokenOut": {
+              "address": "0xaf88d065e77c8cC2239327C5EDb3A432268e5831",
+              "symbol": "USDC",
+              "decimals": 6
+            },
+            "fee": 500,
+            "routePoolAddress": "0xC6962004f452bE9203591991D15f6b388e09E8D0",
+            "amountIn": "0.33067166732801",
+            "amountInRaw": "330671667328010000",
+            "estimatedAmountOut": "991.518994",
+            "estimatedAmountOutRaw": "991518994",
+            "amountOutMinimum": "986.5614",
+            "amountOutMinimumRaw": "986561400",
+            "estimatedSlippageBps": 50,
+            "direction": "to_token1",
+            "currentPrice": 3000.10429,
+            "wrapToken": null,
+            "hopIndex": 1,
+            "hopCount": 2
+          },
+          {
+            "sourceAssetId": "0x912ce59144191c1204e64559fe8253a0e49e6548",
+            "sourceSymbol": "ARB",
+            "requiresWrapNative": false,
+            "tokenIn": {
+              "address": "0x912CE59144191C1204E64559FE8253a0e49E6548",
+              "symbol": "ARB",
+              "decimals": 18
+            },
+            "tokenOut": {
+              "address": "0x82aF49447D8a07e3bd95BD0d56f35241523fBab1",
+              "symbol": "WETH",
+              "decimals": 18
+            },
+            "fee": 3000,
+            "routePoolAddress": "0x92c63d0e701CAAe670C9415d91C474F686298f00",
+            "amountIn": "1999.999999998",
+            "amountInRaw": "1999999999998000000000",
+            "estimatedAmountOut": "0.332333333997667666",
+            "estimatedAmountOutRaw": "332333333997667666",
+            "amountOutMinimum": "0.330671667327679328",
+            "amountOutMinimumRaw": "330671667327679328",
+            "estimatedSlippageBps": 50,
+            "direction": "to_token0",
+            "currentPrice": 0,
+            "wrapToken": null,
+            "hopIndex": 0,
+            "hopCount": 1
+          },
+          {
+            "sourceAssetId": "0x912ce59144191c1204e64559fe8253a0e49e6548",
+            "sourceSymbol": "ARB",
+            "requiresWrapNative": false,
+            "tokenIn": {
+              "address": "0x912CE59144191C1204E64559FE8253a0e49E6548",
+              "symbol": "ARB",
+              "decimals": 18
+            },
+            "tokenOut": {
+              "address": "0x82aF49447D8a07e3bd95BD0d56f35241523fBab1",
+              "symbol": "WETH",
+              "decimals": 18
+            },
+            "fee": 3000,
+            "routePoolAddress": "0x92c63d0e701CAAe670C9415d91C474F686298f00",
+            "amountIn": "26.8772",
+            "amountInRaw": "26877200000000000000",
+            "estimatedAmountOut": "0.004466094742265522",
+            "estimatedAmountOutRaw": "4466094742265522",
+            "amountOutMinimum": "0.004443764268554195",
+            "amountOutMinimumRaw": "4443764268554195",
+            "estimatedSlippageBps": 50,
+            "direction": "hop",
+            "currentPrice": 0,
+            "wrapToken": null,
+            "hopIndex": 0,
+            "hopCount": 2
+          },
+          {
+            "sourceAssetId": "0x912ce59144191c1204e64559fe8253a0e49e6548",
+            "sourceSymbol": "ARB",
+            "requiresWrapNative": false,
+            "tokenIn": {
+              "address": "0x82aF49447D8a07e3bd95BD0d56f35241523fBab1",
+              "symbol": "WETH",
+              "decimals": 18
+            },
+            "tokenOut": {
+              "address": "0xaf88d065e77c8cC2239327C5EDb3A432268e5831",
+              "symbol": "USDC",
+              "decimals": 6
+            },
+            "fee": 500,
+            "routePoolAddress": "0xC6962004f452bE9203591991D15f6b388e09E8D0",
+            "amountIn": "0.004443764268554195",
+            "amountInRaw": "4443764268554195",
+            "estimatedAmountOut": "13.324627",
+            "estimatedAmountOutRaw": "13324627",
+            "amountOutMinimum": "13.258004",
+            "amountOutMinimumRaw": "13258004",
+            "estimatedSlippageBps": 50,
+            "direction": "to_token1",
+            "currentPrice": 3000.10429,
+            "wrapToken": null,
+            "hopIndex": 1,
+            "hopCount": 2
+          },
+          {
+            "sourceAssetId": "0x912ce59144191c1204e64559fe8253a0e49e6548",
+            "sourceSymbol": "ARB",
+            "requiresWrapNative": false,
+            "tokenIn": {
+              "address": "0x912CE59144191C1204E64559FE8253a0e49E6548",
+              "symbol": "ARB",
+              "decimals": 18
+            },
+            "tokenOut": {
+              "address": "0x82aF49447D8a07e3bd95BD0d56f35241523fBab1",
+              "symbol": "WETH",
+              "decimals": 18
+            },
+            "fee": 3000,
+            "routePoolAddress": "0x92c63d0e701CAAe670C9415d91C474F686298f00",
+            "amountIn": "15.969996031924",
+            "amountInRaw": "15969996031924000000",
+            "estimatedAmountOut": "0.002653681012612066",
+            "estimatedAmountOutRaw": "2653681012612066",
+            "amountOutMinimum": "0.002640412607549006",
+            "amountOutMinimumRaw": "2640412607549006",
+            "estimatedSlippageBps": 50,
+            "direction": "to_token0",
+            "currentPrice": 0,
+            "wrapToken": null,
+            "hopIndex": 0,
+            "hopCount": 1
+          }
+        ],
+        "expectedPostSwapBalances": {
+          "amount0": "0.333312079935228334",
+          "amount0Raw": "333312079935228334",
+          "amount1": "999.819404",
+          "amount1Raw": "999819404"
+        },
+        "warnings": []
+      }
+    },
+    "undeclaredReads": []
+  },
+  "v3 selección explícita: solo WETH, con importe": {
+    "status": 200,
+    "json": {
+      "success": true,
+      "data": {
+        "network": "arbitrum",
+        "version": "v3",
+        "walletAddress": "0x00000000000000000000000000000000a11cE000",
+        "token0": {
+          "address": "0x82aF49447D8a07e3bd95BD0d56f35241523fBab1",
+          "symbol": "WETH",
+          "decimals": 18
+        },
+        "token1": {
+          "address": "0xaf88d065e77c8cC2239327C5EDb3A432268e5831",
+          "symbol": "USDC",
+          "decimals": 6
+        },
+        "currentPrice": 3000.10429,
+        "sqrtPriceX96": null,
+        "poolExists": true,
+        "initialTick": null,
+        "poolAddress": "0xC6962004f452bE9203591991D15f6b388e09E8D0",
+        "poolId": null,
+        "poolToken0Address": "0x82aF49447D8a07e3bd95BD0d56f35241523fBab1",
+        "poolToken1Address": "0xaf88d065e77c8cC2239327C5EDb3A432268e5831",
+        "requestedTokenOrderReversed": false,
+        "tickSpacing": 10,
+        "hooks": "0x0000000000000000000000000000000000000000",
+        "fee": 500,
+        "rangeLowerPrice": 2800,
+        "rangeUpperPrice": 3400,
+        "targetWeightToken0Pct": 50,
+        "gasReserve": {
+          "symbol": "ETH",
+          "reservedAmount": "0.002",
+          "reservedRaw": "2000000000000000",
+          "nativeBalanceRaw": "100000000000000000",
+          "nativeBalance": "0.1",
+          "usableNativeRaw": "98000000000000000",
+          "usableNative": "0.098"
+        },
+        "availableFundingAssets": [
+          {
+            "id": "0x82af49447d8a07e3bd95bd0d56f35241523fbab1",
+            "address": "0x82aF49447D8a07e3bd95BD0d56f35241523fBab1",
+            "symbol": "WETH",
+            "decimals": 18,
+            "balance": "2.0",
+            "balanceRaw": "2000000000000000000",
+            "usdPrice": 3000,
+            "usdValue": 6000,
+            "isNative": false,
+            "isWrappedNative": true,
+            "isStable": false,
+            "canUseForFunding": true,
+            "usableBalanceRaw": "2000000000000000000",
+            "usableBalance": "2.0"
+          },
+          {
+            "id": "0xaf88d065e77c8cc2239327c5edb3a432268e5831",
+            "address": "0xaf88d065e77c8cC2239327C5EDb3A432268e5831",
+            "symbol": "USDC",
+            "decimals": 6,
+            "balance": "3000.0",
+            "balanceRaw": "3000000000",
+            "usdPrice": 1,
+            "usdValue": 3000,
+            "isNative": false,
+            "isWrappedNative": false,
+            "isStable": true,
+            "canUseForFunding": true,
+            "usableBalanceRaw": "3000000000",
+            "usableBalance": "3000.0"
+          },
+          {
+            "id": "native",
+            "address": "native",
+            "symbol": "ETH",
+            "decimals": 18,
+            "balanceRaw": "100000000000000000",
+            "balance": "0.1",
+            "isNative": true,
+            "canUseForFunding": true,
+            "usdPrice": 3000,
+            "usdValue": 300,
+            "usableBalanceRaw": "98000000000000000",
+            "usableBalance": "0.098"
+          }
+        ],
+        "usableFundingUsd": 9300,
+        "selectedFundingAssets": [
+          {
+            "assetId": "0x82af49447d8a07e3bd95bd0d56f35241523fbab1",
+            "address": "0x82aF49447D8a07e3bd95BD0d56f35241523fBab1",
+            "symbol": "WETH",
+            "isNative": false,
+            "balance": "2.0",
+            "balanceRaw": "2000000000000000000",
+            "useAmount": "0.25",
+            "useAmountRaw": "250000000000000000",
+            "usdValueUsed": 750,
+            "fundingRole": "direct_token0"
+          },
+          {
+            "assetId": "0x82af49447d8a07e3bd95bd0d56f35241523fbab1",
+            "address": "0x82aF49447D8a07e3bd95BD0d56f35241523fBab1",
+            "symbol": "WETH",
+            "isNative": false,
+            "balance": "2.0",
+            "balanceRaw": "2000000000000000000",
+            "useAmount": "0.25",
+            "useAmountRaw": "250000000000000000",
+            "usdValueUsed": 750,
+            "fundingRole": "swap_source"
+          },
+          {
+            "assetId": "0x82af49447d8a07e3bd95bd0d56f35241523fbab1",
+            "address": "0x82aF49447D8a07e3bd95BD0d56f35241523fBab1",
+            "symbol": "WETH",
+            "isNative": false,
+            "balance": "2.0",
+            "balanceRaw": "2000000000000000000",
+            "useAmount": "0.001374375",
+            "useAmountRaw": "1374375000000000",
+            "usdValueUsed": 4.123125,
+            "fundingRole": "swap_source"
+          }
+        ],
+        "fundingPlan": {
+          "totalUsdTarget": 1500,
+          "deployableUsd": 1499.98,
+          "directValueUsd": 750,
+          "swapValueUsd": 754.12,
+          "estimatedPoolValueUsd": 1499.98,
+          "swapCount": 2
+        },
+        "recommendedFundingSelection": [
+          {
+            "assetId": "0x82af49447d8a07e3bd95bd0d56f35241523fbab1",
+            "enabled": true
+          },
+          {
+            "assetId": "0xaf88d065e77c8cc2239327c5edb3a432268e5831",
+            "enabled": true
+          }
+        ],
+        "recommendedSwapCount": 0,
+        "wrappedNativeAddress": "0x82aF49447D8a07e3bd95BD0d56f35241523fBab1",
+        "nativeSettlement": null,
+        "swapPlan": [
+          {
+            "sourceAssetId": "0x82af49447d8a07e3bd95bd0d56f35241523fbab1",
+            "sourceSymbol": "WETH",
+            "requiresWrapNative": false,
+            "tokenIn": {
+              "address": "0x82aF49447D8a07e3bd95BD0d56f35241523fBab1",
+              "symbol": "WETH",
+              "decimals": 18
+            },
+            "tokenOut": {
+              "address": "0xaf88d065e77c8cC2239327C5EDb3A432268e5831",
+              "symbol": "USDC",
+              "decimals": 6
+            },
+            "fee": 500,
+            "routePoolAddress": "0xC6962004f452bE9203591991D15f6b388e09E8D0",
+            "amountIn": "0.25",
+            "amountInRaw": "250000000000000000",
+            "estimatedAmountOut": "749.625",
+            "estimatedAmountOutRaw": "749625000",
+            "amountOutMinimum": "745.876875",
+            "amountOutMinimumRaw": "745876875",
+            "estimatedSlippageBps": 50,
+            "direction": "to_token1",
+            "currentPrice": 3000.10429,
+            "wrapToken": null,
+            "hopIndex": 0,
+            "hopCount": 1
+          },
+          {
+            "sourceAssetId": "0x82af49447d8a07e3bd95bd0d56f35241523fbab1",
+            "sourceSymbol": "WETH",
+            "requiresWrapNative": false,
+            "tokenIn": {
+              "address": "0x82aF49447D8a07e3bd95BD0d56f35241523fBab1",
+              "symbol": "WETH",
+              "decimals": 18
+            },
+            "tokenOut": {
+              "address": "0xaf88d065e77c8cC2239327C5EDb3A432268e5831",
+              "symbol": "USDC",
+              "decimals": 6
+            },
+            "fee": 500,
+            "routePoolAddress": "0xC6962004f452bE9203591991D15f6b388e09E8D0",
+            "amountIn": "0.001374375",
+            "amountInRaw": "1374375000000000",
+            "estimatedAmountOut": "4.121063",
+            "estimatedAmountOutRaw": "4121063",
+            "amountOutMinimum": "4.100458",
+            "amountOutMinimumRaw": "4100458",
+            "estimatedSlippageBps": 50,
+            "direction": "to_token1",
+            "currentPrice": 3000.10429,
+            "wrapToken": null,
+            "hopIndex": 0,
+            "hopCount": 1
+          }
+        ],
+        "expectedPostSwapBalances": {
+          "amount0": "0.25",
+          "amount0Raw": "250000000000000000",
+          "amount1": "749.977333",
+          "amount1Raw": "749977333"
+        },
+        "warnings": []
+      }
+    },
+    "undeclaredReads": []
+  },
+  "v3 slippage máximo explícito": {
+    "status": 200,
+    "json": {
+      "success": true,
+      "data": {
+        "network": "arbitrum",
+        "version": "v3",
+        "walletAddress": "0x00000000000000000000000000000000a11cE000",
+        "token0": {
+          "address": "0x82aF49447D8a07e3bd95BD0d56f35241523fBab1",
+          "symbol": "WETH",
+          "decimals": 18
+        },
+        "token1": {
+          "address": "0xaf88d065e77c8cC2239327C5EDb3A432268e5831",
+          "symbol": "USDC",
+          "decimals": 6
+        },
+        "currentPrice": 3000.10429,
+        "sqrtPriceX96": null,
+        "poolExists": true,
+        "initialTick": null,
+        "poolAddress": "0xC6962004f452bE9203591991D15f6b388e09E8D0",
+        "poolId": null,
+        "poolToken0Address": "0x82aF49447D8a07e3bd95BD0d56f35241523fBab1",
+        "poolToken1Address": "0xaf88d065e77c8cC2239327C5EDb3A432268e5831",
+        "requestedTokenOrderReversed": false,
+        "tickSpacing": 10,
+        "hooks": "0x0000000000000000000000000000000000000000",
+        "fee": 500,
+        "rangeLowerPrice": 2800,
+        "rangeUpperPrice": 3400,
+        "targetWeightToken0Pct": 30,
+        "gasReserve": {
+          "symbol": "ETH",
+          "reservedAmount": "0.002",
+          "reservedRaw": "2000000000000000",
+          "nativeBalanceRaw": "10000000000000000",
+          "nativeBalance": "0.01",
+          "usableNativeRaw": "8000000000000000",
+          "usableNative": "0.008"
+        },
+        "availableFundingAssets": [
+          {
+            "id": "0xaf88d065e77c8cc2239327c5edb3a432268e5831",
+            "address": "0xaf88d065e77c8cC2239327C5EDb3A432268e5831",
+            "symbol": "USDC",
+            "decimals": 6,
+            "balance": "5000.0",
+            "balanceRaw": "5000000000",
+            "usdPrice": 1,
+            "usdValue": 5000,
+            "isNative": false,
+            "isWrappedNative": false,
+            "isStable": true,
+            "canUseForFunding": true,
+            "usableBalanceRaw": "5000000000",
+            "usableBalance": "5000.0"
+          },
+          {
+            "id": "native",
+            "address": "native",
+            "symbol": "ETH",
+            "decimals": 18,
+            "balanceRaw": "10000000000000000",
+            "balance": "0.01",
+            "isNative": true,
+            "canUseForFunding": true,
+            "usdPrice": 3000,
+            "usdValue": 30,
+            "usableBalanceRaw": "8000000000000000",
+            "usableBalance": "0.008"
+          }
+        ],
+        "usableFundingUsd": 5030,
+        "selectedFundingAssets": [
+          {
+            "assetId": "0xaf88d065e77c8cc2239327c5edb3a432268e5831",
+            "address": "0xaf88d065e77c8cC2239327C5EDb3A432268e5831",
+            "symbol": "USDC",
+            "isNative": false,
+            "balance": "5000.0",
+            "balanceRaw": "5000000000",
+            "useAmount": "1400.0",
+            "useAmountRaw": "1400000000",
+            "usdValueUsed": 1400,
+            "fundingRole": "direct_token1"
+          },
+          {
+            "assetId": "0xaf88d065e77c8cc2239327c5edb3a432268e5831",
+            "address": "0xaf88d065e77c8cC2239327C5EDb3A432268e5831",
+            "symbol": "USDC",
+            "isNative": false,
+            "balance": "5000.0",
+            "balanceRaw": "5000000000",
+            "useAmount": "600.0",
+            "useAmountRaw": "600000000",
+            "usdValueUsed": 600,
+            "fundingRole": "swap_source"
+          },
+          {
+            "assetId": "0xaf88d065e77c8cc2239327c5edb3a432268e5831",
+            "address": "0xaf88d065e77c8cC2239327C5EDb3A432268e5831",
+            "symbol": "USDC",
+            "isNative": false,
+            "balance": "5000.0",
+            "balanceRaw": "5000000000",
+            "useAmount": "1.799251",
+            "useAmountRaw": "1799251",
+            "usdValueUsed": 1.79925059820075,
+            "fundingRole": "swap_source"
+          }
+        ],
+        "fundingPlan": {
+          "totalUsdTarget": 2000,
+          "deployableUsd": 1999.99,
+          "directValueUsd": 1400,
+          "swapValueUsd": 601.8,
+          "estimatedPoolValueUsd": 1999.99,
+          "swapCount": 2
+        },
+        "recommendedFundingSelection": [
+          {
+            "assetId": "0xaf88d065e77c8cc2239327c5edb3a432268e5831",
+            "enabled": true
+          }
+        ],
+        "recommendedSwapCount": 1,
+        "wrappedNativeAddress": "0x82aF49447D8a07e3bd95BD0d56f35241523fBab1",
+        "nativeSettlement": null,
+        "swapPlan": [
+          {
+            "sourceAssetId": "0xaf88d065e77c8cc2239327c5edb3a432268e5831",
+            "sourceSymbol": "USDC",
+            "requiresWrapNative": false,
+            "tokenIn": {
+              "address": "0xaf88d065e77c8cC2239327C5EDb3A432268e5831",
+              "symbol": "USDC",
+              "decimals": 6
+            },
+            "tokenOut": {
+              "address": "0x82aF49447D8a07e3bd95BD0d56f35241523fBab1",
+              "symbol": "WETH",
+              "decimals": 18
+            },
+            "fee": 500,
+            "routePoolAddress": "0xC6962004f452bE9203591991D15f6b388e09E8D0",
+            "amountIn": "600.0",
+            "amountInRaw": "600000000",
+            "estimatedAmountOut": "0.1998999998001",
+            "estimatedAmountOutRaw": "199899999800100000",
+            "amountOutMinimum": "0.19940024980059975",
+            "amountOutMinimumRaw": "199400249800599750",
+            "estimatedSlippageBps": 25,
+            "direction": "to_token0",
+            "currentPrice": 3000.10429,
+            "wrapToken": null,
+            "hopIndex": 0,
+            "hopCount": 1
+          },
+          {
+            "sourceAssetId": "0xaf88d065e77c8cc2239327c5edb3a432268e5831",
+            "sourceSymbol": "USDC",
+            "requiresWrapNative": false,
+            "tokenIn": {
+              "address": "0xaf88d065e77c8cC2239327C5EDb3A432268e5831",
+              "symbol": "USDC",
+              "decimals": 6
+            },
+            "tokenOut": {
+              "address": "0x82aF49447D8a07e3bd95BD0d56f35241523fBab1",
+              "symbol": "WETH",
+              "decimals": 18
+            },
+            "fee": 500,
+            "routePoolAddress": "0xC6962004f452bE9203591991D15f6b388e09E8D0",
+            "amountIn": "1.799251",
+            "amountInRaw": "1799251",
+            "estimatedAmountOut": "0.000599450332733883",
+            "estimatedAmountOutRaw": "599450332733883",
+            "amountOutMinimum": "0.000597951706902049",
+            "amountOutMinimumRaw": "597951706902049",
+            "estimatedSlippageBps": 25,
+            "direction": "to_token0",
+            "currentPrice": 3000.10429,
+            "wrapToken": null,
+            "hopIndex": 0,
+            "hopCount": 1
+          }
+        ],
+        "expectedPostSwapBalances": {
+          "amount0": "0.199998201507501799",
+          "amount0Raw": "199998201507501799",
+          "amount1": "1400.0",
+          "amount1Raw": "1400000000"
+        },
+        "warnings": []
+      }
+    },
+    "undeclaredReads": []
+  },
+  "v3 un token importado sin precio no se puede usar": {
+    "status": 400,
+    "json": {
+      "success": false,
+      "error": "Seleccionaste $1200.00 de los $6300.00 que tenés en Arbitrum One. Habilitá más activos en la lista de fondeo o bajá el objetivo a $1200.00.",
+      "code": "INSUFFICIENT_SELECTED_FUNDING",
+      "errorInfo": {
+        "code": "INSUFFICIENT_SELECTED_FUNDING",
+        "message": "Seleccionaste $1200.00 de los $6300.00 que tenés en Arbitrum One. Habilitá más activos en la lista de fondeo o bajá el objetivo a $1200.00.",
+        "details": {
+          "network": "arbitrum",
+          "gasReserve": {
+            "symbol": "ETH",
+            "reservedAmount": "0.002",
+            "reservedRaw": "2000000000000000",
+            "nativeBalanceRaw": "100000000000000000",
+            "nativeBalance": "0.1",
+            "usableNativeRaw": "98000000000000000",
+            "usableNative": "0.098"
+          },
+          "nativeBalance": {
+            "symbol": "ETH",
+            "balance": "0.1",
+            "balanceRaw": "100000000000000000"
+          },
+          "usableNative": {
+            "symbol": "ETH",
+            "balance": "0.098",
+            "balanceRaw": "98000000000000000"
+          },
+          "availableFundingAssets": [
+            {
+              "id": "0x82af49447d8a07e3bd95bd0d56f35241523fbab1",
+              "address": "0x82aF49447D8a07e3bd95BD0d56f35241523fBab1",
+              "symbol": "WETH",
+              "decimals": 18,
+              "balance": "1.0",
+              "balanceRaw": "1000000000000000000",
+              "usdPrice": 3000,
+              "usdValue": 3000,
+              "isNative": false,
+              "isWrappedNative": true,
+              "isStable": false,
+              "canUseForFunding": true,
+              "usableBalanceRaw": "1000000000000000000",
+              "usableBalance": "1.0"
+            },
+            {
+              "id": "0xaf88d065e77c8cc2239327c5edb3a432268e5831",
+              "address": "0xaf88d065e77c8cC2239327C5EDb3A432268e5831",
+              "symbol": "USDC",
+              "decimals": 6,
+              "balance": "3000.0",
+              "balanceRaw": "3000000000",
+              "usdPrice": 1,
+              "usdValue": 3000,
+              "isNative": false,
+              "isWrappedNative": false,
+              "isStable": true,
+              "canUseForFunding": true,
+              "usableBalanceRaw": "3000000000",
+              "usableBalance": "3000.0"
+            },
+            {
+              "id": "native",
+              "address": "native",
+              "symbol": "ETH",
+              "decimals": 18,
+              "balanceRaw": "100000000000000000",
+              "balance": "0.1",
+              "isNative": true,
+              "canUseForFunding": true,
+              "usdPrice": 3000,
+              "usdValue": 300,
+              "usableBalanceRaw": "98000000000000000",
+              "usableBalance": "0.098"
+            },
+            {
+              "id": "0x0000000000000000000000000000000000c0ffee",
+              "address": "0x0000000000000000000000000000000000C0FFEE",
+              "symbol": "XYZ",
+              "decimals": 18,
+              "balance": "1000.0",
+              "balanceRaw": "1000000000000000000000",
+              "usdPrice": null,
+              "usdValue": null,
+              "isNative": false,
+              "isWrappedNative": false,
+              "isStable": false,
+              "canUseForFunding": true,
+              "usableBalanceRaw": "1000000000000000000000",
+              "usableBalance": "1000.0"
+            }
+          ],
+          "totalUsdTarget": 2000,
+          "deployableUsd": 1200,
+          "missingUsd": 800,
+          "usableFundingUsd": 6300,
+          "selectedUsd": 1200,
+          "warnings": [],
+          "sameNetworkOnly": true,
+          "nativeAsset": {
+            "id": "native",
+            "address": "native",
+            "symbol": "ETH",
+            "decimals": 18,
+            "balanceRaw": "100000000000000000",
+            "balance": "0.1",
+            "isNative": true,
+            "canUseForFunding": true,
+            "usdPrice": 3000,
+            "usdValue": 300,
+            "usableBalanceRaw": "98000000000000000",
+            "usableBalance": "0.098"
+          }
+        },
+        "requestId": "<requestId>"
+      },
+      "requestId": "<requestId>",
+      "details": {
+        "network": "arbitrum",
+        "gasReserve": {
+          "symbol": "ETH",
+          "reservedAmount": "0.002",
+          "reservedRaw": "2000000000000000",
+          "nativeBalanceRaw": "100000000000000000",
+          "nativeBalance": "0.1",
+          "usableNativeRaw": "98000000000000000",
+          "usableNative": "0.098"
+        },
+        "nativeBalance": {
+          "symbol": "ETH",
+          "balance": "0.1",
+          "balanceRaw": "100000000000000000"
+        },
+        "usableNative": {
+          "symbol": "ETH",
+          "balance": "0.098",
+          "balanceRaw": "98000000000000000"
+        },
+        "availableFundingAssets": [
+          {
+            "id": "0x82af49447d8a07e3bd95bd0d56f35241523fbab1",
+            "address": "0x82aF49447D8a07e3bd95BD0d56f35241523fBab1",
+            "symbol": "WETH",
+            "decimals": 18,
+            "balance": "1.0",
+            "balanceRaw": "1000000000000000000",
+            "usdPrice": 3000,
+            "usdValue": 3000,
+            "isNative": false,
+            "isWrappedNative": true,
+            "isStable": false,
+            "canUseForFunding": true,
+            "usableBalanceRaw": "1000000000000000000",
+            "usableBalance": "1.0"
+          },
+          {
+            "id": "0xaf88d065e77c8cc2239327c5edb3a432268e5831",
+            "address": "0xaf88d065e77c8cC2239327C5EDb3A432268e5831",
+            "symbol": "USDC",
+            "decimals": 6,
+            "balance": "3000.0",
+            "balanceRaw": "3000000000",
+            "usdPrice": 1,
+            "usdValue": 3000,
+            "isNative": false,
+            "isWrappedNative": false,
+            "isStable": true,
+            "canUseForFunding": true,
+            "usableBalanceRaw": "3000000000",
+            "usableBalance": "3000.0"
+          },
+          {
+            "id": "native",
+            "address": "native",
+            "symbol": "ETH",
+            "decimals": 18,
+            "balanceRaw": "100000000000000000",
+            "balance": "0.1",
+            "isNative": true,
+            "canUseForFunding": true,
+            "usdPrice": 3000,
+            "usdValue": 300,
+            "usableBalanceRaw": "98000000000000000",
+            "usableBalance": "0.098"
+          },
+          {
+            "id": "0x0000000000000000000000000000000000c0ffee",
+            "address": "0x0000000000000000000000000000000000C0FFEE",
+            "symbol": "XYZ",
+            "decimals": 18,
+            "balance": "1000.0",
+            "balanceRaw": "1000000000000000000000",
+            "usdPrice": null,
+            "usdValue": null,
+            "isNative": false,
+            "isWrappedNative": false,
+            "isStable": false,
+            "canUseForFunding": true,
+            "usableBalanceRaw": "1000000000000000000000",
+            "usableBalance": "1000.0"
+          }
+        ],
+        "totalUsdTarget": 2000,
+        "deployableUsd": 1200,
+        "missingUsd": 800,
+        "usableFundingUsd": 6300,
+        "selectedUsd": 1200,
+        "warnings": [],
+        "sameNetworkOnly": true,
+        "nativeAsset": {
+          "id": "native",
+          "address": "native",
+          "symbol": "ETH",
+          "decimals": 18,
+          "balanceRaw": "100000000000000000",
+          "balance": "0.1",
+          "isNative": true,
+          "canUseForFunding": true,
+          "usdPrice": 3000,
+          "usdValue": 300,
+          "usableBalanceRaw": "98000000000000000",
+          "usableBalance": "0.098"
+        }
+      },
+      "stack": "<stack>"
+    },
+    "undeclaredReads": []
+  },
+  "v3 fondos insuficientes": {
+    "status": 400,
+    "json": {
+      "success": false,
+      "error": "No se pudo fondear el LP en Arbitrum One respetando la reserva de gas, el slippage y las rutas soportadas.",
+      "code": "INSUFFICIENT_DIRECT_OR_SWAP_OUTPUT",
+      "errorInfo": {
+        "code": "INSUFFICIENT_DIRECT_OR_SWAP_OUTPUT",
+        "message": "No se pudo fondear el LP en Arbitrum One respetando la reserva de gas, el slippage y las rutas soportadas.",
+        "details": {
+          "network": "arbitrum",
+          "gasReserve": {
+            "symbol": "ETH",
+            "reservedAmount": "0.002",
+            "reservedRaw": "2000000000000000",
+            "nativeBalanceRaw": "0",
+            "nativeBalance": "0.0",
+            "usableNativeRaw": "0",
+            "usableNative": "0"
+          },
+          "nativeBalance": {
+            "symbol": "ETH",
+            "balance": "0.0",
+            "balanceRaw": "0"
+          },
+          "usableNative": {
+            "symbol": "ETH",
+            "balance": "0",
+            "balanceRaw": "0"
+          },
+          "availableFundingAssets": [
+            {
+              "id": "0x82af49447d8a07e3bd95bd0d56f35241523fbab1",
+              "address": "0x82aF49447D8a07e3bd95BD0d56f35241523fBab1",
+              "symbol": "WETH",
+              "decimals": 18,
+              "balance": "0.1",
+              "balanceRaw": "100000000000000000",
+              "usdPrice": 3000,
+              "usdValue": 300,
+              "isNative": false,
+              "isWrappedNative": true,
+              "isStable": false,
+              "canUseForFunding": true,
+              "usableBalanceRaw": "100000000000000000",
+              "usableBalance": "0.1"
+            },
+            {
+              "id": "0xaf88d065e77c8cc2239327c5edb3a432268e5831",
+              "address": "0xaf88d065e77c8cC2239327C5EDb3A432268e5831",
+              "symbol": "USDC",
+              "decimals": 6,
+              "balance": "100.0",
+              "balanceRaw": "100000000",
+              "usdPrice": 1,
+              "usdValue": 100,
+              "isNative": false,
+              "isWrappedNative": false,
+              "isStable": true,
+              "canUseForFunding": true,
+              "usableBalanceRaw": "100000000",
+              "usableBalance": "100.0"
+            }
+          ],
+          "totalUsdTarget": 5000,
+          "deployableUsd": 399.45,
+          "missingUsd": 4600.55,
+          "usableFundingUsd": 400,
+          "selectedUsd": 400,
+          "warnings": [],
+          "sameNetworkOnly": true,
+          "nativeAsset": null
+        },
+        "requestId": "<requestId>"
+      },
+      "requestId": "<requestId>",
+      "details": {
+        "network": "arbitrum",
+        "gasReserve": {
+          "symbol": "ETH",
+          "reservedAmount": "0.002",
+          "reservedRaw": "2000000000000000",
+          "nativeBalanceRaw": "0",
+          "nativeBalance": "0.0",
+          "usableNativeRaw": "0",
+          "usableNative": "0"
+        },
+        "nativeBalance": {
+          "symbol": "ETH",
+          "balance": "0.0",
+          "balanceRaw": "0"
+        },
+        "usableNative": {
+          "symbol": "ETH",
+          "balance": "0",
+          "balanceRaw": "0"
+        },
+        "availableFundingAssets": [
+          {
+            "id": "0x82af49447d8a07e3bd95bd0d56f35241523fbab1",
+            "address": "0x82aF49447D8a07e3bd95BD0d56f35241523fBab1",
+            "symbol": "WETH",
+            "decimals": 18,
+            "balance": "0.1",
+            "balanceRaw": "100000000000000000",
+            "usdPrice": 3000,
+            "usdValue": 300,
+            "isNative": false,
+            "isWrappedNative": true,
+            "isStable": false,
+            "canUseForFunding": true,
+            "usableBalanceRaw": "100000000000000000",
+            "usableBalance": "0.1"
+          },
+          {
+            "id": "0xaf88d065e77c8cc2239327c5edb3a432268e5831",
+            "address": "0xaf88d065e77c8cC2239327C5EDb3A432268e5831",
+            "symbol": "USDC",
+            "decimals": 6,
+            "balance": "100.0",
+            "balanceRaw": "100000000",
+            "usdPrice": 1,
+            "usdValue": 100,
+            "isNative": false,
+            "isWrappedNative": false,
+            "isStable": true,
+            "canUseForFunding": true,
+            "usableBalanceRaw": "100000000",
+            "usableBalance": "100.0"
+          }
+        ],
+        "totalUsdTarget": 5000,
+        "deployableUsd": 399.45,
+        "missingUsd": 4600.55,
+        "usableFundingUsd": 400,
+        "selectedUsd": 400,
+        "warnings": [],
+        "sameNetworkOnly": true,
+        "nativeAsset": null
+      },
+      "stack": "<stack>"
+    },
+    "undeclaredReads": []
+  },
+  "v3 wallet vacía": {
+    "status": 400,
+    "json": {
+      "success": false,
+      "error": "No hay capital suficiente en Arbitrum One para fondear esta posición.",
+      "code": "INSUFFICIENT_SAME_NETWORK_BALANCE",
+      "errorInfo": {
+        "code": "INSUFFICIENT_SAME_NETWORK_BALANCE",
+        "message": "No hay capital suficiente en Arbitrum One para fondear esta posición.",
+        "details": {
+          "network": "arbitrum",
+          "gasReserve": {
+            "symbol": "ETH",
+            "reservedAmount": "0.002",
+            "reservedRaw": "2000000000000000",
+            "nativeBalanceRaw": "0",
+            "nativeBalance": "0.0",
+            "usableNativeRaw": "0",
+            "usableNative": "0"
+          },
+          "nativeBalance": {
+            "symbol": "ETH",
+            "balance": "0.0",
+            "balanceRaw": "0"
+          },
+          "usableNative": {
+            "symbol": "ETH",
+            "balance": "0",
+            "balanceRaw": "0"
+          },
+          "availableFundingAssets": [],
+          "totalUsdTarget": 1000,
+          "deployableUsd": 0,
+          "missingUsd": 1000,
+          "usableFundingUsd": 0,
+          "selectedUsd": 0,
+          "warnings": [],
+          "sameNetworkOnly": true,
+          "nativeAsset": null
+        },
+        "requestId": "<requestId>"
+      },
+      "requestId": "<requestId>",
+      "details": {
+        "network": "arbitrum",
+        "gasReserve": {
+          "symbol": "ETH",
+          "reservedAmount": "0.002",
+          "reservedRaw": "2000000000000000",
+          "nativeBalanceRaw": "0",
+          "nativeBalance": "0.0",
+          "usableNativeRaw": "0",
+          "usableNative": "0"
+        },
+        "nativeBalance": {
+          "symbol": "ETH",
+          "balance": "0.0",
+          "balanceRaw": "0"
+        },
+        "usableNative": {
+          "symbol": "ETH",
+          "balance": "0",
+          "balanceRaw": "0"
+        },
+        "availableFundingAssets": [],
+        "totalUsdTarget": 1000,
+        "deployableUsd": 0,
+        "missingUsd": 1000,
+        "usableFundingUsd": 0,
+        "selectedUsd": 0,
+        "warnings": [],
+        "sameNetworkOnly": true,
+        "nativeAsset": null
+      },
+      "stack": "<stack>"
+    },
+    "undeclaredReads": []
+  },
+  "v3 USDT sin ruta a ninguno de los lados": {
+    "status": 400,
+    "json": {
+      "success": false,
+      "error": "No se encontró una ruta de swap soportada para completar el fondeo en Arbitrum One.",
+      "code": "NO_SUPPORTED_SWAP_ROUTE",
+      "errorInfo": {
+        "code": "NO_SUPPORTED_SWAP_ROUTE",
+        "message": "No se encontró una ruta de swap soportada para completar el fondeo en Arbitrum One.",
+        "details": {
+          "network": "arbitrum",
+          "gasReserve": {
+            "symbol": "ETH",
+            "reservedAmount": "0.002",
+            "reservedRaw": "2000000000000000",
+            "nativeBalanceRaw": "0",
+            "nativeBalance": "0.0",
+            "usableNativeRaw": "0",
+            "usableNative": "0"
+          },
+          "nativeBalance": {
+            "symbol": "ETH",
+            "balance": "0.0",
+            "balanceRaw": "0"
+          },
+          "usableNative": {
+            "symbol": "ETH",
+            "balance": "0",
+            "balanceRaw": "0"
+          },
+          "availableFundingAssets": [
+            {
+              "id": "0xfd086bc7cd5c481dcc9c85ebe478a1c0b69fcbb9",
+              "address": "0xFd086bC7CD5C481DCC9C85ebE478A1C0b69FCbb9",
+              "symbol": "USDT",
+              "decimals": 6,
+              "balance": "3000.0",
+              "balanceRaw": "3000000000",
+              "usdPrice": 1,
+              "usdValue": 3000,
+              "isNative": false,
+              "isWrappedNative": false,
+              "isStable": true,
+              "canUseForFunding": true,
+              "usableBalanceRaw": "3000000000",
+              "usableBalance": "3000.0"
+            }
+          ],
+          "totalUsdTarget": 1000,
+          "deployableUsd": 0,
+          "missingUsd": 1000,
+          "usableFundingUsd": 3000,
+          "selectedUsd": 3000,
+          "warnings": [
+            "No se encontro ruta de USDT a ARB (probamos directo y por WETH)"
+          ],
+          "sameNetworkOnly": true,
+          "nativeAsset": null
+        },
+        "requestId": "<requestId>"
+      },
+      "requestId": "<requestId>",
+      "details": {
+        "network": "arbitrum",
+        "gasReserve": {
+          "symbol": "ETH",
+          "reservedAmount": "0.002",
+          "reservedRaw": "2000000000000000",
+          "nativeBalanceRaw": "0",
+          "nativeBalance": "0.0",
+          "usableNativeRaw": "0",
+          "usableNative": "0"
+        },
+        "nativeBalance": {
+          "symbol": "ETH",
+          "balance": "0.0",
+          "balanceRaw": "0"
+        },
+        "usableNative": {
+          "symbol": "ETH",
+          "balance": "0",
+          "balanceRaw": "0"
+        },
+        "availableFundingAssets": [
+          {
+            "id": "0xfd086bc7cd5c481dcc9c85ebe478a1c0b69fcbb9",
+            "address": "0xFd086bC7CD5C481DCC9C85ebE478A1C0b69FCbb9",
+            "symbol": "USDT",
+            "decimals": 6,
+            "balance": "3000.0",
+            "balanceRaw": "3000000000",
+            "usdPrice": 1,
+            "usdValue": 3000,
+            "isNative": false,
+            "isWrappedNative": false,
+            "isStable": true,
+            "canUseForFunding": true,
+            "usableBalanceRaw": "3000000000",
+            "usableBalance": "3000.0"
+          }
+        ],
+        "totalUsdTarget": 1000,
+        "deployableUsd": 0,
+        "missingUsd": 1000,
+        "usableFundingUsd": 3000,
+        "selectedUsd": 3000,
+        "warnings": [
+          "No se encontro ruta de USDT a ARB (probamos directo y por WETH)"
+        ],
+        "sameNetworkOnly": true,
+        "nativeAsset": null
+      },
+      "stack": "<stack>"
+    },
+    "undeclaredReads": []
+  },
+  "v4 ETH nativo/USDC con USDC y ETH": {
+    "status": 200,
+    "json": {
+      "success": true,
+      "data": {
+        "network": "arbitrum",
+        "version": "v4",
+        "walletAddress": "0x00000000000000000000000000000000a11cE000",
+        "token0": {
+          "address": "0x0000000000000000000000000000000000000000",
+          "symbol": "ETH",
+          "decimals": 18,
+          "isNative": true
+        },
+        "token1": {
+          "address": "0xaf88d065e77c8cC2239327C5EDb3A432268e5831",
+          "symbol": "USDC",
+          "decimals": 6
+        },
+        "currentPrice": 3000.10429,
+        "sqrtPriceX96": "4339580607350357073330176",
+        "poolExists": true,
+        "initialTick": null,
+        "poolAddress": null,
+        "poolId": "0x864abca0a6202dba5b8868772308da953ff125b0f95015adbf89aaf579e903a8",
+        "poolToken0Address": "0x0000000000000000000000000000000000000000",
+        "poolToken1Address": "0xaf88d065e77c8cC2239327C5EDb3A432268e5831",
+        "requestedTokenOrderReversed": false,
+        "tickSpacing": 10,
+        "hooks": "0x0000000000000000000000000000000000000000",
+        "fee": 500,
+        "rangeLowerPrice": 2800,
+        "rangeUpperPrice": 3400,
+        "targetWeightToken0Pct": 50,
+        "gasReserve": {
+          "symbol": "ETH",
+          "reservedAmount": "0.002",
+          "reservedRaw": "2000000000000000",
+          "nativeBalanceRaw": "1000000000000000000",
+          "nativeBalance": "1.0",
+          "usableNativeRaw": "998000000000000000",
+          "usableNative": "0.998"
+        },
+        "availableFundingAssets": [
+          {
+            "id": "native",
+            "address": "native",
+            "symbol": "ETH",
+            "decimals": 18,
+            "balanceRaw": "1000000000000000000",
+            "balance": "1.0",
+            "isNative": true,
+            "canUseForFunding": true,
+            "usdPrice": 3000,
+            "usdValue": 3000,
+            "usableBalanceRaw": "998000000000000000",
+            "usableBalance": "0.998"
+          },
+          {
+            "id": "0xaf88d065e77c8cc2239327c5edb3a432268e5831",
+            "address": "0xaf88d065e77c8cC2239327C5EDb3A432268e5831",
+            "symbol": "USDC",
+            "decimals": 6,
+            "balance": "1500.0",
+            "balanceRaw": "1500000000",
+            "usdPrice": 1,
+            "usdValue": 1500,
+            "isNative": false,
+            "isWrappedNative": false,
+            "isStable": true,
+            "canUseForFunding": true,
+            "usableBalanceRaw": "1500000000",
+            "usableBalance": "1500.0"
+          }
+        ],
+        "usableFundingUsd": 4500,
+        "selectedFundingAssets": [
+          {
+            "assetId": "0xaf88d065e77c8cc2239327c5edb3a432268e5831",
+            "address": "0xaf88d065e77c8cC2239327C5EDb3A432268e5831",
+            "symbol": "USDC",
+            "isNative": false,
+            "balance": "1500.0",
+            "balanceRaw": "1500000000",
+            "useAmount": "1000.0",
+            "useAmountRaw": "1000000000",
+            "usdValueUsed": 1000,
+            "fundingRole": "direct_token1"
+          },
+          {
+            "assetId": "native",
+            "address": "native",
+            "symbol": "ETH",
+            "isNative": true,
+            "balance": "1.0",
+            "balanceRaw": "1000000000000000000",
+            "useAmount": "0.333333333333",
+            "useAmountRaw": "333333333333000000",
+            "usdValueUsed": 999.9999999990001,
+            "fundingRole": "direct_token0"
+          }
+        ],
+        "fundingPlan": {
+          "totalUsdTarget": 2000,
+          "deployableUsd": 2000,
+          "directValueUsd": 2000,
+          "swapValueUsd": 0,
+          "estimatedPoolValueUsd": 2000,
+          "swapCount": 0
+        },
+        "recommendedFundingSelection": [
+          {
+            "assetId": "0xaf88d065e77c8cc2239327c5edb3a432268e5831",
+            "enabled": true
+          },
+          {
+            "assetId": "native",
+            "enabled": true
+          }
+        ],
+        "recommendedSwapCount": 1,
+        "wrappedNativeAddress": "0x82aF49447D8a07e3bd95BD0d56f35241523fBab1",
+        "nativeSettlement": {
+          "side": "token0",
+          "symbol": "ETH",
+          "wrappedAddress": "0x82aF49447D8a07e3bd95BD0d56f35241523fBab1",
+          "wrappedSymbol": "WETH",
+          "unwrapRaw": "333333333333000000"
+        },
+        "swapPlan": [],
+        "expectedPostSwapBalances": {
+          "amount0": "0.333333333333",
+          "amount0Raw": "333333333333000000",
+          "amount1": "1000.0",
+          "amount1Raw": "1000000000"
+        },
+        "warnings": []
+      }
+    },
+    "undeclaredReads": []
+  }
+}
