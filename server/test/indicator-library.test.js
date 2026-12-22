@@ -66,6 +66,8 @@ test('macd: la señal arranca desde 0 porque la EMA no se siembra con la línea 
   assert.deepEqual(out.map((p) => p.histogram), [N, N, 0.16666667, 0.05555556, 0.01851852, 0.00617284]);
 });
 
+// IMPORTANTE: el test anterior fija el comportamiento ACTUAL (con bug). Hay que borrarlo
+// en el mismo cambio que corrija macd, y quitar el `todo` del test siguiente.
 test('macd: la señal debería sembrarse con la SMA de los primeros valores MACD', { todo: 'bug: señal sesgada hacia 0 al inicio' }, () => {
   const out = lib.macd([1, 2, 3, 4, 5, 6], { fastPeriod: 2, slowPeriod: 3, signalPeriod: 2 });
   // semilla correcta: SMA(.5,.5) = .5 en idx3 y null antes
@@ -187,11 +189,12 @@ test('sqzmom: precios planos no disparan el squeeze y el momentum es 0', () => {
   assert.deepEqual(out.momentum, [N, N, N, N, 0]);
 });
 
-test('sqzmom: serie en rampa tiene squeeze off y momentum lineal positivo', () => {
+test('sqzmom: serie en rampa tiene squeeze on y momentum constante', () => {
   // closes 1..6, highs c+1, lows c-1 (rango verdadero 2), length = lengthKC = 3
   const ramp = [1, 2, 3, 4, 5, 6].map((c) => candle(c + 1, c - 1, c));
   const out = lib.sqzmom(ramp, { length: 3, lengthKC: 3, normalBandLength: 2 });
-  // basis = media, stdev = .8165, multKC 1.5 -> dev 1.2247 ; KC = ma +- 2*1.5 = +-3 -> BB dentro de KC -> sqzOn
+  // Las bandas de Bollinger (media +- 1.5*.8165 = +-1.2247) quedan dentro de las de
+  // Keltner (media +- 2*1.5 = +-3): squeeze on.
   assert.deepEqual(out.sqzState, [N, N, 'on', 'on', 'on', 'on']);
   // hh = c+1, ll = c-3 -> medio c-1; sma = c-1 -> delta = c-(c-1) = 1 constante;
   // la regresión de una constante vale 1 y arranca en idx 4 (hacen falta lengthKC deltas)
@@ -199,4 +202,21 @@ test('sqzmom: serie en rampa tiene squeeze off y momentum lineal positivo', () =
   // bandas normales (ventana 2): media 1, desviación 0
   assert.deepEqual(out.normalMiddle, [N, N, N, N, N, 1]);
   assert.deepEqual(out.normalUpper, [N, N, N, N, N, 1]);
+});
+
+test('sqzmom: bandas de Bollinger más anchas que las de Keltner dan squeeze off (el estado de la alerta "Squeeze release")', () => {
+  // h = l = c y useTrueRange false -> rango 0 -> Keltner colapsa en la media;
+  // las de Bollinger tienen anchura > 0 -> lowBB < lowKC y upBB > upKC
+  const wide = [1, 3, 2, 4, 3].map((c) => candle(c, c, c));
+  const out = lib.sqzmom(wide, { length: 3, lengthKC: 3, useTrueRange: false, normalBandLength: 2 });
+  assert.deepEqual(out.sqzState, [N, N, 'off', 'off', 'off']);
+});
+
+test('sqzmom: la anchura de Bollinger usa multKC (quirk de Pine preservado)', () => {
+  // closes 1,2,3,4: stdev = .8165; h-l = 1 -> rango 1 (useTrueRange false).
+  // Con dev = multKC*stdev y KC = ma +- multKC*rango, la comparación es stdev(.8165) < rango(1): on.
+  // Si la anchura usara otro multiplicador (p. ej. 2), 2*.8165 = 1.633 > 1.5 = 1.5*1 -> off.
+  const c = [1, 2, 3, 4].map((x) => candle(x + 0.5, x - 0.5, x));
+  const out = lib.sqzmom(c, { length: 3, lengthKC: 3, multKC: 1.5, useTrueRange: false, normalBandLength: 2 });
+  assert.deepEqual(out.sqzState, [N, N, 'on', 'on']);
 });
