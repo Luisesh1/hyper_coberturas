@@ -1508,10 +1508,12 @@ class ProtectedPoolDeltaNeutralService {
       return { closed: false, reason: 'no_open_position', actualQty: 0 };
     }
 
+    // El fill del cierre no esta en la cache de 30 s: se invalida (pase lo que
+    // pase con la orden) para que la reconciliacion de abajo lo cuente.
     const closeResult = await tradingService.closePosition({
       asset: protection.inferredAsset,
       size: actualQty,
-    });
+    }).finally(() => this._invalidateUserFillsCache(hl));
 
     // Verificar que quedó realmente cerrado. Si hay residuo no dust, NO
     // marcamos la protección como inactive — dejamos que el siguiente tick
@@ -1910,10 +1912,11 @@ class ProtectedPoolDeltaNeutralService {
     }
 
     try {
+      // Como tras un rebalanceo: el fill del cierre no esta en la cache de 30 s.
       const closeResult = await tradingService.closePosition({
         asset: protection.inferredAsset,
         size: actualQty,
-      });
+      }).finally(() => this._invalidateUserFillsCache(hl));
       // Reconciliar el realized PnL del cierre antes de marcar como
       // desactivado: los $ perdidos en el close van al accounting del
       // orquestador en el siguiente tick.

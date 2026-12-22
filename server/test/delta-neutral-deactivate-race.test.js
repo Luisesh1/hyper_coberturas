@@ -1138,7 +1138,9 @@ test('4e: con la cantidad ya leida (contexto de la evaluacion) cierra esa cantid
   assert.equal(result.status, 'inactive');
 });
 
-test('4e: con los fills cacheados de hace menos de 30 s, el PnL del cierre no se reconcilia', async (t) => {
+// Bug 2 (4e): la cache de fills (30 s) se invalida justo tras cerrar el short,
+// como tras un rebalanceo. Antes el fill del cierre no entraba en la contabilidad.
+test('4e bug 2: con los fills cacheados de hace menos de 30 s, el PnL del cierre si se reconcilia', async (t) => {
   t.mock.method(timeInRangeService, 'computeIncrementalRangeMetrics', async () => null);
   const row = pool({ status: 'healthy', lastActualQty: 0.5 });
   const ex = fakeExchange(0.5);
@@ -1150,11 +1152,25 @@ test('4e: con los fills cacheados de hace menos de 30 s, el PnL del cierre no se
   await svc.requestDeactivate(row);
 
   assert.equal(row.status, 'inactive');
-  assert.equal(row.strategyState.hedgeRealizedPnlUsd, 0, 'comportamiento actual: el fill del cierre (-12,5) no entra');
-  assert.equal(row.strategyState.lastReconciledFillsAt ?? null, null);
+  assert.equal(row.strategyState.hedgeRealizedPnlUsd, -12.5, 'el fill del cierre entra');
+  assert.equal(row.strategyState.executionFeesUsd, 0.8);
+  assert.ok(row.strategyState.lastReconciledFillsAt > 0);
 });
 
-test.todo('4e: la desactivacion deberia invalidar la cache de fills tras cerrar el short, como hace la ejecucion de rebalanceos');
+test('4e bug 2: forceCloseHedge tambien reconcilia el fill del cierre con la cache llena', async (t) => {
+  t.mock.method(timeInRangeService, 'computeIncrementalRangeMetrics', async () => null);
+  const row = pool({ status: 'healthy', lastActualQty: 0.5 });
+  const ex = fakeExchange(0.5);
+  const { svc } = recordingService(row, ex);
+  ex.hl.getUserFills = async () => (ex.szi === 0 ? [closeFill(Date.now())] : []);
+  await svc._getUserFillsCached(ex.hl, row);
+
+  const result = await svc.forceCloseHedge(row);
+
+  assert.equal(result.closed, true);
+  assert.equal(row.strategyState.hedgeRealizedPnlUsd, -12.5);
+  assert.equal(row.strategyState.executionFeesUsd, 0.8);
+});
 
 // _tickProtection: que evalua el lazo de produccion y con que motivo.
 
