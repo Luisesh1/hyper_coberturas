@@ -97,15 +97,6 @@ function checkNum(label, fn, cases = NUM_CASES) {
 // --- Copias que se unifican -------------------------------------------------
 
 for (const file of [
-  'services/telegram.service.js',
-  'services/options/options-live-execution.service.js',
-  'services/options/options-strategy-runner.service.js',
-  'services/wallet-purpose/messages.js',
-]) {
-  checkEscape(file, extract(file, 'escapeHtml'));
-}
-
-for (const file of [
   'routes/options.routes.js',
   'services/options/options-account.service.js',
   'services/options/options-market.service.js',
@@ -123,6 +114,13 @@ const { num } = require('../src/utils/num');
 checkParseJson('utils/json#parseJson', parseJson, { defaultFallback: null });
 checkEscape('utils/html#escapeHtml', escapeHtml);
 checkNum('utils/num#num', num);
+
+// --- Copias idénticas que se dejan en su módulo -----------------------------
+// options-strategy-runner es un runner (zona con trabajo en curso): su copia
+// cumple la tabla y se queda donde está hasta que esa zona esté libre.
+
+checkEscape('services/options/options-strategy-runner.service.js (se queda)',
+  extract('services/options/options-strategy-runner.service.js', 'escapeHtml'));
 
 // --- Copias que NO se unifican: sus diferencias quedan fijadas aquí ----------
 
