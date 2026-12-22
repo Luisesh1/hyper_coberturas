@@ -215,8 +215,14 @@ for (const size of SIZES) {
         await expect(sheet.getByText('Liquidez principal')).toHaveCount(0);
         await expect(sheet.getByText(/Para subirlos hará falta otra aprobación/)).toBeVisible();
         await sheet.getByLabel(/^Pérdida máxima al día, USD/).fill('40');
+        // Margen, stop loss y take profit: los de la sombra, a la vista. Sin stop loss, otra casilla.
+        await expect(sheet.getByLabel(/^Margen/)).toHaveValue('isolated');
+        await expect(sheet.getByLabel(/^Stop loss, %/)).toHaveValue('');
+        await expect(sheet.getByText(/Sin stop loss, nada cierra una posición/)).toBeVisible();
         await sheet.getByRole('button', { name: 'Revisar' }).click();
         await expect(sheet.getByText(/Explica por qué, en 20 caracteres como mínimo/)).toBeVisible();
+        await expect(sheet.getByText('Marca que lo entiendes o pon un stop loss')).toBeVisible();
+        await sheet.getByText('Entiendo que el bot no tendrá stop loss').click();
         await sheet.getByLabel(/^Motivo \(obligatorio\)/).fill(WAIVER);
         await expectFits(page, size);
         await shot(page, `real-aprobar-${id}`);
@@ -225,7 +231,7 @@ for (const size of SIZES) {
 
         // La confirmación lo dice todo y se distingue de la sombra por el texto
         const confirm = page.getByRole('dialog', { name: 'Confirmar paso a real' });
-        for (const text of ['Robots', 'BTC', 'Versión 3', '$1,000.00', '1x', '$40.00', 'Con excepción']) await expect(confirm).toContainText(text);
+        for (const text of ['Robots', 'BTC', 'Versión 3', '$1,000.00', '1x', '$40.00', 'Aislado', 'Sin stop loss', 'Sin take profit', 'Con excepción']) await expect(confirm).toContainText(text);
         await expect(confirm).toContainText('dinero real');
         await expect(confirm.getByRole('button', { name: 'Crear el bot real' })).toBeDisabled();
         await expectFits(page, size);
@@ -234,7 +240,7 @@ for (const size of SIZES) {
         await confirm.getByText('Entiendo que es dinero real').click();
         await confirm.getByRole('button', { name: 'Crear el bot real' }).click();
         await expect(confirm).toBeHidden();
-        expect(state.approvals).toEqual([{ accountId: 2, sizeUsd: 1000, leverage: 1, maxDailyLossUsd: 40, waiverReason: WAIVER, confirm: true }]);
+        expect(state.approvals).toEqual([{ accountId: 2, sizeUsd: 1000, leverage: 1, maxDailyLossUsd: 40, marginMode: 'isolated', stopLossPct: null, takeProfitPct: null, acceptNoStopLoss: true, waiverReason: WAIVER, confirm: true }]);
         const approvedBot = state.bots.at(-1);
         expect(CONTRACT.bot.keys).toEqual(expect.arrayContaining(Object.keys(approvedBot)));
         for (const read of CONTRACT.bot.reads) expect(contractPaths(approvedBot)).toContain(read);

@@ -25,7 +25,7 @@ const TO = FROM + (1_800 * HOUR);
 const RESERVED_FROM = FROM + (1_260 * HOUR);
 const COSTS = { feeBps: 4.5, slippageBps: 2 };
 const VERSION = 10;
-const APPROVAL = { accountId: 1, sizeUsd: 100, leverage: 3, maxDailyLossUsd: 20, confirm: true };
+const APPROVAL = { accountId: 1, sizeUsd: 100, leverage: 3, maxDailyLossUsd: 20, marginMode: 'isolated', stopLossPct: 5, takeProfitPct: null, confirm: true };
 const WAIVER = 'La sombra va bien y acepto el riesgo de probarla';
 
 async function setup(t, { evidence = true } = {}) {
@@ -286,6 +286,17 @@ test('confirmar con `confirm: true` literal y límites dentro de rango', { skip 
   await reject({ ...APPROVAL, maxDailyLossUsd: 101 }, /no puede ser mayor que el tamaño/);
   await reject({ ...APPROVAL, leverage: 25 }, /apalancamiento máximo de BTC es x20/);
   await reject({ ...APPROVAL, acceptParity: true }, /campos desconocidos/);
+  // El margen, el stop loss y el take profit se confirman siempre; sin stop loss, aparte.
+  const { marginMode: _margin, ...noMargin } = APPROVAL;
+  await reject(noMargin, /marginMode/);
+  await reject({ ...APPROVAL, marginMode: 'otro' }, /marginMode/);
+  const { stopLossPct: _sl, ...noStopKey } = APPROVAL;
+  await reject(noStopKey, /stopLossPct/);
+  const { takeProfitPct: _tp, ...noTakeKey } = APPROVAL;
+  await reject(noTakeKey, /takeProfitPct/);
+  await reject({ ...APPROVAL, stopLossPct: 0 }, /stopLossPct/);
+  await reject({ ...APPROVAL, stopLossPct: null }, /acceptNoStopLoss: debe ser true: confirma que el bot operará sin stop loss/);
+  await reject({ ...APPROVAL, stopLossPct: null, acceptNoStopLoss: 'si' }, /acceptNoStopLoss/);
   assert.equal((await liveBots(pool)).length, 0);
   // El de una persona y la pérdida diaria igual al tamaño, sí.
   const bot = await service.approveLive(1, request.id, { ...APPROVAL, leverage: 20, maxDailyLossUsd: 100 }, { actor: person, now: NOW });
@@ -715,4 +726,38 @@ test('repetir una petición pendiente no vuelve a comprobar los requisitos enseg
   // Pasado un rato, sí.
   await service.proposeLive(1, { shadowId }, { now: NOW + 120_000 });
   assert.equal(spy.mock.callCount(), 1);
+});
+
+test('el margen, el SL y el TP son los que confirma la persona; se guarda lo que vio y lo que aprobó', { skip }, async (t) => {
+  const { pool, service, shadowId, person } = await setup(t);
+  const { request } = await service.proposeLive(1, { shadowId }, { now: NOW });
+  // Lo que se enseña: lo de la sombra al pedirlo.
+  assert.deepEqual(request.shadowValues, { marginMode: 'isolated', stopLossPct: 5, takeProfitPct: null, sizeUsd: 100, leverage: 2 });
+  const approval = { ...APPROVAL, marginMode: 'cross', stopLossPct: null, takeProfitPct: 12, acceptNoStopLoss: true };
+  const bot = await service.approveLive(1, request.id, approval, { actor: person, now: NOW });
+  assert.deepEqual([bot.marginMode, bot.stopLossPct, bot.takeProfitPct], ['cross', null, 12]);
+  const stored = await service.getRequest(1, request.id, { now: NOW });
+  assert.deepEqual(stored.approvedValues, { accountId: 1, sizeUsd: 100, leverage: 3, maxDailyLossUsd: 20, marginMode: 'cross', stopLossPct: null, takeProfitPct: 12 });
+  const { rows: [decision] } = await pool.query("SELECT reason FROM strategy_decisions WHERE decision = 'real'");
+  assert.match(decision.reason, /margen cross, stop loss sin, take profit 12 %/);
+  // Aprobar otra vez con otro SL: es otra cosa, 409; igual, el mismo bot.
+  await assert.rejects(service.approveLive(1, request.id, { ...approval, stopLossPct: 3 }, { actor: person, now: NOW }), { status: 409, code: 'LIVE_REQUEST_ALREADY_APPROVED' });
+  assert.equal((await service.approveLive(1, request.id, approval, { actor: person, now: NOW })).id, bot.id);
+});
+
+test('si la sombra cambió desde que se pidió, aprobar se niega y no crea nada', { skip }, async (t) => {
+  const { pool, service, shadowId, person } = await setup(t);
+  const { request } = await service.proposeLive(1, { shadowId }, { now: NOW });
+  await pool.query('UPDATE bot_instances SET stop_loss_pct = 9 WHERE id = $1', [shadowId]);
+  await assert.rejects(service.approveLive(1, request.id, APPROVAL, { actor: person, now: NOW }), (error) => {
+    assert.equal(error.status, 409);
+    assert.equal(error.code, 'LIVE_REQUEST_SHADOW_CHANGED');
+    assert.deepEqual(error.details.changed, ['stopLossPct']);
+    return true;
+  });
+  assert.equal((await liveBots(pool)).length, 0);
+  assert.equal((await service.getRequest(1, request.id, { now: NOW })).status, 'pending');
+  // Una de antes de guardar los valores se aprueba como hasta ahora.
+  await pool.query('UPDATE live_requests SET shadow_values_json = NULL WHERE id = $1', [request.id]);
+  assert.equal((await service.approveLive(1, request.id, APPROVAL, { actor: person, now: NOW })).stopLossPct, 5);
 });

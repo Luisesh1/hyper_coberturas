@@ -8,7 +8,7 @@ const { cleanText } = require('../utils/pg-text');
 
 const COLUMNS = `id, user_id, shadow_id, strategy_id, strategy_version_id, asset, timeframe, config_json, note,
   created_by_grant_id, status, created_at, expires_at, decided_at, decided_by_user_id, decision_reason,
-  bot_id, decision_id`;
+  bot_id, decision_id, shadow_values_json, approved_values_json`;
 
 /** La sombra de la que sale la solicitud: suya y sin archivar. */
 async function getShadow(userId, shadowId) {
@@ -71,27 +71,28 @@ async function insert(client, userId, payload) {
   const { rows } = await client.query(
     `INSERT INTO live_requests (
        user_id, shadow_id, strategy_id, strategy_version_id, asset, timeframe, config_json, note,
-       created_by_grant_id, status, created_at, expires_at
+       created_by_grant_id, status, created_at, expires_at, shadow_values_json
      )
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'pending', $10, $11)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'pending', $10, $11, $12)
      RETURNING ${COLUMNS}`,
     [
       userId, payload.shadowId, payload.strategyId, payload.versionId, payload.asset, payload.timeframe,
       JSON.stringify(payload.config ?? {}), cleanText(payload.note ?? null), payload.grantId ?? null,
-      payload.now, payload.expiresAt,
+      payload.now, payload.expiresAt, payload.shadowValues ? JSON.stringify(payload.shadowValues) : null,
     ]
   );
   return rows[0];
 }
 
 /** Cierra una pendiente: 'approved' (con su bot y su decisión), 'rejected' o 'expired'. */
-async function decide(client, userId, id, { status, now, decidedBy = null, reason = null, botId = null, decisionId = null }) {
+async function decide(client, userId, id, { status, now, decidedBy = null, reason = null, botId = null, decisionId = null, approvedValues = null }) {
   const { rows } = await client.query(
     `UPDATE live_requests
-        SET status = $3, decided_at = $4, decided_by_user_id = $5, decision_reason = $6, bot_id = $7, decision_id = $8
+        SET status = $3, decided_at = $4, decided_by_user_id = $5, decision_reason = $6, bot_id = $7, decision_id = $8,
+            approved_values_json = $9::jsonb
       WHERE user_id = $1 AND id = $2 AND status = 'pending'
       RETURNING ${COLUMNS}`,
-    [userId, id, status, now, decidedBy, cleanText(reason), botId, decisionId]
+    [userId, id, status, now, decidedBy, cleanText(reason), botId, decisionId, approvedValues && JSON.stringify(approvedValues)]
   );
   return rows[0] || null;
 }

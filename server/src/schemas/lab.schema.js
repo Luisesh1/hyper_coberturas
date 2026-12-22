@@ -256,9 +256,17 @@ const proposeLiveSchema = z.strictObject({
   note: text().nullish(),
 });
 
+/** Un porcentaje mayor que 0 y hasta `max`, o null («sin»): la clave es obligatoria. */
+const pctOrNone = (max) => {
+  const message = `debe ser un número mayor que 0 y de ${max} como máximo, o null`;
+  return z.number({ error: message }).positive(message).max(max, message).nullable();
+};
+
 /**
- * Aprobarla: la cuenta, el tamaño, el apalancamiento y la pérdida diaria máxima que
- * acepta la persona, que lo confirma con `confirm: true` (literal). `waiverReason`: si
+ * Aprobarla: la cuenta, el tamaño, el apalancamiento, la pérdida diaria máxima, el
+ * margen, el stop loss y el take profit que acepta la persona, que lo confirma con
+ * `confirm: true` (literal). El stop loss y el take profit se mandan siempre (null:
+ * sin); sin stop loss hace falta además `acceptNoStopLoss: true`. `waiverReason`: si
  * no cumple los requisitos. El bot nace con la ejecución nueva, como la sombra.
  */
 const approveLiveSchema = z.strictObject({
@@ -266,11 +274,18 @@ const approveLiveSchema = z.strictObject({
   sizeUsd: positiveUsd(1e9),
   leverage: leverageField,
   maxDailyLossUsd: positiveUsd(1e9),
+  marginMode: oneOf(['cross', 'isolated']),
+  stopLossPct: pctOrNone(100),
+  takeProfitPct: pctOrNone(10_000),
+  acceptNoStopLoss: z.literal(true, { error: 'debe ser true' }).optional(),
   waiverReason: text().nullish(),
-  confirm: z.literal(true, { error: 'debe ser true: confirma la cuenta, el activo, el tamaño, el apalancamiento y la pérdida máxima' }),
+  confirm: z.literal(true, { error: 'debe ser true: confirma la cuenta, el activo, el tamaño, el apalancamiento, la pérdida máxima, el margen y el SL/TP' }),
 }).superRefine((input, ctx) => {
   if (input.maxDailyLossUsd > input.sizeUsd) {
     ctx.addIssue({ code: 'custom', path: ['maxDailyLossUsd'], message: 'no puede ser mayor que el tamaño' });
+  }
+  if (input.stopLossPct === null && input.acceptNoStopLoss !== true) {
+    ctx.addIssue({ code: 'custom', path: ['acceptNoStopLoss'], message: 'debe ser true: confirma que el bot operará sin stop loss' });
   }
 });
 

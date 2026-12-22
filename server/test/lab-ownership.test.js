@@ -118,7 +118,7 @@ const CASES = {
   'GET /lab/live-requests/:id': { path: ({ liveRequest }) => `/lab/live-requests/${liveRequest}` },
   'POST /lab/live-requests/:id/approve': {
     path: ({ liveRequest }) => `/lab/live-requests/${liveRequest}/approve`,
-    body: () => ({ accountId: 1, sizeUsd: 100, leverage: 1, maxDailyLossUsd: 10, confirm: true }),
+    body: () => ({ accountId: 1, sizeUsd: 100, leverage: 1, maxDailyLossUsd: 10, marginMode: 'cross', stopLossPct: 5, takeProfitPct: null, confirm: true }),
   },
   'POST /lab/live-requests/:id/reject': { path: ({ liveRequest }) => `/lab/live-requests/${liveRequest}/reject`, body: () => ({ reason: 'no la quiero' }) },
 

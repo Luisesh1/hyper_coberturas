@@ -139,8 +139,14 @@ export function gapsSummary(gaps = []) {
   return { count: gaps.length, totalMs, reasons };
 }
 
-/** Lo que pide quien aprueba, o un objeto { field: motivo } con lo que está mal. */
-export function approvalProblems({ accountId, sizeUsd, leverage, maxDailyLossUsd }) {
+/** Un porcentaje opcional del formulario: '' es «sin», si no un número. */
+export const optionalPct = (text) => (String(text ?? '').trim() === '' ? null : Number(String(text).replace(',', '.')));
+
+/**
+ * Lo que pide quien aprueba, o un objeto { field: motivo } con lo que está mal. El stop
+ * loss y el take profit son opcionales ('' es «sin»); sin stop loss hace falta marcarlo.
+ */
+export function approvalProblems({ accountId, sizeUsd, leverage, maxDailyLossUsd, stopLossPct = '5', takeProfitPct = '', acceptNoStopLoss = false }) {
   const problems = {};
   const size = Number(sizeUsd);
   const lev = Number(leverage);
@@ -150,5 +156,10 @@ export function approvalProblems({ accountId, sizeUsd, leverage, maxDailyLossUsd
   if (!(Number.isInteger(lev) && lev >= 1)) problems.leverage = 'Un número entero, 1 o más';
   if (!(loss > 0)) problems.maxDailyLossUsd = 'Tiene que ser mayor que 0';
   else if (size > 0 && loss > size) problems.maxDailyLossUsd = 'No puede ser mayor que el tamaño';
+  const stop = optionalPct(stopLossPct);
+  const take = optionalPct(takeProfitPct);
+  if (stop !== null && !(stop > 0 && stop <= 100)) problems.stopLossPct = 'Entre 0 y 100, o vacío para no poner';
+  if (take !== null && !(take > 0 && take <= 10_000)) problems.takeProfitPct = 'Mayor que 0, o vacío para no poner';
+  if (stop === null && !acceptNoStopLoss) problems.acceptNoStopLoss = 'Marca que lo entiendes o pon un stop loss';
   return problems;
 }

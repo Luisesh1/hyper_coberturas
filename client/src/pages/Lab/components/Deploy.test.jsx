@@ -37,6 +37,7 @@ const unassigned = accountGate({
 });
 const shadow = (extra = {}) => ({
   id: 5, mode: 'shadow', strategyId: 7, version: { id: 42, number: 2 }, asset: 'BTC', timeframe: '1h', sizeUsd: 100, leverage: 2,
+  marginMode: 'isolated', stopLossPct: 5, takeProfitPct: null,
   status: 'active', runtime: { nextRetryAt: null }, lastError: null, lastCandleAt: NOW - HOUR, createdAt: NOW - (15 * 24 * HOUR),
   shadow: { equityUsd: 1000, realizedPnl: 12.5, position: null, startedAt: NOW - (15 * 24 * HOUR), gaps: [], warning: null },
   evidence: { activeMs: 15 * 24 * HOUR, gapMs: 0, closedOperations: 11, fundingComplete: true }, ...extra,
@@ -113,6 +114,10 @@ describe('en palabras', () => {
     expect(describeDuration(3 * 24 * HOUR + 4 * HOUR)).toBe('3 d y 4 h');
     expect(approvalProblems({ accountId: 1, sizeUsd: 100, leverage: 2, maxDailyLossUsd: 150 })).toEqual({ maxDailyLossUsd: 'No puede ser mayor que el tamaño' });
     expect(Object.keys(approvalProblems({}))).toEqual(['accountId', 'sizeUsd', 'leverage', 'maxDailyLossUsd']);
+    const ok = { accountId: 1, sizeUsd: 100, leverage: 2, maxDailyLossUsd: 20 };
+    expect(approvalProblems({ ...ok, stopLossPct: '0', takeProfitPct: '-1' })).toEqual({ stopLossPct: 'Entre 0 y 100, o vacío para no poner', takeProfitPct: 'Mayor que 0, o vacío para no poner' });
+    expect(approvalProblems({ ...ok, stopLossPct: '' })).toEqual({ acceptNoStopLoss: 'Marca que lo entiendes o pon un stop loss' });
+    expect(approvalProblems({ ...ok, stopLossPct: ' ', acceptNoStopLoss: true })).toEqual({});
   });
 });
 
@@ -218,6 +223,9 @@ describe('pasar a real', () => {
     expect(within(row('Apalancamiento')).getByText('2x')).toBeTruthy();
     expect(within(row('Apalancamiento')).getByText(/50.*de margen/)).toBeTruthy();
     expect(within(row('Pérdida máxima al día')).getByText(/20/)).toBeTruthy();
+    expect(within(row('Margen')).getByText('Aislado')).toBeTruthy();
+    expect(within(row('Stop loss')).getByText('5 %')).toBeTruthy();
+    expect(within(row('Take profit')).getByText('Sin take profit')).toBeTruthy();
     expect(within(dialog).getByText(/Este bot usará dinero real/)).toBeTruthy();
     expect(within(dialog).getByText(/no copia la de la sombra/)).toBeTruthy();
     // Hasta marcar «Entiendo que es dinero real», no se puede.
@@ -227,7 +235,49 @@ describe('pasar a real', () => {
     await userEvent.click(create);
     await waitFor(() => expect(onDone).toHaveBeenCalledWith({ id: 31, status: 'draft' }));
     expect(labApi.proposeLive).toHaveBeenCalledWith({ shadowId: 5, config: { accountId: 1, sizeUsd: 100, leverage: 2, maxDailyLossUsd: 20 } });
-    expect(labApi.approveLive).toHaveBeenCalledWith(70, { accountId: 1, sizeUsd: 100, leverage: 2, maxDailyLossUsd: 20 });
+    expect(labApi.approveLive).toHaveBeenCalledWith(70, { accountId: 1, sizeUsd: 100, leverage: 2, maxDailyLossUsd: 20, marginMode: 'isolated', stopLossPct: 5, takeProfitPct: null });
+  });
+
+  it('margen, stop loss y take profit se ven y se confirman; sin stop loss, aviso y otra casilla', async () => {
+    labApi.getGates.mockResolvedValue({ ready: true, gates: [backtest({ passed: true }), shadowGate(), accountGate()] });
+    labApi.proposeLive.mockResolvedValue({ request: { id: 70 } });
+    labApi.approveLive.mockResolvedValue({ id: 31, status: 'draft' });
+    open();
+    expect(screen.getByLabelText(/^Margen/).value).toBe('isolated');
+    expect(screen.getByLabelText(/^Stop loss, %/).value).toBe('5');
+    expect(screen.getByLabelText(/^Take profit, %/).value).toBe('');
+    expect(screen.queryByLabelText(/Entiendo que el bot no tendrá stop loss/)).toBeNull();
+    await screen.findByText('Cuenta para bots libre en BTC');
+    await userEvent.type(screen.getByLabelText(/^Pérdida máxima al día, USD/), '20');
+    await userEvent.selectOptions(screen.getByLabelText(/^Margen/), 'cross');
+    await userEvent.clear(screen.getByLabelText(/^Stop loss, %/));
+    await userEvent.type(screen.getByLabelText(/^Take profit, %/), '12');
+    expect(screen.getByText(/Sin stop loss, nada cierra una posición/)).toBeTruthy();
+    await userEvent.click(screen.getByRole('button', { name: 'Revisar' }));
+    expect(await screen.findByText('Marca que lo entiendes o pon un stop loss')).toBeTruthy();
+    expect(screen.queryByRole('heading', { name: 'Confirmar paso a real' })).toBeNull();
+    await userEvent.click(screen.getByLabelText(/Entiendo que el bot no tendrá stop loss/));
+    await userEvent.click(screen.getByRole('button', { name: 'Revisar' }));
+    const dialog = (await screen.findByRole('heading', { name: 'Confirmar paso a real' })).closest('[role="dialog"]');
+    const row = (label) => within(dialog).getByText(label).closest('div');
+    expect(within(row('Margen')).getByText('Cruzado')).toBeTruthy();
+    expect(within(row('Stop loss')).getByText('Sin stop loss')).toBeTruthy();
+    expect(within(row('Take profit')).getByText('12 %')).toBeTruthy();
+    await userEvent.click(within(dialog).getByLabelText(/Entiendo que es dinero real/));
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Crear el bot real' }));
+    await waitFor(() => expect(labApi.approveLive).toHaveBeenCalledWith(70, {
+      accountId: 1, sizeUsd: 100, leverage: 2, maxDailyLossUsd: 20, marginMode: 'cross', stopLossPct: null, takeProfitPct: 12, acceptNoStopLoss: true,
+    }));
+    // Lo que se pide no lleva lo de la protección: eso se confirma al aprobar.
+    expect(labApi.proposeLive).toHaveBeenCalledWith({ shadowId: 5, config: { accountId: 1, sizeUsd: 100, leverage: 2, maxDailyLossUsd: 20 } });
+  });
+
+  it('una solicitud que ya existe parte de lo que guardó de la sombra', async () => {
+    labApi.getGates.mockResolvedValue({ ready: true, gates: [backtest({ passed: true }), shadowGate(), accountGate()] });
+    open({ request: { id: 70, shadowId: 5, config: { accountId: 1, sizeUsd: 80, leverage: 3, maxDailyLossUsd: 15 }, shadowValues: { marginMode: 'cross', stopLossPct: 3, takeProfitPct: 9 } } });
+    expect(screen.getByLabelText(/^Margen/).value).toBe('cross');
+    expect(screen.getByLabelText(/^Stop loss, %/).value).toBe('3');
+    expect(screen.getByLabelText(/^Take profit, %/).value).toBe('9');
   });
 
   it('la excepción exige motivo, y solo para la prueba o la sombra', async () => {

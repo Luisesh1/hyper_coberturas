@@ -66,7 +66,27 @@ function mapRequest(row, now = Date.now()) {
     decisionReason: row.decision_reason ?? null,
     botId: row.bot_id ?? null,
     decisionId: row.decision_id ?? null,
+    // Lo que tenía la sombra al pedirlo, y lo que se aprobó (null en las de antes).
+    shadowValues: row.shadow_values_json ?? null,
+    approvedValues: row.approved_values_json ?? null,
   };
+}
+
+const toNumberOrNull = (value) => (value == null ? null : Number(value));
+
+/** Margen, stop loss, take profit, tamaño y apalancamiento de la sombra: lo que se enseña al aprobar. */
+const shadowValuesOf = (shadow) => ({
+  marginMode: shadow.margin_mode ?? 'cross',
+  stopLossPct: toNumberOrNull(shadow.stop_loss_pct),
+  takeProfitPct: toNumberOrNull(shadow.take_profit_pct),
+  sizeUsd: toNumberOrNull(shadow.size),
+  leverage: toNumberOrNull(shadow.leverage),
+});
+
+/** Lo que cambió en la sombra desde que se pidió (nombres de campo), o []. */
+function shadowChanges(saved, current) {
+  if (!saved) return [];
+  return Object.keys(current).filter((key) => (saved[key] ?? null) !== (current[key] ?? null));
 }
 
 /** Lo que se cerró al caducar se guarda; el error sale después del COMMIT. */
@@ -94,7 +114,7 @@ async function proposeLive(userId, input, { now = Date.now(), agent = null } = {
     const row = await repository.insert(client, userId, {
       shadowId: shadow.id, strategyId: shadow.strategy_id, versionId: shadow.strategy_version_id,
       asset: shadow.asset, timeframe: shadow.timeframe, config, note, grantId: agent?.grantId ?? null,
-      now, expiresAt: now + VALID_MS,
+      now, expiresAt: now + VALID_MS, shadowValues: shadowValuesOf(shadow),
     });
     return { row, existing: false };
   });
@@ -191,7 +211,10 @@ async function sameApproval(userId, row, input) {
   const same = Number(bot.accountId) === Number(input.accountId)
     && Number(bot.sizeUsd) === input.sizeUsd
     && Number(bot.leverage) === input.leverage
-    && Number(bot.maxDailyLossUsd) === input.maxDailyLossUsd;
+    && Number(bot.maxDailyLossUsd) === input.maxDailyLossUsd
+    && bot.marginMode === input.marginMode
+    && toNumberOrNull(bot.stopLossPct) === input.stopLossPct
+    && toNumberOrNull(bot.takeProfitPct) === input.takeProfitPct;
   if (!same) {
     throw new AppError(`Esta solicitud ya se aprobó con otros valores: es el bot #${bot.id}. Cámbialo desde Bots.`, {
       status: 409, code: 'LIVE_REQUEST_ALREADY_APPROVED', details: { botId: bot.id },
@@ -201,8 +224,10 @@ async function sameApproval(userId, row, input) {
 }
 
 function approvalReason(request, bot, input) {
+  const pct = (value) => (value == null ? 'sin' : `${value} %`);
   return `Aprobado el paso a real (solicitud #${request.id}): bot #${bot.id} en ${request.asset} ${request.timeframe}, `
-    + `cuenta #${input.accountId}, ${input.sizeUsd} USD, x${input.leverage}, pérdida diaria máxima ${input.maxDailyLossUsd} USD.`;
+    + `cuenta #${input.accountId}, ${input.sizeUsd} USD, x${input.leverage}, pérdida diaria máxima ${input.maxDailyLossUsd} USD, `
+    + `margen ${input.marginMode}, stop loss ${pct(input.stopLossPct)}, take profit ${pct(input.takeProfitPct)}.`;
 }
 
 /**
@@ -248,11 +273,18 @@ async function approveLive(userId, requestId, input, { actor = null, now = Date.
       await repository.decide(client, userId, id, { status: 'expired', now });
       return { expired: true };
     }
-    const shadow = await client.query(
-      'SELECT margin_mode, stop_loss_pct, take_profit_pct FROM bot_instances WHERE user_id = $1 AND id = $2',
+    // Lo que se enseñó al pedirlo tiene que seguir siendo lo de la sombra: si cambió, no
+    // se aprueba algo que la persona no ha visto.
+    const { rows: [shadow] } = await client.query(
+      'SELECT margin_mode, stop_loss_pct, take_profit_pct, size, leverage FROM bot_instances WHERE user_id = $1 AND id = $2 FOR SHARE',
       [userId, row.shadow_id]
     );
-    const settings = shadow.rows[0] ?? {};
+    const changed = shadow ? shadowChanges(row.shadow_values_json, shadowValuesOf(shadow)) : ['shadow'];
+    if (changed.length) {
+      throw new AppError('La sombra cambió desde que se pidió el paso a real: recházala y vuelve a pedirlo para revisar los valores de ahora', {
+        status: 409, code: 'LIVE_REQUEST_SHADOW_CHANGED', details: { changed },
+      });
+    }
     const checked = await liveGates.checkLiveGates(userId, {
       versionId: row.strategy_version_id, asset: row.asset, timeframe: row.timeframe,
       accountId: values.accountId, waiverReason: values.waiverReason,
@@ -265,12 +297,13 @@ async function approveLive(userId, requestId, input, { actor = null, now = Date.
       timeframe: row.timeframe,
       paramsJson: '{}',
       leverage: values.leverage,
-      marginMode: settings.margin_mode ?? 'cross',
+      // Los que confirma la persona, no los de la sombra.
+      marginMode: values.marginMode,
       size: values.sizeUsd,
       sizingMode: 'usd',
       pctEquity: null,
-      stopLossPct: settings.stop_loss_pct ?? null,
-      takeProfitPct: settings.take_profit_pct ?? null,
+      stopLossPct: values.stopLossPct,
+      takeProfitPct: values.takeProfitPct,
       status: 'draft', // sin activar: activarlo es otro paso de la persona
       executionProfile: 'parity',
       sourceShadowId: row.shadow_id,
@@ -294,6 +327,7 @@ async function approveLive(userId, requestId, input, { actor = null, now = Date.
       }, client);
     const decided = await repository.decide(client, userId, id, {
       status: 'approved', now, decidedBy: userId, reason: checked.waiverReason ?? null, botId: bot.id, decisionId: decision.id,
+      approvedValues: approvedValuesOf(values),
     });
     return { created: decided };
   });
@@ -301,6 +335,11 @@ async function approveLive(userId, requestId, input, { actor = null, now = Date.
   if (outcome.approved) return sameApproval(userId, outcome.approved, values);
   return botsService.getBot(userId, outcome.created.bot_id);
 }
+
+/** Lo aprobado, tal cual se guarda en la solicitud. */
+const approvedValuesOf = ({ accountId, sizeUsd, leverage, maxDailyLossUsd, marginMode, stopLossPct, takeProfitPct }) => ({
+  accountId, sizeUsd, leverage, maxDailyLossUsd, marginMode, stopLossPct, takeProfitPct,
+});
 
 /** La rechaza con `reason`. Una ya decidida o caducada no se puede rechazar. */
 async function rejectLive(userId, requestId, reason, { now = Date.now() } = {}) {

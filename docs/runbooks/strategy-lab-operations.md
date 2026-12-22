@@ -86,7 +86,15 @@ queda en `lab_policy_changes`, que solo admite añadir.
    sombra, válida 7 días.
 2. **Solo la persona con su sesión web** la aprueba (`requireWebSession`; con un token
    de aplicación, 401). Elige cuenta, tamaño, apalancamiento y pérdida diaria máxima,
-   y confirma.
+   y ve y confirma el margen, el stop loss y el take profit (de partida, los de la
+   sombra). Sin stop loss, la hoja lo avisa y pide otra casilla; el servidor exige
+   `acceptNoStopLoss: true` (400 si falta).
+   - La solicitud guarda los valores de la sombra al pedirla (`shadow_values_json`,
+     migración 077) y lo aprobado (`approved_values_json`). Si la sombra cambió de
+     margen, SL, TP, tamaño o apalancamiento desde entonces, aprobar da 409
+     `LIVE_REQUEST_SHADOW_CHANGED` (con `details.changed`) y no crea nada: rechazarla
+     y volver a pedirla. Las solicitudes de antes de la 077 no tienen esos valores y
+     se aprueban como hasta ahora.
 3. Al aprobar, en una transacción: se vuelven a comprobar los requisitos y se crea el
    bot real **en borrador, sin posición**, con la ejecución nueva y la decisión
    `real` (o `excepcion`). Aprobar dos veces da el mismo bot.

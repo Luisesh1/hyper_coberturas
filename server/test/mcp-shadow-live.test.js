@@ -270,7 +270,7 @@ test('con todos los permisos, un token de aplicación no llega a un bot real por
     const url = path.replace(/:(\w+)/g, (_, name) => (name === 'id' ? String(requestId) : '1'));
     const response = await fetch(`http://127.0.0.1:${server.address().port}${url}`, {
       method, headers: { authorization: `Bearer ${bearer}`, 'content-type': 'application/json' },
-      ...(method !== 'GET' && { body: JSON.stringify({ accountId: 1, sizeUsd: 10, leverage: 1, maxDailyLossUsd: 5, confirm: true, waiverReason: 'x'.repeat(30) }) }),
+      ...(method !== 'GET' && { body: JSON.stringify({ accountId: 1, sizeUsd: 10, leverage: 1, maxDailyLossUsd: 5, marginMode: 'cross', stopLossPct: 5, takeProfitPct: null, confirm: true, waiverReason: 'x'.repeat(30) }) }),
     });
     return response.status;
   };
