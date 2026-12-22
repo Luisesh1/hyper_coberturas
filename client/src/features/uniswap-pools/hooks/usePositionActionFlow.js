@@ -74,6 +74,8 @@ export function usePositionActionFlow({
   const [redeployOutcome, setRedeployOutcome] = useState(null);
   // Fase 1 minada que no se pudo registrar: "Reintentar" la registra.
   const [pendingRecord, setPendingRecord] = useState(null);
+  // LP nuevo del redespliegue (también cuando ya existía al reintentar).
+  const [newPositionIdentifier, setNewPositionIdentifier] = useState(null);
 
   // Mantenemos `execution.reset` y `execution.runPlan` en refs estables
   // para poder invocarlos desde effects/callbacks SIN agregar `execution`
@@ -98,6 +100,7 @@ export function usePositionActionFlow({
     setRedeploy(pendingRedeploy);
     setRedeployOutcome(null);
     setPendingRecord(null);
+    setNewPositionIdentifier(null);
     // Solo se re-inicializa cuando cambian las inputs externas del modal
     // (acción / pool / autoPrepare / prefill). NO incluir `execution` aquí.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -145,7 +148,11 @@ export function usePositionActionFlow({
           setStep(POSITION_ACTION_STEP.REDEPLOY_PENDING);
           break;
         }
-        if (redeployPhase(prepareData) === 2) setRedeployOutcome('redeployed');
+        if (redeployPhase(prepareData) === 2) {
+          setRedeployOutcome('redeployed');
+          setNewPositionIdentifier(execution.finalResult?.positionChanges?.newPositionIdentifier
+            ?? execution.finalResult?.newPositionIdentifier ?? null);
+        }
         setStep(POSITION_ACTION_STEP.DONE);
         break;
       case WALLET_EXECUTION_STATE.NEEDS_RECONCILE:
@@ -185,6 +192,34 @@ export function usePositionActionFlow({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [execution.state]);
 
+  // El servidor encontró en cadena el LP nuevo de este redespliegue (el mint
+  // se minó pero el finalize no terminó): no se firma nada más. Con el hash
+  // del mint se corre el finalize de siempre para migrar la protección.
+  const finishAlreadyMinted = useCallback(async (data) => {
+    setRedeploy(null);
+    setRedeployOutcome('redeployed');
+    setNewPositionIdentifier(data.newPositionIdentifier ?? data.redeploy?.newPositionIdentifier ?? null);
+    let result = { status: 'done', alreadyMinted: true, newPositionIdentifier: data.newPositionIdentifier ?? null };
+    if (data.finalize?.txHashes?.length) {
+      try {
+        result = await uniswapApi.finalizePositionAction(data.action || action, {
+          network: data.network,
+          version: data.version,
+          walletAddress: data.walletAddress,
+          positionIdentifier: data.positionIdentifier,
+          txHashes: data.finalize.txHashes,
+        });
+      } catch (err) {
+        setError(`La posición nueva ya existe, pero no se pudo actualizar la protección (${err.message}). `
+          + 'Revisala en la lista de pools.');
+      }
+    }
+    setFinalResult(result);
+    onFinalized?.(result);
+    setStep(POSITION_ACTION_STEP.DONE);
+    return result;
+  }, [action, onFinalized]);
+
   const prepareMint = useCallback(async (row, { slippageBps } = {}) => {
     setStep(POSITION_ACTION_STEP.PREPARING);
     setError(null);
@@ -192,6 +227,7 @@ export function usePositionActionFlow({
       const data = slippageBps
         ? await uniswapApi.prepareRedeployMint(row.id, { slippageBps })
         : await uniswapApi.prepareRedeployMint(row.id);
+      if (data?.alreadyMinted) return finishAlreadyMinted(data);
       setPrepareData(data);
       executionResetRef.current?.();
       setStep(POSITION_ACTION_STEP.REVIEW);
@@ -201,7 +237,7 @@ export function usePositionActionFlow({
       setStep(POSITION_ACTION_STEP.ERROR);
       return null;
     }
-  }, []);
+  }, [finishAlreadyMinted]);
 
   const handleContinueRedeploy = useCallback(
     () => (redeploy ? prepareMint(redeploy) : Promise.resolve(null)),
@@ -213,6 +249,9 @@ export function usePositionActionFlow({
     setError(null);
     try {
       const row = await uniswapApi.abandonRedeploy(redeploy.id);
+      // El servidor mira la cadena antes: si el LP nuevo ya existe no abandona
+      // (la cobertura no se cierra) y lo da por redesplegado.
+      if (row?.alreadyMinted || row?.phase === 'done') return finishAlreadyMinted(row);
       setRedeploy(null);
       setRedeployOutcome('abandoned');
       setStep(POSITION_ACTION_STEP.DONE);
@@ -221,7 +260,7 @@ export function usePositionActionFlow({
       setError(err.message);
       return null;
     }
-  }, [redeploy]);
+  }, [finishAlreadyMinted, redeploy]);
 
   const handlePrepare = useCallback(async () => {
     // Redespliegue v3 a medio camino: reintentar nunca vuelve a preparar el
@@ -303,6 +342,13 @@ export function usePositionActionFlow({
       // conectada es otra, la tx revierte sin razón legible.
       expectedWallet: prepareData.walletAddress || null,
       priorTxHashes,
+      // Fase 2: el hash del mint queda en el servidor antes de minarse, así un
+      // reintento (o abandonar) ve el mint y nunca prepara otro.
+      onTxSubmitted: phase === 2 && prepareData.quoteSummary?.redeploy?.id
+        ? ({ tx, hash }) => (tx?.kind === 'mint_position'
+          ? uniswapApi.markRedeployMintSent(prepareData.quoteSummary.redeploy.id, hash)
+          : null)
+        : null,
     });
     if (result) {
       setFinalResult(result);
@@ -328,6 +374,7 @@ export function usePositionActionFlow({
     canResume: !!resume || !!redeploy || !!pendingRecord,
     redeploy,
     redeployOutcome,
+    newPositionIdentifier,
     handleContinueRedeploy,
     handleAbandonRedeploy,
     awaitingWallet: execution.state === WALLET_EXECUTION_STATE.AWAITING_WALLET,

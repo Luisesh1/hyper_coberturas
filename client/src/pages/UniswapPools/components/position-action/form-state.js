@@ -100,6 +100,8 @@ export function buildPayload(action, formState) {
         rangeLowerPrice: Number(formState.rangeLowerPrice),
         rangeUpperPrice: Number(formState.rangeUpperPrice),
         slippageBps: Number(formState.slippageBps || 100),
+        // Este cliente sabe hacer el redespliegue v3 en dos fases.
+        ...(formState.version === 'v3' ? { twoPhase: true } : {}),
       };
     case 'rebalance':
       return {
@@ -114,6 +116,8 @@ export function buildPayload(action, formState) {
         rangeLowerPrice: Number(formState.rangeLowerPrice),
         rangeUpperPrice: Number(formState.rangeUpperPrice),
         slippageBps: Number(formState.slippageBps || 100),
+        // Este cliente sabe hacer el redespliegue v3 en dos fases.
+        ...(formState.version === 'v3' ? { twoPhase: true } : {}),
       };
     case 'create-position':
       return {

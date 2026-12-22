@@ -125,6 +125,9 @@ export function useWalletExecution() {
     // Txs ya minadas por un intento anterior del mismo cambio (p. ej. el
     // retiro de un ajuste de rango retomado): el finalize las necesita todas.
     priorTxHashes = [],
+    // Se llama con { index, tx, hash } en cuanto la wallet devuelve un hash,
+    // antes de esperar el receipt. Un fallo aquí no frena el plan.
+    onTxSubmitted = null,
   }) => {
     reset();
 
@@ -242,6 +245,13 @@ export function useWalletExecution() {
       // esperar el receipt: si el navegador crashea entre el broadcast y
       // la confirmación, queremos saber que esa tx ya está in-flight.
       persistProgress('broadcast_submitted', index - 1);
+      if (onTxSubmitted) {
+        try {
+          await onTxSubmitted({ index, tx: originalTx, hash: sendResult.hash });
+        } catch (err) {
+          console.warn('onTxSubmitted failed', err);
+        }
+      }
 
       let replacementInfo = null;
       try {

@@ -307,6 +307,9 @@ export const uniswapApi = {
     { timeoutMs: 120_000 }
   ),
   abandonRedeploy: (id) => request('POST', `/uniswap/redeploys/${id}/abandon`, {}),
+  // En cuanto la wallet devuelve el hash del mint: así un reintento nunca
+  // prepara un segundo mint.
+  markRedeployMintSent: (id, txHash) => request('POST', `/uniswap/redeploys/${id}/mint-sent`, { txHash }),
   prepareIncreaseLiquidity: (payload) => request('POST', '/uniswap/increase-liquidity/prepare', payload),
   finalizeIncreaseLiquidity: (payload) => request('POST', '/uniswap/increase-liquidity/finalize', payload, { timeoutMs: 240_000 }),
   prepareDecreaseLiquidity: (payload) => request('POST', '/uniswap/decrease-liquidity/prepare', payload),
