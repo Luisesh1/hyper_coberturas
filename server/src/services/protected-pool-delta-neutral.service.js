@@ -2,7 +2,7 @@ const config = require('../config');
 const db = require('../db');
 const logger = require('./logger.service');
 const walletPurpose = require('./wallet-purpose/wallet-purpose.service');
-const { ValidationError } = require('../errors/app-error');
+const { ConflictError, ValidationError } = require('../errors/app-error');
 const protectedPoolRepository = require('../repositories/protected-uniswap-pool.repository');
 const deltaRebalanceLogRepository = require('../repositories/protected-pool-delta-rebalance.repository');
 const decisionLogRepository = require('../repositories/protection-decision-log.repository');
@@ -1494,9 +1494,15 @@ class ProtectedPoolDeltaNeutralService {
       throw new ValidationError('La protección está inactiva y su cuenta es ahora para bots: el short abierto puede ser de un bot. Ciérralo a mano desde Trading si sabes que no lo es.');
     }
     const tradingService = await this.getTradingService(protection.userId, protection.accountId, { origin: 'hedge' });
+    // Una lectura fallida no es "sin posicion": responder eso diria "plano" con
+    // el short quiza abierto. Se responde que no se pudo leer (la peticion de
+    // desactivar de una activa sigue guardada y el lazo la reintenta).
     const position = await hl.getPosition(protection.inferredAsset).catch((err) => {
       logger.warn('forceCloseHedge_getPosition_failed', { protectionId: protection.id, asset: protection.inferredAsset, error: err.message });
-      return null;
+      throw new ConflictError('No se pudo leer la posición en Hyperliquid, así que no se sabe si el short sigue abierto. Reintentá en un momento.', {
+        code: 'POSITION_UNREADABLE',
+        details: { reason: 'position_unreadable' },
+      });
     });
     const actualQty = position && Number(position.szi) < 0 ? Math.abs(Number(position.szi)) : 0;
 

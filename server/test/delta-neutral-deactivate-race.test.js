@@ -1248,6 +1248,27 @@ test('4e bug 2: forceCloseHedge tambien reconcilia el fill del cierre con la cac
   assert.equal(row.strategyState.executionFeesUsd, 0.8);
 });
 
+// Revision money-path m-1: sin poder leer la posicion, force-close no responde
+// "no hay posicion" (la persona creeria que esta plano con el short abierto).
+for (const status of ['inactive', 'active']) {
+  test(`money-path m-1: forceCloseHedge con la lectura fallando responde que no se pudo leer, no "sin posicion" (${status})`, async (t) => {
+    t.mock.method(timeInRangeService, 'computeIncrementalRangeMetrics', async () => null);
+    const row = { ...pool({ status: 'healthy', lastActualQty: 0.5 }), status };
+    const ex = fakeExchange(0.5);
+    const { svc, writes } = recordingService(row, ex);
+    ex.hl.getPosition = async () => { throw new Error('ETIMEDOUT'); };
+
+    const result = await svc.forceCloseHedge(row).catch((err) => err);
+
+    assert.ok(result instanceof Error, `no debe resolver: ${JSON.stringify(result)}`);
+    assert.equal(result.status, 409);
+    assert.equal(result.code, 'POSITION_UNREADABLE');
+    assert.match(result.message, /No se pudo leer la posición/);
+    assert.deepEqual(ex.orders, []);
+    assert.equal(writes.deactivate.length, 0, 'no se desactiva sin saber si hay short');
+  });
+}
+
 // _tickProtection: que evalua el lazo de produccion y con que motivo.
 
 function tickRow(overrides = {}, state = { status: 'healthy' }) {
