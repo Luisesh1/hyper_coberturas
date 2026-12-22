@@ -28,6 +28,7 @@ const {
 const {
   CONFIG, FAST, HOUR, LAB, RESULT, at, enqueue, fakeWorker, onlyRun, setup, until, untilStatus, workers,
 } = require('./helpers/experiments-lab');
+const { jobProcesses } = require('./helpers/strategy-runner');
 
 const DATABASE_URL = process.env.TEST_DATABASE_URL;
 const skip = !DATABASE_URL && 'TEST_DATABASE_URL no definido';
@@ -764,6 +765,33 @@ test('una prueba idéntica reutiliza el resultado y lo dice; con repeat se repit
   }
 });
 
+test('una legacy sin comprobar la ventana en vivo no se reutiliza; comprobada, sí', { skip }, async (t) => {
+  await setup(t, DATABASE_URL);
+  const { worker, sim } = fakeWorker(t);
+  sim.needsWindowCheck = true;
+  const run = async () => {
+    const { id } = await enqueue(1);
+    worker.wake();
+    await untilStatus(1, id, 'completed');
+    return onlyRun(1, id);
+  };
+  worker.start();
+  const old = await run(); // de antes de la marca
+  assert.equal((await run()).metrics.reusedFromRunId, undefined);
+  assert.equal(sim.calls.length, 2);
+  // La cola pide siempre la comprobación.
+  assert.ok(sim.calls.every(({ liveWindowCheck }) => liveWindowCheck === true));
+  sim.run = async () => ({ ...RESULT, liveWindowChecked: true });
+  const checked = await run();
+  assert.equal(checked.metrics.liveWindowChecked, true);
+  const reused = await run();
+  assert.deepEqual([sim.calls.length, reused.metrics.reusedFromRunId], [3, checked.id]);
+  assert.notEqual(reused.metrics.reusedFromRunId, old.id);
+  // Una v2 no la necesita: vale la última, con marca o sin ella.
+  sim.needsWindowCheck = false;
+  assert.equal((await run()).metrics.reusedFromRunId, checked.id);
+});
+
 test('solo reutiliza lo hecho con el motor que tiene ahora el ejecutor', { skip }, async (t) => {
   await setup(t, DATABASE_URL);
   const { worker, sim } = fakeWorker(t);
@@ -776,6 +804,23 @@ test('solo reutiliza lo hecho con el motor que tiene ahora el ejecutor', { skip 
     worker.wake();
     await untilStatus(1, id, 'completed');
     assert.deepEqual([sim.calls.length, (await onlyRun(1, id)).engineVersion], [calls, engineVersion ?? 'legacy-1']);
+  }
+});
+
+test('no reutiliza si han cambiado el funding u otras series, y una serie a medias deja la prueba como parcial', { skip }, async (t) => {
+  await setup(t, DATABASE_URL);
+  const { worker, sim } = fakeWorker(t);
+  worker.start();
+  const extra = (partial) => [{ asset: 'ETH', timeframe: '1h', candleSetId: 1, partial }];
+  for (const [fingerprint, partial, calls] of [['a', false, 1], ['a', false, 1], ['b', true, 2], ['b', true, 2]]) {
+    sim.inputs = fingerprint;
+    sim.run = async () => ({ ...RESULT, funding: { total: -1, complete: false }, inputs: { fingerprint, extra: extra(partial) }, plots: [{ name: 'x', points: [] }] });
+    const { id } = await enqueue(1);
+    worker.wake();
+    await untilStatus(1, id, 'completed');
+    const run = await onlyRun(1, id);
+    assert.deepEqual([sim.calls.length, run.partial, run.metrics.inputs.fingerprint, run.metrics.funding], [calls, partial, fingerprint, { total: -1, complete: false }]);
+    assert.equal('plots' in run.metrics, false);
   }
 });
 
@@ -833,12 +878,17 @@ test('no reutiliza un resultado podado ni con comparativas a medias', { skip }, 
 
 const price = (bar) => 100 + (10 * Math.sin(bar / 17)) + (4 * Math.sin(bar / 5));
 
-/** Hyperliquid de mentira, con velas de 1 h desde la barra 0. */
+/** Hyperliquid de mentira: velas de 1 h desde la barra 0, funding y decimales. */
 function stubExchange(t) {
   hlWeightBudget.events.length = 0;
-  t.mock.method(httpClient, 'post', async (_url, { type, req }) => {
-    assert.equal(type, 'candleSnapshot');
+  t.mock.method(httpClient, 'post', async (_url, { type, req, startTime, endTime }) => {
     const data = [];
+    if (type === 'meta') return { data: { universe: [{ name: 'BTC', szDecimals: 5 }] } };
+    if (type === 'fundingHistory') {
+      for (let time = Math.ceil(startTime / HOUR) * HOUR; time <= endTime; time += HOUR) data.push({ time, fundingRate: '0.0001' });
+      return { data };
+    }
+    assert.equal(type, 'candleSnapshot');
     for (let time = Math.max(at(0), Math.ceil(req.startTime / HOUR) * HOUR); time <= Math.min(req.endTime, at(5_000)); time += HOUR) {
       const bar = (time - at(0)) / HOUR;
       data.push({ t: time, T: time + HOUR - 1, o: `${price(bar - 1)}`, h: `${price(bar) + 2}`, l: `${price(bar) - 2}`, c: `${price(bar)}`, v: '5', n: 3 });
@@ -876,6 +926,8 @@ test('de punta a punta con el ejecutor real: del borrador al resultado guardado,
   assert.equal(run.equitySeries.length, 200);
   assert.equal(run.metrics.benchmarks.buyHold.metrics.trades, 1);
   assert.equal(run.metrics.benchmarks.noCosts.metrics.feePaid, 0);
+  assert.equal(run.metrics.funding.complete, true);
+  assert.notEqual(run.metrics.funding.total, 0);
 
   const again = await simulate({
     version: await versions.getVersion(1, versionId), config: runConfig, candleSet: await getCandleSet(run.candleSetId), lane: 'batch', withBenchmarks: false,
@@ -899,14 +951,11 @@ test('cancelar de verdad: el proceso del script desaparece y el hueco queda libr
     VALUES (1003,1,2,'module.exports.evaluate = async () => { for (;;) {} };','h2',1,1)`);
   const { id } = await enqueue(1, { versionId: 1003 });
   worker.start();
-  const children = () => {
-    const { readdirSync, readFileSync } = require('node:fs');
-    return readdirSync('/proc/self/task').flatMap((task) => readFileSync(`/proc/self/task/${task}/children`, 'utf8').trim().split(' ').filter(Boolean));
-  };
-  await until(() => children().length === 1, 'el hijo no arrancó');
+  const children = () => jobProcesses(process.pid);
+  await until(() => children().length === 2, 'no arrancaron los dos procesos');
   await pause(200);
   await service.cancelExperiment(1, id);
-  await until(() => children().length === 0, 'el hijo sigue vivo', 2_000);
+  await until(() => children().length === 0, 'siguen vivos', 2_000);
   const next = await enqueue(1);
   worker.wake();
   await untilStatus(1, next.id, 'completed');

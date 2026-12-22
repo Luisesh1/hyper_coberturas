@@ -33,6 +33,12 @@ function normalizeOverlayRequests(value = []) {
     .filter((item) => item.slug);
 }
 
+/** Porcentaje de stop o take profit. Vacío o 0 es «ninguno»: null, porque el motor no abre con un 0. */
+function optionalPercent(value) {
+  if (value == null || String(value).trim() === '') return null;
+  return normalizeNumber(value) || null;
+}
+
 /** `params`: los de la estrategia; mandan sobre el tamaño si piden todo el capital, y dan los costes que falten. */
 function resolveExecution(input, params) {
   const usesFullEquity = params.useFullEquity === true;
@@ -47,8 +53,8 @@ function resolveExecution(input, params) {
     pctEquity: usesFullEquity ? 100 : normalizeNumber(input.pctEquity, 10),
     leverage: Math.max(1, normalizeNumber(input.leverage, 10)),
     marginMode: input.marginMode === 'isolated' ? 'isolated' : 'cross',
-    stopLossPct: normalizeNumber(input.stopLossPct),
-    takeProfitPct: normalizeNumber(input.takeProfitPct),
+    stopLossPct: optionalPercent(input.stopLossPct),
+    takeProfitPct: optionalPercent(input.takeProfitPct),
     feeBps: Math.max(0, normalizeNumber(input.feeBps, normalizeNumber(params.feeBps, 0))),
     slippageBps: Math.max(0, normalizeNumber(input.slippageBps, normalizeNumber(params.slippageBps, 0))),
   };

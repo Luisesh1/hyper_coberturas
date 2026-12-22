@@ -17,17 +17,18 @@ const { ONE, applyFill, openedBy, sideOf, sortFills, toNumber, toUnits } = requi
  *   status: 'open' | 'closed',
  * }
  *
- * Cada `trade` del motor es UNA salida (un parcial o el cierre). Las salidas de
- * una misma posicion comparten `positionId` y se agrupan en una operacion.
+ * Cada `trade` del motor es una posicion; si salio en varias veces, `fills` lleva
+ * cada salida. En los resultados anteriores a `fills` cada trade es UNA salida, y las
+ * de una misma posicion comparten `positionId`: se agrupan en una operacion.
  *
  * Contabilidad, tal y como la lleva el motor:
  * - `exit.pnl` es neto de comisiones: bruto menos la parte de la comision de
- *   entrada que corresponde a esa salida y la comision de la propia salida.
- *   No incluye funding: el motor no lo simula.
+ *   entrada que corresponde a esa salida y la comision de la propia salida, mas su
+ *   parte del funding.
  * - `pnl` es la suma de `exit.pnl` y, por tanto, la suma del `pnl` de los trades
  *   de la posicion (el `netPnl` de las metricas es la suma de todas).
  * - `fees` es la suma de las comisiones de sus trades (entrada + salidas).
- * - `funding` es 0: el motor no lo modela.
+ * - `funding`: cobrado (positivo) o pagado (negativo). Ya esta dentro de `pnl`.
  * - `entry.reason` es null: el motor no registra por que se entro.
  */
 
@@ -108,13 +109,10 @@ function levelSegments(riskHistory, priceKey) {
 function buildOperation(group) {
   const { trades } = group;
   const first = trades[0];
-  const exits = trades.map((trade) => ({
-    time: trade.exitTime,
-    price: trade.exitPrice,
-    qty: finite(trade.qty),
-    reason: trade.reason ?? null,
-    pnl: finite(trade.pnl),
-  }));
+  const exits = trades.flatMap((trade) => trade.fills ?? [{ ...trade, time: trade.exitTime, price: trade.exitPrice }])
+    .map(({ time, price, qty, reason, pnl }) => ({
+      time, price, qty: finite(qty), reason: reason ?? null, pnl: finite(pnl),
+    }));
   // El historial mas completo es el del ultimo trade: es el que ve toda la vida de la posicion.
   const riskHistory = trades[trades.length - 1].riskHistory;
 
@@ -127,7 +125,7 @@ function buildOperation(group) {
     stop: levelSegments(riskHistory, 'stopPrice'),
     takeProfit: levelSegments(riskHistory, 'takeProfitPrice'),
     fees: roundTo(trades.reduce((total, trade) => total + finite(trade.fees), 0), 6),
-    funding: 0,
+    funding: roundTo(trades.reduce((total, trade) => total + finite(trade.funding), 0), 6),
     pnl: roundTo(exits.reduce((total, exit) => total + exit.pnl, 0), 4),
     // El motor cierra toda posicion al final del rango: nunca deja una abierta.
     status: 'closed',

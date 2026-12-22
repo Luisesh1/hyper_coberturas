@@ -15,11 +15,12 @@ function thin(points) {
 /**
  * `actualFrom`, `actualTo` y `partial`: lo que de verdad se evaluó, o null si no ha
  * corrido. `coverage`: qué faltó. `metrics.undefinedMetrics`: por qué una métrica es
- * null. `reusedFromRunId`: la prueba idéntica de la que sale el resultado, o null.
+ * null. `funding`: { total, complete }; sin `complete` la prueba no vale como evidencia
+ * para pasar a real. `inputs`: límites del mercado y otras series usadas. `reusedFromRunId`: la prueba idéntica de la que sale el resultado, o null.
  */
 function presentRun({ userId: _userId, candleSetId: _candleSetId, metrics, ...run }) {
-  const { coverage = null, benchmarks = null, reusedFromRunId = null, ...values } = metrics ?? {};
-  return { ...run, metrics: metrics && values, benchmarks, coverage, reusedFromRunId };
+  const { coverage = null, benchmarks = null, funding = null, inputs = null, reusedFromRunId = null, ...values } = metrics ?? {};
+  return { ...run, metrics: metrics && values, benchmarks, coverage, funding, inputs, reusedFromRunId };
 }
 
 /** Para comparar: sin operaciones y con la curva reducida a un dibujo. */

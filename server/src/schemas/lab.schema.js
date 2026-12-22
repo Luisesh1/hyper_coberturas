@@ -145,7 +145,11 @@ const createExperimentSchema = z.strictObject({
   versionId: id.nullish(),
   strategyId: id.nullish(),
   hypothesis: text().nullish(),
-  kind: z.literal('single', 'solo admite single por ahora').optional(),
+  kind: z.enum(['single', 'sweep', 'walk_forward'], 'debe ser single, sweep o walk_forward').optional(),
+  // Se comprueban contra los parámetros de la estrategia al crear (sweeps.js).
+  ranges: z.record(z.string().max(40), z.unknown(), 'debe ser un objeto').optional(),
+  windows: z.number().int().min(1).max(12).optional(),
+  trainPct: z.number().int().min(50).max(90).optional(),
   config: runConfig({
     asset: /^[A-Za-z0-9:@_./-]{1,40}$/,
     datasource: z.literal('hyperliquid', 'los experimentos solo usan velas de hyperliquid').optional(),
@@ -155,6 +159,13 @@ const createExperimentSchema = z.strictObject({
 }).superRefine((input, ctx) => {
   if ((input.versionId == null) === (input.strategyId == null)) {
     ctx.addIssue({ code: 'custom', path: ['versionId'], message: 'indica versionId o strategyId, y solo uno de los dos' });
+  }
+  const isMulti = input.kind === 'sweep' || input.kind === 'walk_forward';
+  if (isMulti && (input.ranges == null || !Object.keys(input.ranges).length)) {
+    ctx.addIssue({ code: 'custom', path: ['ranges'], message: 'indica al menos un parámetro que variar' });
+  }
+  if (input.kind === 'walk_forward' && input.windows == null) {
+    ctx.addIssue({ code: 'custom', path: ['windows'], message: 'indica cuántas ventanas, de 1 a 12' });
   }
   checkPeriod(input.config, config.lab.maxCandles, ctx);
 });

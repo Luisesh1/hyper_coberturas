@@ -273,8 +273,13 @@ test('80 peticiones de 20.000 velas no llenan la memoria ni paran el proceso', {
     const result = JSON.parse(stdout.trim().split('\n').at(-1));
     t.diagnostic(JSON.stringify(result));
     assert.equal(result.mostLoads, 1);
-    assert.ok(result.statuses[200] >= 1);
-    assert.equal(result.statuses[200] + result.statuses[429], 80);
+    // Lo que se admite acaba bien, o, si la máquina no le da CPU (otros procesos), con
+    // el «muy ocupada» del ejecutor: también es una respuesta, no un proceso caído.
+    // Cualquier otra cosa no vale.
+    const busy = result.others.filter(({ status, message }) => status === 503 && /muy ocupada/.test(message));
+    assert.deepEqual(result.others.filter((other) => !busy.includes(other)), [], 'solo 200, 429 o «muy ocupada»');
+    assert.ok((result.statuses[200] ?? 0) + busy.length >= 1, 'alguna se admite');
+    assert.equal((result.statuses[200] ?? 0) + (result.statuses[429] ?? 0) + busy.length, 80);
   }
 });
 

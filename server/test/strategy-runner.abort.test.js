@@ -1,24 +1,15 @@
 /** Abortar un trabajo del ejecutor, en el proceso embebido y por el socket real. */
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const fs = require('node:fs');
 const { createRunnerClient } = require('../src/strategy-runner/client');
 const { withBacktestBudget } = require('../src/services/backtest-budget');
 const strategyEngine = require('../src/services/strategy-engine.service');
 const { JobAbortedError } = require('../src/errors/app-error');
-const { HOLD, backtestJob, job, startRunnerProcess } = require('./helpers/strategy-runner');
+const { HOLD, backtestJob, job, jobProcesses, startRunnerProcess } = require('./helpers/strategy-runner');
 
 const SPIN = 'for (;;) {}';
 const spin = (signal) => backtestJob(SPIN, { lane: 'batch', timeoutMs: 60_000, signal });
 const quick = (signal) => job(HOLD, { lane: 'batch', signal });
-
-const childrenOf = (pid) => {
-  const pids = [];
-  for (const task of fs.readdirSync(`/proc/${pid}/task`)) {
-    pids.push(...fs.readFileSync(`/proc/${pid}/task/${task}/children`, 'utf8').trim().split(' ').filter(Boolean));
-  }
-  return pids;
-};
 
 async function until(check, ms, message) {
   const deadline = Date.now() + ms;
@@ -48,11 +39,11 @@ for (const [mode, start] of Object.entries(MODES)) {
     const controller = new AbortController();
     const running = runJob(spin(controller.signal));
     running.catch(() => {});
-    await until(() => childrenOf(pid).length === 1, 5_000, 'el hijo no arrancó');
+    await until(() => jobProcesses(pid).length === 2, 5_000, 'el hijo no arrancó');
     await new Promise((resolve) => setTimeout(resolve, 300)); // ya dentro del bucle del script
     controller.abort();
     await assert.rejects(running, isAborted);
-    await until(() => childrenOf(pid).length === 0, 2_000, 'el hijo sigue vivo');
+    await until(() => jobProcesses(pid).length === 0, 2_000, 'el hijo sigue vivo');
     // `batch` tiene un solo hueco: si no se hubiera liberado, esto esperaría.
     const started = Date.now();
     await runJob(quick());
@@ -65,14 +56,14 @@ for (const [mode, start] of Object.entries(MODES)) {
     const second = new AbortController();
     const running = runJob(spin(first.signal));
     running.catch(() => {});
-    await until(() => childrenOf(pid).length === 1, 5_000, 'el hijo no arrancó');
-    const [child] = childrenOf(pid);
+    await until(() => jobProcesses(pid).length === 2, 5_000, 'el hijo no arrancó');
+    const children = jobProcesses(pid);
     const waiting = runJob(spin(second.signal));
     waiting.catch(() => {});
     await new Promise((resolve) => setTimeout(resolve, 100));
     second.abort();
     await assert.rejects(waiting, isAborted);
-    assert.deepEqual(childrenOf(pid), [child]);
+    assert.deepEqual(jobProcesses(pid), children);
     first.abort();
     await assert.rejects(running, isAborted);
   });
@@ -80,7 +71,7 @@ for (const [mode, start] of Object.entries(MODES)) {
   test(`${mode}: abortar antes de empezar o después de acabar no hace daño`, async (t) => {
     const { runJob, pid } = await start(t);
     await assert.rejects(runJob(quick(AbortSignal.abort())), isAborted);
-    assert.deepEqual(childrenOf(pid), []);
+    assert.deepEqual(jobProcesses(pid), []);
     const controller = new AbortController();
     const result = await runJob(quick(controller.signal));
     controller.abort();

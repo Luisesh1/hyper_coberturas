@@ -2,6 +2,7 @@ import { configure, render } from '@testing-library/react';
 import { createMemoryRouter, RouterProvider } from 'react-router-dom';
 import { vi } from 'vitest';
 import LabPage from '../LabPage';
+import { GUIDE, describeSource } from './guide';
 
 // Cada vista se descarga aparte, y con la máquina cargada tarda más del segundo por omisión.
 configure({ asyncUtilTimeout: 10_000 });
@@ -47,7 +48,9 @@ export function renderLab(entry) {
   return router;
 }
 /** Lo que pide cualquier estrategia al abrirse. */
-export function answerDefaults({ strategiesApi, botsApi, indicatorsApi, labApi }) {
+export function answerDefaults({ strategiesApi, botsApi, indicatorsApi, labApi, strategyGuideApi }) {
+  strategyGuideApi?.get.mockResolvedValue(GUIDE);
+  strategyGuideApi?.describe.mockImplementation(async (source) => describeSource(source));
   strategiesApi.list.mockResolvedValue([strategy()]);
   strategiesApi.getById.mockImplementation(async (id) => strategy({ id }));
   strategiesApi.listVersions.mockResolvedValue([version(2), version(1, null)]);

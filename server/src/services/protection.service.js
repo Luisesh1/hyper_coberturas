@@ -1,4 +1,5 @@
 const { formatPrice, formatSize } = require('../utils/format');
+const { formatSteps } = require('../utils/size-steps');
 
 async function placePositionProtection({
   hl,
@@ -9,6 +10,7 @@ async function placePositionProtection({
   tpPrice,
   slCloid = null,
   tpCloid = null,
+  exactSteps = false,
 }) {
   const assetName = asset.toUpperCase();
   const requestedSize = size != null ? Math.abs(parseFloat(size)) : null;
@@ -46,7 +48,8 @@ async function placePositionProtection({
     throw new Error(`Tamaño a proteger invalido en ${assetName}`);
   }
 
-  const wireSize = formatSize(sizeToProtect, assetMeta.szDecimals);
+  // `exactSteps`: la cantidad ya va en pasos del activo (bots `parity`). Las coberturas, formatSize.
+  const wireSize = exactSteps ? formatSteps(sizeToProtect, assetMeta.szDecimals) : formatSize(sizeToProtect, assetMeta.szDecimals);
   const isLong = positionSide === 'long';
   const results = {
     asset: assetName,

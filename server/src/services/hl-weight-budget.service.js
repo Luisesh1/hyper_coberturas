@@ -8,6 +8,7 @@
  *   - clearinghouseState / allMids / l2Book / orderStatus: 2
  *   - openOrders / userFills / meta: 20
  *   - candleSnapshot: 20+ (mas peso por cada 60 items)
+ *   - fundingHistory: 20+ (mas peso por cada 20 items)
  *   - userRole: 60
  *
  * Este servicio NO limita activamente las requests (el flujo de trading no
@@ -41,6 +42,7 @@ const WEIGHTS = Object.freeze({
   metaAndAssetCtxs: 20,
   spotMetaAndAssetCtxs: 20,
   candleSnapshot: 20,
+  fundingHistory: 20,
   // weight 60
   userRole: 60,
   // default

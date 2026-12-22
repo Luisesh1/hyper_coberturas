@@ -34,13 +34,15 @@ router.get('/:id', asyncHandler(async (req, res) => {
   res.json({ success: true, data });
 }));
 
+// Estas rutas solo las usa una persona con sesión web: crear o guardar un bot lo
+// pasa a la ejecución nueva (ver resolveProfile en bots.service.js).
 router.post('/', asyncHandler(async (req, res) => {
-  const data = await botsService.createBot(req.user.userId, req.body);
+  const data = await botsService.createBot(req.user.userId, req.body, { actor: 'person' });
   res.status(201).json({ success: true, data });
 }));
 
 router.put('/:id', asyncHandler(async (req, res) => {
-  const data = await botsService.updateBot(req.user.userId, Number(req.params.id), req.body);
+  const data = await botsService.updateBot(req.user.userId, Number(req.params.id), req.body, { actor: 'person' });
   res.json({ success: true, data });
 }));
 
@@ -56,7 +58,9 @@ router.post('/:id/duplicate', asyncHandler(async (req, res) => {
 }));
 
 router.post('/:id/update-version', botLifecycleLimiter, asyncHandler(async (req, res) => {
-  const data = await botsService.updateBotVersion(req.user.userId, req.params.id, { strategyVersionId: req.body?.strategyVersionId });
+  const data = await botsService.updateBotVersion(req.user.userId, req.params.id, {
+    actor: 'person', acceptParity: req.body?.acceptParity === true, strategyVersionId: req.body?.strategyVersionId,
+  });
   res.json({ success: true, data });
 }));
 

@@ -1,0 +1,38 @@
+{
+  "ema_9_21": {
+    "sha256": "9a8cd13a3c5dea7fc5004d0b318e86a587b1dbb067b568d0c5b4b8b8cea81462",
+    "summary": {
+      "trades": 25,
+      "signals": 1000,
+      "netPnl": 178.1513,
+      "maxDrawdown": 12.7177
+    }
+  },
+  "sqzmom_ema55": {
+    "sha256": "4fd4a83eca38239de4eb576df306f7ed3de7346e56e8a08aa03f6e2a97e7f43c",
+    "summary": {
+      "trades": 17,
+      "signals": 1000,
+      "netPnl": 15.3117,
+      "maxDrawdown": 7.8958
+    }
+  },
+  "partial_target_sl_tp": {
+    "sha256": "ab814087081ad7770dcfdc6d0c1153d6251c3f65d34f1320ee2c322a5de65e3f",
+    "summary": {
+      "trades": 27,
+      "signals": 1000,
+      "netPnl": -4.8933,
+      "maxDrawdown": 14.8095
+    }
+  },
+  "custom_indicator": {
+    "sha256": "111921a546fed89ecc3b67cd596bf403ca27e6676a27b3d37c0c379eb8c47fc9",
+    "summary": {
+      "trades": 64,
+      "signals": 1000,
+      "netPnl": 132.9093,
+      "maxDrawdown": 0.9229
+    }
+  }
+}

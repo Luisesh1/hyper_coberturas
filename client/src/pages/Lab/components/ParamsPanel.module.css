@@ -4,3 +4,11 @@
 .param > input[type='checkbox'] { width: 22px; height: 22px; accent-color: var(--indigo); }
 .none { padding: 10px 0; color: var(--text-secondary); }
 .param ~ details, .none ~ details { margin-top: 12px; }
+.item { border-bottom: 1px solid var(--border-subtle); }
+.item > .param { border-bottom: 0; }
+.item > p { padding: 0 0 8px; }
+.name { display: flex; flex-direction: column; gap: 2px; }
+.name > b { font-family: var(--font-mono); font-size: 0.84rem; overflow-wrap: anywhere; }
+.name > small { color: var(--text-secondary); font-size: 0.76rem; font-weight: 400; }
+.param > select { flex: none; width: 136px; }
+.item ~ details, .item ~ div + details { margin-top: 12px; }

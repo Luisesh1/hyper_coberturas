@@ -11,6 +11,14 @@ const USERS = 8;
 const MINUTE = 60_000;
 const CANDLES = { lab: 4_000, page: 20_000 };
 
+/** El mensaje de error de una respuesta JSON, o el texto tal cual. */
+function readMessage(text) {
+  try {
+    const body = JSON.parse(text);
+    return body.errorInfo?.message ?? (typeof body.error === 'string' ? body.error : body.error?.message) ?? text;
+  } catch { return text; }
+}
+
 async function main(url, kind = 'page') {
   const authService = require('../../src/services/auth.service');
   const indicators = require('../../src/repositories/strategy-indicators.repository');
@@ -54,8 +62,11 @@ async function main(url, kind = 'page') {
       : { draftStrategy: {}, datasource: 'yahoo', ...period };
     const userId = kind === 'lab' ? i + 1 : (i % USERS) + 1;
     const req = http.request({ port: server.address().port, method: 'POST', path: `/api${url}`, agent: false, headers: { authorization: `Bearer ${userId}`, 'content-type': 'application/json' } }, (res) => {
-      res.resume();
-      res.on('end', () => resolve({ status: res.statusCode, userId }));
+      // Solo se guarda el cuerpo de lo que no es 200 ni 429: dice por qué acabó así.
+      const keep = res.statusCode !== 200 && res.statusCode !== 429;
+      let text = '';
+      res.on('data', (chunk) => { if (keep && text.length < 2_000) text += chunk; });
+      res.on('end', () => resolve({ status: res.statusCode, userId, message: keep ? readMessage(text) : null }));
     });
     req.on('error', reject);
     req.end(JSON.stringify(body));
@@ -71,14 +82,16 @@ async function main(url, kind = 'page') {
   const started = performance.now();
   const statuses = {};
   const served = new Set();
-  for (const { status, userId } of await Promise.all(Array.from({ length: REQUESTS }, (_, i) => send(i)))) {
+  const others = [];
+  for (const { status, userId, message } of await Promise.all(Array.from({ length: REQUESTS }, (_, i) => send(i)))) {
     statuses[status] = (statuses[status] ?? 0) + 1;
     if (status === 200) served.add(userId);
+    if (message !== null) others.push({ status, message });
   }
   clearInterval(sampler);
   delay.disable();
   process.stdout.write(`\n${JSON.stringify({
-    url, statuses, usersServed: served.size, loads, mostLoads, beforeMb, peakMb, stallMs: Math.round(delay.max / 1e6), seconds: Math.round((performance.now() - started) / 100) / 10,
+    url, statuses, others, usersServed: served.size, loads, mostLoads, beforeMb, peakMb, stallMs: Math.round(delay.max / 1e6), seconds: Math.round((performance.now() - started) / 100) / 10,
   })}\n`);
   process.exit(0);
 }

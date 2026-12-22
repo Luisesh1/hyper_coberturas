@@ -79,12 +79,19 @@ const SQL = {
    * Lo de la persona antes que lo de sus agentes, aunque estos lo pidieran antes. Lo de
    * un agente que ya lleva más de AGENT_PATIENCE_MS esperando compite por orden de
    * llegada: así su espera tiene un tope aunque la persona no deje de lanzar pruebas.
+   * Un barrido o un walk-forward ocupa como mucho un hueco del ejecutor: con una de
+   * sus pruebas en marcha, las demás esperan y pasan las de otros experimentos.
    */
   nextRun: `
     SELECT r.id, r.experiment_id FROM experiment_runs r
+      JOIN experiments x ON x.id = r.experiment_id
      WHERE r.user_id = $1 AND r.status = 'pending' AND r.retry_after <= $2
-     ORDER BY (r.created_at >= $2::bigint - ${AGENT_PATIENCE_MS}
-               AND EXISTS (SELECT 1 FROM agent_experiments a WHERE a.experiment_id = r.experiment_id)), r.id
+       AND NOT EXISTS (
+         SELECT 1 FROM experiment_runs o JOIN experiments e ON e.id = o.experiment_id
+          WHERE o.experiment_id = r.experiment_id AND o.status = 'running' AND e.kind <> 'single')
+     ORDER BY (GREATEST(r.created_at, x.last_claimed_at) >= $2::bigint - ${AGENT_PATIENCE_MS}
+               AND EXISTS (SELECT 1 FROM agent_experiments a WHERE a.experiment_id = r.experiment_id)),
+              x.last_turn, r.id
      LIMIT 1
      FOR UPDATE OF r SKIP LOCKED`,
 
@@ -264,6 +271,15 @@ async function listRuns(userId, experimentIds) {
   return rows.map(mapRunSummary);
 }
 
+/** Las de un experimento, sin operaciones ni curva, con `client` (dentro de una transacción). */
+async function listRunsOf(client, experimentId) {
+  const { rows } = await client.query(
+    `SELECT ${RUN_COLUMNS} FROM ${RUN_FROM} WHERE r.experiment_id = $1 ORDER BY r.ordinal`,
+    [experimentId]
+  );
+  return rows.map(mapRunSummary);
+}
+
 /** En el orden pedido, con su curva y sin operaciones. Las ajenas o inexistentes faltan. */
 async function getRuns(userId, runIds) {
   const { rows } = await db.query(
@@ -351,6 +367,11 @@ async function claimFromUser(client, userId, now, leaseMs) {
   await client.query('SELECT 1 FROM experiments WHERE id = $1 FOR NO KEY UPDATE', [next.experiment_id]);
   // Con todo ya tomado: la espera no se descuenta de la reserva.
   const startedAt = now ?? Date.now();
+  // Su turno dentro del usuario pasa al final, y la paciencia con un agente vuelve a contar.
+  await client.query(
+    "UPDATE experiments SET last_turn = nextval('experiment_queue_turn_seq'), last_claimed_at = $2 WHERE id = $1",
+    [next.experiment_id, startedAt]
+  );
   const leaseToken = randomUUID();
   const leaseUntil = startedAt + leaseMs;
   const { rows: [{ requeues }] } = await client.query(
@@ -370,7 +391,8 @@ async function claimFromUser(client, userId, now, leaseMs) {
 
 /**
  * Reserva la siguiente ejecución, o null si no hay. Va primero el usuario
- * atendido hace más tiempo y, dentro de cada uno, la más antigua. Cuenta un
+ * atendido hace más tiempo y, dentro de cada uno, el experimento atendido hace más
+ * tiempo (un barrido da una ejecución por turno) y de él la más antigua. Cuenta un
  * intento, y `requeues` dice cuántas veces se ha devuelto sin gastarlo. Se salta
  * las que aún esperan (`retryAfter` de releaseRun). Los trabajadores se turnan (SQL.queueLock) para que dos a la vez no
  * atiendan al mismo usuario. Si lo de un usuario está bloqueado, pasa al
@@ -409,12 +431,16 @@ async function hasExpiredRuns({ now = Date.now() } = {}) {
 
 /**
  * Una ejecución terminada del mismo usuario que daría el mismo resultado que
- * `run`: misma versión, parámetros, configuración, velas y motor. El periodo pedido
+ * `run`: misma versión, parámetros, configuración, velas, motor y demás datos
+ * (`inputsFingerprint`: funding, límites y otras series). El periodo pedido
  * no se mira: con las mismas velas se evalúa lo mismo. No valen las podadas ni las
  * que se quedaron sin alguna comparativa. null si no hay. Solo el resumen: el detalle
- * se copia con `copyDetailFrom` de finishRun.
+ * se copia con `copyDetailFrom` de finishRun. `needsWindowCheck` (legacy): solo las que
+ * comprobaron la ventana en vivo; sin aviso, una anterior no diría si lo necesitaba.
  */
-async function findReusableRun(run, { candleSetId, engineVersion }) {
+async function findReusableRun(run, {
+  candleSetId, engineVersion, inputsFingerprint, needsWindowCheck = false,
+}) {
   const { rows } = await db.query(
     `SELECT ${RUN_COLUMNS} FROM ${RUN_FROM}
       WHERE e.user_id = $1 AND e.strategy_id = $2 AND e.strategy_version_id = $3
@@ -423,8 +449,10 @@ async function findReusableRun(run, { candleSetId, engineVersion }) {
         AND e.config_json - '{from,to,repeat}'::text[] = $8::jsonb - '{from,to,repeat}'::text[]
         AND r.operations_json IS NOT NULL AND r.equity_json IS NOT NULL
         AND r.metrics_json #> '{benchmarks,error}' IS NULL
+        AND r.metrics_json #>> '{inputs,fingerprint}' = $9
+        AND (NOT $10::boolean OR r.metrics_json @> '{"liveWindowChecked":true}'::jsonb)
       ORDER BY r.id DESC LIMIT 1`,
-    [run.userId, run.strategyId, run.versionId, candleSetId, engineVersion, run.id, toCleanJson(run.params), toCleanJson(run.config)]
+    [run.userId, run.strategyId, run.versionId, candleSetId, engineVersion, run.id, toCleanJson(run.params), toCleanJson(run.config), inputsFingerprint, needsWindowCheck]
   );
   return rows[0] ? mapRunSummary(rows[0]) : null;
 }
@@ -545,6 +573,35 @@ async function cancelExperiment(userId, id, { now = Date.now(), grantId = null }
   });
 }
 
+/**
+ * Añade ejecuciones a un experimento que sigue en marcha o acaba de terminar (las
+ * pruebas de un walk-forward, que dependen de su entrenamiento), en la transacción
+ * de `client`. Uno terminado vuelve a 'running'; uno cancelado o fallido no cambia
+ * y devuelve []. Devuelve las ejecuciones creadas.
+ */
+async function addRuns(client, experimentId, runs, { now = Date.now() } = {}) {
+  if (!runs.length) return [];
+  const { rows: [experiment] } = await client.query(
+    'SELECT id, user_id, status FROM experiments WHERE id = $1 FOR NO KEY UPDATE',
+    [experimentId]
+  );
+  if (!experiment || !['pending', 'running', 'completed'].includes(experiment.status)) return [];
+  const { rows } = await client.query(
+    `INSERT INTO experiment_runs (experiment_id, user_id, ordinal, params_json, from_ms, to_ms, created_at)
+     SELECT $1, $2, last.ordinal + item.n::int, item.value -> 'params', (item.value ->> 'from')::bigint, (item.value ->> 'to')::bigint, $4
+       FROM jsonb_array_elements($3::jsonb) WITH ORDINALITY AS item(value, n)
+      CROSS JOIN (SELECT COALESCE(max(ordinal), -1) AS ordinal FROM experiment_runs WHERE experiment_id = $1) last
+      ORDER BY item.n
+     RETURNING id`,
+    [experimentId, experiment.user_id, toCleanJson(runs.map(({ params = {}, from, to }) => ({ params, from, to }))), now]
+  );
+  if (experiment.status === 'completed') {
+    await client.query("UPDATE experiments SET status = 'running', finished_at = NULL WHERE id = $1", [experimentId]);
+  }
+  await client.query('INSERT INTO experiment_queue_turns (user_id) VALUES ($1) ON CONFLICT DO NOTHING', [experiment.user_id]);
+  return rows.map(({ id }) => id);
+}
+
 // ── Poda ─────────────────────────────────────────────────────────────────────
 
 /**
@@ -572,6 +629,7 @@ async function pruneRunDetails({ before, limit }) {
 
 module.exports = {
   SQL,
+  addRuns,
   cancelExperiment,
   AGENT_PATIENCE_MS,
   claimNextRun,
@@ -586,6 +644,7 @@ module.exports = {
   isEvidence,
   listExperiments,
   listRuns,
+  listRunsOf,
   lockUserQueue,
   pruneRunDetails,
   recoverExpiredRuns,

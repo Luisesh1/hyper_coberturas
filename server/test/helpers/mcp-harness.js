@@ -26,10 +26,10 @@ const PERIOD = { asset: 'BTC', timeframe: '1h', from: '2025-01-01', to: '2025-01
 
 const sha256 = (value) => crypto.createHash('sha256').update(value).digest('hex');
 
-function fakeCandles() {
+function fakeCandles(step = 3_600_000) {
   const start = Date.UTC(2025, 0, 1);
   return Array.from({ length: 60 }, (_, i) => ({
-    time: start + (i * 3_600_000), closeTime: start + ((i + 1) * 3_600_000) - 1, open: 100 + i, high: 102 + i, low: 99 + i, close: 101 + i, volume: 5, trades: 1,
+    time: start + (i * step), closeTime: start + ((i + 1) * step) - 1, open: 100 + i, high: 102 + i, low: 99 + i, close: 101 + i, volume: 5, trades: 1,
   }));
 }
 
@@ -46,7 +46,8 @@ async function start(t, { realEngine = false } = {}) {
     VALUES (1001,1,1,$3,'{"period":14}','h',$1,1),(1002,2,1,$3,'{}','h',$2,1)`, [ana, beto, HOLD]);
   await pool.query("SELECT setval('strategies_id_seq', 100), setval('strategy_versions_id_seq', 2000)");
 
-  t.mock.method(marketData, 'getCandles', async () => fakeCandles());
+  // Con la temporalidad pedida: las series extra (data.extra) se comprueban vela a vela.
+  t.mock.method(marketData, 'getCandles', async (_asset, timeframe) => fakeCandles(marketData.TIMEFRAME_TO_MS[timeframe] ?? 3_600_000));
   t.mock.method(worker, 'wake', () => {});
   const validate = realEngine ? null : t.mock.method(strategyEngine, 'validateStrategy', async () => ({ signal: { type: 'hold' }, diagnostics: { candles: 60 } }));
 

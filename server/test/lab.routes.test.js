@@ -288,7 +288,9 @@ const INVALID = {
   'id de texto': ['/experiments', { ...EXPERIMENT, versionId: 'abc' }, 'versionId'],
   'id fuera de bigint': ['/experiments', { ...EXPERIMENT, versionId: HUGE_ID }, 'versionId'],
   'id negativo': ['/experiments', { ...EXPERIMENT, versionId: -1 }, 'versionId'],
-  'barrido': ['/experiments', { ...EXPERIMENT, kind: 'sweep' }, 'kind'],
+  'barrido sin rangos': ['/experiments', { ...EXPERIMENT, kind: 'sweep' }, 'ranges'],
+  'walk-forward sin ventanas': ['/experiments', { ...EXPERIMENT, kind: 'walk_forward', ranges: { period: { values: [1, 2] } } }, 'windows'],
+  'tipo desconocido': ['/experiments', { ...EXPERIMENT, kind: 'otro' }, 'kind'],
   'params lista': ['/experiments', { ...EXPERIMENT, params: [1] }, 'params'],
   'nombre con control': ['/experiments', { ...EXPERIMENT, params: { 'a\nb': 1 } }, 'params'],
   'nombre interior con control': ['/experiments', { ...EXPERIMENT, params: { a: [{ 'b\u0007': 1 }] } }, 'params'],
@@ -326,7 +328,7 @@ test('lo que no es válido da 400, en español y señalando el campo, sin guarda
     assert.deepEqual([status, code], [400, 'VALIDATION_ERROR'], `${name}: ${message}`);
     assert.doesNotMatch(message, /expected|received|invalid |Too |Unrecognized|must|undefined|NaN/, name);
     assert.ok(message.length <= 1_000, name);
-    assert.ok(details.fields.some((item) => item.field === field), `${name}: ${JSON.stringify(details)}`);
+    assert.ok(details?.fields?.some((item) => item.field === field), `${name}: ${message} ${JSON.stringify(details)}`);
   }
   for (const query of ['status=raro', 'cursor=1;', 'cursor=0', `cursor=${HUGE_ID}`, 'strategyId=x', 'limit=5000', 'status=failed&status=pending', 'cursor[a]=1']) {
     const { status, code } = await api(1, 'GET', `/experiments?${query}`);
@@ -463,7 +465,7 @@ test('simular usa el carril de pantalla con cualquier fuente y no guarda nada', 
       coverage: { warmupBars: 300, missingCandles: 4 }, fingerprint: 'f', engineVersion: 'e-1',
       metrics: SIMULATED.metrics, operations: SIMULATED.operations, equitySeries: SIMULATED.equitySeries, overlays: [],
     });
-    assert.deepEqual(sim.loads.at(-1), { asset, timeframe: '1h', datasource, from: BASE.from, to: BASE.to, lane: 'interactive', userId: 1, save: false });
+    assert.deepEqual(sim.loads.at(-1), { asset, timeframe: '1h', datasource, from: BASE.from, to: BASE.to, lane: 'interactive', userId: 1, save: false, warmupBars: 300 });
   }
   const [{ lane, withBenchmarks, overlayRequests, version }] = sim.calls;
   assert.deepEqual([lane, withBenchmarks, overlayRequests, version.params], ['interactive', false, overlays, { period: 14, fast: 3 }]);

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { STRATEGY_TEMPLATES } from '../pages/Lab/lib/strategy-templates';
+import { GUIDE } from '../pages/Lab/test/guide';
 import { looksSecret } from './secrets';
 
 const PHRASE = 'ladder merry oxygen velvet cabin lunar garden puzzle river sunset tomato zebra';
@@ -19,7 +19,7 @@ describe('lo que parece una clave', () => {
 });
 
 describe('lo que no lo parece', () => {
-  it.each(STRATEGY_TEMPLATES.map((template) => [template.name, template]))('la plantilla «%s»', (_name, template) => expect(looksSecret(template)).toBe(false));
+  it.each(GUIDE.templates.map((template) => [template.name, template]))('la plantilla «%s»', (_name, template) => expect(looksSecret(template)).toBe(false));
 
   it.each([
     'const key = candles.map((c) => c.close); // sin secretos: 0xabc', 'const tokenCount = 3; const tokenCountLabel = "tres";', 'let tokens = []; tokens.push("BTC");', "const token = 'BTC';", "if (token === 'btc') return null;",

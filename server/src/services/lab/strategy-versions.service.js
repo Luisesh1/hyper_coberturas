@@ -8,6 +8,7 @@ const strategiesService = require('../strategies.service');
 const strategyEngine = require('../strategy-engine.service');
 const agentActivity = require('../../repositories/agent-activity.repository');
 const { collectIndicators, findUsedSlugs, selectIndicators } = require('./collect-indicators');
+const { describeSource } = require('./strategy-definition');
 const { createDiffBudget, diffKeys, diffLines } = require('./version-diff');
 const { ValidationError, NotFoundError } = require('../../errors/app-error');
 
@@ -76,7 +77,8 @@ async function analyzeDraft(userId, strategy, paramOverrides) {
   };
   const used = await findUsedSlugs(strategy.scriptSource);
   const indicators = selectIndicators(used, await listIndicators(userId));
-  return { used, content: { scriptSource: strategy.scriptSource, params, indicators, contract: 'legacy' } };
+  const { contract } = await describeSource(strategy.scriptSource, indicators);
+  return { used, content: { scriptSource: strategy.scriptSource, params, indicators, contract } };
 }
 
 function normalizeScript(value, label) {
@@ -111,7 +113,6 @@ async function analyzeInput(userId, content, paramOverrides) {
   if (!isObject(content)) throw new ValidationError('content debe ser un objeto JSON');
   const unknown = Object.keys(content).find((key) => !CONTENT_KEYS.includes(key));
   if (unknown !== undefined) throw new ValidationError(`content tiene un campo desconocido: ${unknown.slice(0, 50)}`);
-  if ((content.contract ?? 'legacy') !== 'legacy') throw new ValidationError('El contrato de la versión debe ser legacy');
 
   const scriptSource = normalizeScript(content.scriptSource, 'content.scriptSource');
   const params = {
@@ -126,7 +127,11 @@ async function analyzeInput(userId, content, paramOverrides) {
   } else {
     indicators = normalizeIndicators(content.indicators);
   }
-  const normalized = { scriptSource, params, indicators, contract: 'legacy' };
+  const { contract } = await describeSource(scriptSource, indicators);
+  if (content.contract != null && content.contract !== contract) {
+    throw new ValidationError(`El código es del contrato ${contract}, no del que dice content.contract`);
+  }
+  const normalized = { scriptSource, params, indicators, contract };
   if (Buffer.byteLength(JSON.stringify(normalized)) > MAX_CONTENT_BYTES) {
     throw new ValidationError('El contenido de la versión supera el máximo de 1 MB');
   }
@@ -168,12 +173,9 @@ async function assertIndicators(userId, content, used) {
 
 /** Lo ejecuta en el proceso aislado, con los parámetros e indicadores que quedarán fijados. */
 async function validateContent(userId, strategy, content) {
-  const { context } = await strategiesService.buildValidationContext(userId, { ...strategy, defaultParams: content.params });
-  await strategyEngine.validateStrategy({
-    source: content.scriptSource,
-    context,
-    customIndicators: content.indicators,
-  });
+  const draft = { ...strategy, scriptSource: content.scriptSource, defaultParams: content.params };
+  const { context, contract, customIndicators } = await strategiesService.buildValidationContext(userId, draft, { indicators: content.indicators });
+  await strategyEngine.validateStrategy({ source: content.scriptSource, context, contract, customIndicators });
 }
 
 /**

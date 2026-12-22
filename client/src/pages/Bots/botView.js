@@ -91,3 +91,25 @@ export function protectionHint(bot) {
 export function saveBlock(bot) {
   return bot?.status === 'active' ? 'Pausa el bot para editarlo.' : null;
 }
+
+/**
+ * Lo que cambia al pasar un bot a la ejecución nueva. Es lo mismo que devuelve el
+ * servidor (PARITY_CHANGES en bots.service.js) si se intenta sin aceptarlo.
+ */
+export const PARITY_CHANGES = [
+  'El SL/TP se calcula desde el precio medio al que se ejecuta la entrada, no desde el cierre de la vela.',
+  'Las salidas parciales de la estrategia se ejecutan de verdad, con órdenes reduce-only redondeadas al paso del activo; una parte menor que la orden mínima no se envía y queda registrada.',
+  'Al invertir, si el cierre se ejecuta solo en parte no se abre la contraria: lo que queda conserva su SL/TP y el cierre se reintenta en la vela siguiente.',
+  'Si al ejecutarse la entrada el precio ya pasó su SL o TP, la posición se cierra en ese momento.',
+  'Puede abrir con un tamaño en % del capital de la cuenta.',
+  'Tras la salida parcial, el SL/TP pasa a lo que queda (y el stop a la entrada, si la estrategia lo pide) en cuanto el bot la ve ejecutada, en pocos segundos; el backtest lo hace en el mismo instante, así que con un movimiento muy rápido el resultado puede ser distinto.',
+  'Hace lo mismo que el backtest y la sombra: las mismas acciones, en el mismo orden, salvo esos segundos de espera.',
+];
+
+/** Si guardar o actualizar este bot lo pasa a la ejecución nueva: hay que avisar antes. */
+// Con la ejecución nueva apagada en el servidor (`parityEnabled: false`), guardar no la cambia.
+export const needsParityConsent = (bot) => bot?.executionProfile === 'legacy' && bot?.parityEnabled !== false;
+
+const EXECUTION_LABELS = { legacy: 'Ejecución anterior', parity: 'Ejecución nueva' };
+// Una ejecución de una versión posterior del servidor no se presenta como la nueva.
+export const executionLabel = (bot) => EXECUTION_LABELS[bot?.executionProfile ?? 'legacy'] ?? 'Ejecución desconocida';

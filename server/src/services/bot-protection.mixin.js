@@ -17,6 +17,10 @@
  *   missing        ['sl', 'tp'] que faltan
  *   lastRetryError, beyondWarned, attempts, absentAt
  *   previous       marca de la posición contraria que se cerró solo en parte
+ *   levels         solo en bots `parity`: { sl, tp }, los precios que pidió la
+ *                  estrategia, calculados desde el precio medio de ejecución
+ *   levelSpec      solo en bots `parity`, antes de conocerlo: { stop, takeProfit }
+ *                  como en las acciones de reducer.js; se resuelven desde `entryPrice`
  */
 
 const botsRepository = require('../repositories/bots.repository');
@@ -25,6 +29,7 @@ const tradingFactory = require('./trading.factory');
 const config = require('../config');
 const logger = require('./logger.service');
 const { formatPrice } = require('../utils/format');
+const { resolveLevel } = require('../strategy-runner/contract/reducer');
 
 // Desfase tolerado entre nuestro reloj y el del exchange.
 const EXCHANGE_CLOCK_SKEW_MS = 60_000;
@@ -66,6 +71,13 @@ function couldBeEntry(marker, entryPrice, size) {
   return against <= limit + ENTRY_PRICE_TOLERANCE && against >= -(FAVORABLE_FILL_RANGE + ENTRY_PRICE_TOLERANCE);
 }
 
+/** Los SL/TP que pide una marca de un bot `parity`, o null si es de las de siempre. */
+function markerKinds(marker) {
+  if (marker?.levels) return KINDS.filter((kind) => marker.levels[kind] != null);
+  if (marker?.levelSpec) return KINDS.filter((kind) => marker.levelSpec[kind === 'sl' ? 'stop' : 'takeProfit'] != null);
+  return null;
+}
+
 const protectionMethods = {
   /** La marca guardada, o null. Una sin lado, activo o precio no sirve y cuenta como inválida. */
   _pendingProtection() {
@@ -94,11 +106,12 @@ const protectionMethods = {
   },
 
   _hasProtectionConfig() {
-    return Boolean(this.bot.stopLossPct || this.bot.takeProfitPct);
+    return Boolean(this.bot.stopLossPct || this.bot.takeProfitPct) || markerKinds(this._pendingProtection()) !== null;
   },
 
   _configuredKinds() {
-    return KINDS.filter((kind) => (kind === 'sl' ? this.bot.stopLossPct : this.bot.takeProfitPct));
+    return markerKinds(this._pendingProtection())
+      ?? KINDS.filter((kind) => (kind === 'sl' ? this.bot.stopLossPct : this.bot.takeProfitPct));
   },
 
   /** Cambia la marca en memoria: una pausa o activación simultánea ya la arrastra. */
@@ -144,7 +157,7 @@ const protectionMethods = {
       filled: false,
       confirmed: false,
       attempts: 1,
-      missing: this._configuredKinds(),
+      missing: markerKinds(entry) ?? this._configuredKinds(),
       ...(restored && { previous: restored }),
     };
     this._applyMarker(marker);
@@ -229,7 +242,18 @@ const protectionMethods = {
     return { asset: marker.asset, side: marker.side, size: null, entryPrice: marker.entryPrice };
   },
 
-  _buildProtectionPrices(signalType, referencePrice) {
+  /** Con `marker`, los niveles que trae (bots `parity`); sin ellos, los % del bot. */
+  _buildProtectionPrices(signalType, referencePrice, marker = null) {
+    if (marker?.levels) {
+      return { slPrice: marker.levels.sl ?? undefined, tpPrice: marker.levels.tp ?? undefined };
+    }
+    if (marker?.levelSpec) {
+      const from = marker.entryPrice || referencePrice;
+      return {
+        slPrice: resolveLevel('stop', marker.levelSpec.stop, signalType, from) ?? undefined,
+        tpPrice: resolveLevel('takeProfit', marker.levelSpec.takeProfit, signalType, from) ?? undefined,
+      };
+    }
     const direction = signalType === 'long' ? 1 : -1;
     const { stopLossPct, takeProfitPct } = this.bot;
     return {
@@ -245,7 +269,7 @@ const protectionMethods = {
    * Devuelve { missing, errors, beyond, ambiguous, placed } sin lanzar.
    */
   async _sendProtection(trading, marker, sizes, { price, recheckStatus }) {
-    const prices = this._buildProtectionPrices(marker.side, marker.referencePrice);
+    const prices = this._buildProtectionPrices(marker.side, marker.referencePrice, marker);
     const outcome = { missing: [], errors: [], beyond: [], ambiguous: false, placed: {} };
     for (const kind of KINDS) {
       if (!sizes[kind]) continue;
@@ -302,8 +326,11 @@ const protectionMethods = {
     // Aceptada hace un momento y aún sin listar: ya está puesta.
     if (oid && !listed && Date.now() - marker[`${kind}PlacedAt`] < ORDER_LIST_LAG_MS) return 0;
     const ownPrice = Number(formatPrice(trigger));
+    // La salida parcial de un bot `parity` es un TP, pero no cubre la posición.
+    const partialPrice = kind === 'tp' && marker.partialPrice ? Number(formatPrice(marker.partialPrice)) : null;
     const covered = orders
       .filter((order) => order.kind === kind)
+      .filter((order) => partialPrice == null || (oid && order.oid === oid) || Math.abs(order.triggerPx - partialPrice) > partialPrice * 1e-6)
       // Un SL/TP anterior a la entrada es de otra posición, salvo que su precio sea el nuestro.
       .filter((order) => (oid && order.oid === oid)
         || order.timestamp >= marker.since - EXCHANGE_CLOCK_SKEW_MS
@@ -325,7 +352,7 @@ const protectionMethods = {
       const orders = await trading.getProtectionOrders({ asset: marker.asset, side: marker.side });
       // Lo que alguien añadiera a mano no es cosa del bot.
       const size = Math.min(Math.abs(Number(position.size)), this._confirmedRecord(marker.side)?.size ?? Infinity);
-      const prices = this._buildProtectionPrices(marker.side, marker.referencePrice);
+      const prices = this._buildProtectionPrices(marker.side, marker.referencePrice, marker);
       const sizes = Object.fromEntries(KINDS.map((kind) => [
         kind, this._uncoveredSize(kind, prices[`${kind}Price`], marker, orders, size),
       ]));

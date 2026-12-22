@@ -1,0 +1,14 @@
+/* Resultados de un barrido o walk-forward: tarjetas apiladas, sin tablas anchas. */
+.list { display: flex; flex-direction: column; gap: 8px; }
+.item { display: flex; flex-direction: column; gap: 8px; min-width: 0; padding: 12px; background: var(--bg-input); border: 1px solid var(--border); border-radius: var(--radius-md); }
+.top { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.rank { color: var(--text-secondary); font-size: 0.78rem; font-weight: 700; }
+.params { font-weight: 700; overflow-wrap: anywhere; }
+.figures { display: flex; flex-wrap: wrap; gap: 4px 16px; color: var(--text-secondary); font-size: 0.82rem; font-variant-numeric: tabular-nums; }
+.pnl { font-size: 0.98rem; font-weight: 700; font-variant-numeric: tabular-nums; }
+.action { min-height: 44px; align-self: flex-start; }
+.more { min-height: 44px; }
+
+@media (max-width: 480px) {
+  .action { align-self: stretch; }
+}

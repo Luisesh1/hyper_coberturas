@@ -211,3 +211,15 @@
   .page { gap: 12px; padding: 0; }
   .saveRow > button { flex: 1 1 40%; min-height: 44px; }
 }
+
+/* Cada cambio de la ejecución nueva en su línea, también dentro de un párrafo. */
+.parityItem {
+  display: block;
+  margin-top: 0.4rem;
+  padding-left: 1rem;
+  text-indent: -0.75rem;
+}
+
+.parityItem::before {
+  content: '• ';
+}

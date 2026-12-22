@@ -1,5 +1,6 @@
-// De los trades de un backtest a operaciones normalizadas. Cada trade es UNA
-// salida; las de una misma posición comparten `positionId`. Es la misma
+// De los trades de un backtest a operaciones normalizadas. Cada trade es una
+// posición, con sus salidas en `fills` si fueron varias. En los resultados
+// anteriores cada trade es UNA salida y comparten `positionId`. Es la misma
 // conversión que `operationsFromBacktest` (server/src/services/lab/operations.js).
 // Las pruebas ya traen sus operaciones. La necesitan los ensayos, que solo traen
 // trades, y los backtests de antes guardados en el navegador.
@@ -32,9 +33,10 @@ function levelSegments(riskHistory, priceKey) {
 function toOperation(id, trades) {
   const [first] = trades;
   const { riskHistory } = trades[trades.length - 1];
-  const exits = trades.map((trade) => ({
-    time: trade.exitTime, price: trade.exitPrice, qty: numberOr0(trade.qty), reason: trade.reason ?? null, pnl: numberOr0(trade.pnl),
-  }));
+  const exits = trades.flatMap((trade) => trade.fills ?? [{ ...trade, time: trade.exitTime, price: trade.exitPrice }])
+    .map(({ time, price, qty, reason, pnl }) => ({
+      time, price, qty: numberOr0(qty), reason: reason ?? null, pnl: numberOr0(pnl),
+    }));
   const sum = (items, key) => items.reduce((total, item) => total + numberOr0(item[key]), 0);
   return {
     id,
@@ -45,7 +47,7 @@ function toOperation(id, trades) {
     stop: levelSegments(riskHistory, 'stopPrice'),
     takeProfit: levelSegments(riskHistory, 'takeProfitPrice'),
     fees: roundTo(sum(trades, 'fees'), 6),
-    funding: 0,
+    funding: roundTo(sum(trades, 'funding'), 6),
     pnl: roundTo(sum(exits, 'pnl'), 4),
     status: 'closed',
   };

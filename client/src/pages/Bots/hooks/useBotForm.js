@@ -10,7 +10,7 @@ import { safeJsonParse, stringifyJson } from '../../../utils/json';
 function blank(asset = 'BTC', accountId = null) {
   return {
     id: null, strategyId: '', versionId: null, accountId, asset, timeframe: '15m',
-    size: '100', leverage: '10', marginMode: 'cross',
+    size: '100', sizingMode: 'usd', pctEquity: '', leverage: '10', marginMode: 'cross',
     stopLossPct: '', takeProfitPct: '', params: stringifyJson({}),
   };
 }
@@ -20,6 +20,7 @@ function fromApi(bot) {
     id: bot.id, strategyId: String(bot.strategyId), versionId: null, accountId: bot.accountId,
     asset: bot.asset, timeframe: bot.timeframe || '15m',
     size: String(bot.sizeUsd ?? bot.size), leverage: String(bot.leverage),
+    sizingMode: bot.sizingMode || 'usd', pctEquity: bot.pctEquity == null ? '' : String(bot.pctEquity),
     marginMode: bot.marginMode,
     stopLossPct: bot.stopLossPct == null ? '' : String(bot.stopLossPct),
     takeProfitPct: bot.takeProfitPct == null ? '' : String(bot.takeProfitPct),
@@ -35,7 +36,7 @@ const ACTIONS = {
   pause: (id) => botsApi.pause(id),
   stop: (id) => botsApi.stop(id),
   duplicate: (id) => botsApi.duplicate(id),
-  updateVersion: (id) => botsApi.updateVersion(id),
+  updateVersion: (id, _updatedAt, options) => (options ? botsApi.updateVersion(id, options) : botsApi.updateVersion(id)),
   archive: (id) => botsApi.remove(id),
 };
 
@@ -86,6 +87,9 @@ export function useBotForm({ bots, selectedAsset, defaultAccountId, canUseAccoun
     if (!form.accountId) e.accountId = 'Selecciona una cuenta';
     else if (!canUseAccount(form.accountId)) e.accountId = 'Elige una cuenta para bots';
     if (!form.size || !(Number(form.size) > 0)) e.size = 'El monto debe ser mayor que 0';
+    if (form.sizingMode === 'pct_equity' && !(Number(form.pctEquity) > 0 && Number(form.pctEquity) <= 100)) {
+      e.pctEquity = 'Entre 0 y 100';
+    }
     if (!form.leverage || !(Number(form.leverage) >= 1)) e.leverage = 'El apalancamiento debe ser 1 o más';
     if (form.stopLossPct && !(Number(form.stopLossPct) > 0)) e.stopLossPct = 'Debe ser positivo';
     if (form.takeProfitPct && !(Number(form.takeProfitPct) > 0)) e.takeProfitPct = 'Debe ser positivo';
@@ -138,8 +142,11 @@ export function useBotForm({ bots, selectedAsset, defaultAccountId, canUseAccoun
     setSaved(fill);
   }, []);
 
-  /** Devuelve el id guardado, o null. Con `overwrite`, aunque se haya guardado otra cosa desde otro sitio. */
-  const save = useCallback(async ({ overwrite = false } = {}) => {
+  /**
+   * Devuelve el id guardado, o null. Con `overwrite`, aunque se haya guardado otra cosa desde otro sitio.
+   * `acceptParity`: la persona aceptó pasarlo a la ejecución nueva.
+   */
+  const save = useCallback(async ({ overwrite = false, acceptParity = false } = {}) => {
     if (!validate()) return null;
     setIsSaving(true);
     setActionError('');
@@ -154,10 +161,13 @@ export function useBotForm({ bots, selectedAsset, defaultAccountId, canUseAccoun
         strategyId: Number(form.strategyId), accountId: form.accountId,
         asset: form.asset, timeframe: form.timeframe,
         sizeUsd: Number(form.size), leverage: Number(form.leverage),
+        sizingMode: form.sizingMode,
+        pctEquity: form.sizingMode === 'pct_equity' ? Number(form.pctEquity) : null,
         marginMode: form.marginMode,
         stopLossPct: form.stopLossPct === '' ? null : Number(form.stopLossPct),
         takeProfitPct: form.takeProfitPct === '' ? null : Number(form.takeProfitPct),
         params: safeJsonParse(form.params, {}),
+        ...(acceptParity && { acceptParity: true }),
         ...(!form.id && form.versionId && { strategyVersionId: form.versionId }),
         ...(latest && { expectedUpdatedAt: latest.updatedAt }),
       };
@@ -180,7 +190,7 @@ export function useBotForm({ bots, selectedAsset, defaultAccountId, canUseAccoun
    * Devuelve si se hizo. Un fallo se queda en la ficha: suele explicar qué hacer antes.
    * `updatedAt`: al activar, el del bot que se enseñó para confirmar.
    */
-  const action = useCallback(async (act, updatedAt) => {
+  const action = useCallback(async (act, updatedAt, options) => {
     if (!selected) return false;
     const { id } = selected;
     const isOpen = () => Number(current.current.selectedId) === Number(id);
@@ -192,7 +202,7 @@ export function useBotForm({ bots, selectedAsset, defaultAccountId, canUseAccoun
     setIsActing(true);
     setActionError('');
     try {
-      const result = await ACTIONS[act](id, updatedAt);
+      const result = await ACTIONS[act](id, updatedAt, options);
       if (act === 'archive') onArchived(id);
       if (isOpen()) {
         if (act === 'archive') select(null);

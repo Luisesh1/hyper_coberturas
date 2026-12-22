@@ -450,17 +450,24 @@ test('POST /api/bots/:id/update-version devuelve el bot y trata igual uno ajeno 
   const server = http.createServer(require('../src/app'));
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   t.after(() => { authService.validateSessionToken = original; server.close(); });
-  const call = async (userId, id) => {
+  const call = async (userId, id, body = { acceptParity: true }) => {
     authService.validateSessionToken = async () => ({ id: userId, userId, username: 'x', role: 'superuser', active: true });
     const token = jwt.sign({ userId, username: 'x', role: 'superuser' }, config.jwt.secret);
     const res = await fetch(`http://127.0.0.1:${server.address().port}/api/bots/${id}/update-version`, {
-      method: 'POST', headers: { Authorization: `Bearer ${token}` },
+      method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }, body: JSON.stringify(body),
     });
     return { status: res.status, body: await res.json() };
   };
+  // Un bot `legacy` no pasa a la ejecución nueva sin que la persona acepte los cambios.
+  assert.equal(bot.executionProfile, 'legacy');
+  const refused = await call(1, bot.id, {});
+  assert.deepEqual([refused.status, refused.body.code], [409, 'PARITY_CONFIRMATION_REQUIRED']);
+  assert.ok(refused.body.details.changes.length > 0);
+  assert.equal((await botsService.getBot(1, bot.id)).executionProfile, 'legacy');
   const { status, body } = await call(1, bot.id);
   assert.equal(status, 200, JSON.stringify(body));
   assert.deepEqual([body.data.version.number, body.data.hasPendingChanges], [1, false]);
+  assert.equal(body.data.executionProfile, 'parity');
   for (const [userId, id] of [[2, bot.id], [1, 999]]) {
     const res = await call(userId, id);
     assert.deepEqual([res.status, res.body.error], [404, 'Bot no encontrado']);
@@ -770,4 +777,52 @@ test('eliminar un bot lo archiva, conserva su historial y deja libres la estrate
   const wallet = (await loadWalletUsage(pool)).find((item) => item.accounts.some((account) => account.id === 1));
   assert.deepEqual([wallet.purpose, wallet.bots, wallet.mixed], [null, 0, false]);
   assert.deepEqual(await strategiesService.deleteStrategy(1, 1), { archived: true });
+});
+
+test('solo una persona pasa un bot a la ejecución nueva, y tras aceptar los cambios', { skip }, async (t) => {
+  await setupLab(t, DATABASE_URL);
+  // Un agente (sin `actor`) crea y guarda bots como siempre.
+  const old = await botsService.createBot(1, INPUT);
+  assert.equal(old.executionProfile, 'legacy');
+  const kept = await botsService.updateBot(1, old.id, { ...INPUT, sizeUsd: 80 });
+  assert.equal(kept.executionProfile, 'legacy');
+  await rejects(botsService.updateBot(1, old.id, { ...INPUT, sizingMode: 'pct_equity', pctEquity: 5 }), 400, /% del capital/);
+  await botsService.updateBot(1, old.id, { ...INPUT, sizeUsd: 80, acceptParity: true });
+  assert.equal((await botsService.getBot(1, old.id)).executionProfile, 'legacy', 'un agente no lo cambia aunque lo pida');
+
+  // Una persona: sin aceptar, nada cambia; aceptando, pasa a parity.
+  await rejects(botsService.updateBot(1, old.id, { ...INPUT, sizeUsd: 90 }, { actor: 'person' }), 409, /ejecución anterior/);
+  assert.equal((await botsService.getBot(1, old.id)).sizeUsd, 80);
+  const moved = await botsService.updateBot(1, old.id, {
+    ...INPUT, sizingMode: 'pct_equity', pctEquity: 5, acceptParity: true,
+  }, { actor: 'person' });
+  assert.deepEqual([moved.executionProfile, moved.sizingMode, moved.pctEquity], ['parity', 'pct_equity', 5]);
+  // Un agente que lo guarde después no lo devuelve a legacy.
+  const after = await botsService.updateBot(1, old.id, { ...INPUT, sizingMode: 'usd' });
+  assert.equal(after.executionProfile, 'parity');
+
+  const created = await botsService.createBot(1, { ...INPUT, asset: 'ETH' }, { actor: 'person' });
+  assert.equal(created.executionProfile, 'parity');
+  await rejects(botsService.createBot(1, { ...INPUT, sizingMode: 'pct_equity', pctEquity: 101 }, { actor: 'person' }), 400, /pctEquity/);
+});
+
+test('con posición no se pasa a la ejecución nueva ni cambia el modo de tamaño', { skip }, async (t) => {
+  const { ex } = await setupLab(t, DATABASE_URL);
+  const bot = await botsService.createBot(1, INPUT);
+  assert.equal(bot.executionProfile, 'legacy');
+  ex.positions = [position('long', 1)];
+  // Una persona que solo cambia el importe y acepta la ejecución nueva: con posición, no.
+  await rejects(botsService.updateBot(1, bot.id, { ...INPUT, sizeUsd: 90, acceptParity: true }, { actor: 'person' }), 400, /posición abierta/);
+  const kept = await botsService.getBot(1, bot.id);
+  assert.deepEqual([kept.executionProfile, kept.sizeUsd], ['legacy', 100]);
+  // Sin aceptar ni cambiar de ejecución, el importe sí se puede cambiar con posición.
+  assert.equal((await botsService.updateBot(1, bot.id, { ...INPUT, sizeUsd: 90 })).sizeUsd, 90);
+
+  ex.positions = [];
+  const moved = await botsService.updateBot(1, bot.id, { ...INPUT, sizeUsd: 90, acceptParity: true }, { actor: 'person' });
+  assert.equal(moved.executionProfile, 'parity');
+  ex.positions = [position('long', 1)];
+  await rejects(botsService.updateBot(1, bot.id, { ...INPUT, sizingMode: 'pct_equity', pctEquity: 5 }, { actor: 'person' }), 400, /posición abierta/);
+  assert.equal((await botsService.getBot(1, bot.id)).sizingMode, 'usd');
+  assert.equal((await botsService.updateBot(1, bot.id, { ...INPUT, sizeUsd: 70 }, { actor: 'person' })).sizeUsd, 70, 'en parity, el importe sí');
 });

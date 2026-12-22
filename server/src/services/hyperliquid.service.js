@@ -419,9 +419,9 @@ class HyperliquidService {
     return this._post(INFO_URL, { type: 'allMids' }, { endpoint: 'allMids' });
   }
 
-  /** Obtiene metadatos del exchange: lista de activos, sus indices, etc. */
-  async getMeta() {
-    return this._post(INFO_URL, { type: 'meta' }, { endpoint: 'meta' });
+  /** Obtiene metadatos del exchange: lista de activos, sus indices, etc. `dex`: otro mercado de perpetuos (HIP-3). */
+  async getMeta({ dex, maxRetries } = {}) {
+    return this._post(INFO_URL, { type: 'meta', ...(dex && { dex }) }, { endpoint: 'meta', maxRetries });
   }
 
   /** Obtiene el estado completo de la cuenta (balances, posiciones) */
@@ -464,6 +464,16 @@ class HyperliquidService {
         endTime,
       },
     }, { endpoint: 'candleSnapshot', maxRetries });
+  }
+
+  /**
+   * Tasas de funding entre dos instantes (ms, inclusive): una por hora, { time,
+   * fundingRate }. Como mucho 500 por respuesta, desde `startTime`.
+   */
+  async getFundingHistory({ asset, startTime, endTime, maxRetries }) {
+    return this._post(INFO_URL, {
+      type: 'fundingHistory', coin: asset, startTime, endTime,
+    }, { endpoint: 'fundingHistory', maxRetries });
   }
 
   /** Historial de trades de un usuario */

@@ -18,12 +18,20 @@ function runBacktestJob(job, lease) {
   return withBacktestBudget(job.payload.baseContext?.market?.candles, { warmupBars: job.payload.warmupBars, signal: job.signal }, (own) => runBacktestJob(job, own));
 }
 
-async function validateStrategy({ source, context, customIndicators = [], lane = 'interactive' }) {
+/** `contract: 'v2'`: `context` es el de runV2Validation en strategy-engine.core.js. */
+async function validateStrategy({ source, context, customIndicators = [], contract, lane = 'interactive' }) {
   return runJob({
     type: 'validate',
     lane: laneFor(lane),
     timeoutMs: DEFAULT_TIMEOUT_MS,
-    payload: { source, context, customIndicators },
+    payload: { source, context, customIndicators, contract },
+  });
+}
+
+/** Contrato de un código y lo que declara: { contract, data, params, plots }. No lo evalúa. */
+async function describeStrategy({ source, customIndicators = [], lane = 'interactive' }) {
+  return runJob({
+    type: 'describe', lane: laneFor(lane), timeoutMs: DEFAULT_TIMEOUT_MS, payload: { source, customIndicators },
   });
 }
 
@@ -38,19 +46,18 @@ async function backtestStrategy({ source, baseContext, customIndicators = [], tr
 /**
  * El ejecutor se despliega aparte. Uno que no dice su versión es anterior al
  * calentamiento: lo evaluaría también. Antes que dar ese resultado por bueno, se
- * reintenta. Con código propio: un script que altere los arrays del motor acaba
- * pareciendo lo mismo, y eso no es un fallo del ejecutor.
+ * reintenta. Un script no puede causarlo: no corre en el proceso del motor.
  */
 function assertWarmupApplied(result, candleCount, warmupBars) {
   if (!result.engineVersion || result.candles.length !== candleCount - warmupBars) {
     throw new AppError(
-      'El ejecutor está desactualizado, o el script modifica objetos básicos de JavaScript.',
+      'El ejecutor de estrategias está desactualizado. Vuelve a intentarlo en unos minutos.',
       { status: 503, code: 'RUNNER_OUTDATED' },
     );
   }
 }
 
-/** `warmupBars` y `deterministic`: ver runBacktest en strategy-engine.core.js. `signal` y `onState`: ver runJob. */
+/** `warmupBars`, `deterministic`, `liveWindowCheck`, `contract`, `extraSeries`, `market` y `funding`: ver runBacktest en strategy-engine.core.js. `signal` y `onState`: ver runJob. */
 async function simulateBacktest({
   source,
   baseContext,
@@ -68,6 +75,11 @@ async function simulateBacktest({
   overlayRequests = [],
   warmupBars = 0,
   deterministic = false,
+  liveWindowCheck = false,
+  contract,
+  extraSeries,
+  market,
+  funding,
   timeoutMs = 8_000,
   lane = 'batch',
   lease,
@@ -96,6 +108,11 @@ async function simulateBacktest({
       overlayRequests,
       ...(warmupBars ? { warmupBars } : {}),
       ...(deterministic ? { deterministic } : {}),
+      ...(liveWindowCheck ? { liveWindowCheck } : {}),
+      contract,
+      extraSeries,
+      market,
+      funding,
     },
   }, lease);
   if (deterministic) assertWarmupApplied(result, baseContext.market.candles.length, warmupBars);
@@ -144,6 +161,7 @@ module.exports = {
   analyzeIndicatorUsage,
   assertWarmupApplied,
   backtestStrategy,
+  describeStrategy,
   isRunnerUp,
   simulateBacktest,
   validateIndicator,

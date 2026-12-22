@@ -4,15 +4,23 @@ const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 
-const { runBacktest } = require('../src/services/strategy-engine.core');
+const { runBacktest } = require('./helpers/strategy-engine');
+const { buildBacktestMetrics } = require('../src/services/strategy-engine.core');
+const { ENGINE_VERSION } = require('../src/strategy-runner/engine-version');
+const { createRunnerClient } = require('../src/strategy-runner/client');
 const {
   STRATEGY_SOURCE: SQZMOM_EMA55_SOURCE,
   getDefaultParams: getSqzmomEma55Params,
 } = require('../src/scripts/seed-sqzmom-ema55-strategy');
+const {
+  CUSTOM_SOURCE, EMA_SOURCE, MEAN5_INDICATOR, PARTIAL_SOURCE,
+} = require('./helpers/golden-strategies');
 
 // Regenerar el fixture (solo con un motor cuyo resultado se da por bueno):
 //   UPDATE_GOLDEN=1 node --test test/strategy-engine.golden.test.js
-const FIXTURE_PATH = path.join(__dirname, 'fixtures', 'strategy-engine-golden.json');
+const FIXTURE_PATH = path.join(__dirname, 'fixtures', `strategy-engine-golden.${ENGINE_VERSION}.json`);
+// El del motor `legacy-1`. No se regenera: prueba que lo demás no ha cambiado.
+const LEGACY_FIXTURE_PATH = path.join(__dirname, 'fixtures', 'strategy-engine-golden.json');
 const UPDATE_GOLDEN = process.env.UPDATE_GOLDEN === '1';
 
 function buildCandles(count) {
@@ -36,55 +44,6 @@ function buildCandles(count) {
     };
   });
 }
-
-const EMA_SOURCE = `module.exports.evaluate = async function evaluate(ctx) {
-  const candles = ctx.market.candles({ limit: 60 });
-  const fast = ctx.indicators.ema(candles, { period: 9 });
-  const slow = ctx.indicators.ema(candles, { period: 21 });
-  const n = candles.length - 1;
-  if (n < 22 || fast[n] == null || slow[n] == null || fast[n - 1] == null || slow[n - 1] == null) return signal.hold();
-  if (fast[n - 1] <= slow[n - 1] && fast[n] > slow[n]) return signal.long();
-  if (fast[n - 1] >= slow[n - 1] && fast[n] < slow[n]) return signal.short();
-  return signal.hold();
-};`;
-
-const PARTIAL_SOURCE = `module.exports.evaluate = async function evaluate(ctx) {
-  const position = ctx.account.position();
-  const candles = ctx.market.candles({ limit: 5 });
-  const last = ctx.market.currentCandle();
-  const count = ctx.market.candles().length;
-  if (position || count % 37 !== 0) return signal.hold();
-  const long = Math.floor(count / 37) % 2 === 1;
-  const meta = {
-    partialTarget: last.close * (long ? 1.006 : 0.994),
-    partialPercent: 40,
-    breakEvenAfterPartial: true,
-  };
-  return long ? signal.long({ meta }) : signal.short({ meta });
-};`;
-
-const CUSTOM_SOURCE = `module.exports.evaluate = async function evaluate(ctx) {
-  const candles = ctx.market.candles({ limit: 30 });
-  const mean = ctx.indicators.custom('mean5', candles, { period: 5 });
-  const n = candles.length - 1;
-  if (n < 6 || mean[n] == null) return signal.hold();
-  if (candles[n].close > mean[n] * 1.004) return signal.long();
-  if (candles[n].close < mean[n] * 0.996) return signal.short();
-  return signal.hold();
-};`;
-
-const MEAN5_INDICATOR = {
-  slug: 'mean5',
-  scriptSource: `module.exports.compute = function compute(input, params) {
-    const period = Number(params.period) || 5;
-    return input.map((c, i) => {
-      if (i < period - 1) return null;
-      let sum = 0;
-      for (let j = i - period + 1; j <= i; j += 1) sum += input[j].close;
-      return sum / period;
-    });
-  };`,
-};
 
 function buildCases() {
   const candles = buildCandles(1000);
@@ -135,23 +94,57 @@ function buildCases() {
   };
 }
 
-// Campos que el motor anadio despues de guardar los hashes (Task 5): se comparan
-// sin ellos para que el resto del resultado siga siendo byte a byte el mismo.
-const FIELDS_ADDED_AFTER_GOLDEN = ['positionId', 'riskHistory'];
+const sha256Of = (result) => crypto.createHash('sha256').update(JSON.stringify(result)).digest('hex');
 
-function withoutNewFields(result) {
-  return {
-    ...result,
-    trades: result.trades.map((trade) => {
-      const rest = { ...trade };
-      for (const field of FIELDS_ADDED_AFTER_GOLDEN) delete rest[field];
-      return rest;
-    }),
-  };
+const MINUTE = 60_000;
+const PARTIAL_PERCENT = { partial_target_sl_tp: 40, sqzmom_ema55: 50 };
+const roundTo = (value, digits) => Number(value.toFixed(digits));
+
+/** Las filas de `legacy-1`: una por salida, aunque fueran de la misma posición. */
+function exitRows({ trades }, partialPercent) {
+  let equity = 0;
+  return trades.flatMap(({ fills, positionId: _id, riskHistory: _risk, funding, ...trade }) => {
+    assert.equal(funding, 0);
+    return (fills ?? [trade]).map((fill) => {
+      const isWhole = !fills;
+      const isPartial = fill.reason === 'partial_atr';
+      const exitTime = isWhole ? trade.exitTime : fill.time;
+      const sizeUsd = isWhole ? trade.sizeUsd : roundTo(fill.qty * trade.entryPrice, 4);
+      equity += fill.pnl;
+      return {
+        ...trade,
+        exitPrice: isWhole ? trade.exitPrice : fill.price,
+        exitTime,
+        closedAt: exitTime,
+        qty: fill.qty,
+        sizeUsd,
+        marginUsed: isWhole ? trade.marginUsed : roundTo(sizeUsd / trade.leverage, 4),
+        reason: fill.reason,
+        fees: fill.fees,
+        slippage: fill.slippage,
+        barsHeld: ((exitTime - trade.entryTime) / MINUTE) + 1,
+        pnl: fill.pnl,
+        equity: roundTo(equity, 4),
+        equityAfter: roundTo(equity, 4),
+        meta: isPartial ? { kind: 'partial', partialPercent } : trade.meta,
+      };
+    });
+  });
 }
 
-function sha256Of(result) {
-  return crypto.createHash('sha256').update(JSON.stringify(withoutNewFields(result))).digest('hex');
+/** El resultado contado como lo hacía `legacy-1`. */
+function asLegacyResult({ funding: _funding, assumptions: { gapMode: _gap, ...assumptions }, ...result }, { candles, partialPercent }) {
+  const trades = exitRows(result, partialPercent);
+  return {
+    ...result,
+    metrics: buildBacktestMetrics(trades, result.equitySeries, result.drawdownSeries, candles.length),
+    candles,
+    trades,
+    positionSegments: trades.map(({ side, entryTime, exitTime, entryPrice, exitPrice, pnl, reason }) => ({
+      side, entryTime, exitTime, entryPrice, exitPrice, pnl, reason,
+    })),
+    assumptions,
+  };
 }
 
 function summarize(result) {
@@ -178,10 +171,27 @@ if (UPDATE_GOLDEN) {
   });
 } else {
   const fixture = JSON.parse(fs.readFileSync(FIXTURE_PATH, 'utf8'));
+  const legacyFixture = JSON.parse(fs.readFileSync(LEGACY_FIXTURE_PATH, 'utf8'));
   for (const [name, payload] of Object.entries(cases)) {
+    // Sin precio de apertura no hay huecos: lo único que cambia entre los dos motores.
+    test(`golden: ${name}, sin huecos y contando por salidas, da lo mismo que legacy-1`, async () => {
+      const { candles } = payload.baseContext.market;
+      const withoutOpen = candles.map((candle) => ({ ...candle, open: null }));
+      const result = await runBacktest({ ...payload, baseContext: { ...payload.baseContext, market: { candles: withoutOpen } } });
+      const legacy = asLegacyResult(result, { candles, partialPercent: PARTIAL_PERCENT[name] });
+      assert.deepEqual(summarize(legacy), legacyFixture[name].summary);
+      assert.equal(sha256Of(legacy), legacyFixture[name].sha256);
+    });
+
     test(`golden: ${name} reproduce el resultado del motor`, async () => {
       const result = await runBacktest(payload);
       assert.deepEqual(summarize(result), fixture[name].summary);
+      assert.equal(sha256Of(result), fixture[name].sha256);
+    });
+
+    test(`golden: ${name} da lo mismo con el motor y la estrategia en sus procesos`, async () => {
+      const { runJob } = createRunnerClient({ mode: 'embedded' });
+      const result = await runJob({ type: 'backtest', lane: 'batch', timeoutMs: 120_000, payload });
       assert.equal(sha256Of(result), fixture[name].sha256);
     });
   }

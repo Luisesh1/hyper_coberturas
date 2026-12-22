@@ -244,8 +244,12 @@ const SIGNERS = {
   'services/bot.service.js': 'bot',
   'services/bot-protection.mixin.js': 'bot',
   'services/bot-managed-position.js': 'bot, de bot.service',
+  'services/lab/live-operator.js': 'bot, recibe el trading del bot (bot-parity.mixin)',
   'scripts/ops/margin-topup.js': 'hedge',
   'scripts/debug-delta-neutral-position-gap.js': 'simulado; para leer, hedge',
+  // Solo testnet (exige la URL exacta y lo comprueba antes de firmar), con su propio
+  // cliente y sin base de datos: no hay propósito de wallet que comprobar.
+  'scripts/lab-testnet-checks.js': 'testnet, cliente propio',
   // Binance o simulaciones: el método se llama igual, no es Hyperliquid.
   'repositories/options-strategies.repository.js': 'base de datos',
   'routes/options-auto-bots.routes.js': 'Binance',
@@ -255,7 +259,7 @@ const SIGNERS = {
   'services/options/options-backtest.service.js': 'simulación',
   'services/options/options-live-execution.service.js': 'Binance',
   'services/options/options-strategy-runner.service.js': 'Binance',
-  'services/strategy-engine.core.js': 'simulación',
+  'strategy-runner/simulator.js': 'simulación',
 };
 
 // Los que obtienen un cliente sin origen: solo consultan.
@@ -282,6 +286,7 @@ const ORIGINS = {
   'services/protected-pool-delta-neutral.service.js': ['hedge', 4],
   'services/protected-pool-delta-neutral/evaluate.js': ['hedge', 2],
   'services/bot.service.js': ['bot', 1],
+  'services/bot-parity.mixin.js': ['bot', 1],
   'services/bot-protection.mixin.js': ['bot', 1],
   'scripts/verify-hedge-fix-live.js': ['hedge', 1],
   'scripts/debug-delta-neutral-position-gap.js': ['hedge', 1],

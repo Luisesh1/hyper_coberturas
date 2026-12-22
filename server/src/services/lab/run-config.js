@@ -36,10 +36,11 @@ function usedParams(config, params) {
 
 /**
  * `config`: RunConfig ya validada. `ownParams`: los que cambian respecto a los de la
- * versión. ValidationError, con `details.fields`, si uno de ellos no vale.
+ * versión. ValidationError, con `details.fields`, si uno de ellos no vale. En una
+ * versión v2 los parámetros no dicen ni tamaño ni costes.
  */
-function resolveRunConfig(config, versionParams, ownParams = {}) {
-  const params = { ...versionParams, ...ownParams };
+function resolveRunConfig(config, { contract, params: versionParams }, ownParams = {}) {
+  const params = contract === 'v2' ? {} : { ...versionParams, ...ownParams };
   const fields = usedParams(config, params)
     .filter(([field, name]) => !isWithin(params[name], LIMITS[field]))
     .map(([field, name]) => ({

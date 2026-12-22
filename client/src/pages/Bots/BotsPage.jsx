@@ -26,7 +26,9 @@ import { BotActionBar } from './components/BotActionBar';
 import { BotLiveStatus } from './components/BotLiveStatus';
 import { BotRunLogs } from './components/BotRunLogs';
 import { TIMEFRAMES } from '../../config/timeframes';
-import { START_LABEL, positionLabel, protectionHint, saveBlock, statusLabel, versionLabel } from './botView';
+import {
+  PARITY_CHANGES, START_LABEL, executionLabel, needsParityConsent, positionLabel, protectionHint, saveBlock, statusLabel, versionLabel,
+} from './botView';
 import styles from './BotsPage.module.css';
 
 const NEW_BOT = 'nuevo';
@@ -35,10 +37,33 @@ const NEW_BOT = 'nuevo';
 const usesDraft = (bot, strategyId) => !bot?.version || !sameId(bot.strategyId, strategyId);
 
 function describeActivation(bot) {
+  const amount = bot.sizingMode === 'pct_equity' ? `el ${bot.pctEquity} % del capital` : formatUsd(bot.sizeUsd);
+  // Con la ejecución nueva, ese importe es el tope: la estrategia puede pedir menos, nunca más.
+  const cap = bot.executionProfile === 'parity' ? ` La estrategia puede operar hasta ${amount} por operación, nunca más.` : '';
   return {
     title: `${START_LABEL[bot.status] || 'Activar'} bot #${bot.id}`,
-    message: `Operará ${bot.asset} con dinero real: ${formatUsd(bot.sizeUsd)} por operación a ${bot.leverage}x en la cuenta «${bot.account.alias}», con «${bot.strategyName}» ${versionLabel(bot)}.`,
+    message: `Operará ${bot.asset} con dinero real: ${amount} por operación a ${bot.leverage}x en la cuenta «${bot.account.alias}», con «${bot.strategyName}» ${versionLabel(bot)}.${cap}`,
     confirmLabel: 'Operar con dinero real',
+  };
+}
+
+/** Lo que cambia, para el diálogo y para el aviso del formulario. */
+function ParityChanges() {
+  return PARITY_CHANGES.map((text) => <span key={text} className={styles.parityItem}>{text}</span>);
+}
+
+/** Antes de que una persona pase un bot de la ejecución anterior a la nueva. */
+function describeParity(bot, verb) {
+  return {
+    title: `${verb} bot #${bot.id} con la ejecución nueva`,
+    message: (
+      <>
+        Este bot usa la ejecución anterior. Al {verb.toLowerCase()}lo pasa a la nueva, la misma del backtest, y cambia cómo opera:
+        <ParityChanges />
+      </>
+    ),
+    confirmLabel: `${verb} y pasar a la nueva`,
+    variant: 'info',
   };
 }
 
@@ -180,12 +205,18 @@ function BotsPage({ selectedAsset }) {
       updatedAt = saved.updatedAt;
       question = describeActivation(saved);
     }
+    const toParity = act === 'updateVersion' && needsParityConsent(selected);
+    if (toParity) question = describeParity(selected, 'Actualizar');
     if (question && !(await confirm(question))) return;
-    await botForm.action(act, updatedAt);
+    await botForm.action(act, updatedAt, toParity ? { acceptParity: true } : undefined);
   };
 
   const selectedStrategy = strategies.find((s) => Number(s.id) === Number(botForm.form.strategyId)) || null;
-  const save = async (options) => {
+  /**
+   * `overwrite`: ver useBotForm. Pasar un bot anterior a la ejecución nueva se pregunta
+   * antes, y también lo que puso una aplicación y no la persona.
+   */
+  const save = async (options = {}) => {
     // Un bot nuevo con una versión elegida (desde el Laboratorio o por la dirección): si la
     // respalda una aplicación y no la persona, que lo confirme, como al cargarla en el Laboratorio.
     const { id: editing, strategyId, versionId } = botForm.form;
@@ -201,7 +232,9 @@ function BotsPage({ selectedAsset }) {
       const doubt = `Esta estrategia la creó la aplicación «${author}», no tú, y el bot usará su código.`;
       if (!(await confirm(doubtsQuestion(editing ? '¿Guardar el bot con esta estrategia?' : '¿Crear el bot con esta estrategia?', [doubt])))) return;
     }
-    const id = await botForm.save(options);
+    const toParity = needsParityConsent(selected);
+    if (toParity && !(await confirm(describeParity(selected, 'Guardar')))) return;
+    const id = await botForm.save({ ...options, acceptParity: toParity });
     if (id) guard.allow(() => route.open(id));
   };
 
@@ -254,7 +287,7 @@ function BotsPage({ selectedAsset }) {
                 <h2 className={styles.cardTitle}>#{shown.id} · {shown.strategyName} {versionLabel(shown)}</h2>
                 <span className={`${styles.statusBadge} ${styles[`status_${shown.status}`]}`}>{statusLabel(shown.status)}</span>
               </div>
-              <p className={styles.sub}>Opera {shown.asset} en {formatAccountIdentity(shown.account)}</p>
+              <p className={styles.sub}>Opera {shown.asset} en {formatAccountIdentity(shown.account)} · {executionLabel(shown)}</p>
               <BotNotices
                 bot={shown}
                 account={accountOf(shown.accountId)}
@@ -303,10 +336,25 @@ function BotsPage({ selectedAsset }) {
                 </select>
               </label>
               <label className={styles.field}>
+                <span>Tamaño</span>
+                <select value={form.sizingMode} onChange={(e) => update('sizingMode', e.target.value)}>
+                  <option value="usd">Monto fijo en USD</option>
+                  <option value="pct_equity">% del capital de la cuenta</option>
+                </select>
+              </label>
+              <label className={styles.field}>
                 <span>Monto en USD *</span>
                 <input inputMode="decimal" value={form.size} onChange={(e) => update('size', e.target.value)} placeholder="100" />
+                {form.sizingMode === 'pct_equity' && <small className={styles.hint}>Con % del capital no se usa: se guarda por si vuelves al monto fijo.</small>}
                 {errors.size && <span className={styles.fieldError}>{errors.size}</span>}
               </label>
+              {form.sizingMode === 'pct_equity' && (
+                <label className={styles.field}>
+                  <span>% del capital *</span>
+                  <input inputMode="decimal" value={form.pctEquity} onChange={(e) => update('pctEquity', e.target.value)} placeholder="5" />
+                  {errors.pctEquity && <span className={styles.fieldError}>{errors.pctEquity}</span>}
+                </label>
+              )}
               <label className={styles.field}>
                 <span>Apalancamiento</span>
                 <input inputMode="decimal" value={form.leverage} onChange={(e) => update('leverage', e.target.value)} placeholder="10" />
@@ -372,6 +420,15 @@ function BotsPage({ selectedAsset }) {
               {errors.params && <span className={styles.fieldError}>{errors.params}</span>}
             </label>
 
+            {needsParityConsent(selected) && (
+              <Notice tone="warn">
+                <span>Este bot usa la ejecución anterior. Al guardarlo pasará a la nueva, la misma del backtest, y cambiará cómo opera:</span>
+                <ParityChanges />
+              </Notice>
+            )}
+            {!selected && (
+              <p className={styles.hint}>Los bots nuevos usan la ejecución nueva: hacen lo mismo que el backtest, con salidas parciales reales y el SL/TP desde el precio de entrada.</p>
+            )}
             {botForm.isConflict && <SaveConflict title="La configuración de este bot se guardó desde otro sitio" disabled={botForm.isSaving} onLoadSaved={botForm.loadSaved} onKeepMine={() => save({ overwrite: true })} />}
             {!selected && botForm.actionError && <Notice tone="error" role="alert">{botForm.actionError}</Notice>}
             <div className={styles.saveRow}>

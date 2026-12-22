@@ -14,7 +14,7 @@ const { createRunner, assertSafeResult } = require('../src/strategy-runner/run-j
 const strategyEngine = require('../src/services/strategy-engine.service');
 
 const {
-  HOLD, PROCESS, RUNNER_ENTRY, SERVER_DIR, backtestJob, evaluate, job, request, startRunnerProcess, tempDir,
+  HOLD, PROCESS, RUNNER_ENTRY, SERVER_DIR, backtestJob, evaluate, fakeEngine, forgedJob, job, request, startRunnerProcess, tempDir,
 } = require('./helpers/strategy-runner');
 
 const embedded = createRunnerClient({ mode: 'embedded' });
@@ -108,12 +108,11 @@ test('un fallo del script conserva su mensaje, también por el socket', async (t
 });
 
 test('un resultado escrito byte a byte llega entero', async () => {
-  const message = JSON.stringify({
-    ok: true, result: { signal: { type: 'hold', text: 'x'.repeat(20_000) }, diagnostics: { candles: 0, positionSide: null } },
-  });
+  // `load` fue la pregunta 1 y esta es la 2.
+  const message = JSON.stringify({ seq: 2, signal: { type: 'hold', text: 'x'.repeat(20_000) } });
   const result = await embedded.runJob(job(`${PROCESS}
     for (const char of ${JSON.stringify(`${message}\n`)}) {
-      for (;;) { try { req('node:fs').writeSync(1, char); break; } catch (error) { if (error.code !== 'EAGAIN') throw error; } }
+      req('node:fs').writeSync(0, char);
     }`));
   assert.equal(result.signal.text.length, 20_000);
 });
@@ -156,12 +155,9 @@ test('assertSafeResult cede el turno cada 256 KB, también dentro de un texto, y
   }
 });
 
-test('un resultado que no pasa la revisión no se entrega, aunque falle al final', async () => {
-  const runner = createRunner();
-  const body = Buffer.from(JSON.stringify(job(`${PROCESS}
-    const bytes = req('node:buffer').Buffer.from('{"ok":true,"result":["' + 'x'.repeat(600_000) + '", 1]}\\n');
-    for (let sent = 0; sent < bytes.length;) { try { sent += req('node:fs').writeSync(1, bytes, sent); } catch (error) { if (error.code !== 'EAGAIN') throw error; } }
-  `).payload));
+test('un resultado que no pasa la revisión no se entrega, aunque falle al final', async (t) => {
+  const runner = createRunner({ withoutFilter: true, execPath: fakeEngine(t) });
+  const body = Buffer.from(JSON.stringify(forgedJob(`'{"ok":true,"result":["' + 'x'.repeat(600_000) + '", 1]}\\n'`).payload));
   let delivered = 0;
   const request = { type: 'validate', lane: 'interactive', timeoutMs: 5_000, bytes: body.length, readBody: async () => body };
   await assert.rejects(runner.run({ ...request, deliver: () => { delivered += 1; } }), /no se puede leer/);
@@ -211,7 +207,7 @@ test('los backtests corren de uno en uno por defecto y de dos en dos si se pide'
 const spin = (ms) => evaluate(`const end = Date.now() + ${ms}; while (Date.now() < end) {} ${HOLD}`);
 
 test('una validación pasa por delante de los backtests en pantalla que esperan', async () => {
-  const { run } = createRunner();
+  const { run } = createRunner({ withoutFilter: true });
   const order = [];
   const launch = (type, name) => {
     const { payload } = type === 'backtest' ? backtestJob(HOLD) : job(HOLD);
@@ -237,12 +233,12 @@ test('la espera en cola tiene límite y no consume el plazo del trabajo', async 
   const slow = `const end = Date.now() + 700; while (Date.now() < end) {} ${HOLD}`;
   const run = (runner, source, timeoutMs) => runner.run(rawJob(job(source, { timeoutMs })));
 
-  const impatient = createRunner({ lanes: { live: { slots: 1, queueWaitMs: 100, nice: 0 } } });
+  const impatient = createRunner({ withoutFilter: true, lanes: { live: { slots: 1, queueWaitMs: 100, nice: 0 } } });
   const first = run(impatient, slow, 10_000);
   await assert.rejects(run(impatient, HOLD, 10_000), { code: 'RUNNER_UNAVAILABLE', status: 503 });
   await first;
 
-  const patient = createRunner({ lanes: { live: { slots: 1, queueWaitMs: 30_000, nice: 0 } } });
+  const patient = createRunner({ withoutFilter: true, lanes: { live: { slots: 1, queueWaitMs: 30_000, nice: 0 } } });
   // Juntos superan el plazo de cada uno.
   await Promise.all([run(patient, slow, 1_300), run(patient, slow, 1_300), run(patient, slow, 1_300)]);
 });
@@ -250,7 +246,7 @@ test('la espera en cola tiene límite y no consume el plazo del trabajo', async 
 test('si no se puede crear el hijo, el fallo es del ejecutor y no del script', async () => {
   for (const execPath of ['/no/existe', '/bin/false']) {
     await assert.rejects(
-      createRunner({ execPath }).run(rawJob(job(HOLD))),
+      createRunner({ withoutFilter: true, execPath }).run(rawJob(job(HOLD))),
       { code: 'RUNNER_UNAVAILABLE' },
     );
   }
@@ -330,7 +326,7 @@ test('el ejecutor no arranca con un carril desconocido', () => {
 test('si falta memoria, el kernel mata antes a un backtest que al ejecutor; los bots no cambian', async (t) => {
   const child = path.join(tempDir(t), 'child.sh');
   fs.writeFileSync(child, '#!/bin/sh\necho ready\nread -r _\ncat /proc/self/oom_score_adj\n', { mode: 0o700 });
-  const { run } = createRunner({ execPath: child });
+  const { run } = createRunner({ withoutFilter: true, execPath: child });
   const scoreOf = async (lane) => Number(await run(rawJob(job(HOLD, { lane }))));
   assert.equal(await scoreOf('batch'), 1000);
   assert.equal(await scoreOf('interactive'), 1000);
@@ -339,7 +335,8 @@ test('si falta memoria, el kernel mata antes a un backtest que al ejecutor; los 
 
 test('el ejecutor no arranca con límites de backtests no válidos', () => {
   const start = (env) => spawnSync(process.execPath, [RUNNER_ENTRY], {
-    encoding: 'utf8', env: { STRATEGY_RUNNER_LANES: 'interactive,batch', STRATEGY_RUNNER_SOCKET: '/no/existe/r.sock', ...env },
+    encoding: 'utf8',
+    env: { STRATEGY_RUNNER_LANES: 'interactive,batch', STRATEGY_RUNNER_SOCKET: '/no/existe/r.sock', STRATEGY_RUNNER_WITHOUT_FILTER: 'solo-pruebas-locales', ...env },
   });
   for (const [name, values] of Object.entries({
     STRATEGY_RUNNER_BATCH_SLOTS: ['0', '3', '1.5', 'dos', '-1'],
@@ -361,7 +358,7 @@ test('el ejecutor no arranca con límites de backtests no válidos', () => {
 
 test('los cuerpos pendientes comparten un límite global y otro por carril', async () => {
   const MB = 1024 * 1024;
-  const { run } = createRunner();
+  const { run } = createRunner({ withoutFilter: true });
   let finish;
   const upload = new Promise((resolve) => { finish = resolve; });
   const pending = (lane, megabytes) => run({
@@ -423,7 +420,7 @@ test('el motor reparte los trabajos por carriles y conserva el resultado del bac
     sizeUsd: 100,
     overlayRequests: [{ kind: 'builtin', slug: 'sma', params: { period: 2 } }, { kind: 'custom', slug: 'nada' }],
   };
-  const { runBacktest } = require('../src/services/strategy-engine.core');
+  const { runBacktest } = require('./helpers/strategy-engine');
   const direct = JSON.parse(JSON.stringify(await runBacktest({ type: 'backtest', timeout: 8_000, ...input })));
   assert.deepEqual(await strategyEngine.simulateBacktest(input), direct);
   assert.deepEqual(await strategyEngine.simulateBacktest({ ...input, lane: 'interactive' }), direct);
@@ -492,7 +489,8 @@ test('la imagen del ejecutor lleva todo lo que sus hijos pueden leer', () => {
     const code = fs.readFileSync(path.join(SERVER_DIR, file), 'utf8');
     for (const [, target] of code.matchAll(/require\('(\.[^']+)'\)/g)) {
       const needed = `${path.join(path.dirname(file), target)}.js`;
-      assert.ok(stage.includes(needed), `${file} necesita ${needed}`);
+      const isCopied = stage.includes(needed) || stage.includes(`COPY ${path.dirname(needed)} `);
+      assert.ok(isCopied, `${file} necesita ${needed}`);
     }
   }
   assert.match(stage, /node_modules\/acorn node_modules\/acorn/);
@@ -512,4 +510,50 @@ test('config: producción solo arranca en modo socket', () => {
   assert.notEqual(embeddedInProd.status, 0);
   assert.match(embeddedInProd.stderr, /STRATEGY_RUNNER_MODE/);
   assert.notEqual(load({ STRATEGY_RUNNER_MODE: 'otro' }).status, 0);
+});
+
+// ── Filtro seccomp de la estrategia ──────────────────────────────────────────
+
+test('sin filtro solo se corre pidiéndolo, y nunca con usuarios propios', () => {
+  assert.throws(() => createRunner(), /filtro seccomp/);
+  assert.throws(() => createRunner({ withoutFilter: true, childUid: 20_000 }), /filtro seccomp/);
+  assert.throws(() => createRunner({ withoutFilter: true, filterPath: '/f' }), /filtro seccomp/);
+  const start = (env) => spawnSync(process.execPath, [RUNNER_ENTRY], {
+    encoding: 'utf8', timeout: 5_000, env: { STRATEGY_RUNNER_SOCKET: '/no/existe/r.sock', ...env },
+  });
+  for (const env of [{}, { STRATEGY_RUNNER_WITHOUT_FILTER: '1' }, { STRATEGY_RUNNER_WITHOUT_FILTER: 'true' }]) {
+    const { status, stderr } = start(env);
+    assert.equal(status, 1);
+    assert.match(stderr, /STRATEGY_RUNNER_(FILTER|WITHOUT_FILTER)/, JSON.stringify(env));
+  }
+  // Con usuarios propios (lo fija la imagen) el interruptor no vale. Sin root falla antes, por el usuario.
+  const { status, stderr } = start({ STRATEGY_RUNNER_WITHOUT_FILTER: 'solo-pruebas-locales', STRATEGY_RUNNER_CHILD_UID: '20000' });
+  assert.equal(status, 1);
+  assert.match(stderr, /STRATEGY_RUNNER_(CHILD_UID|WITHOUT_FILTER)/);
+});
+
+test('si el filtro no se puede instalar no corre ningún trabajo, y /health dice por qué', async (t) => {
+  const runner = await startRunnerProcess(t, { env: { STRATEGY_RUNNER_FILTER: '/no/existe.seccomp' } });
+  await assert.rejects(runner.runJob(job(HOLD)), { code: 'RUNNER_UNAVAILABLE' });
+  const health = await new Promise((resolve, reject) => {
+    http.get({ socketPath: runner.socketPath, path: '/health' }, (res) => {
+      let body = '';
+      res.on('data', (chunk) => { body += chunk; });
+      res.on('end', () => resolve({ status: res.statusCode, body: JSON.parse(body) }));
+    }).on('error', reject);
+  });
+  assert.equal(health.status, 503);
+  assert.match(health.body.error, /No puede aislar los scripts: .+/);
+});
+
+test('la imagen del ejecutor fija la versión de setpriv y no se construye si el filtro no aísla', () => {
+  const dockerfile = fs.readFileSync(path.join(SERVER_DIR, 'Dockerfile'), 'utf8');
+  const stage = dockerfile.split(/^FROM /m).find((text) => /AS runner$/m.test(text.split('\n')[0]));
+  const install = stage.match(/^RUN apk add(?:[^\n]*\\\n)*[^\n]*/m)[0];
+  assert.match(stage, /^ARG SETPRIV_VERSION=\d+\.\d+(\.\d+)?-r\d+$/m);
+  assert.match(install, /"setpriv=\$\{SETPRIV_VERSION\}"/);
+  // En el mismo RUN y encadenado con &&: si falla, no hay imagen.
+  assert.match(install, /&& \/bin\/setpriv --help \| grep -q -- --seccomp-filter/);
+  assert.match(install, /&& \/bin\/setpriv --no-new-privs --seccomp-filter \/app\/strategy\.seccomp node src\/strategy-runner\/strategy-probe\.js/);
+  assert.ok(!/;/.test(install), 'sin «;», que seguiría tras un fallo');
 });

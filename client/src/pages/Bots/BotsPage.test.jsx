@@ -189,6 +189,50 @@ describe('BotsPage', () => {
     expect(addNotification).toHaveBeenCalledWith('success', expect.stringContaining('v3'));
   });
 
+  it('un bot de la ejecución anterior avisa de lo que cambia antes de actualizarlo, y solo entonces lo pide', async () => {
+    botsApi.list.mockResolvedValue([buildBot({ status: 'paused', hasPendingChanges: true, executionProfile: 'legacy' })]);
+    botsApi.updateVersion.mockResolvedValue(buildBot({ status: 'paused', version: { id: 6, number: 3 }, executionProfile: 'parity' }));
+    renderPage();
+    await openBot();
+    await userEvent.click(screen.getByRole('button', { name: 'Actualizar bot' }));
+    const dialog = screen.getByRole('dialog');
+    expect(dialog.textContent).toContain('ejecución anterior');
+    expect(dialog.textContent).toContain('salidas parciales');
+    expect(dialog.textContent).toContain('precio medio');
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Cancelar' }));
+    expect(botsApi.updateVersion).not.toHaveBeenCalled();
+    await userEvent.click(screen.getByRole('button', { name: 'Actualizar bot' }));
+    await userEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: /pasar a la nueva/ }));
+    await waitFor(() => expect(botsApi.updateVersion).toHaveBeenCalledWith(21, { acceptParity: true }));
+  });
+
+  it('guardar un bot de la ejecución anterior lo avisa en el formulario y pide confirmarlo', async () => {
+    botsApi.list.mockResolvedValue([buildBot({ status: 'paused', executionProfile: 'legacy' })]);
+    botsApi.update.mockResolvedValue(buildBot({ status: 'paused', executionProfile: 'parity' }));
+    renderPage();
+    await openBot();
+    expect(screen.getByText(/Al guardarlo pasará a la nueva/)).toBeTruthy();
+    await userEvent.selectOptions(screen.getByLabelText('Tamaño'), 'pct_equity');
+    await userEvent.type(screen.getByLabelText(/% del capital \*/), '5');
+    await userEvent.click(screen.getByRole('button', { name: 'Guardar cambios' }));
+    const dialog = screen.getByRole('dialog');
+    expect(botsApi.update).not.toHaveBeenCalled();
+    await userEvent.click(within(dialog).getByRole('button', { name: /pasar a la nueva/ }));
+    await waitFor(() => expect(botsApi.update).toHaveBeenCalled());
+    expect(botsApi.update.mock.calls[0][1]).toMatchObject({ acceptParity: true, sizingMode: 'pct_equity', pctEquity: 5 });
+  });
+
+  it('un bot de la ejecución nueva se guarda sin preguntar', async () => {
+    botsApi.list.mockResolvedValue([buildBot({ status: 'paused', executionProfile: 'parity' })]);
+    botsApi.update.mockResolvedValue(buildBot({ status: 'paused', executionProfile: 'parity' }));
+    renderPage();
+    await openBot();
+    expect(screen.queryByText(/Al guardarlo pasará a la nueva/)).toBeNull();
+    await userEvent.click(screen.getByRole('button', { name: 'Guardar cambios' }));
+    await waitFor(() => expect(botsApi.update).toHaveBeenCalled());
+    expect(botsApi.update.mock.calls[0][1].acceptParity).toBeUndefined();
+  });
+
   it('si el servidor rechaza una acción, el motivo se queda en la ficha y no se pierden los ajustes', async () => {
     botsApi.list.mockResolvedValue([buildBot({ status: 'paused' })]);
     renderPage();
@@ -338,6 +382,16 @@ describe('BotsPage', () => {
       await open({ leverage: 3 });
       expect(await screen.findByText(/Después se guardaron otros/)).toBeTruthy();
     });
+  });
+
+  it('con la ejecución nueva, el diálogo dice que el importe es el tope de la estrategia', async () => {
+    botsApi.list.mockResolvedValue([paused({ executionProfile: 'parity' })]);
+    botsApi.getById.mockResolvedValue(paused({ executionProfile: 'parity', sizeUsd: 1200 }));
+    renderPage();
+    await openBot();
+    await userEvent.click(screen.getByRole('button', { name: 'Reanudar' }));
+    const dialog = await screen.findByRole('dialog', { name: /Reanudar bot #21/ });
+    expect(dialog.textContent).toContain('La estrategia puede operar hasta $1,200.00 por operación, nunca más.');
   });
 
   it('reanudar confirma con lo que hay guardado ahora en el servidor', async () => {

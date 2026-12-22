@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { ConfirmDialog } from '../../../components/shared/ConfirmDialog';
+import { Notice } from '../../../components/shared/Notice';
 import { ReasonedAction } from '../../../components/shared/ReasonedAction';
 import { SkeletonCardList } from '../../../components/shared/Skeleton';
 import { useTradingContext } from '../../../context/TradingContext';
@@ -12,9 +13,11 @@ import { botPath, strategyPath } from '../labRoutes';
 import { appDoubts, doubtsQuestion, markReviewed } from '../lib/appDoubts';
 import { describeLabError } from '../lib/labErrors';
 import { plural, signedUsd } from '../lib/labFormat';
+import { describeHistoryWarning, historyWarning } from '../lib/runView';
 import ui from '../Lab.module.css';
 import { BotCard } from '../components/BotCard';
 import { ByApp } from '../components/ByApp';
+import { PARITY_REQUIRED, changeConsents, consentFields, consentLabel } from '../components/ChangeConsents';
 import { Field } from '../components/Field';
 import { LoadError } from '../components/LoadError';
 import styles from './DeployView.module.css';
@@ -43,21 +46,37 @@ export function DeployView({ strategy, versions, bots, allBots, experiments, dec
     }
     navigate(botPath('nuevo', { estrategia: String(strategy.id), version: String(version.id) }));
   };
-  const change = async (bot) => {
+  // Lo que haya que aceptar (lo que puso una aplicación; la ejecución nueva, si el bot usa
+  // la anterior) se enseña en el mismo diálogo y solo se envía si la persona confirma.
+  const ask = (bot, consents) => {
     const hasOwnParams = Object.keys(bot.params || {}).length > 0;
-    const title = `Cambiar el bot #${bot.id}`;
-    const move = `Pasará ${bot.version ? `de la v${bot.version.number} ` : ''}a la v${version.number}, con la misma cuenta y el mismo tamaño.`;
+    const move = `Pasará ${bot.version ? `de la v${bot.version.number} ` : ''}a la v${version.number}, con la misma cuenta y el mismo tamaño. No se activará solo.`;
     const own = hasOwnParams ? ' Conserva sus parámetros propios: si cambian algo, se guardará una versión con ellos y el mismo código.' : '';
+    const notices = (lead) => consents.filter((consent) => !!consent.lead === lead).map(({ notice }) => notice);
+    return confirm({
+      title: `Cambiar el bot #${bot.id}`,
+      message: consents.length ? <>{notices(true)}{move}{own}{notices(false)}</> : `${move}${own}`,
+      confirmLabel: consentLabel(consents), variant: 'info',
+    });
+  };
+  const change = async (bot) => {
     // Este bot ya tiene cuenta: al reactivarlo ejecutaría lo que puso la aplicación.
     const doubts = appDoubts(version, decisions);
-    const ok = await confirm(doubts.length
-      ? doubtsQuestion(title, doubts, ` ${move}${own}`)
-      : { title, message: `${move} No se activará solo.${own}`, confirmLabel: 'Cambiar', variant: 'info' });
-    if (!ok) return;
+    let consents = changeConsents(bot, { doubts });
+    if (!(await ask(bot, consents))) return;
     setChangingId(bot.id);
     setFailure(null);
     try {
-      const saved = await botsApi.updateVersion(bot.id, version.id);
+      let saved;
+      try {
+        saved = await botsApi.updateVersion(bot.id, { strategyVersionId: version.id, ...consentFields(consents) });
+      } catch (error) {
+        // El bot cambió de ejecución desde que se cargó: se pregunta con la lista del servidor.
+        if (error?.code !== PARITY_REQUIRED || consents.some(({ id }) => id === 'parity')) throw error;
+        consents = changeConsents(bot, { doubts, parityChanges: error.details?.changes });
+        if (!(await ask(bot, consents))) return;
+        saved = await botsApi.updateVersion(bot.id, { strategyVersionId: version.id, ...consentFields(consents) });
+      }
       addNotification('success', `Bot #${bot.id} actualizado a la v${saved.version?.number}`);
       allBots.retry();
       if (saved.version?.id !== version.id) versions.retry();
@@ -92,6 +111,7 @@ export function DeployView({ strategy, versions, bots, allBots, experiments, dec
                 <DecisionFact strategyId={strategy.id} version={version} decisions={decisions} />
                 <AccountFact accounts={accounts} error={accountsError} isLoading={isLoadingAccounts} />
               </ul>
+              <HistoryNotice strategyId={strategy.id} version={version} experiments={experiments} />
               <div className={ui.actions}><button type="button" className="btn btn-primary" onClick={load}>Cargar la v{version.number} en una cuenta</button></div>
               <p className={ui.muted}>Se abre un bot nuevo con esa versión para elegir la cuenta y el tamaño. No opera hasta que lo actives y confirmes.</p>
             </>
@@ -138,6 +158,21 @@ function TestFact({ strategyId, version, experiments }) {
   }
   const { netPnl, trades } = last.runs[0].metrics;
   return <Fact isOk title="Pruebas de esta versión"><Link to={strategyPath(strategyId, 'experimentos', { prueba: last.id })}>Prueba {last.id}</Link>: {signedUsd(netPnl)} en {plural(trades, 'operación', 'operaciones')}.</Fact>;
+}
+
+/** Si alguna prueba de esta versión avisó de que en vivo, con menos velas, decidiría otra cosa. */
+function HistoryNotice({ strategyId, version, experiments }) {
+  const found = experiments.items
+    .filter((item) => item.versionId === version.id)
+    .flatMap((item) => (item.runs || []).map((run) => ({ experiment: item, warning: historyWarning(run) })))
+    .find(({ warning }) => warning);
+  if (!found) return null;
+  return (
+    <Notice tone="warn">
+      <strong>Antes de cargarla: en vivo puede operar distinto.</strong> {describeHistoryWarning(found.warning)}{' '}
+      <Link to={strategyPath(strategyId, 'experimentos', { prueba: found.experiment.id })}>Ver la prueba {found.experiment.id}</Link>
+    </Notice>
+  );
 }
 
 function DecisionFact({ strategyId, version, decisions }) {
