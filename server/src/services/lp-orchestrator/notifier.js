@@ -31,7 +31,7 @@ function redeployDeadlineText(orchestrator) {
   const hedged = orchestrator?.activeProtectedPoolId != null;
   if (!REDEPLOY_TIMEOUT_ABANDONS) {
     return hedged
-      ? 'La cobertura sigue abierta hasta que lo continúes o dejes los fondos en la wallet.'
+      ? 'Mientras tanto el hedge sigue abierto: paga funding y no se reajusta, hasta que lo continúes o dejes los fondos en la wallet.'
       : 'Queda pendiente hasta que lo continúes o dejes los fondos en la wallet.';
   }
   return hedged
@@ -166,6 +166,22 @@ class LpOrchestratorNotifier {
       `Los fondos del LP #${escapeHtml(String(redeploy?.positionIdentifier ?? ''))} están en tu wallet, sin posición: no generan comisiones.`,
       'Continuá el redespliegue desde la app (Pools de Uniswap) para crear la posición nueva, o dejá los fondos en la wallet.',
       redeployDeadlineText(orchestrator),
+    ];
+    await this._sendTelegram(orchestrator.userId, lines.join('\n'));
+  }
+
+  // Recordatorio a las 24 h sin actividad (y luego como mucho una vez cada
+  // 24 h): el redespliegue no se cierra solo, el hedge sigue abierto.
+  async redeployReminder(orchestrator, redeploy) {
+    const head = this._header(orchestrator);
+    const hedged = orchestrator?.activeProtectedPoolId != null;
+    const lines = [
+      head,
+      '',
+      '⏰ <b>Redespliegue sin terminar</b>',
+      `Tu LP #${escapeHtml(String(redeploy?.positionIdentifier ?? ''))} sigue retirado: los fondos están en tu wallet, sin posición, y no generan comisiones.`,
+      ...(hedged ? ['El hedge sigue abierto: paga funding y no se reajusta.'] : []),
+      'En la app, Pools de Uniswap: Continuá para crear la posición nueva, o dejá los fondos en la wallet.',
     ];
     await this._sendTelegram(orchestrator.userId, lines.join('\n'));
   }

@@ -42,7 +42,7 @@ const logger = require('../logger.service');
 
 // El plazo y si el vencimiento abandona (y así cierra el hedge) viven en
 // redeploy-policy.js: es una decisión pendiente de la persona.
-const { REDEPLOY_ABANDON_MS, REDEPLOY_TIMEOUT_ABANDONS } = require('./redeploy-policy');
+const { REDEPLOY_ABANDON_MS, REDEPLOY_TIMEOUT_ABANDONS, REDEPLOY_REMINDER_MS } = require('./redeploy-policy');
 
 async function loadReceiptsFromChain(network, txHashes) {
   const networkConfig = getNetworkConfig(network);
@@ -436,6 +436,39 @@ function createRedeployService({
     return closed;
   }
 
+  /**
+   * Recordatorio (decisión de la persona: el hedge sigue abierto). Regla: un
+   * redespliegue vivo con REDEPLOY_ABANDON_MS sin actividad se recuerda si el
+   * último recordatorio fue hace REDEPLOY_REMINDER_MS o más (o nunca). Antes se
+   * mira la cadena: con el LP nuevo minado se cierra como terminado; con un
+   * mint en vuelo o la red caída, se deja para la próxima vuelta. El
+   * recordatorio se reserva en la base antes de avisar (claimReminder), así que
+   * un reinicio o dos procesos no lo repiten.
+   */
+  async function remindIdle() {
+    const idle = await repo.listLiveIdleBefore(now() - REDEPLOY_ABANDON_MS);
+    const reminded = [];
+    for (const row of idle) {
+      if (row.lastRemindedAt != null && now() - row.lastRemindedAt < REDEPLOY_REMINDER_MS) continue;
+      const found = await checkChain(row);
+      if (found.status === 'minted') {
+        await closeAsDone(row, found);
+        continue;
+      }
+      if (found.status !== 'none') continue;
+      const claimed = await repo.claimReminder(row.id, { now: now(), minIntervalMs: REDEPLOY_REMINDER_MS });
+      if (!claimed) continue;
+      emit('reminder', claimed);
+      reminded.push(toDto(claimed));
+    }
+    return reminded;
+  }
+
+  /** Lo que el orquestador corre en cada vuelta para los redespliegues sin actividad. */
+  async function sweepIdle() {
+    return timeoutAbandons ? abandonExpired() : remindIdle();
+  }
+
   return {
     recordWithdrawn,
     prepareMint,
@@ -444,6 +477,8 @@ function createRedeployService({
     markDoneFromFinalize,
     listLive,
     abandonExpired,
+    remindIdle,
+    sweepIdle,
     /** El orquestador se suscribe aquí para seguir el estado del LP. */
     subscribe(listener) { listeners.push(listener); },
   };

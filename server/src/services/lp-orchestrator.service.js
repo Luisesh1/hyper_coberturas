@@ -1767,10 +1767,11 @@ class LpOrchestratorService {
   // ---------- EVALUATION LOOP ---------------------------------------------
 
   async evaluateAll() {
-    // Antes de evaluar: los redespliegues que nadie retomó a tiempo se cierran
-    // (y su evento deja el orquestador en idle). Un fallo aquí no frena el loop.
+    // Antes de evaluar: redespliegues sin actividad. Hoy (decisión de la
+    // persona) solo se recuerdan y el hedge sigue abierto; con
+    // REDEPLOY_TIMEOUT_ABANDONS se abandonarían. Un fallo aquí no frena el loop.
     try {
-      await this._getRedeployService().abandonExpired();
+      await this._getRedeployService().sweepIdle();
     } catch (err) {
       this.logger.warn('lp_orchestrator_redeploy_expire_failed', { error: err.message });
     }
@@ -2947,6 +2948,7 @@ class LpOrchestratorService {
         if (type === 'withdrawn') await this._onRedeployWithdrawn(orch, redeploy);
         else if (type === 'abandoned') await this._onRedeployAbandoned(orch, redeploy);
         else if (type === 'done') await this._onRedeployDone(orch, redeploy);
+        else if (type === 'reminder') await this._onRedeployReminder(orch, redeploy);
       } catch (err) {
         this.logger.warn('lp_orchestrator_redeploy_event_failed', {
           orchestratorId: orch.id, redeployId: redeploy.id, type, error: err.message,
@@ -3019,6 +3021,20 @@ class LpOrchestratorService {
       });
     }
     await this.notifier.redeployAbandoned(orch, redeploy);
+  }
+
+  // Solo avisa y lo registra: la cobertura, el tramo y el orquestador siguen
+  // igual (el hedge sigue abierto hasta que la persona continúe o abandone).
+  async _onRedeployReminder(orch, redeploy) {
+    await this.repo.appendActionLog({
+      orchestratorId: orch.id,
+      segmentId: orch.activeSegmentId ?? null,
+      kind: 'decision',
+      reason: 'redeploy_reminder',
+      payload: { redeployId: redeploy.id, lastRemindedAt: redeploy.lastRemindedAt ?? null },
+      createdAt: Date.now(),
+    });
+    await this.notifier.redeployReminder(orch, redeploy);
   }
 
   async _onRedeployDone(orch, redeploy) {

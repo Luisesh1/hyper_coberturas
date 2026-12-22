@@ -36,6 +36,7 @@ function mapRow(row) {
     mintTxHash: row.mint_tx_hash || null,
     withdrawBlock: row.withdraw_block != null ? Number(row.withdraw_block) : null,
     mintTokenFloor: row.mint_token_floor ?? null,
+    lastRemindedAt: row.last_reminded_at != null ? Number(row.last_reminded_at) : null,
     createdAt: Number(row.created_at),
     updatedAt: Number(row.updated_at),
     finishedAt: row.finished_at != null ? Number(row.finished_at) : null,
@@ -199,6 +200,22 @@ async function abandonEffect({ userId, network, walletAddress, positionIdentifie
   return 'none';
 }
 
+/**
+ * Reserva el recordatorio de una fila viva: solo si nunca se recordó o el
+ * último fue hace minIntervalMs o más. Atómico; devuelve null si no tocaba.
+ */
+async function claimReminder(id, { now = Date.now(), minIntervalMs }, executor) {
+  const { rows } = await exec(executor).query(
+    `UPDATE lp_redeploys
+        SET last_reminded_at = $2
+      WHERE id = $1 AND phase = 'redeploying'
+        AND (last_reminded_at IS NULL OR last_reminded_at <= $3)
+      RETURNING *`,
+    [id, now, now - minIntervalMs]
+  );
+  return mapRow(rows[0]);
+}
+
 /** Pasa una fila viva a done o abandoned. Devuelve null si ya no estaba viva. */
 async function finish(id, { phase, abandonReason = null, newPositionIdentifier = null, now = Date.now() }, executor) {
   const { rows } = await exec(executor).query(
@@ -224,5 +241,6 @@ module.exports = {
   setMintTxHash,
   hasOtherOwner,
   abandonEffect,
+  claimReminder,
   finish,
 };
