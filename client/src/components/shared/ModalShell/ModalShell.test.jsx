@@ -1,7 +1,9 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { render, screen, cleanup } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { act } from 'react';
 import ModalShell from './ModalShell';
+import { NotificationsProvider, useNotifications } from '../../../context/NotificationsContext';
 
 afterEach(cleanup);
 
@@ -125,5 +127,45 @@ describe('ModalShell', () => {
     expect(screen.getByRole('dialog')).toBeTruthy();
     await userEvent.keyboard('{Escape}');
     expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it('la variante sheet es un diálogo como los demás, con sus clases de hoja (abajo y a todo el ancho en el teléfono)', () => {
+    renderShell({ variant: 'sheet' });
+    const dialog = screen.getByRole('dialog', { name: 'Editar configuración' });
+    expect(dialog.className).toMatch(/sheet/);
+    expect(screen.getByTestId('modal-overlay').className).toMatch(/overlaySheet/);
+    expect(dialog.getAttribute('aria-modal')).toBe('true');
+  });
+
+  /** Abre el diálogo con un aviso de éxito y otro de error ya en pantalla; devuelve los que quedan. */
+  function openOverToasts({ variant, phone }) {
+    window.matchMedia.mockImplementation((query) => ({
+      matches: phone && query === '(max-width: 640px)', media: query, addEventListener: vi.fn(), removeEventListener: vi.fn(),
+    }));
+    let api;
+    function Probe({ open }) {
+      api = useNotifications();
+      return open ? <ModalShell title="Hoja" variant={variant} onClose={() => {}}>x</ModalShell> : null;
+    }
+    const view = render(<NotificationsProvider><Probe open={false} /></NotificationsProvider>);
+    act(() => { api.addNotification('success', 'Sombra iniciada'); api.addNotification('error', 'Algo falló'); });
+    expect(api.notifications.map(({ type }) => type)).toEqual(['success', 'error']);
+    view.rerender(<NotificationsProvider><Probe open /></NotificationsProvider>);
+    return { api, types: () => api.notifications.map(({ type }) => type) };
+  }
+
+  it('una hoja en el teléfono quita al abrirse los avisos de éxito que ya había, no los de error', () => {
+    const { api, types } = openOverToasts({ variant: 'sheet', phone: true });
+    expect(types()).toEqual(['error']);
+    act(() => { api.addNotification('success', 'Creado'); }); // los que llegan con ella abierta, sí
+    expect(types()).toEqual(['error', 'success']);
+  });
+
+  it('los demás diálogos (coberturas, LP, opciones) y la hoja en pantalla grande no quitan ningún aviso', () => {
+    for (const [variant, phone] of [['center', true], ['drawer', true], ['sheet', false], ['center', false]]) {
+      const { types } = openOverToasts({ variant, phone });
+      expect(types(), `${variant} ${phone ? 'teléfono' : 'pantalla grande'}`).toEqual(['success', 'error']);
+      cleanup();
+    }
   });
 });

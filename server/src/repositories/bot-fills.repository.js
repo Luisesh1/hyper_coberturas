@@ -45,8 +45,10 @@ async function saveOrder({ userId, botId, accountId, asset, role, cloid = null, 
     ? '(bot_instance_id, cloid) DO UPDATE SET oid = COALESCE(bot_orders.oid, EXCLUDED.oid)'
     : '(bot_instance_id, oid) DO NOTHING';
   await db.query(
-    `INSERT INTO bot_orders (bot_instance_id, user_id, hyperliquid_account_id, asset, cloid, oid, role, candle_time, created_at)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+    // La versión es la que tiene el bot al enviarla: la gráfica etiqueta así cada operación.
+    `INSERT INTO bot_orders (bot_instance_id, user_id, hyperliquid_account_id, asset, cloid, oid, role, candle_time, created_at, strategy_version_id)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9,
+             (SELECT b.strategy_version_id FROM bot_instances b WHERE b.id = $1 AND b.user_id = $2))
      ON CONFLICT ${onConflict}`,
     [botId, userId, accountId, asset, cloid, oid, role, candleTime, createdAt]
   );
@@ -262,6 +264,41 @@ async function listByBot(userId, botId) {
   return rows.map(mapFill);
 }
 
+/** Los `limit` fills más recientes de un bot, del más antiguo al más nuevo. */
+async function listRecentByBot(userId, botId, limit) {
+  const { rows } = await db.query(
+    `SELECT * FROM (
+       SELECT ${FILL_COLUMNS}, f.id FROM bot_fills f
+        WHERE f.user_id = $1 AND f.bot_instance_id = $2 ORDER BY f.time DESC, f.id DESC LIMIT $3
+     ) recent ORDER BY recent.time, recent.id`,
+    [userId, botId, limit]
+  );
+  return rows.map(mapFill);
+}
+
+/**
+ * La versión con la que se envió cada orden, por `oid` (también el `fill_oid` de un SL/TP
+ * que se ejecutó con otro): `Map(oid -> { versionId, versionNumber })`. Las órdenes de antes
+ * de guardarla no salen.
+ */
+async function listOrderVersions(userId, botId, oids) {
+  if (!oids.length) return new Map();
+  const { rows } = await db.query(
+    `SELECT o.oid, o.fill_oid, o.strategy_version_id, v.number
+       FROM bot_orders o
+       LEFT JOIN strategy_versions v ON v.id = o.strategy_version_id
+      WHERE o.user_id = $1 AND o.bot_instance_id = $2 AND o.strategy_version_id IS NOT NULL
+        AND (o.oid = ANY($3::bigint[]) OR o.fill_oid = ANY($3::bigint[]))`,
+    [userId, botId, oids]
+  );
+  const versions = new Map();
+  for (const row of rows) {
+    const version = { versionId: Number(row.strategy_version_id), versionNumber: row.number == null ? null : Number(row.number) };
+    for (const oid of [row.oid, row.fill_oid]) if (oid != null) versions.set(Number(oid), version);
+  }
+  return versions;
+}
+
 /** Desde cuándo hay que repasar la cuenta: null si ningún bot ha enviado órdenes en ella. */
 async function getSyncStart(userId, accountId) {
   const { rows } = await db.query(
@@ -293,6 +330,8 @@ module.exports = {
   linkFills,
   listAccountsWithPositions,
   listByBot,
+  listOrderVersions,
+  listRecentByBot,
   listDoubtfulProtections,
   listManualFills,
   listOpenPeriods,

@@ -820,6 +820,21 @@ test('adaptador y reductor dan las mismas operaciones que el motor histórico', 
   }
 });
 
+test('si el tope de tamaño no se puede calcular (sin capital), no se abre: falla cerrado', () => {
+  const pct = { ...SIZING, sizingMode: 'pct_equity', pctEquity: 10 };
+  for (const equity of [undefined, Number.NaN, 0, -5, Number.POSITIVE_INFINITY]) {
+    for (const size of [{ usd: 50_000 }, { usd: 1 }, { equityPct: 5 }]) {
+      const result = reduce(null, [open('long', { size })], { ...pct, equity });
+      assert.deepEqual([types(result), codes(result)], [[], ['no_equity']], `${equity} ${JSON.stringify(size)}`);
+    }
+  }
+  // Una inversión cierra igual y no abre.
+  const reversed = reduce(LONG, [reverse('short', { size: { usd: 50_000 } })], { ...pct, equity: Number.NaN });
+  assert.deepEqual([types(reversed), codes(reversed)], [['close'], ['no_equity']]);
+  // En USD el tope no necesita el capital: sigue igual.
+  assert.deepEqual(reduce(null, [open('long', { size: { usd: 50_000 } })], { ...SIZING, equity: Number.NaN }).actions[0].size, { usd: 500 });
+});
+
 test('el tamaño que elige la estrategia tiene como tope el configurado, en USD o en % del capital', () => {
   // Por debajo o igual: tal cual.
   assert.deepEqual(reduce(null, [open('long', { size: { usd: 500 } })]).actions[0].size, { usd: 500 });

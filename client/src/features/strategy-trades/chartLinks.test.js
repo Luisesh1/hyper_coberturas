@@ -15,6 +15,12 @@ describe('enlaces «Ver en gráfica»', () => {
     expect(parse(simulation.split('?')[1])).toMatchObject({ layers: [{ origin: 'simulation', id: 7 }], from: 1, to: 9, problems: [] });
   });
 
+  it('abre bots reales y sombras por su id', () => {
+    const url = chartLink([{ origin: 'live', botId: 4 }, { origin: 'shadow', botId: 9 }]);
+    expect(url).toBe('/trading-view?layer=live%3A4&layer=shadow%3A9');
+    expect(parse(url.split('?')[1])).toMatchObject({ layers: [{ origin: 'live', id: 4 }, { origin: 'shadow', id: 9 }], problems: [] });
+  });
+
   it('sin capas no opina sobre los enlaces de siempre', () => {
     expect(parse('symbol=raro raro&from=x')).toMatchObject({ layers: [], isAssetValid: true, problems: [] });
   });
@@ -23,7 +29,6 @@ describe('enlaces «Ver en gráfica»', () => {
     ['layer=experiment:0', 'no es válido'],
     ['layer=experiment:1;drop', 'no es válido'],
     ['layer=otra:1', 'no es válido'],
-    ['layer=live:4', 'Todavía no se pueden pintar bots'],
     ['layer=experiment:1&symbol=<b>', 'activo que no es válido'],
     ['layer=experiment:1&symbol=BTC&datasource=otro', 'activo que no es válido'],
   ])('descarta y explica %s', (query, text) => {

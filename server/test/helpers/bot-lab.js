@@ -11,6 +11,7 @@ const hlRegistry = require('../../src/services/hyperliquid.registry');
 const HyperliquidService = require('../../src/services/hyperliquid.service');
 const botFills = require('../../src/services/lab/bot-fills.service');
 const tradingFactory = require('../../src/services/trading.factory');
+const liveGates = require('../../src/services/lab/live-gates');
 const { encryptJson } = require('../../src/services/settings.crypto');
 
 const evaluate = (body) => `module.exports.evaluate = async function evaluate(ctx) { ${body} };`;
@@ -24,7 +25,12 @@ function candles() {
   return [{ time: closeTime - 60_000, closeTime, open: PRICE, high: PRICE, low: PRICE, close: PRICE, volume: 1, trades: 1 }];
 }
 
-async function setupLab(t, databaseUrl) {
+/**
+ * `gates: false` (por defecto): los requisitos para operar en real se dan por
+ * cumplidos, porque estas pruebas miran el ciclo del bot. Se prueban en
+ * live-requests.test.js, con `gates: true`.
+ */
+async function setupLab(t, databaseUrl, { gates = false } = {}) {
   const pool = await createSchema(t, databaseUrl);
   const key = encryptJson({ privateKey: 'clave-de-prueba' });
   await pool.query(`
@@ -45,6 +51,7 @@ async function setupLab(t, databaseUrl) {
   const analyze = strategyEngine.analyzeIndicatorUsage;
   const patches = [
     [config.bots, { liveActivationEnabled: true, parityEnabled: true }],
+    ...(gates ? [] : [[liveGates, { checkLiveGates: async () => ({ gates: [], decision: 'real', exemption: null, waiverReason: null }) }]]),
     [marketDataService, { getCandles: async () => candles(), getCachedCandles: () => null }],
     [strategyEngine, {
       analyzeIndicatorUsage: async (source) => { ex.analyzed += 1; return analyze(source); },

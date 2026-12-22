@@ -19,19 +19,20 @@ function runBacktestJob(job, lease) {
 }
 
 /** `contract: 'v2'`: `context` es el de runV2Validation en strategy-engine.core.js. */
-async function validateStrategy({ source, context, customIndicators = [], contract, lane = 'interactive' }) {
+async function validateStrategy({ source, context, customIndicators = [], contract, lane = 'interactive', signal }) {
   return runJob({
     type: 'validate',
     lane: laneFor(lane),
     timeoutMs: DEFAULT_TIMEOUT_MS,
     payload: { source, context, customIndicators, contract },
+    ...(signal && { signal }),
   });
 }
 
 /** Contrato de un código y lo que declara: { contract, data, params, plots }. No lo evalúa. */
-async function describeStrategy({ source, customIndicators = [], lane = 'interactive' }) {
+async function describeStrategy({ source, customIndicators = [], lane = 'interactive', signal }) {
   return runJob({
-    type: 'describe', lane: laneFor(lane), timeoutMs: DEFAULT_TIMEOUT_MS, payload: { source, customIndicators },
+    type: 'describe', lane: laneFor(lane), timeoutMs: DEFAULT_TIMEOUT_MS, payload: { source, customIndicators }, ...(signal && { signal }),
   });
 }
 

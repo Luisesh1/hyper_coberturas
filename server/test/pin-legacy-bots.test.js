@@ -62,6 +62,19 @@ test('un bot sin versión queda pausado con el motivo, sin perder su protección
   await assert.rejects(botsService.updateBotVersion(1, 101), { status: 400 });
 });
 
+test('el motivo dice cuándo conserva la excepción; uno ya pausado con el texto de antes no se vuelve a tocar', { skip }, async (t) => {
+  const { pool } = await setupLab(t, DATABASE_URL);
+  const { NO_VERSION_REASON } = require('../src/services/lab/pin-legacy-bots');
+  assert.match(NO_VERSION_REASON, /no cambias su activo ni su temporalidad.*otra versión/);
+  const previous = 'Este bot no tiene una versión de estrategia asignada y no puede operar. Pulsa «Actualizar bot» para guardar la versión actual y asignársela, y después actívalo. Si tiene una posición abierta, antes tienes que cerrarla: el bot no la gestiona.';
+  await insert(pool, { id: 105, status: 'paused' });
+  await pool.query('UPDATE bot_instances SET system_pause_reason = $1, last_error = $1 WHERE id = 105', [previous]);
+  const before = await rows(pool);
+  assert.equal(await db.transaction(pinLegacyBots), 0);
+  assert.deepEqual(await rows(pool), before);
+  assert.deepEqual(await rows(pool, 'bot_runs'), []);
+});
+
 test('dos arranques a la vez pausan una sola vez; una fila mala no impide las demás ni arrancar', { skip }, async (t) => {
   const { pool } = await setupLab(t, DATABASE_URL);
   for (const id of [1, 2, 3]) await insert(pool, { id });

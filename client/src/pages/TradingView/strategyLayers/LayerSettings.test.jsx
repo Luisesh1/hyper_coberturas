@@ -28,6 +28,11 @@ describe('LayerSettings', () => {
     expect(text()).toMatch(/2 operaciones, 2 cerradas\. Resultado de las cerradas: \+\$?20/);
   });
 
+  it('si no se ven las más antiguas, el resultado dice que es solo el de las que se ven', () => {
+    open({ origin: 'shadow', botId: 5, dropped: 4 });
+    expect(text()).toMatch(/Resultado de las cerradas que se ven aquí: \+\$?20/);
+  });
+
   it('en replay solo cuenta lo conocido y no ofrece ampliar', () => {
     open({}, { cutoffMs: FROM + 4 * H });
     expect(text()).toMatch(/Hasta este momento del replay: 1 operación, 1 cerrada\..*\+\$?30/);

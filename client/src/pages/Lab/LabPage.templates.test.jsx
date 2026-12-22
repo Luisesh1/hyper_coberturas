@@ -9,7 +9,7 @@ const api = vi.hoisted(() => {
   return {
     strategiesApi: fns('list', 'getById', 'create', 'update', 'remove', 'validateDraft', 'listVersions', 'saveVersion', 'getVersion', 'diffVersions'),
     indicatorsApi: fns('list', 'create', 'update', 'remove'),
-    botsApi: fns('list', 'getById', 'getRuns'),
+    botsApi: fns('list', 'getById', 'getRuns', 'getConfig'),
     labApi: fns('listExperiments', 'getExperiment', 'createExperiment', 'cancelExperiment', 'getRun', 'compareRuns', 'listDecisions', 'recordDecision', 'getSweepParams'),
     backtestingApi: fns('simulate'),
     marketApi: fns('getCandles'),

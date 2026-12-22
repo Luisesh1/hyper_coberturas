@@ -58,9 +58,14 @@ export function answerDefaults({ strategiesApi, botsApi, indicatorsApi, labApi, 
   strategiesApi.diffVersions.mockResolvedValue({ source: [], params: [], indicators: [] });
   strategiesApi.update.mockImplementation(async (id, payload) => strategy({ id, ...payload }));
   botsApi.list.mockResolvedValue([]);
+  botsApi.getConfig?.mockResolvedValue({ parityEnabled: true });
   indicatorsApi.list.mockResolvedValue([]);
   labApi.listExperiments.mockResolvedValue(page([]));
   labApi.getExperiment.mockImplementation(async (id) => experiment(id));
   labApi.getRun.mockImplementation(async (id) => fullRun(id));
   labApi.listDecisions.mockResolvedValue(page([]));
+  labApi.getGates?.mockResolvedValue({ ready: false, gates: [] });
+  labApi.listShadows?.mockResolvedValue({ items: [], nextCursor: null, activeCount: 0 });
+  labApi.getPolicy?.mockResolvedValue({ maxActiveShadows: 5 });
+  labApi.listLiveRequests?.mockResolvedValue(page([]));
 }

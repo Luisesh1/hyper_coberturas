@@ -24,19 +24,28 @@ const STORED_CONTEXT = String.raw`regexp_replace(
               )::jsonb`;
 
 // Un bot archivado es como si no existiera: solo quedan su fila y su historial.
+// LEFT JOIN de la cuenta: una sombra no tiene (shadow-bots.repository.js). Lo de
+// este archivo es solo de los bots `live`: una sombra aquí no existe (404).
 const SELECT_BASE = `
   SELECT b.*,
-         v.number AS strategy_version_number,
+         v.number AS strategy_version_number, v.contract AS strategy_version_contract,
          s.name AS strategy_name,
          s.timeframe AS strategy_timeframe,
          s.archived_at AS strategy_archived_at,
          s.default_params_json AS strategy_default_params_json,
          a.alias AS account_alias,
          a.address AS account_address,
-         bt.summary_json AS backtest_summary_json
+         bt.summary_json AS backtest_summary_json,
+         -- Excepción a los requisitos para su versión, activo y temporalidad de ahora
+         -- (lab/live-gates.js). Sin versión se enseña la de antes del Laboratorio, si la
+         -- tiene, pero no basta para activarlo: antes hay que fijarle una versión.
+         (SELECT e.reason FROM bot_gate_exemptions e
+           WHERE e.bot_id = b.id AND e.version_id IS NOT DISTINCT FROM b.strategy_version_id
+             AND e.asset = b.asset AND e.timeframe = b.timeframe
+           ORDER BY e.id DESC LIMIT 1) AS gate_exemption
     FROM bot_instances b
     JOIN strategies s ON s.id = b.strategy_id
-    JOIN hyperliquid_accounts a ON a.id = b.hyperliquid_account_id
+    LEFT JOIN hyperliquid_accounts a ON a.id = b.hyperliquid_account_id
     LEFT JOIN strategy_versions v ON v.id = b.strategy_version_id
     LEFT JOIN strategy_backtests bt ON bt.strategy_id = s.id
 `;
@@ -44,7 +53,7 @@ const SELECT_BASE = `
 async function listByUser(userId) {
   const { rows } = await db.query(
     `${SELECT_BASE}
-      WHERE b.user_id = $1 AND b.archived_at IS NULL
+      WHERE b.user_id = $1 AND b.archived_at IS NULL AND b.mode = 'live'
       ORDER BY b.updated_at DESC, b.id DESC`,
     [userId]
   );
@@ -54,7 +63,7 @@ async function listByUser(userId) {
 async function getById(userId, botId) {
   const { rows } = await db.query(
     `${SELECT_BASE}
-      WHERE b.user_id = $1 AND b.id = $2 AND b.archived_at IS NULL`,
+      WHERE b.user_id = $1 AND b.id = $2 AND b.archived_at IS NULL AND b.mode = 'live'`,
     [userId, botId]
   );
   return rows[0] || null;
@@ -63,7 +72,7 @@ async function getById(userId, botId) {
 async function listActiveByUser(userId) {
   const { rows } = await db.query(
     `${SELECT_BASE}
-      WHERE b.user_id = $1 AND b.status = 'active' AND b.archived_at IS NULL
+      WHERE b.user_id = $1 AND b.status = 'active' AND b.archived_at IS NULL AND b.mode = 'live'
       ORDER BY b.id ASC`,
     [userId]
   );
@@ -127,7 +136,7 @@ async function updateWithUsableStrategy(userId, botId, strategyId, run, { limits
     if (limits) await client.query(limits);
     const { rows } = await client.query(
       `SELECT strategy_id, strategy_version_id, hyperliquid_account_id, asset, status, updated_at, ${SETTINGS.join(', ')}
-         FROM bot_instances WHERE user_id = $1 AND id = $2 AND archived_at IS NULL FOR NO KEY UPDATE`,
+         FROM bot_instances WHERE user_id = $1 AND id = $2 AND archived_at IS NULL AND mode = 'live' FOR NO KEY UPDATE`,
       [userId, botId]
     );
     if (!rows[0]) return { rows: [] };
@@ -137,41 +146,56 @@ async function updateWithUsableStrategy(userId, botId, strategyId, run, { limits
   });
 }
 
-async function create(userId, payload) {
-  const { rows } = await db.transaction(async (client) => {
-    await assertUsable(client, userId, payload.strategyId);
-    if (payload.strategyVersionId != null) await assertAssignable(client, userId, payload.strategyId, payload.strategyVersionId);
-    await walletPurpose.claim(client, { userId, accountId: payload.accountId, purpose: 'bots', empty: payload.emptyWallet });
-    return client.query(
-      `INSERT INTO bot_instances (
-         user_id, strategy_id, hyperliquid_account_id, asset, timeframe, params_json, leverage,
-         margin_mode, size, stop_loss_pct, take_profit_pct, status, last_error,
-         created_at, updated_at, strategy_version_id, sizing_mode, pct_equity, execution_profile
-       )
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, NULL, $13, $13, $14, $15, $16, $17)
-       RETURNING *`,
-      [
-        userId,
-        payload.strategyId,
-        payload.accountId,
-        payload.asset,
-        payload.timeframe,
-        payload.paramsJson,
-        payload.leverage,
-        payload.marginMode,
-        payload.size,
-        payload.stopLossPct,
-        payload.takeProfitPct,
-        payload.status,
-        payload.now,
-        payload.strategyVersionId ?? null,
-        payload.sizingMode ?? 'usd',
-        payload.pctEquity ?? null,
-        payload.executionProfile ?? 'legacy',
-      ]
-    );
-  });
+/**
+ * Crea el bot con `client`, dentro de una transacción que ya está abierta: la
+ * estrategia ha de seguir usable, la versión ser suya y la cuenta queda reservada
+ * para bots. `sourceShadowId`, los límites (`maxSizeUsd`, `maxLeverage`,
+ * `maxDailyLossUsd`) y el valor de partida del día: los de un paso a real.
+ */
+async function insertBot(client, userId, payload) {
+  await assertUsable(client, userId, payload.strategyId);
+  if (payload.strategyVersionId != null) await assertAssignable(client, userId, payload.strategyId, payload.strategyVersionId);
+  await walletPurpose.claim(client, { userId, accountId: payload.accountId, purpose: 'bots', empty: payload.emptyWallet });
+  const { rows } = await client.query(
+    `INSERT INTO bot_instances (
+       user_id, strategy_id, hyperliquid_account_id, asset, timeframe, params_json, leverage,
+       margin_mode, size, stop_loss_pct, take_profit_pct, status, last_error,
+       created_at, updated_at, strategy_version_id, sizing_mode, pct_equity, execution_profile,
+       source_shadow_id, max_daily_loss_usd, max_size_usd, max_leverage, day_start_equity, day_start_at
+     )
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, NULL, $13, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23)
+     RETURNING *`,
+    [
+      userId,
+      payload.strategyId,
+      payload.accountId,
+      payload.asset,
+      payload.timeframe,
+      payload.paramsJson,
+      payload.leverage,
+      payload.marginMode,
+      payload.size,
+      payload.stopLossPct,
+      payload.takeProfitPct,
+      payload.status,
+      payload.now,
+      payload.strategyVersionId ?? null,
+      payload.sizingMode ?? 'usd',
+      payload.pctEquity ?? null,
+      payload.executionProfile ?? 'legacy',
+      payload.sourceShadowId ?? null,
+      payload.maxDailyLossUsd ?? null,
+      payload.maxSizeUsd ?? null,
+      payload.maxLeverage ?? null,
+      payload.dayStartEquity ?? null,
+      payload.dayStartAt ?? null,
+    ]
+  );
   return rows[0];
+}
+
+async function create(userId, payload) {
+  return db.transaction((client) => insertBot(client, userId, payload));
 }
 
 /**
@@ -253,7 +277,7 @@ async function update(userId, botId, payload) {
 async function archive(userId, botId, { expectedUpdatedAt, now }) {
   return db.transaction(async (client) => {
     const { rows } = await client.query(
-      'SELECT status, updated_at FROM bot_instances WHERE user_id = $1 AND id = $2 AND archived_at IS NULL FOR NO KEY UPDATE',
+      "SELECT status, updated_at FROM bot_instances WHERE user_id = $1 AND id = $2 AND archived_at IS NULL AND mode = 'live' FOR NO KEY UPDATE",
       [userId, botId]
     );
     if (!rows[0]) return false;
@@ -270,10 +294,12 @@ async function archive(userId, botId, { expectedUpdatedAt, now }) {
 /**
  * Falla si la estrategia está archivada, si el bot no tiene versión, si su cuenta
  * no se puede reservar para bots, si ya no es
- * lo que se comprobó contra el exchange (`expected`, y sus `settings` si vienen), si otro
+ * lo que se comprobó contra el exchange (`expected`, y sus `settings` si vienen) o contra
+ * los requisitos (`expected.gated`), si otro
  * bot se activó a la vez en el mismo activo o si hay que esperar
  * demasiado. Si al ir a confirmar `isCurrent()` es false (se pidió una pausa), no escribe nada. Esa
  * pausa, si ya se está guardando, espera a la fila y queda siempre la última.
+ * `expected.onActivated(client)`: se ejecuta en la misma transacción solo si se activa.
  */
 async function activateRuntime(userId, botId, run, isCurrent = () => true, expected = null) {
   let accountId;
@@ -283,12 +309,19 @@ async function activateRuntime(userId, botId, run, isCurrent = () => true, expec
     if (expected && (bot.strategy_version_id !== expected.strategyVersionId
       || bot.hyperliquid_account_id !== expected.accountId || bot.asset !== expected.asset
       || (expected.settings && SETTINGS.some((name) => bot[name] !== expected.settings[name])))) throw changedMeanwhile('activaba');
+    // Lo que se comprobó contra los requisitos para operar en real (lab/live-gates.js):
+    // si entretanto cambió la versión, la cuenta, el activo o la temporalidad, no se activa.
+    const gated = expected?.gated;
+    if (gated && (bot.strategy_version_id !== gated.strategyVersionId || bot.hyperliquid_account_id !== gated.accountId
+      || bot.asset !== gated.asset || bot.timeframe !== gated.timeframe)) throw changedMeanwhile('activaba');
   };
   try {
     return await updateWithUsableStrategy(userId, botId, null, async (client) => {
       await walletPurpose.claim(client, { userId, accountId, purpose: 'bots', empty: expected?.emptyWallet });
       const result = await run(client);
       if (!isCurrent()) throw SUPERSEDED;
+      // En la misma transacción: lo que solo vale si se activa (la excepción con motivo).
+      if (result.rows[0] && expected?.onActivated) await expected.onActivated(client);
       return result;
     }, { limits: ACTIVATION_LIMITS, check });
   } catch (error) {
@@ -465,9 +498,67 @@ async function listRuns(userId, botId, { limit = 500 } = {}) {
   return rows;
 }
 
+/**
+ * El valor del bot a las 00:00 UTC de `at` (lab/risk-limits.js). Solo si lo que
+ * tenía era de un día anterior: dos procesos a la vez no lo cambian dos veces. No
+ * toca `updated_at` (no es un cambio de ajustes). Devuelve la fila o null.
+ */
+async function setDayStart(userId, botId, { equity, at }) {
+  const { rows } = await db.query(
+    `UPDATE bot_instances SET day_start_equity = $3, day_start_at = $4
+      WHERE user_id = $1 AND id = $2 AND (day_start_at IS NULL OR day_start_at < $4)
+      RETURNING day_start_equity, day_start_at`,
+    [userId, botId, equity, at]
+  );
+  return rows[0] || null;
+}
+
+/** El valor de partida del día guardado (otro proceso pudo ponerlo antes). */
+async function getDayStart(userId, botId) {
+  const { rows } = await db.query(
+    'SELECT day_start_equity, day_start_at FROM bot_instances WHERE user_id = $1 AND id = $2',
+    [userId, botId]
+  );
+  return rows[0] || null;
+}
+
+/** Lo realizado por el bot en sus ejecuciones, neto de comisiones; con `before`, solo lo anterior. */
+async function realizedPnl(userId, botId, { before = null } = {}) {
+  const { rows: [row] } = await db.query(
+    `SELECT COALESCE(SUM(closed_pnl - fee), 0)::float8 AS pnl
+       FROM bot_fills
+      WHERE user_id = $1 AND bot_instance_id = $2 AND ($3::bigint IS NULL OR time < $3)`,
+    [userId, botId, before]
+  );
+  return Number(row.pnl);
+}
+
+/**
+ * Las ejecuciones del bot desde `since` (incluido), en orden: { time, side, price, size,
+ * closedPnl, role }. Para saber qué posición tenía a esa hora (lab/risk-limits.js).
+ */
+async function listFillsSince(userId, botId, since) {
+  const { rows } = await db.query(
+    `SELECT time, side, price::float8 AS price, size::float8 AS size, closed_pnl::float8 AS closed_pnl, role
+       FROM bot_fills
+      WHERE user_id = $1 AND bot_instance_id = $2 AND time >= $3
+      ORDER BY time, id`,
+    [userId, botId, since]
+  );
+  return rows.map((row) => ({
+    time: Number(row.time), side: row.side, price: Number(row.price), size: Number(row.size), closedPnl: Number(row.closed_pnl), role: row.role,
+  }));
+}
+
 module.exports = {
+  getDayStart,
+  listFillsSince,
+  insertBot,
+  realizedPnl,
+  setDayStart,
   ASSET_TAKEN,
   NO_VERSION,
+  SELECT_BASE,
   appendRun,
   archive,
   changedMeanwhile,

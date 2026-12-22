@@ -399,3 +399,43 @@ test('un backtest en pantalla no espera al de la cola, que termina con el mismo 
   assert.deepEqual(onScreen, alone);
   assert.deepEqual(await queued, alone);
 });
+
+test('«Ensayar» una estrategia v2: la ensaya con onBar, los límites del mercado y sus series; la de sin costes también', async (t) => {
+  const runInputs = require('../src/services/lab/run-inputs.service');
+  const HOUR = 3_600_000;
+  const candles = Array.from({ length: 40 }, (_, i) => ({
+    time: i * HOUR, closeTime: ((i + 1) * HOUR) - 1, open: 100 + i, high: 102 + i, low: 99 + i, close: 101 + i, volume: 1,
+  }));
+  const source = `module.exports.params = { size: { type: 'number', default: 7 } };
+    module.exports.onBar = function onBar(ctx) { return ctx.position ? [] : [{ kind: 'open', side: 'long', reason: 'entrada' }]; };`;
+  t.mock.method(strategiesService, 'resolveRuntimeStrategy', async () => ({
+    strategy: { name: 'Draft v2', assetUniverse: ['BTC'], timeframe: '1h', scriptSource: source, defaultParams: { size: 7 } }, mode: 'draft',
+  }));
+  t.mock.method(strategiesService, 'buildValidationContext', async () => ({
+    asset: 'BTC', timeframe: '1h', candles, customIndicators: [], contract: 'v2',
+    context: { market: { candles }, position: null, params: { size: 7 }, extraSeries: [], equity: 10_000 },
+  }));
+  const limits = [];
+  t.mock.method(runInputs, 'loadMarketLimits', async (input, turn) => {
+    limits.push({ ...input, lane: turn?.lane });
+    return { szDecimals: 5, minOrderUsd: 10 };
+  });
+  const calls = [];
+  const real = strategyEngine.simulateBacktest;
+  t.mock.method(strategyEngine, 'simulateBacktest', async (payload) => {
+    calls.push({ source: payload.source, contract: payload.contract ?? null, market: payload.market ?? null, extraSeries: payload.extraSeries ?? null, sizeUsd: payload.sizeUsd });
+    return real(payload);
+  });
+
+  const result = await backtestingService.simulateBacktest(1, { draftStrategy: {}, asset: 'BTC', datasource: 'hyperliquid', timeframe: '1h', sizeUsd: 100, feeBps: 5 }, { onScreen: true });
+  assert.ok(result.metrics.trades >= 1, 'abre con onBar');
+  assert.deepEqual(limits, [{ asset: 'BTC', datasource: 'hyperliquid', lane: 'interactive' }]);
+  const [main, buyHold, noCosts] = calls;
+  assert.deepEqual([main.contract, main.market, main.extraSeries], ['v2', { szDecimals: 5, minOrderUsd: 10 }, []]);
+  // En v2 los parámetros son de la estrategia: `size` no es el tamaño.
+  assert.equal(main.sizeUsd, 100);
+  assert.equal(buyHold.contract, null, 'comprar y mantener es del contrato anterior');
+  assert.equal(noCosts.contract, 'v2');
+  assert.equal(noCosts.source, source);
+  assert.ok(result.benchmarks.noCosts.metrics);
+});
