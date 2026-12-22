@@ -34,15 +34,18 @@ const MAX_ATTEMPTS = 4;
 // la gráfica; es la ventana del cupo.
 const limits = { pollMs: 1_000, retryMs: 1_000, quotaPauseMs: 10_000, patienceMs: 15_000, maxHoldMs: 60_000 };
 
+/** Si cabe `weight` más en la parte del cupo de `lane`. */
+function hasBudget(lane, weight = 0) {
+  const { used, hardLimit } = hlWeightBudget.getSnapshot();
+  return used + weight <= hardLimit * BUDGET_SHARE[lane];
+}
+
 const queue = createHistoryQueue({
   timeoutError: () => noQuota(),
   pollMs: () => limits.pollMs,
   patienceMs: () => limits.patienceMs,
   maxHoldMs: () => limits.maxHoldMs,
-  hasBudget(lane, weight) {
-    const { used, hardLimit } = hlWeightBudget.getSnapshot();
-    return used + weight <= hardLimit * BUDGET_SHARE[lane];
-  },
+  hasBudget,
 });
 
 async function requestCandles({ symbol, timeframe, startTime, endTime, maxRetries }) {
@@ -198,6 +201,7 @@ module.exports = {
   FUNDING_PAGE,
   fetchFundingPage,
   fetchUniverse,
+  hasBudget,
   // Solo para tests.
   _limits: limits,
   _resetQueue: queue._reset,

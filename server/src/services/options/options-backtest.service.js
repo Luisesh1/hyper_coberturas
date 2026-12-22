@@ -21,6 +21,7 @@ const { intrinsic } = require('./options-pricing');
 const { buildSyntheticChain, syntheticExpiries, syntheticLeg } = require('./options-synthetic-chain');
 const { wilderAtrBands, atrBandTakeProfit } = require('./options-atr-band-tp');
 const { committedUsdt } = require('./options-committed-capital');
+const { smaTrend } = require('./options-trend');
 const {
   HOUR_MS,
   DAY_MS,
@@ -253,6 +254,13 @@ function atrBandAt(rows, t, params) {
   return wilderAtrBands(rows.slice(Math.max(0, end - limit), end), { length, multiplier: params.atrBandMultiplier, now: t });
 }
 
+/** Tendencia diaria con las velas diarias cerradas antes de `t` (como el mercado en vivo), o null. */
+function trendAt(rows, t, params) {
+  let end = rows.length;
+  while (end > 0 && !(rows[end - 1][6] < t)) end -= 1;
+  return smaTrend(rows.slice(0, end), { fastLength: params.trendFastLength, slowLength: params.trendSlowLength, now: t });
+}
+
 /**
  * Corre la simulación sobre `steps`. Puro: no hace E/S.
  * `feePct` es la tasa sobre el nocional del subyacente (tope: 10 % de la prima).
@@ -263,7 +271,7 @@ function atrBandAt(rows, t, params) {
  * aperturas del día UTC. Con `takeProfitMode = 'atr_band'` el objetivo se fija
  * al abrir con `candles` (velas de 1h).
  */
-function simulate({ template, params: rawParams, steps, capitalUsdt, feePct, signals = [], candles = [] }) {
+function simulate({ template, params: rawParams, steps, capitalUsdt, feePct, signals = [], candles = [], dailyCandles = [] }) {
   if (steps.length < 2) throw new ValidationError('No hay datos suficientes en el rango elegido');
   const s0 = steps[0].spot;
   const params = { ...rawParams };
@@ -271,6 +279,8 @@ function simulate({ template, params: rawParams, steps, capitalUsdt, feePct, sig
   if (template.holdsSpot) params.holdingQty = holding;
   const atrBand = params.takeProfitMode === 'atr_band';
   const atrRows = atrBand ? candleRows(candles) : null;
+  // Filtro de tendencia: velas diarias (sin ellas la plantilla no opera).
+  const trendRows = params.trendFilter ? dailyCandles.map((c) => [c.time, c.open, c.high, c.low, c.close, c.volume ?? 0, c.closeTime ?? c.time + DAY_MS - 1]) : null;
 
   let cash = 0;
   let seq = 1;
@@ -312,6 +322,7 @@ function simulate({ template, params: rawParams, steps, capitalUsdt, feePct, sig
       if (params.budgetUsdt != null) ctx.committedUsdt = committedUsdt({ positions, spot });
       // TP mínimo para entrar: la misma banda que fijará el objetivo.
       if (atrBand && params.minTpPct != null) ctx.atrBand = atrBandAt(atrRows, t, params);
+      if (trendRows) ctx.trend = trendAt(trendRows, t, params);
     }
     // La cadena es perezosa: si el template no la mira, no se calcula.
     Object.defineProperty(ctx, 'chain', { enumerable: true, get: chainFor });
@@ -601,6 +612,14 @@ function createOptionsBacktestService(deps = {}) {
       const inRange = candles.filter((c) => c.time >= config.from);
       steps = syntheticSteps({ underlying: config.underlying, candles: inRange, ivAt: (t) => byTime.get(t), spreadPct: config.spreadPct });
     }
+    // Filtro de tendencia: velas diarias con historia previa para la media lenta.
+    let dailyCandles = [];
+    if (config.params.trendFilter) {
+      const daily = await getCandles(`${config.underlying}USDT`, '1d', {
+        datasource: 'binance', startTime: config.from - (config.params.trendSlowLength + 5) * DAY_MS, endTime: config.to, limit: 1000,
+      });
+      dailyCandles = (daily || []).filter((c) => Number.isFinite(c.close) && c.close > 0).sort((a, b) => a.time - b.time);
+    }
     let signals = [];
     if (template.signalDriven) {
       signals = await alertsRepo.listAlertSignals({
@@ -616,6 +635,7 @@ function createOptionsBacktestService(deps = {}) {
       signals,
       // Velas de 1h ya cargadas: base de la banda ATR (normalizeConfig rechaza otras temporalidades).
       candles,
+      dailyCandles,
     });
     return { ...result, sourceNote: sourceNote(config, extra) };
   }

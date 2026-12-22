@@ -77,6 +77,10 @@ export const COMMON_DEFAULTS = {
   maxSpreadPct: null,
   minLeverage: null,
   onOpposite: 'reverse',
+  // Filtro de tendencia: solo señales a favor del cruce de dos medias diarias.
+  trendFilter: false,
+  trendFastLength: 10,
+  trendSlowLength: 55,
   exitHoursBeforeExpiry: 12,
   // Tiempo máximo en posición (minutos desde el llenado); null = sin límite.
   maxHoldMinutes: null,
@@ -233,6 +237,20 @@ export function normalizeBot(raw = {}) {
     pendingEntryUnknown: raw.pendingEntryUnknown === true,
     blocked: raw.blocked === true,
   };
+}
+
+// «4 d 7 h»: tiempo desde que se creó el bot, con las dos unidades mayores.
+// null si no hay fecha válida o está en el futuro.
+export function uptimeText(createdAt, now = Date.now()) {
+  const start = toMs(createdAt);
+  if (start === null || start > now) return null;
+  const min = Math.floor((now - start) / 60_000);
+  if (min < 1) return 'menos de 1 min';
+  const d = Math.floor(min / 1440);
+  const h = Math.floor((min % 1440) / 60);
+  const m = min % 60;
+  const parts = d > 0 ? [[d, 'd'], [h, 'h']] : [[h, 'h'], [m, 'min']];
+  return parts.filter(([n]) => n > 0).map(([n, u]) => `${n} ${u}`).join(' ');
 }
 
 // P&L de la tarjeta: el real si el bot está en real; si no, la sombra.
@@ -442,6 +460,9 @@ export function initialBotForm({ bot = null, underlying = 'BTC' } = {}) {
       maxPremiumUsdt: structure === 'buy_with' ? (toNumber(p.maxPremiumUsdt) ?? null) : defs.maxPremiumUsdt,
       maxSpreadPct: toNumber(p.maxSpreadPct) ?? null,
       minTpPct: toNumber(p.minTpPct) ?? null,
+      trendFilter: p.trendFilter === true,
+      trendFastLength: val('trendFastLength'),
+      trendSlowLength: val('trendSlowLength'),
       minLeverage: structure === 'buy_with' ? (toNumber(p.minLeverage) ?? null) : null,
       maxMarginUsdt: structure === 'sell_against' ? (toNumber(bot.limits?.maxMarginUsdt) ?? null) : null,
       // null guardado = sin límite; ausente = el valor por defecto del servidor.
@@ -460,6 +481,11 @@ export function initialBotForm({ bot = null, underlying = 'BTC' } = {}) {
     // Los bots nuevos que compran a favor nacen con la banda ATR.
     takeProfitMode: 'atr_band',
   };
+}
+
+// Texto del filtro de tendencia (ficha del bot y resumen del editor).
+export function trendFilterText(fast, slow) {
+  return `solo a favor de la tendencia diaria (medias de ${formatNumber(fast, { decimals: 0 })} y ${formatNumber(slow, { decimals: 0 })})`;
 }
 
 // Al salir de «Banda ATR» el servidor había sobrescrito salida por tiempo y
@@ -566,6 +592,13 @@ export function validateBotForm(form, { alerts } = {}) {
     const m = Number(form.maxHoldMinutes);
     if (!Number.isInteger(m) || m < MAX_HOLD_MIN || m > MAX_HOLD_MAX) errors.maxHoldMinutes = 'Indica entre 5 minutos y 30 días';
   }
+  if (form.trendFilter) {
+    range('trendFastLength', 2, 200, { integer: true });
+    range('trendSlowLength', 3, 400, { integer: true });
+    if (!errors.trendFastLength && !errors.trendSlowLength && Number(form.trendFastLength) >= Number(form.trendSlowLength)) {
+      errors.trendSlowLength = 'Debe ser mayor que la media rápida';
+    }
+  }
   range('maxOpenPositions', 1, 20, { integer: true });
   range('maxTradesPerDay', 1, 100, { integer: true });
   const riskKey = form.structure === 'sell_against' ? 'maxMarginUsdt' : 'maxPremiumUsdt';
@@ -625,6 +658,11 @@ export function buildBotPayload(form, { editing = false, baseLimits = {} } = {})
   params.maxSpreadPct = Number(form.maxSpreadPct) > 0 ? Number(form.maxSpreadPct) : null;
   params.minTpPct = buy && form.takeProfitMode === 'atr_band' && Number(form.minTpPct) > 0 ? Number(form.minTpPct) : null;
   params.minLeverage = buy && Number(form.minLeverage) > 0 ? Number(form.minLeverage) : null;
+  // Filtro de tendencia. Apagado, las medias vuelven a su valor por defecto:
+  // el campo está oculto y un valor fuera de rango daría un 400 invisible.
+  params.trendFilter = form.trendFilter === true;
+  params.trendFastLength = params.trendFilter ? Number(form.trendFastLength) : COMMON_DEFAULTS.trendFastLength;
+  params.trendSlowLength = params.trendFilter ? Number(form.trendSlowLength) : COMMON_DEFAULTS.trendSlowLength;
   // 0 o vacío = sin margen propio (sólo el límite global).
   const limits = { ...(baseLimits || {}) };
   if (!buy && Number(form.maxMarginUsdt) > 0) limits.maxMarginUsdt = Number(form.maxMarginUsdt);
@@ -739,6 +777,7 @@ export function describeParams(bot) {
       ...(buy && minLeverage > 0 ? [{ key: 'minLeverage', label: 'Apalancamiento mín.', value: `${formatNumber(minLeverage, { decimals: 2, minDecimals: 0 })}×` }] : []),
       // La banda ATR fuerza «ignorar» y ya declara que no hay otras salidas.
       { key: 'onOpposite', label: 'Señal contraria', value: opposite.help, text: true },
+      ...(p.trendFilter === true ? [{ key: 'trendFilter', label: 'Filtro de tendencia', value: trendFilterText(v('trendFastLength'), v('trendSlowLength')), text: true }] : []),
     ],
     exits: [
       ...exits,

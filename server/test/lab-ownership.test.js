@@ -16,6 +16,8 @@ const botRegistry = require('../src/services/bot.registry');
 const botsService = require('../src/services/bots.service');
 const candleSets = require('../src/services/lab/candle-sets.service');
 const experimentsService = require('../src/services/lab/experiments.service');
+const liveRequests = require('../src/services/lab/live-requests.service');
+const runInputs = require('../src/services/lab/run-inputs.service');
 const simulation = require('../src/services/lab/simulation.service');
 const versionsService = require('../src/services/lab/strategy-versions.service');
 const { SOURCE, setupLab } = require('./helpers/bot-lab');
@@ -53,8 +55,14 @@ const CASES = {
   ],
   'GET /strategies/:id/versions': { path: ({ strategy }) => `/strategies/${strategy}/versions` },
   'GET /bots/': { kind: 'list' },
+  // Solo el interruptor de la ejecución nueva: no es de nadie.
+  'GET /bots/config': { kind: 'list' },
   'GET /bots/:id': { path: ({ bot }) => `/bots/${bot}` },
   'GET /bots/:id/runs': { path: ({ bot }) => `/bots/${bot}/runs` },
+  'GET /bots/:id/operations': [
+    { path: ({ bot }) => `/bots/${bot}/operations` },
+    { path: ({ shadow }) => `/bots/${shadow}/operations` },
+  ],
   'GET /indicators/': { kind: 'list' },
   'GET /lab/experiments': { kind: 'list' },
   'GET /lab/experiments/:id': { path: ({ experiment }) => `/lab/experiments/${experiment}` },
@@ -92,7 +100,31 @@ const CASES = {
     { path: () => '/lab/strategies/OWN_STRATEGY/decisions', body: ({ own, experiment }) => decide(own.version, [experiment]), owner: false },
   ],
   'POST /lab/simulate': { path: () => '/lab/simulate', body: ({ version }) => ({ versionId: version, config: { ...RUN_CONFIG, datasource: 'binance' } }) },
+  'GET /lab/policy': { kind: 'list' },
+  // Los requisitos no son de nadie: los cambia solo un superuser (lab-gates.test.js).
+  'PUT /lab/policy': { kind: 'own', body: () => ({ shadowMinDays: 14 }) },
+  'GET /lab/gates': { path: ({ version }) => `/lab/gates?versionId=${version}&asset=BTC&timeframe=1h` },
   'POST /lab/experiments/:id/cancel': { path: ({ experiment }) => `/lab/experiments/${experiment}/cancel` },
+  'POST /lab/live-requests': { path: () => '/lab/live-requests', body: ({ shadow }) => ({ shadowId: shadow }) },
+  'GET /lab/live-requests': { kind: 'list' },
+  'GET /lab/shadows': { kind: 'list' },
+  'POST /lab/shadows': {
+    path: () => '/lab/shadows',
+    body: ({ version }) => ({ versionId: version, config: { asset: 'BTC', timeframe: '1h', sizeUsd: 100 }, equityUsd: 1_000 }),
+  },
+  'GET /lab/shadows/:id': { path: ({ shadow }) => `/lab/shadows/${shadow}` },
+  'POST /lab/shadows/:id/stop': { path: ({ shadow }) => `/lab/shadows/${shadow}/stop` },
+  'POST /lab/shadows/:id/archive': { path: ({ shadow }) => `/lab/shadows/${shadow}/archive` },
+  'GET /lab/live-requests/:id': { path: ({ liveRequest }) => `/lab/live-requests/${liveRequest}` },
+  'POST /lab/live-requests/:id/approve': {
+    path: ({ liveRequest }) => `/lab/live-requests/${liveRequest}/approve`,
+    body: () => ({ accountId: 1, sizeUsd: 100, leverage: 1, maxDailyLossUsd: 10, marginMode: 'cross', stopLossPct: 5, takeProfitPct: null, confirm: true, password: 'pw' }),
+  },
+  'POST /lab/live-requests/:id/approve-raise': {
+    path: ({ raiseRequest }) => `/lab/live-requests/${raiseRequest}/approve-raise`, body: () => ({ confirm: true, password: 'pw' }),
+  },
+  'POST /lab/bots/:id/raise-requests': { path: ({ bot }) => `/lab/bots/${bot}/raise-requests`, body: () => ({ sizeUsd: 100, leverage: 1, maxDailyLossUsd: 10 }) },
+  'POST /lab/live-requests/:id/reject': { path: ({ liveRequest }) => `/lab/live-requests/${liveRequest}/reject`, body: () => ({ reason: 'no la quiero' }) },
 
   'POST /bots/': [
     { kind: 'body', path: () => '/bots/', body: ({ strategy, own }) => ({ ...BOT, accountId: own.account, strategyId: strategy }) },
@@ -105,7 +137,7 @@ const CASES = {
   ],
   'POST /bots/:id/duplicate': { path: ({ bot }) => `/bots/${bot}/duplicate` },
   'POST /bots/:id/update-version': { path: ({ bot }) => `/bots/${bot}/update-version` },
-  'POST /bots/:id/activate': { path: ({ bot }) => `/bots/${bot}/activate` },
+  'POST /bots/:id/activate': { path: ({ bot }) => `/bots/${bot}/activate`, body: () => ({ password: 'pw' }) },
   'POST /bots/:id/pause': { path: ({ bot }) => `/bots/${bot}/pause` },
   'POST /bots/:id/stop': { path: ({ bot }) => `/bots/${bot}/stop` },
   'DELETE /bots/:id': { path: ({ bot }) => `/bots/${bot}` },
@@ -127,7 +159,7 @@ test('cada ruta de estrategias, versiones, backtests, indicadores, bots y labora
   assert.deepEqual(Object.keys(CASES).filter((route) => !routes.includes(route)), [], 'casos de rutas que ya no existen');
 });
 
-const TABLES = ['strategies', 'strategy_versions', 'strategy_indicators', 'strategy_backtests', 'bot_instances', 'bot_runs', 'hyperliquid_accounts', 'experiments', 'experiment_runs', 'strategy_decisions'];
+const TABLES = ['strategies', 'strategy_versions', 'strategy_indicators', 'strategy_backtests', 'bot_instances', 'bot_runs', 'hyperliquid_accounts', 'experiments', 'experiment_runs', 'strategy_decisions', 'live_requests'];
 const FOREIGN_TEXT = /Principal|usado|Alfa|hipótesis secreta|"userId":1\b/;
 
 async function setup(t, role) {
@@ -147,6 +179,8 @@ async function setup(t, role) {
     const { userId } = jwt.verify(token, config.jwt.secret);
     return { userId, username: `u${userId}`, role: userId === other ? role : 'user', active: true };
   };
+  // La contraseña de quien aprueba o activa (middleware/confirm-password.js): «pw».
+  t.mock.method(authService, 'confirmPassword', async (_userId, password) => password === 'pw');
   const server = http.createServer(app);
   await new Promise((resolve) => { server.listen(0, '127.0.0.1', resolve); });
   t.after(async () => {
@@ -170,9 +204,30 @@ async function setup(t, role) {
   const { experiment, run } = await addTest(1, bot.version.id);
   const { run: run2 } = await addTest(1, bot.version.id);
   const own = { account, strategy, version: ownBot.version.id, run: (await addTest(other, ownBot.version.id)).run };
-  const foreign = { strategy: 1, version: bot.version.id, version2: version2.id, bot: bot.id, indicator: indicator.id, account: 1, experiment, run, run2, own };
-  const missing = { strategy: 900001, version: 900002, version2: 900003, bot: 900004, indicator: 900005, account: 900006, experiment: 900007, run: 900008, run2: 900009, own };
+  // Una sombra y su solicitud de paso a real. Aprobar lee el apalancamiento máximo: sin red.
+  t.mock.method(runInputs, 'loadMaxLeverage', async () => 20);
+  const { rows: [shadowRow] } = await pool.query(`INSERT INTO bot_instances
+    (user_id,strategy_id,strategy_version_id,mode,execution_profile,asset,timeframe,status,shadow_equity_usd,shadow_state_json,created_at,updated_at)
+    VALUES (1,1,$1,'shadow','parity','BTC','1h','active',1000,'{}',1,1) RETURNING id`, [bot.version.id]);
+  const { request: liveRequest } = await liveRequests.proposeLive(1, { shadowId: shadowRow.id });
+  // Una de subir los máximos de su bot («Pedir más»).
+  const { rows: [raiseRow] } = await pool.query(`INSERT INTO live_requests
+    (user_id,shadow_id,strategy_id,strategy_version_id,asset,timeframe,config_json,status,created_at,expires_at,kind,bot_id,shadow_values_json)
+    VALUES (1,$1,1,$2,'BTC','1h','{"sizeUsd":100,"leverage":1,"maxDailyLossUsd":10}','pending',$3,$4,'raise',$5,'{}') RETURNING id`,
+  [shadowRow.id, bot.version.id, Date.now(), Date.now() + 86_400_000, bot.id]);
+  const foreign = {
+    strategy: 1, version: bot.version.id, version2: version2.id, bot: bot.id, indicator: indicator.id, account: 1, experiment, run, run2,
+    shadow: shadowRow.id, liveRequest: liveRequest.id, raiseRequest: raiseRow.id, own,
+  };
+  const missing = {
+    strategy: 900001, version: 900002, version2: 900003, bot: 900004, indicator: 900005, account: 900006, experiment: 900007, run: 900008, run2: 900009,
+    shadow: 900010, liveRequest: 900011, raiseRequest: 900012, own,
+  };
+  // El límite global (100 por minuto y usuario) no es lo que se prueba aquí: hay más
+  // de 50 rutas y cada una se pide dos veces.
+  const limiter = app._router.stack.find((layer) => typeof layer.handle.resetKey === 'function').handle;
   const request = async (userId, route, item, ids) => {
+    limiter.resetKey(`user:${userId}`);
     const [method, pattern] = route.split(' ');
     const path = (item.path ? item.path(ids) : pattern)
       .replace('OWN_STRATEGY', strategy).replace('OWN_BOT', ownBot.id).replace('OWN', ownBot.version.id);

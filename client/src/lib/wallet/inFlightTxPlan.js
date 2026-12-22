@@ -114,7 +114,3 @@ export function listInFlightPlansForScope(scope) {
   const all = pruneStale(safeReadAll());
   return Object.values(all).filter((entry) => entry?.scope === scope);
 }
-
-export function pruneAllStale() {
-  safeWriteAll(pruneStale(safeReadAll()));
-}

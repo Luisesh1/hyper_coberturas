@@ -15,6 +15,7 @@ const { parseSymbol } = require('./options-utils');
 const { projectTakeProfit } = require('./options-take-profit');
 const alertSignal = require('./templates/alert-signal');
 const { ensureAtrBandTarget } = require('./options-atr-band-target');
+const { escapeHtml } = require('../../utils/html');
 
 const WINDOW_MS = 10 * 60_000;
 const TERMINAL = new Set(['FILLED', 'CANCELED', 'CANCELLED', 'EXPIRED', 'EXPIRED_IN_MATCH', 'REJECTED']);
@@ -84,8 +85,6 @@ function esNum(value, min = 0, max = 8) {
   return Number(value).toLocaleString('es-ES', { minimumFractionDigits: min, maximumFractionDigits: max });
 }
 const qtyText = (q) => esNum(q, 2, 8);
-const escapeHtml = (value) => String(value ?? '')
-  .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
 /**
  * Decisión y texto definitivos de la señal a partir del resultado de su

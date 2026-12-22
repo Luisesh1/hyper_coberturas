@@ -254,6 +254,9 @@ services:
       # La ejecución nueva de los bots: solo `true` la enciende, tras las comprobaciones de
       # testnet (docs/runbooks/bots-parity-rollback.md).
       BOTS_PARITY_ENABLED: ${BOTS_PARITY_ENABLED:-false}
+      # Acuse de las comprobaciones de testnet (testnet-ok-AAAA-MM-DD): sin él, un despliegue
+      # con BOTS_PARITY_ENABLED=true se para (scripts/deploy/strategy-runner-preflight.sh).
+      BOTS_PARITY_ACK: ${BOTS_PARITY_ACK:-}
       NODE_ENV: production
       STRATEGY_RUNNER_MODE: socket
       STRATEGY_RUNNER_SOCKET: /run/strategy/runner.sock

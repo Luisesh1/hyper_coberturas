@@ -60,3 +60,17 @@ test('una gráfica que pide pocas velas no toca el respaldo de los bots; las 300
   assert.equal(listing.length, 40);
   assert.equal(fallback('NUEVA'), listing, 'un activo recién listado también tiene respaldo');
 });
+
+test('el cupo del historial: Hyperliquid mira su parte del peso; una fuente sin cupo siempre tiene sitio', (t) => {
+  const hlWeightBudget = require('../src/services/hl-weight-budget.service');
+  let used = 0;
+  t.mock.method(hlWeightBudget, 'getSnapshot', () => ({ used, hardLimit: 1200 }));
+  assert.equal(marketData.hasBudget('hyperliquid', 'batch'), true);
+  used = 480; // el 40 % de 1.200
+  assert.equal(marketData.hasBudget('hyperliquid', 'batch'), true);
+  assert.equal(marketData.hasBudget('hyperliquid', 'batch', 20), false);
+  used = 481;
+  assert.equal(marketData.hasBudget('hyperliquid', 'batch'), false);
+  assert.equal(marketData.hasBudget('hyperliquid', 'interactive'), true);
+  assert.equal(marketData.hasBudget('binance', 'batch'), true);
+});

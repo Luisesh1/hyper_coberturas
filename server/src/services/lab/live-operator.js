@@ -40,8 +40,9 @@
  * pidió, como el simulador; reintenta la parcial y termina un cambio de SL/TP.
  *
  * `hooks` (todos opcionales) conecta con el bot (bot-parity.mixin.js): guardar el
- * estado, el registro de la posición propia y la marca de SL/TP pendiente, y
- * apuntar las órdenes para cruzarlas con sus ejecuciones.
+ * estado, el registro de la posición propia y la marca de SL/TP pendiente,
+ * apuntar las órdenes para cruzarlas con sus ejecuciones y `checkLimits`, los
+ * límites del bot antes de cada apertura (lab/risk-limits.js): solo pueden impedirla.
  */
 const { MESSAGES } = require('../../strategy-runner/contract/intents');
 const {
@@ -641,6 +642,15 @@ async function executeActions({
     const { qty, code } = resolveOpenSize(action.size, { ...market, price, equity });
     if (code) return results.push(failure(action, code));
     if (hooks.isHalted?.()) return results.push(failure(action, 'bot_halted'));
+    // Los límites del bot (lab/risk-limits.js) solo pueden impedir abrir.
+    const step = Number.isInteger(market.szDecimals) ? 10 ** -market.szDecimals : 0;
+    let verdict;
+    try {
+      verdict = hooks.checkLimits ? await hooks.checkLimits({ action, qty, price, step }) : null;
+    } catch (error) {
+      verdict = { allowed: false, code: 'daily_loss_unknown', reason: `No se pudieron comprobar los límites del bot: ${error.message}` };
+    }
+    if (verdict && !verdict.allowed) return results.push(failure(action, verdict.code, { message: verdict.reason, limit: true, ...(verdict.loss != null && { loss: verdict.loss }) }));
     const previous = record?.pending ? record.previous : record;
     const pending = {
       side: action.side,

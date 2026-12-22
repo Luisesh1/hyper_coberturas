@@ -60,6 +60,7 @@ function buildCtx({ token0, token1, currency0, currency1, emptied = true }) {
     tickUpper: 600,
     tickSpacing: 10,
     currentTick: 0,
+    sqrtPriceX96: '79228162514264337593543950336', // tick 0, como lo deja loadV4PositionContext
     priceCurrent: 2000,
     // Un intento anterior ya mino el DECREASE: la posicion quedo vacia y el
     // capital esta en la wallet.

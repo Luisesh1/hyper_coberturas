@@ -9,6 +9,7 @@ const CLOSE_REASON_LABELS = {
   manual_rerange: 'Ajuste manual',
   capital_change: 'Cambio de capital',
   lp_closed: 'LP cerrado',
+  redeploy_abandoned: 'Redespliegue sin LP nuevo',
   policy_change: 'Cambio de cobertura',
   unknown: 'Sin registrar',
 };

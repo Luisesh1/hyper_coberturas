@@ -433,6 +433,35 @@ async function finalizePositionActionAfterReceipts({
     }
   }
 
+  // Redespliegue v3 en dos fases: el mint de la fase 2 lo cierra con la
+  // posición nueva. No se relanza: la operación del finalize se reutiliza por
+  // hashes y un fallo aquí la dejaría fallida para siempre, y la migración de
+  // la protección tiene que correr igual. Se reintenta una vez, se registra
+  // como error y se devuelve en el resultado; además, preparar otro mint,
+  // abandonar o el vencimiento miran la cadena antes y lo cierran como
+  // terminado, así que nunca se mintea dos veces ni se cierra la cobertura.
+  let redeploy = null;
+  if (version === 'v3' && (action === 'modify-range' || action === 'rebalance') && mintedPositionIdentifier) {
+    // Perezoso: redeploy.service usa helpers que también carga este módulo.
+    const { markDoneFromFinalize } = require('../redeploy.service');
+    const args = { userId, txHashes, newPositionIdentifier: mintedPositionIdentifier };
+    let lastError = null;
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      try {
+        const finished = await markDoneFromFinalize(args);
+        redeploy = finished ? { closed: true } : null;
+        lastError = null;
+        break;
+      } catch (err) {
+        lastError = err;
+      }
+    }
+    if (lastError) {
+      logger.error('uniswap_redeploy_mark_done_failed', { action, userId, network, error: lastError.message });
+      redeploy = { closed: false, error: lastError.message };
+    }
+  }
+
   onProgress?.('migrating_protection', {
     oldPositionIdentifier: positionIdentifier ? String(positionIdentifier) : null,
     newPositionIdentifier: mintedPositionIdentifier || null,
@@ -465,6 +494,7 @@ async function finalizePositionActionAfterReceipts({
     },
     protectionMigration,
     refreshedSnapshot,
+    redeploy,
   };
   _finalizeCache.set(_finalizeCacheKey, { result: finalResult, ts: Date.now() });
   return finalResult;

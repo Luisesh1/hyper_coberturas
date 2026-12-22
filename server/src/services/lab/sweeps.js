@@ -24,14 +24,14 @@ const isObject = (value) => typeof value === 'object' && value !== null && !Arra
 const clean = (value) => Number(value.toFixed(DECIMALS));
 
 /**
- * El periodo útil y el reservado: el último RESERVED_PCT %, ajustado a velas enteras
+ * El periodo útil y el reservado: el último `pct` % (RESERVED_PCT), ajustado a velas enteras
  * de `interval` ms. { usable: { from, to }, reserved: { from, to } }; `to` no se incluye.
  */
-function reservePeriod({ from, to, interval = 1 }) {
+function reservePeriod({ from, to, interval = 1, pct = RESERVED_PCT }) {
   const candles = Math.floor((to - from) / interval);
-  const usableCandles = Math.floor((candles * (100 - RESERVED_PCT)) / 100);
+  const usableCandles = Math.floor((candles * (100 - pct)) / 100);
   if (usableCandles < 1 || usableCandles >= candles) {
-    throw new ValidationError('El periodo es demasiado corto para reservar su último 30 %');
+    throw new ValidationError(`El periodo es demasiado corto para reservar su último ${pct} %`);
   }
   const cut = from + (usableCandles * interval);
   return { usable: { from, to: cut }, reserved: { from: cut, to } };

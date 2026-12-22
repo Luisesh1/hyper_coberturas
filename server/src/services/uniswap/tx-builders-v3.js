@@ -10,16 +10,37 @@ const { V3_POSITION_MANAGER_ABI, V3_SWAP_ROUTER_ABI } = require('./abis');
 const { DEFAULT_SLIPPAGE_BPS, getV3SwapRouterAddress } = require('./constants');
 const { encodeTx, deadlineFromNow } = require('./tx-encoders');
 const { amountOutMin } = require('../../domains/uniswap/pools/domain/position-action-math');
+const { decreaseMinimums, normalizeSlippageBps } = require('./liquidity-amounts');
 
 const MAX_UINT128 = (1n << 128n) - 1n;
 
-function encodeV3DecreaseData(ctx, liquidityDelta) {
+/**
+ * Mínimos del principal que se retira (las fees van aparte, a tokensOwed): la
+ * tx revierte si el precio sale de ±slippage alrededor del precio del pool que
+ * trae `ctx` (slot0 leído al preparar). Sin ese precio no se firma.
+ */
+function v3DecreaseMinimums(ctx, liquidityDelta, slippageBps) {
+  if (ctx.sqrtPriceX96 == null || ctx.currentTick == null || ctx.position?.tickLower == null || ctx.position?.tickUpper == null) {
+    throw new Error('decreaseLiquidity v3 sin precio del pool ni rango de la posicion: no se pueden calcular sus minimos');
+  }
+  return decreaseMinimums({
+    sqrtPriceX96: ctx.sqrtPriceX96,
+    tickCurrent: ctx.currentTick,
+    tickLower: ctx.position.tickLower,
+    tickUpper: ctx.position.tickUpper,
+    liquidity: liquidityDelta,
+    slippageBps: normalizeSlippageBps(slippageBps, DEFAULT_SLIPPAGE_BPS),
+  });
+}
+
+function encodeV3DecreaseData(ctx, liquidityDelta, slippageBps) {
+  const { amount0Min, amount1Min } = v3DecreaseMinimums(ctx, liquidityDelta, slippageBps);
   const iface = new ethers.Interface(V3_POSITION_MANAGER_ABI);
   return iface.encodeFunctionData('decreaseLiquidity', [{
     tokenId: BigInt(ctx.tokenId),
     liquidity: liquidityDelta,
-    amount0Min: 0n,
-    amount1Min: 0n,
+    amount0Min,
+    amount1Min,
     deadline: deadlineFromNow(),
   }]);
 }
@@ -57,10 +78,7 @@ function buildV3IncreaseTx(ctx, { amount0Desired, amount1Desired, slippageBps = 
 }
 
 function buildV3DecreaseTx(ctx, { liquidityDelta, slippageBps = DEFAULT_SLIPPAGE_BPS }) {
-  // slippageBps se acepta para compatibilidad con otros builders pero el min es 0n
-  // intencionalmente: el caller puede ajustar via overrides si lo necesita.
-  void slippageBps;
-  const data = encodeV3DecreaseData(ctx, liquidityDelta);
+  const data = encodeV3DecreaseData(ctx, liquidityDelta, slippageBps);
 
   return encodeTx(ctx.positionManagerAddress, data, {
     chainId: ctx.networkConfig.chainId,
@@ -89,10 +107,9 @@ function buildV3DecreaseAndCollectTx(ctx, {
   amount0Max = MAX_UINT128,
   amount1Max = MAX_UINT128,
 }) {
-  void slippageBps;
   const iface = new ethers.Interface(V3_POSITION_MANAGER_ABI);
   const data = iface.encodeFunctionData('multicall', [[
-    encodeV3DecreaseData(ctx, liquidityDelta),
+    encodeV3DecreaseData(ctx, liquidityDelta, slippageBps),
     encodeV3CollectData(ctx, recipient, amount0Max, amount1Max),
   ]]);
 

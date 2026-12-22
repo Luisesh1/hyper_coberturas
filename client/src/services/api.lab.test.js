@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { labApi } from './api';
+import { botsApi, labApi } from './api';
 
 const originalFetch = global.fetch;
 beforeEach(() => {
@@ -20,6 +20,14 @@ it.each([
   [() => labApi.listDecisions(3, { cursor: 8 }), 'GET', '/lab/strategies/3/decisions?cursor=8'],
   [() => labApi.recordDecision(3, { versionId: 1, decision: 'continuar', reason: 'bien' }), 'POST', '/lab/strategies/3/decisions', { versionId: 1, decision: 'continuar', reason: 'bien' }],
   [() => labApi.simulate({ versionId: 1, config: CONFIG }), 'POST', '/lab/simulate', { versionId: 1, config: CONFIG }],
+  [() => labApi.approveLive(7, { accountId: 1, sizeUsd: 100, leverage: 2, maxDailyLossUsd: 20, marginMode: 'cross', stopLossPct: null, takeProfitPct: 12, acceptNoStopLoss: true, extra: 1 }), 'POST', '/lab/live-requests/7/approve',
+    { accountId: 1, sizeUsd: 100, leverage: 2, maxDailyLossUsd: 20, marginMode: 'cross', stopLossPct: null, takeProfitPct: 12, acceptNoStopLoss: true, confirm: true }],
+  [() => labApi.approveLive(7, { accountId: 1, sizeUsd: 100, leverage: 2, maxDailyLossUsd: 20, marginMode: 'isolated', stopLossPct: 5, takeProfitPct: null, waiverReason: 'motivo', password: 'pw' }), 'POST', '/lab/live-requests/7/approve',
+    { accountId: 1, sizeUsd: 100, leverage: 2, maxDailyLossUsd: 20, marginMode: 'isolated', stopLossPct: 5, takeProfitPct: null, waiverReason: 'motivo', password: 'pw', confirm: true }],
+  [() => labApi.proposeRaise(3, { sizeUsd: 250, leverage: 5, maxDailyLossUsd: 40, extra: 1 }), 'POST', '/lab/bots/3/raise-requests', { sizeUsd: 250, leverage: 5, maxDailyLossUsd: 40 }],
+  [() => labApi.approveRaise(8, 'pw'), 'POST', '/lab/live-requests/8/approve-raise', { confirm: true, password: 'pw' }],
+  [() => botsApi.activate(3, 99, { password: 'pw' }), 'POST', '/bots/3/activate', { updatedAt: 99, password: 'pw' }],
+  [() => botsApi.activate(3, 99, { waiverReason: 'motivo', password: 'pw' }), 'POST', '/bots/3/activate', { updatedAt: 99, waiverReason: 'motivo', password: 'pw' }],
 ])('%s', async (call, method, path, body) => {
   expect(await call()).toBe('ok');
   const [url, options] = global.fetch.mock.calls[0];

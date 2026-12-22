@@ -28,12 +28,16 @@ const {
   positionActionFinalizeSchema,
   smartCreateSuggestSchema,
   smartCreateFundingPlanSchema,
+  redeployWithdrawnSchema,
+  redeployPrepareMintSchema,
+  redeployMintSentSchema,
 } = require('../schemas/uniswap.schema');
 const claimFeesService = require('../services/uniswap-claim-fees.service');
 const positionActionsService = require('../services/uniswap-position-actions.service');
 const smartContractRegistryRepository = require('../repositories/smart-contract-registry.repository');
-const { ValidationError } = require('../errors/app-error');
+const { ValidationError, ConflictError } = require('../errors/app-error');
 const { assertExistingDynamicPool } = require('../services/uniswap/existing-dynamic-pool');
+const redeployService = require('../services/uniswap/redeploy.service');
 
 const router = Router();
 router.use(authenticate);
@@ -232,17 +236,69 @@ router.post('/claim-fees/finalize', validate(claimFeesFinalizeSchema), asyncHand
   res.json({ success: true, data });
 }));
 
+// Redespliegue v3 en dos fases (modify-range / rebalance). Entre la fase 1
+// (retiro y swap) y la fase 2 (mint) el LP no existe y los fondos están en la
+// wallet; este estado vive en la base, así que se retoma tras recargar.
+router.post('/redeploys', validate(redeployWithdrawnSchema), asyncHandler(async (req, res) => {
+  const data = await redeployService.recordWithdrawn({
+    ...req.body,
+    positionIdentifier: String(req.body.positionIdentifier),
+    userId: req.user.userId,
+  });
+  res.json({ success: true, data });
+}));
+
+router.get('/redeploys', asyncHandler(async (req, res) => {
+  const walletAddress = typeof req.query.walletAddress === 'string' && req.query.walletAddress ? req.query.walletAddress : null;
+  const data = await redeployService.listLive({ userId: req.user.userId, walletAddress });
+  res.json({ success: true, data });
+}));
+
+router.post('/redeploys/:id/prepare-mint', validate(redeployPrepareMintSchema), asyncHandler(async (req, res) => {
+  const args = { userId: req.user.userId, id: requireIntParam(req, 'id') };
+  if (req.body?.slippageBps !== undefined) args.slippageBps = req.body.slippageBps;
+  const data = await redeployService.prepareMint(args);
+  res.json({ success: true, data });
+}));
+
+// El cliente lo llama en cuanto la wallet devuelve el hash del mint: así un
+// "Reintentar" tras un finalize fallido nunca prepara un segundo mint.
+router.post('/redeploys/:id/mint-sent', validate(redeployMintSentSchema), asyncHandler(async (req, res) => {
+  const data = await redeployService.markMintSent({
+    userId: req.user.userId, id: requireIntParam(req, 'id'), txHash: req.body.txHash,
+  });
+  res.json({ success: true, data });
+}));
+
+router.post('/redeploys/:id/abandon', asyncHandler(async (req, res) => {
+  const data = await redeployService.abandon({ userId: req.user.userId, id: requireIntParam(req, 'id') });
+  res.json({ success: true, data });
+}));
+
 router.get('/operations/:id', asyncHandler(async (req, res) => {
   const id = requireIntParam(req, 'id');
   const data = await uniswapOperationService.getOperation(req.user.userId, id);
   res.json({ success: true, data });
 }));
 
+// El redespliegue v3 (modify-range / rebalance) es en dos fases: el bundle
+// anterior (una PWA en caché) haría solo el retiro y diría "hecho" sin dejar
+// registrado el redespliegue. Ese cliente no manda twoPhase y recibe un 409
+// que muestra tal cual (httpClient usa errorInfo.message).
+const TWO_PHASE_ACTIONS = new Set(['modify-range', 'rebalance']);
+function assertClientKnowsTwoPhase(action, body) {
+  if (!TWO_PHASE_ACTIONS.has(action) || body?.version !== 'v3' || body?.twoPhase === true) return;
+  throw new ConflictError('La app se actualizó: recargá la página para cambiar el rango de este LP. No se firmó nada.', {
+    code: 'CLIENT_OUTDATED',
+  });
+}
+
 Object.entries(ACTION_SCHEMAS).forEach(([action, schema]) => {
   router.post(`/${action}/prepare`, validate(schema), asyncHandler(async (req, res) => {
     if (action === 'create-position') {
       await assertVerifiedDynamicFeeHook(req.user.userId, req.body);
     }
+    assertClientKnowsTwoPhase(action, req.body);
     const data = await positionActionsService.preparePositionAction({
       action,
       payload: req.body,

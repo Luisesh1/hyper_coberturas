@@ -1,0 +1,45 @@
+.list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+/* Móvil primero: texto arriba y botón a todo el ancho; en pantallas anchas,
+   en una fila. */
+.banner {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  border-radius: 14px;
+  padding: 12px 14px;
+  border: 1px solid rgba(250, 204, 21, 0.35);
+  background: var(--status-warn-bg);
+  color: var(--status-warn);
+  font-size: 0.86rem;
+}
+
+.text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.action {
+  width: 100%;
+  min-height: 44px;
+}
+
+@media (min-width: 640px) {
+  .banner {
+    flex-direction: row;
+    align-items: center;
+    justify-content: space-between;
+  }
+
+  .action {
+    width: auto;
+    flex-shrink: 0;
+  }
+}

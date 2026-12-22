@@ -25,6 +25,19 @@ export const WALLET_EXECUTION_STATE = {
   NEEDS_RECONCILE: 'needs_reconcile',
 };
 
+// Txs de LP que llevan mínimos de la banda ±slippage: si se minan con el
+// precio ya fuera de la banda, revierten. El receipt no dice el motivo, pero
+// es la causa probable y la persona puede subir el slippage al reintentar
+// (el modal muestra el campo también tras el error). El mint v3 entra: el de
+// la fase 2 del redespliegue firma los mínimos de la banda.
+const SLIPPAGE_GUARDED_KINDS = new Set([
+  'mint_position',
+  'decrease_liquidity',
+  'decrease_liquidity_v4',
+  'close_keep_assets_v4',
+  'close_to_usdc_v4_withdraw',
+]);
+
 function buildExecutionError(code, message, extra = {}) {
   return {
     code,
@@ -112,6 +125,9 @@ export function useWalletExecution() {
     // Txs ya minadas por un intento anterior del mismo cambio (p. ej. el
     // retiro de un ajuste de rango retomado): el finalize las necesita todas.
     priorTxHashes = [],
+    // Se llama con { index, tx, hash } en cuanto la wallet devuelve un hash,
+    // antes de esperar el receipt. Un fallo aquí no frena el plan.
+    onTxSubmitted = null,
   }) => {
     reset();
 
@@ -229,6 +245,13 @@ export function useWalletExecution() {
       // esperar el receipt: si el navegador crashea entre el broadcast y
       // la confirmación, queremos saber que esa tx ya está in-flight.
       persistProgress('broadcast_submitted', index - 1);
+      if (onTxSubmitted) {
+        try {
+          await onTxSubmitted({ index, tx: originalTx, hash: sendResult.hash });
+        } catch (err) {
+          console.warn('onTxSubmitted failed', err);
+        }
+      }
 
       let replacementInfo = null;
       try {
@@ -272,7 +295,11 @@ export function useWalletExecution() {
         }
         const normalizedStatus = receipt.status;
         if (normalizedStatus === 0) {
-          const reverted = buildExecutionError('tx_reverted', `La transacción "${txLabel}" falló on-chain.`);
+          const hint = SLIPPAGE_GUARDED_KINDS.has(tx?.kind)
+            ? ' Lo más probable es que el precio del pool se haya movido más que el slippage elegido antes de minarse. '
+              + 'Volvé a preparar la acción para recotizar.'
+            : '';
+          const reverted = buildExecutionError('tx_reverted', `La transacción "${txLabel}" falló on-chain.${hint}`);
           setNormalizedError(reverted);
           setState(WALLET_EXECUTION_STATE.FAILED);
           persistProgress('failed', index - 1, { failedAtIndex: index, failureReason: 'tx_reverted' });
@@ -305,6 +332,20 @@ export function useWalletExecution() {
 
     let submitResponse;
     try {
+      if (finalizeKind === 'redeploy_withdrawn') {
+        // Fase 1 de un redespliegue v3: no hay operación que conciliar, el
+        // servidor valida los receipts y guarda lo que liberó el retiro.
+        const redeploy = await uniswapApi.recordRedeployWithdrawn({
+          ...finalizePayload,
+          txHashes: [...hashes],
+        });
+        const pending = { status: 'redeploy_pending', redeploy, txHashes: [...hashes] };
+        setFinalResult(pending);
+        setProgress((prev) => ({ ...prev, step: WALLET_EXECUTION_STATE.DONE, completed: txPlan.length }));
+        setState(WALLET_EXECUTION_STATE.DONE);
+        clearInFlightPlan(planKey);
+        return pending;
+      }
       if (finalizeKind === 'claim_fees') {
         submitResponse = await uniswapApi.finalizeClaimFees({
           ...finalizePayload,
@@ -319,7 +360,10 @@ export function useWalletExecution() {
     } catch (err) {
       const normalized = buildExecutionError(
         'server_finalize_failed',
-        err?.message || 'No se pudo registrar la operación en el backend.'
+        finalizeKind === 'redeploy_withdrawn'
+          ? `El retiro se minó, pero no se pudo registrar el redespliegue (${err?.message || 'error de red'}). `
+            + 'Los fondos están en tu wallet, sin posición. Reintentá para registrarlo y crear la posición nueva.'
+          : (err?.message || 'No se pudo registrar la operación en el backend.')
       );
       setNormalizedError(normalized);
       setState(WALLET_EXECUTION_STATE.FAILED);

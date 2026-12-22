@@ -1,12 +1,19 @@
 /**
  * ConfirmDialog.jsx — Reusable confirmation modal for destructive actions
  */
-import { useEffect, useCallback, useRef } from 'react';
+import { useEffect, useCallback, useRef, useState } from 'react';
 import { useDialogFocus } from './useDialogFocus';
+import { PasswordField } from './PasswordField';
 import styles from './ConfirmDialog.module.css';
 
-export function ConfirmDialog({ open, title, message, confirmLabel = 'Confirmar', cancelLabel = 'Cancelar', variant = 'danger', onConfirm, onCancel }) {
+/**
+ * `askPassword`: pide además la contraseña de la persona (lo que compromete dinero real);
+ * `onConfirm(password)` y no se puede confirmar sin escribirla.
+ */
+export function ConfirmDialog({ open, title, message, confirmLabel = 'Confirmar', cancelLabel = 'Cancelar', variant = 'danger', askPassword = false, onConfirm, onCancel }) {
   const dialogRef = useRef(null);
+  const [password, setPassword] = useState('');
+  useEffect(() => { if (!open) setPassword(''); }, [open]);
   const trapFocus = useDialogFocus(dialogRef, Boolean(open));
   const handleKeyDown = useCallback((e) => {
     if (e.key === 'Escape') onCancel?.();
@@ -29,10 +36,16 @@ export function ConfirmDialog({ open, title, message, confirmLabel = 'Confirmar'
           <span className={styles.title}>{title}</span>
         </div>
         {message && <p className={styles.message}>{message}</p>}
-        <div className={styles.actions}>
-          <button type="button" className={styles.cancelBtn} onClick={onCancel}>{cancelLabel}</button>
-          <button type="button" className={`${styles.confirmBtn} ${styles[variant]}`} onClick={onConfirm}>{confirmLabel}</button>
-        </div>
+        <form
+          className={styles.form}
+          onSubmit={(event) => { event.preventDefault(); if (!askPassword || password) onConfirm?.(askPassword ? password : undefined); }}
+        >
+          {askPassword && <PasswordField value={password} onChange={setPassword} />}
+          <div className={styles.actions}>
+            <button type="button" className={styles.cancelBtn} onClick={onCancel}>{cancelLabel}</button>
+            <button type="submit" className={`${styles.confirmBtn} ${styles[variant]}`} disabled={askPassword && !password}>{confirmLabel}</button>
+          </div>
+        </form>
       </div>
     </div>
   );

@@ -50,6 +50,7 @@ const {
   estimateSwapValueUsd,
 } = require('../../../domains/uniswap/pools/domain/position-action-math');
 const { isLiquidityDeltaReturning } = require('../v4-hook-safety');
+const { decreaseMinimums, normalizeSlippageBps } = require('../liquidity-amounts');
 
 const ZERO_ADDRESS_V4 = '0x0000000000000000000000000000000000000000';
 const MAXIMUM_AMOUNT_EXCEEDED_SELECTOR = ethers.id('MaximumAmountExceeded(uint128,uint128)').slice(0, 10);
@@ -734,8 +735,7 @@ async function prepareDecreaseLiquidityV4(payload) {
           encodeV4ModifyLiquidityParams({
             tokenId: ctx.tokenId,
             liquidity: liquidityDelta,
-            amount0Limit: 0n,
-            amount1Limit: 0n,
+            ...v4DecreaseLimits(ctx, liquidityDelta, payload.slippageBps),
           }),
           encodeV4CloseCurrencyParams(ctx.poolKey.currency0),
           encodeV4CloseCurrencyParams(ctx.poolKey.currency1),
@@ -810,6 +810,7 @@ async function prepareReinvestFeesV4(payload) {
           V4_ACTIONS.CLOSE_CURRENCY,
         ],
         params: [
+          // Liquidez 0: solo cobra fees, no retira principal; sus mínimos son 0.
           encodeV4ModifyLiquidityParams({
             tokenId: ctx.tokenId,
             liquidity: 0n,
@@ -932,7 +933,28 @@ function resumedSwapCredit(token, swap) {
     : 0n;
 }
 
-function buildDecreaseAllTxV4(ctx) {
+/**
+ * amount0Limit/amount1Limit de un DECREASE_LIQUIDITY v4 que retira
+ * `liquidity`: la tx revierte si el precio sale de ±slippage alrededor del
+ * precio del pool leído al preparar (StateView.getSlot0). Cubren solo el
+ * principal: el PositionManager resta las fees antes de comprobarlos.
+ */
+function v4DecreaseLimits(ctx, liquidity, slippageBps) {
+  if (ctx.sqrtPriceX96 == null || ctx.currentTick == null || ctx.tickLower == null || ctx.tickUpper == null) {
+    throw new Error('DECREASE_LIQUIDITY v4 sin precio del pool ni rango de la posicion: no se pueden calcular sus minimos');
+  }
+  const { amount0Min, amount1Min } = decreaseMinimums({
+    sqrtPriceX96: ctx.sqrtPriceX96,
+    tickCurrent: ctx.currentTick,
+    tickLower: ctx.tickLower,
+    tickUpper: ctx.tickUpper,
+    liquidity,
+    slippageBps: normalizeSlippageBps(slippageBps, DEFAULT_SLIPPAGE_BPS),
+  });
+  return { amount0Limit: amount0Min, amount1Limit: amount1Min };
+}
+
+function buildDecreaseAllTxV4(ctx, slippageBps) {
   return buildV4ModifyTx(ctx, {
     actionCodes: [
       V4_ACTIONS.DECREASE_LIQUIDITY,
@@ -943,8 +965,7 @@ function buildDecreaseAllTxV4(ctx) {
       encodeV4ModifyLiquidityParams({
         tokenId: ctx.tokenId,
         liquidity: ctx.positionLiquidity,
-        amount0Limit: 0n,
-        amount1Limit: 0n,
+        ...v4DecreaseLimits(ctx, ctx.positionLiquidity, slippageBps),
       }),
       encodeV4CloseCurrencyParams(ctx.poolKey.currency0),
       encodeV4CloseCurrencyParams(ctx.poolKey.currency1),
@@ -989,7 +1010,7 @@ async function prepareModifyRangeV4(payload) {
   const redeployAmount0 = swap?.postAmount0 ?? redeployPlan.amount0Desired;
   const redeployAmount1 = swap?.postAmount1 ?? redeployPlan.amount1Desired;
   // Un intento anterior que ya mino el retiro arranca directamente en el swap.
-  const txPlan = resumed ? [] : [buildDecreaseAllTxV4(ctx)];
+  const txPlan = resumed ? [] : [buildDecreaseAllTxV4(ctx, payload.slippageBps)];
   const requiresApproval = [];
 
   let amount0Desired = redeployAmount0;
@@ -1619,7 +1640,7 @@ async function prepareRebalanceV4(payload) {
   }), payload.slippageBps);
 
   // Un intento anterior que ya mino el retiro arranca directamente en el swap.
-  const txPlan = resumed ? [] : [buildDecreaseAllTxV4(ctx)];
+  const txPlan = resumed ? [] : [buildDecreaseAllTxV4(ctx, payload.slippageBps)];
   const requiresApproval = [];
 
   let finalAmount0 = amount0Available;
@@ -1818,8 +1839,7 @@ async function prepareCloseKeepAssetsV4(payload) {
           encodeV4ModifyLiquidityParams({
             tokenId: ctx.tokenId,
             liquidity: ctx.positionLiquidity,
-            amount0Limit: 0n,
-            amount1Limit: 0n,
+            ...v4DecreaseLimits(ctx, ctx.positionLiquidity, payload.slippageBps),
           }),
           encodeV4CloseCurrencyParams(ctx.poolKey.currency0),
           encodeV4CloseCurrencyParams(ctx.poolKey.currency1),
@@ -1871,8 +1891,7 @@ async function prepareCloseToUsdcV4(payload) {
         encodeV4ModifyLiquidityParams({
           tokenId: ctx.tokenId,
           liquidity: ctx.positionLiquidity,
-          amount0Limit: 0n,
-          amount1Limit: 0n,
+          ...v4DecreaseLimits(ctx, ctx.positionLiquidity, payload.slippageBps),
         }),
         encodeV4CloseCurrencyParams(ctx.poolKey.currency0),
         encodeV4CloseCurrencyParams(ctx.poolKey.currency1),

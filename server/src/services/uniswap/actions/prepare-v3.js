@@ -39,6 +39,7 @@ const claimFeesService = require('../../uniswap-claim-fees.service');
 const smartPoolCreatorService = require('../../smart-pool-creator.service');
 const logger = require('../../logger.service');
 const onChainManager = require('../../onchain-manager.service');
+const { mintMinimums } = require('../liquidity-amounts');
 const {
   applyQuotedSwapOut,
   buildModifyRangeRedeployPlan,
@@ -64,7 +65,6 @@ const {
   appendFundingSwapTransactions,
   quoteV3SwapOutRaw,
   loadV3PositionContext,
-  loadV3DecreaseLiquidityContext,
 } = require('./helpers');
 
 /**
@@ -310,7 +310,8 @@ async function prepareIncreaseLiquidity(payload) {
 }
 
 async function prepareDecreaseLiquidity(payload) {
-  const ctx = await loadV3DecreaseLiquidityContext(payload);
+  // Contexto completo: los mínimos del decrease salen del precio actual del pool.
+  const ctx = await loadV3PositionContext(payload);
   const percent = Number(payload.liquidityPercent ?? 100);
   if (!Number.isFinite(percent) || percent <= 0 || percent > 100) {
     throw new ValidationError('liquidityPercent debe estar entre 0 y 100');
@@ -433,6 +434,32 @@ async function prepareReinvestFees(payload) {
   };
 }
 
+/**
+ * Redespliegue v3 en dos fases: lo que la fase 1 le dice al cliente para que,
+ * cuando el retiro y el swap se minen, registre el redespliegue y prepare la
+ * fase 2 (el mint) con ese rango y ese slippage.
+ */
+function redeployPhase1Summary({ tickLower, tickUpper, slippageBps }) {
+  return {
+    phase: 1,
+    phases: 2,
+    tickLower,
+    tickUpper,
+    slippageBps: Number(slippageBps ?? DEFAULT_SLIPPAGE_BPS),
+  };
+}
+
+/** Aprobaciones y mint de la fase 2, solo para estimar su gas en la fase 1. */
+function buildRedeployMintPreview(ctx, { tickLower, tickUpper, amount0Desired, amount1Desired }) {
+  const preview = [];
+  if (amount0Desired > 0n) preview.push(maybeBuildApprovalTx(ctx.token0, ctx.positionManagerAddress, amount0Desired, ctx.networkConfig.chainId));
+  if (amount1Desired > 0n) preview.push(maybeBuildApprovalTx(ctx.token1, ctx.positionManagerAddress, amount1Desired, ctx.networkConfig.chainId));
+  preview.push(buildV3MintTx(ctx, {
+    tickLower, tickUpper, amount0Desired, amount1Desired, recipient: ctx.normalizedWallet, amount0Min: 0n, amount1Min: 0n,
+  }));
+  return preview.filter(Boolean);
+}
+
 async function prepareModifyRange(payload) {
   const ctx = await loadV3PositionContext(payload);
   const { lowerPrice, upperPrice } = validatePriceRange(payload.rangeLowerPrice, payload.rangeUpperPrice);
@@ -443,26 +470,14 @@ async function prepareModifyRange(payload) {
   const amount0Current = toBigIntAmount(ctx.currentAmounts.amount0 || 0, ctx.token0.decimals, 'amount0Current');
   const amount1Current = toBigIntAmount(ctx.currentAmounts.amount1 || 0, ctx.token1.decimals, 'amount1Current');
 
-  // If position was already emptied (e.g. from a prior failed modify-range), use wallet balances
-  const provider = getProvider(ctx.networkConfig);
-  let amount0Available, amount1Available;
+  // Una posición ya vacía no se redespliega desde aquí: si una fase 1 la
+  // retiró, su redespliegue sigue vivo y la fase 2 mintea solo lo que liberó
+  // (redeploy.service). Antes se tomaba el saldo entero de la wallet.
   if (positionLiquidity === 0n && amount0Current === 0n && amount1Current === 0n && tokensOwed0 === 0n && tokensOwed1 === 0n) {
-    const [bal0, bal1] = await getBalancesAndAllowancesBatch({
-      provider,
-      networkConfig: ctx.networkConfig,
-      tokens: [ctx.token0, ctx.token1],
-      walletAddress: ctx.normalizedWallet,
-      spender: ctx.positionManagerAddress,
-    });
-    amount0Available = bal0.balance;
-    amount1Available = bal1.balance;
-    if (amount0Available === 0n && amount1Available === 0n) {
-      throw new ValidationError('La posicion no tiene liquidez ni hay tokens en la wallet para crear una nueva.');
-    }
-  } else {
-    amount0Available = amount0Current + tokensOwed0;
-    amount1Available = amount1Current + tokensOwed1;
+    throw new ValidationError('La posición está vacía. Si quedó a medio redesplegar, continuá desde el redespliegue pendiente.');
   }
+  const amount0Available = amount0Current + tokensOwed0;
+  const amount1Available = amount1Current + tokensOwed1;
 
   const tickLower = priceToNearestTick(lowerPrice, ctx.token0.decimals, ctx.token1.decimals, ctx.tickSpacing, 'down');
   const tickUpper = priceToNearestTick(upperPrice, ctx.token0.decimals, ctx.token1.decimals, ctx.tickSpacing, 'up');
@@ -505,28 +520,12 @@ async function prepareModifyRange(payload) {
     txPlan.push(buildV3SwapTx(ctx, swap));
   }
 
-  if (amount0Desired > 0n) {
-    requiresApproval.push(buildApprovalRequirement(ctx.token0, ctx.positionManagerAddress, amount0Desired));
-    txPlan.push(maybeBuildApprovalTx(ctx.token0, ctx.positionManagerAddress, amount0Desired, ctx.networkConfig.chainId));
-  }
-  if (amount1Desired > 0n) {
-    requiresApproval.push(buildApprovalRequirement(ctx.token1, ctx.positionManagerAddress, amount1Desired));
-    txPlan.push(maybeBuildApprovalTx(ctx.token1, ctx.positionManagerAddress, amount1Desired, ctx.networkConfig.chainId));
-  }
-
-  txPlan.push(buildV3MintTx(ctx, {
-    tickLower,
-    tickUpper,
-    amount0Desired,
-    amount1Desired,
-    slippageBps: payload.slippageBps,
-    recipient: ctx.normalizedWallet,
-    amount0Min: 0n,
-    amount1Min: 0n,
-  }));
-
+  // Fase 1: retiro y swap. El mint (fase 2) se prepara cuando estos ya se
+  // minaron, con el precio de ese momento y lo que liberaron
+  // (redeploy.service). Aquí solo se estima su gas para el costo total.
+  const phase2Preview = buildRedeployMintPreview(ctx, { tickLower, tickUpper, amount0Desired, amount1Desired });
   const slippageCostUsd = estimateSwapValueUsd(ctx, swap) * (Number(payload.slippageBps ?? DEFAULT_SLIPPAGE_BPS) / 10_000);
-  const estimatedCosts = await buildEstimatedCosts(ctx, txPlan, { slippageCostUsd });
+  const estimatedCosts = await buildEstimatedCosts(ctx, [...txPlan, ...phase2Preview], { slippageCostUsd });
 
   return {
     action: 'modify-range',
@@ -559,6 +558,7 @@ async function prepareModifyRange(payload) {
         amount0: ethers.formatUnits(amount0Desired, ctx.token0.decimals),
         amount1: ethers.formatUnits(amount1Desired, ctx.token1.decimals),
       },
+      redeploy: redeployPhase1Summary({ tickLower, tickUpper, slippageBps: payload.slippageBps }),
       estimatedCosts,
     },
     requiresApproval,
@@ -611,22 +611,7 @@ async function prepareRebalance(payload) {
 
   const finalAmount0 = swap?.postAmount0 ?? amount0Available;
   const finalAmount1 = swap?.postAmount1 ?? amount1Available;
-  if (finalAmount0 > 0n) {
-    requiresApproval.push(buildApprovalRequirement(ctx.token0, ctx.positionManagerAddress, finalAmount0));
-    txPlan.push(maybeBuildApprovalTx(ctx.token0, ctx.positionManagerAddress, finalAmount0, ctx.networkConfig.chainId));
-  }
-  if (finalAmount1 > 0n) {
-    requiresApproval.push(buildApprovalRequirement(ctx.token1, ctx.positionManagerAddress, finalAmount1));
-    txPlan.push(maybeBuildApprovalTx(ctx.token1, ctx.positionManagerAddress, finalAmount1, ctx.networkConfig.chainId));
-  }
-  txPlan.push(buildV3MintTx(ctx, {
-    tickLower,
-    tickUpper,
-    amount0Desired: finalAmount0,
-    amount1Desired: finalAmount1,
-    slippageBps: payload.slippageBps,
-    recipient: ctx.normalizedWallet,
-  }));
+  // Fase 1: retiro y swap; el mint se prepara después (redeploy.service).
 
   return {
     action: 'rebalance',
@@ -651,6 +636,7 @@ async function prepareRebalance(payload) {
         rangeLowerPrice: lowerPrice,
         rangeUpperPrice: upperPrice,
       },
+      redeploy: redeployPhase1Summary({ tickLower, tickUpper, slippageBps: payload.slippageBps }),
     },
     requiresApproval,
     txPlan: txPlan.filter(Boolean),
@@ -879,6 +865,42 @@ async function prepareCloseToUsdc(payload) {
   };
 }
 
+/**
+ * Dónde estará el precio del pool destino cuando se mine el mint de crear
+ * pool inteligente, para centrar ahí la banda de sus mínimos.
+ *  - Ningún swap propio pasa por ese pool: el slot0 de ahora.
+ *  - Pasan uno o varios, todos cotizados con QuoterV2: cada cotización da el
+ *    √P tras ese swap contra el estado previo. Con liquidez constante (sin
+ *    cruzar un tick inicializado) un swap que mete token1 mueve √P en
+ *    Δy/L y uno que mete token0 mueve 1/√P en Δx/L, sin depender del punto
+ *    de partida: se acumulan en ese orden. Si cruzan ticks es una
+ *    aproximación; la banda ±slippage absorbe el error chico.
+ *  - Alguno sin cotización (spot) o sin √P del pool: no se sabe, null.
+ */
+const Q192 = 2n ** 192n;
+function smartMintCentre(plan) {
+  if (plan?.sqrtPriceX96 == null) return null;
+  const pre = BigInt(plan.sqrtPriceX96);
+  if (pre <= 0n) return null;
+  const target = String(plan.poolAddress || '').toLowerCase();
+  const own = (plan.swapPlan || []).filter((swap) => String(swap.routePoolAddress || '').toLowerCase() === target);
+  if (own.length === 0) return { sqrtPriceX96: pre, centre: 'slot0' };
+  if (own.some((swap) => swap.sqrtPriceX96AfterRaw == null)) return null;
+  let sqrt = pre;
+  for (const swap of own) {
+    const after = BigInt(swap.sqrtPriceX96AfterRaw);
+    if (after <= 0n) return null;
+    if (after >= pre) {
+      sqrt += after - pre;
+    } else {
+      const inverse = Q192 / sqrt + (Q192 / after - Q192 / pre);
+      if (inverse <= 0n) return null;
+      sqrt = Q192 / inverse;
+    }
+  }
+  return { sqrtPriceX96: sqrt, centre: 'after_own_swaps' };
+}
+
 async function prepareCreatePosition(payload) {
   const usingSmartFunding = payload.totalUsdTarget != null
     || Array.isArray(payload.fundingSelections)
@@ -997,13 +1019,24 @@ async function prepareCreatePosition(payload) {
       requiresApproval.push(buildApprovalRequirement(token1, pmAddress, amount1Desired));
       txPlan.push(maybeBuildApprovalTx(token1, pmAddress, amount1Desired, networkConfig.chainId));
     }
-    const mintSlippageBps = payload.maxSlippageBps ?? payload.slippageBps;
+    const mintSlippageBps = payload.maxSlippageBps ?? payload.slippageBps ?? DEFAULT_SLIPPAGE_BPS;
 
-    // expectedPostSwapBalances now uses amountOutMinimumRaw (guaranteed swap output),
-    // so amount0Desired/amount1Desired are conservative -- the wallet will always have
-    // at least this much. No additional buffer needed. amount0Min/amount1Min = 0
-    // for safety; gas is estimated client-side at signing time using the fresh state
-    // after the prior wraps/swaps/approvals are confirmed.
+    // expectedPostSwapBalances usa amountOutMinimumRaw (lo garantizado de cada
+    // swap), así que los desired son conservadores. Los mínimos son los de la
+    // banda ±mintSlippageBps (mintMinimums, regla de I1/I2) alrededor de donde
+    // estará el precio al minar. Si ese centro no se puede saber, se firma 0/0
+    // como antes y queda dicho en el resumen.
+    const centre = smartMintCentre(plan);
+    const minimums = centre
+      ? mintMinimums({
+        sqrtPriceX96: centre.sqrtPriceX96,
+        tickLower,
+        tickUpper,
+        amount0Desired,
+        amount1Desired,
+        slippageBps: BigInt(mintSlippageBps),
+      })
+      : { amount0Desired, amount1Desired, amount0Min: 0n, amount1Min: 0n };
     logger.info('create_position_mint_params', {
       network: networkConfig.id,
       chainId: networkConfig.chainId,
@@ -1016,8 +1049,9 @@ async function prepareCreatePosition(payload) {
       amount1Desired: amount1Desired.toString(),
       amount0DesiredFormatted: ethers.formatUnits(amount0Desired, token0.decimals),
       amount1DesiredFormatted: ethers.formatUnits(amount1Desired, token1.decimals),
-      amount0Min: '0',
-      amount1Min: '0',
+      amount0Min: minimums.amount0Min.toString(),
+      amount1Min: minimums.amount1Min.toString(),
+      mintCentre: centre?.centre || 'unknown',
       mintSlippageBps,
       fee: Number(payload.fee),
       recipient: normalizedWallet,
@@ -1025,10 +1059,10 @@ async function prepareCreatePosition(payload) {
     txPlan.push(buildV3MintTx(dummyCtx, {
       tickLower,
       tickUpper,
-      amount0Desired,
-      amount1Desired,
-      amount0Min: 0n,
-      amount1Min: 0n,
+      amount0Desired: minimums.amount0Desired,
+      amount1Desired: minimums.amount1Desired,
+      amount0Min: minimums.amount0Min,
+      amount1Min: minimums.amount1Min,
       recipient: normalizedWallet,
     }));
 
@@ -1051,6 +1085,13 @@ async function prepareCreatePosition(payload) {
         gasReserve: plan.gasReserve,
         fundingPlan: plan.fundingPlan,
         swapCount: plan.swapPlan.length,
+        // centre: 'slot0' | 'after_own_swaps' | 'unknown' (mínimos 0/0).
+        mintMinimums: {
+          centre: centre?.centre || 'unknown',
+          slippageBps: Number(mintSlippageBps),
+          amount0MinRaw: minimums.amount0Min.toString(),
+          amount1MinRaw: minimums.amount1Min.toString(),
+        },
       },
       requiresApproval,
       txPlan: txPlan.filter(Boolean),
@@ -1197,6 +1238,7 @@ async function prepareCreatePosition(payload) {
 }
 
 module.exports = {
+  _internals: { smartMintCentre },
   prepareIncreaseLiquidity,
   prepareDecreaseLiquidity,
   prepareCollectFees,

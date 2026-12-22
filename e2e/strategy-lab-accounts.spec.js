@@ -79,7 +79,7 @@ for (const size of SIZES) {
 
       test('bots: reanudar confirma lo guardado y nunca arranca con cambios a medias', async () => {
         await page.goto('/laboratorio/bots?bot=12');
-        await page.getByRole('textbox', { name: /Monto en USD/ }).fill('50');
+        await page.getByRole('textbox', { name: /^Monto en USD/ }).fill('50');
         await expect(page.getByRole('button', { name: 'Reanudar' })).toBeDisabled();
         await expect(page.getByText('Guarda o descarta los cambios antes de activarlo.')).toBeVisible();
         await expectFits(page, size);
@@ -89,6 +89,8 @@ for (const size of SIZES) {
         const dialog = page.getByRole('dialog', { name: 'Reanudar bot #12' });
         for (const part of ['BTC', '$100.00', '5x', '«Robots»', 'v2', 'dinero real']) await expect(dialog).toContainText(part);
         await expectFits(page, size);
+        await expect(dialog.getByRole('button', { name: 'Operar con dinero real' })).toBeDisabled();
+        await dialog.getByLabel('Tu contraseña').fill('prueba-local');
         await shot(page, `bot-reanudar-${id}`);
         await dialog.getByRole('button', { name: 'Operar con dinero real' }).click();
         await expect(page.getByRole('alert')).toContainText('que no abrió este bot');

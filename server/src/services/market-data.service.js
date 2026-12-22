@@ -133,6 +133,15 @@ async function getCandles(asset, timeframe, {
   return value;
 }
 
+/**
+ * Si en el cupo de `datasource` cabe `weight` más sin pasar de la parte de `lane`
+ * ('batch', 'interactive'). Las fuentes sin cupo propio siempre tienen sitio.
+ */
+function hasBudget(datasource, lane, weight = 0) {
+  const provider = PROVIDERS[normalizeDatasource(datasource)];
+  return typeof provider.hasBudget === 'function' ? provider.hasBudget(lane, weight) : true;
+}
+
 function getCachedCandles(asset, timeframe, { datasource, maxAgeMs = Infinity } = {}) {
   const normalizedDs = normalizeDatasource(datasource);
   const normalizedAsset = normalizeAsset(asset);
@@ -143,13 +152,6 @@ function getCachedCandles(asset, timeframe, { datasource, maxAgeMs = Infinity } 
   return entry.value;
 }
 
-async function getLatestClosedCandle(asset, timeframe, options = {}) {
-  const candles = await getCandles(asset, timeframe, { limit: 5, ...options });
-  const now = Date.now();
-  const closed = candles.filter((candle) => candle.closeTime < now);
-  return closed[closed.length - 1] || null;
-}
-
 module.exports = {
   TIMEFRAME_TO_MS,
   PROVIDERS,
@@ -157,7 +159,7 @@ module.exports = {
   estimateCandles,
   getCandles,
   getCachedCandles,
-  getLatestClosedCandle,
+  hasBudget,
   normalizeAsset,
   normalizeTimeframe,
   normalizeDatasource,

@@ -44,7 +44,8 @@ function fakeWallet() {
   return {
     switchChain: vi.fn(async () => true),
     sendTransaction: vi.fn(async () => `0xhash${++n}`),
-    waitForTransactionReceipt: vi.fn(async () => ({ status: 'success' })),
+    // Como useWalletConnection: estado normalizado 1 = confirmada, 0 = revertida.
+    waitForTransactionReceipt: vi.fn(async (hash) => ({ status: 1, transactionHash: hash })),
   };
 }
 
@@ -140,5 +141,54 @@ describe('useBringFunds', () => {
     await waitFor(() => expect(result.current.plan).not.toBeNull());
     await act(async () => { await result.current.discard(); });
     expect(onExit).toHaveBeenCalled();
+  });
+  // `useWalletConnection().waitForTransactionReceipt` devuelve el estado
+  // normalizado: 1 = confirmada, 0 = revertida, null = desconocido.
+  function walletWithReceipts(statusByHash) {
+    const wallet = fakeWallet();
+    wallet.waitForTransactionReceipt = vi.fn(async (hash) => ({ status: statusByHash[hash] ?? 1, transactionHash: hash }));
+    return wallet;
+  }
+
+  it('una aprobación revertida detiene el flujo: no envía el bridge y lo dice', async () => {
+    const api = fakeApi([plan([STEP_1])]);
+    const wallet = walletWithReceipts({ '0xhash1': 0 });
+    const { result } = renderHook(() => useBringFunds({ planId: 3, wallet, api, pollMs: 60_000 }));
+    await waitFor(() => expect(result.current.plan).not.toBeNull());
+    await act(async () => { await result.current.start(); });
+    expect(wallet.sendTransaction).toHaveBeenCalledTimes(1);
+    expect(api.submitStep).not.toHaveBeenCalledWith(3, 1, expect.objectContaining({ kind: 'bridge' }));
+    expect(result.current.error).toMatch(/aprobación/i);
+    expect(result.current.error).toMatch(/revirti/i);
+    expect(result.current.running).toBe(false);
+  });
+
+  it('un bridge revertido detiene el flujo antes del siguiente envío en esa red y lo dice', async () => {
+    const api = fakeApi([plan([STEP_1, STEP_2])]);
+    // Sin reconfirmación en el paso 2: si el flujo siguiera, lo enviaría.
+    api.prepareStep = vi.fn(async (planId, order) => (order === 1
+      ? { profile: 'low', requiresReconfirm: false, txs: [tx('approval'), tx('bridge')] }
+      : { profile: 'low', requiresReconfirm: false, txs: [tx('bridge')] }));
+    const wallet = walletWithReceipts({ '0xhash2': 0 });
+    const { result } = renderHook(() => useBringFunds({ planId: 3, wallet, api, pollMs: 60_000 }));
+    await waitFor(() => expect(result.current.plan).not.toBeNull());
+    await act(async () => { await result.current.start(); });
+    expect(wallet.waitForTransactionReceipt).toHaveBeenCalledWith('0xhash2', { chainId: 42161 });
+    expect(api.prepareStep).toHaveBeenCalledTimes(1);
+    expect(wallet.sendTransaction).toHaveBeenCalledTimes(2);
+    expect(result.current.error).toMatch(/bridge/i);
+    expect(result.current.error).toMatch(/revirti/i);
+    expect(result.current.running).toBe(false);
+  });
+
+  it('un estado desconocido (null) no detiene el flujo: el servidor sigue el envío', async () => {
+    const api = fakeApi([plan([STEP_1])]);
+    const wallet = fakeWallet();
+    wallet.waitForTransactionReceipt = vi.fn(async () => ({ status: null }));
+    const { result } = renderHook(() => useBringFunds({ planId: 3, wallet, api, pollMs: 60_000 }));
+    await waitFor(() => expect(result.current.plan).not.toBeNull());
+    await act(async () => { await result.current.start(); });
+    expect(api.submitStep).toHaveBeenCalledWith(3, 1, expect.objectContaining({ kind: 'bridge', txHash: '0xhash2' }));
+    expect(result.current.error).toBeNull();
   });
 });

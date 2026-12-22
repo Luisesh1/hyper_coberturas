@@ -2,6 +2,7 @@ const indicatorsRepository = require('../repositories/strategy-indicators.reposi
 const strategyEngine = require('./strategy-engine.service');
 const marketDataService = require('./market-data.service');
 const { AppError, ValidationError, NotFoundError } = require('../errors/app-error');
+const { parseJson } = require('../utils/json');
 
 const DEFAULT_INDICATOR_SOURCE = `module.exports.compute = function compute(input, params = {}) {
   const period = Number(params.period || 5);
@@ -14,16 +15,6 @@ const DEFAULT_INDICATOR_SOURCE = `module.exports.compute = function compute(inpu
     return Number((sum / period).toFixed(6));
   });
 };`;
-
-function parseJson(value, fallback) {
-  if (value == null || value === '') return fallback;
-  if (typeof value === 'object') return value;
-  try {
-    return JSON.parse(value);
-  } catch {
-    return fallback;
-  }
-}
 
 function normalizeSlug(slug) {
   const normalized = String(slug || '')

@@ -25,6 +25,9 @@ import { BotVersionHint } from './components/BotVersionHint';
 import { BotActionBar } from './components/BotActionBar';
 import { BotLiveStatus } from './components/BotLiveStatus';
 import { BotRunLogs } from './components/BotRunLogs';
+import { GateWaiverSheet } from './components/GateWaiverSheet';
+import { RaiseLimitsSheet } from './components/RaiseLimitsSheet';
+import { limitsText, preLabText } from '../Lab/components/BotCard';
 import { TIMEFRAMES } from '../../config/timeframes';
 import {
   PARITY_CHANGES, START_LABEL, executionLabel, needsParityConsent, positionLabel, protectionHint, saveBlock, statusLabel, versionLabel,
@@ -38,12 +41,15 @@ const usesDraft = (bot, strategyId) => !bot?.version || !sameId(bot.strategyId, 
 
 function describeActivation(bot) {
   const amount = bot.sizingMode === 'pct_equity' ? `el ${bot.pctEquity} % del capital` : formatUsd(bot.sizeUsd);
-  // Con la ejecución nueva, ese importe es el tope: la estrategia puede pedir menos, nunca más.
-  const cap = bot.executionProfile === 'parity' ? ` La estrategia puede operar hasta ${amount} por operación, nunca más.` : '';
+  // Con la ejecución nueva y una estrategia v2, ese importe es el tope: puede pedir menos,
+  // nunca más. Una del formato anterior multiplica el importe (sizeMultiplier) sin tope, como siempre.
+  const capped = bot.executionProfile === 'parity' && bot.version?.contract === 'v2';
+  const cap = capped ? ` La estrategia puede operar hasta ${amount} por operación, nunca más.` : '';
   return {
     title: `${START_LABEL[bot.status] || 'Activar'} bot #${bot.id}`,
     message: `Operará ${bot.asset} con dinero real: ${amount} por operación a ${bot.leverage}x en la cuenta «${bot.account.alias}», con «${bot.strategyName}» ${versionLabel(bot)}.${cap}`,
     confirmLabel: 'Operar con dinero real',
+    askPassword: true,
   };
 }
 
@@ -94,6 +100,7 @@ function BotsPage({ selectedAsset }) {
   const [strategies, setStrategies] = useState([]);
   const [isLoading, setIsLoading] = useState(true);
   const [loadError, setLoadError] = useState('');
+  const [raising, setRaising] = useState(null); // el bot al que se piden máximos más altos
   const { dialog, confirm } = useConfirmAction();
 
   // Donde no caben lista y ficha, abrir la ficha añade una entrada al historial.
@@ -119,6 +126,17 @@ function BotsPage({ selectedAsset }) {
   }, [addNotification]);
 
   useEffect(() => { loadData(); }, [loadData]);
+
+  // Si el servidor tiene encendida la ejecución nueva. Mientras no se sepa, o si falla
+  // la consulta, como apagada: no se ofrece lo que el servidor rechazaría.
+  const [parityEnabled, setParityEnabled] = useState(false);
+  useEffect(() => {
+    let isCurrent = true;
+    botsApi.getConfig()
+      .then((serverConfig) => { if (isCurrent) setParityEnabled(serverConfig?.parityEnabled === true); })
+      .catch(() => { if (isCurrent) setParityEnabled(false); });
+    return () => { isCurrent = false; };
+  }, []);
 
   const botAccounts = useMemo(() => accounts.filter(isUsableByBots), [accounts]);
   const canUseAccount = useCallback((id) => botAccounts.some((a) => Number(a.id) === Number(id)), [botAccounts]);
@@ -192,6 +210,10 @@ function BotsPage({ selectedAsset }) {
   }, [lastBotEvent]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const handleAction = async (act) => {
+    if (act === 'raise') {
+      setRaising(selected);
+      return;
+    }
     let question = CONFIRM[act]?.(selected);
     let updatedAt;
     if (act === 'activate') {
@@ -207,8 +229,11 @@ function BotsPage({ selectedAsset }) {
     }
     const toParity = act === 'updateVersion' && needsParityConsent(selected);
     if (toParity) question = describeParity(selected, 'Actualizar');
-    if (question && !(await confirm(question))) return;
-    await botForm.action(act, updatedAt, toParity ? { acceptParity: true } : undefined);
+    const answer = question ? await confirm(question) : true;
+    if (!answer) return;
+    // Activar: `answer` es la contraseña escrita en el diálogo.
+    const options = act === 'activate' ? { password: answer } : toParity ? { acceptParity: true } : undefined;
+    await botForm.action(act, updatedAt, options);
   };
 
   const selectedStrategy = strategies.find((s) => Number(s.id) === Number(botForm.form.strategyId)) || null;
@@ -236,6 +261,17 @@ function BotsPage({ selectedAsset }) {
     if (toParity && !(await confirm(describeParity(selected, 'Guardar')))) return;
     const id = await botForm.save({ ...options, acceptParity: toParity });
     if (id) guard.allow(() => route.open(id));
+  };
+
+  /** Reintenta crear o activar con el motivo de la excepción y la contraseña; devuelve si se hizo. */
+  const waive = async (waiverReason, password) => {
+    const block = botForm.gateBlock;
+    if (block.kind === 'create') {
+      const id = await botForm.save({ acceptParity: needsParityConsent(selected), waiverReason, password });
+      if (id) guard.allow(() => route.open(id));
+      return Boolean(id);
+    }
+    return botForm.action('activate', block.updatedAt, { waiverReason, password });
   };
 
   const { form, errors, update } = botForm;
@@ -288,6 +324,7 @@ function BotsPage({ selectedAsset }) {
                 <span className={`${styles.statusBadge} ${styles[`status_${shown.status}`]}`}>{statusLabel(shown.status)}</span>
               </div>
               <p className={styles.sub}>Opera {shown.asset} en {formatAccountIdentity(shown.account)} · {executionLabel(shown)}</p>
+              {(preLabText(shown) || limitsText(shown)) && <p className={styles.sub}>{[preLabText(shown), limitsText(shown)].filter(Boolean).join(' ')}</p>}
               <BotNotices
                 bot={shown}
                 account={accountOf(shown.accountId)}
@@ -339,13 +376,15 @@ function BotsPage({ selectedAsset }) {
                 <span>Tamaño</span>
                 <select value={form.sizingMode} onChange={(e) => update('sizingMode', e.target.value)}>
                   <option value="usd">Monto fijo en USD</option>
-                  <option value="pct_equity">% del capital de la cuenta</option>
+                  {/* Solo con la ejecución nueva; un bot que ya lo usa lo sigue enseñando. */}
+                  {(parityEnabled || form.sizingMode === 'pct_equity') && <option value="pct_equity">% del capital de la cuenta</option>}
                 </select>
               </label>
               <label className={styles.field}>
                 <span>Monto en USD *</span>
                 <input inputMode="decimal" value={form.size} onChange={(e) => update('size', e.target.value)} placeholder="100" />
                 {form.sizingMode === 'pct_equity' && <small className={styles.hint}>Con % del capital no se usa: se guarda por si vuelves al monto fijo.</small>}
+                {form.sizingMode !== 'pct_equity' && shown?.maxSizeUsd != null && !errors.size && <small className={styles.hint}>Máximo aprobado: {formatUsd(shown.maxSizeUsd)}. Para más, «Pedir más».</small>}
                 {errors.size && <span className={styles.fieldError}>{errors.size}</span>}
               </label>
               {form.sizingMode === 'pct_equity' && (
@@ -358,6 +397,7 @@ function BotsPage({ selectedAsset }) {
               <label className={styles.field}>
                 <span>Apalancamiento</span>
                 <input inputMode="decimal" value={form.leverage} onChange={(e) => update('leverage', e.target.value)} placeholder="10" />
+                {shown?.maxLeverage != null && !errors.leverage && <small className={styles.hint}>Máximo aprobado: x{shown.maxLeverage}.</small>}
                 {errors.leverage && <span className={styles.fieldError}>{errors.leverage}</span>}
               </label>
               <label className={styles.field}>
@@ -426,7 +466,7 @@ function BotsPage({ selectedAsset }) {
                 <ParityChanges />
               </Notice>
             )}
-            {!selected && (
+            {!selected && parityEnabled && (
               <p className={styles.hint}>Los bots nuevos usan la ejecución nueva: hacen lo mismo que el backtest, con salidas parciales reales y el SL/TP desde el precio de entrada.</p>
             )}
             {botForm.isConflict && <SaveConflict title="La configuración de este bot se guardó desde otro sitio" disabled={botForm.isSaving} onLoadSaved={botForm.loadSaved} onKeepMine={() => save({ overwrite: true })} />}
@@ -450,6 +490,24 @@ function BotsPage({ selectedAsset }) {
         </div>
       </div>
 
+      {botForm.gateBlock && (
+        <GateWaiverSheet
+          key={`${botForm.gateBlock.kind}:${botForm.gateBlock.message}`}
+          block={botForm.gateBlock} asset={botForm.gateBlock.kind === 'create' ? form.asset : selected?.asset}
+          botId={botForm.gateBlock.kind === 'create' ? null : selected?.id}
+          onSubmit={waive} onClose={botForm.clearGateBlock} error={botForm.actionError}
+        />
+      )}
+      {raising && (
+        <RaiseLimitsSheet
+          bot={raising} onClose={() => setRaising(null)}
+          onDone={async (bot) => {
+            setRaising(null);
+            addNotification('success', `Máximos del bot #${bot.id} aprobados`);
+            await loadData();
+          }}
+        />
+      )}
       <ConfirmDialog {...(guard.dialog.open ? guard.dialog : dialog)} />
     </div>
     </LabHome>

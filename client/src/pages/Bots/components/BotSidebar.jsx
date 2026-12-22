@@ -95,7 +95,7 @@ export function BotSidebar({ bots, accounts = [], isLoading = false, selectedBot
                 )}
               </div>
             </div>
-            <span className={styles.itemMeta}>{bot.strategyName} · {versionLabel(bot)}</span>
+            <span className={styles.itemMeta}>{bot.strategyName} · {versionLabel(bot)}{bot.gateExemptReason === 'pre_lab' ? ' · anterior al Laboratorio' : ''}</span>
             <span className={styles.itemSub}>
               {formatAccountIdentity(bot.account)} · {bot.timeframe}
               {bot.runtime?.nextRetryAt ? ` · reintento ${new Date(bot.runtime.nextRetryAt).toLocaleTimeString('es-MX', { hour: '2-digit', minute: '2-digit' })}` : ''}

@@ -23,6 +23,7 @@ const optionsCredentials = require('../services/options/options-credentials.serv
 const optionsAccount = require('../services/options/options-account.service');
 const accountStream = require('../services/options/options-account-stream.service');
 const { describePriceFilterViolation } = require('../services/options/options-order-filters');
+const { num } = require('../utils/num');
 
 const { normalizeOrder } = optionsAccount;
 
@@ -34,12 +35,6 @@ const ORDER_ID_REGEX = /^\d{1,20}$/;
 const CLIENT_ORDER_ID_REGEX = /^[A-Za-z0-9_-]{1,36}$/;
 const DAY_MS = 24 * 60 * 60 * 1000;
 const MAX_TRADE_DAYS = 90;
-
-function num(value) {
-  if (value === null || value === undefined || value === '') return null;
-  const n = Number(value);
-  return Number.isFinite(n) ? n : null;
-}
 
 function parseSymbolParam(value) {
   const symbol = String(value || '').trim().toUpperCase();

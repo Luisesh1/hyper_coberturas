@@ -13,7 +13,7 @@ import {
 } from './botView';
 import {
   EDITOR_MODES, EXIT_OPTIONS, EXPIRY_OPTIONS, MAX_HOLD_OPTIONS, PRESETS, STRIKE_OPTIONS, applyPreset, botSummary, errorMode, exitHelp, exitOf,
-  expiryHelp, expiryOf, maxHoldHelp, maxHoldOf, presetOf, presetTags, strikeHelp, strikeOf, withExit, withExpiry, withMaxHold, withRisk, withStrike,
+  expiryHelp, expiryOf, maxHoldHelp, maxHoldOf, presetOf, presetTags, strikeHelp, strikeOf, trendFilterHelp, withExit, withExpiry, withMaxHold, withRisk, withStrike,
 } from './editorModes';
 import { formatNumber } from '../strategies/common/format';
 import ui from '../strategies/common/ui.module.css';
@@ -345,7 +345,7 @@ export default function BotForm({ open, bot = null, underlying = 'BTC', onCancel
               </p>
             )}
             <p className={styles.summaryBox}>{botSummary(form)}</p>
-            <p className={styles.note}>Un preset fija strike, vencimiento, salida y tiempo máximo (Bot X también el TP mínimo y la señal contraria). El riesgo y las alertas se ajustan en Simple.</p>
+            <p className={styles.note}>Un preset fija strike, vencimiento, salida y tiempo máximo (Bot X también el TP mínimo y la señal contraria; los dos Dejar correr, la banda ATR, la señal contraria, la pérdida diaria máxima y el filtro de tendencia). El riesgo y las alertas se ajustan en Simple.</p>
           </>
         ) : (
         <>
@@ -474,6 +474,11 @@ export default function BotForm({ open, bot = null, underlying = 'BTC', onCancel
                 onChange={(v) => update({ onOpposite: v })}
                 columns={3}
               />
+              <label className={styles.checkRow}>
+                <input type="checkbox" checked={form.trendFilter === true} onChange={(e) => update({ trendFilter: e.target.checked })} />
+                <span>Operar solo a favor de la tendencia diaria</span>
+              </label>
+              <p className={styles.note}>{trendFilterHelp(form)}</p>
             </FieldGroup>
             <p className={styles.summaryBox}>{botSummary(form)}</p>
             <p className={styles.note}>Spread, apalancamiento, límites diarios y avisos mantienen sus valores. Cámbialos en Avanzado.</p>
@@ -607,6 +612,39 @@ export default function BotForm({ open, bot = null, underlying = 'BTC', onCancel
             onChange={(v) => update({ onOpposite: v })}
             columns={3}
           />
+          <label className={styles.checkRow}>
+            <input type="checkbox" checked={form.trendFilter === true} onChange={(e) => update({ trendFilter: e.target.checked })} />
+            <span>Operar solo a favor de la tendencia diaria</span>
+          </label>
+          <p className={styles.note}>{trendFilterHelp(form)}</p>
+          {form.trendFilter === true && (
+            <>
+              <NumberField
+                label="Media rápida de la tendencia"
+                help="Velas diarias cerradas"
+                unit="velas"
+                value={form.trendFastLength}
+                min={2}
+                max={200}
+                step={1}
+                integer
+                error={errors.trendFastLength}
+                onChange={(v) => update({ trendFastLength: v })}
+              />
+              <NumberField
+                label="Media lenta de la tendencia"
+                help="Velas diarias cerradas. Debe ser mayor que la rápida"
+                unit="velas"
+                value={form.trendSlowLength}
+                min={3}
+                max={400}
+                step={1}
+                integer
+                error={errors.trendSlowLength}
+                onChange={(v) => update({ trendSlowLength: v })}
+              />
+            </>
+          )}
         </FieldGroup>
 
         <FieldGroup title="3 · Salidas">

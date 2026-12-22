@@ -13,11 +13,12 @@ const config = require('../src/config');
 const botsService = require('../src/services/bots.service');
 const botRegistry = require('../src/services/bot.registry');
 const { setupLab } = require('./helpers/bot-lab');
+const { mintWebPerson } = require('../src/services/session-actor');
 
 const DATABASE_URL = process.env.BOTS_TEST_DATABASE_URL;
 const skip = !DATABASE_URL && 'BOTS_TEST_DATABASE_URL no definido';
 const INPUT = { strategyId: 1, accountId: 1, asset: 'BTC', timeframe: '1h', sizeUsd: 100, leverage: 1, params: {} };
-const PERSON = { actor: 'person' };
+const PERSON = { actor: mintWebPerson(1) }; // una persona con su sesión web (session-actor.js)
 const OFF = { status: 403, code: 'BOT_PARITY_DISABLED', message: /ejecución nueva.*aún no está activada/ };
 
 test('apagado salvo que valga exactamente true', () => {

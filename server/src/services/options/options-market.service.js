@@ -21,6 +21,8 @@ const { createBinanceOptionsClient } = require('./binance-options.client');
 const { NotFoundError, ValidationError } = require('../../errors/app-error');
 const { hourlyAtr } = require('./options-take-profit');
 const { wilderAtrBands } = require('./options-atr-band-tp');
+const { smaTrend } = require('./options-trend');
+const { num } = require('../../utils/num');
 
 const DEFAULT_TTL_MS = 30_000;
 const METADATA_TTL_MS = 10 * 60_000;
@@ -28,12 +30,6 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 const UNDERLYING_ORDER = ['BTC', 'ETH', 'BNB', 'SOL', 'XRP', 'DOGE'];
 const MONTHS_ES = ['ene', 'feb', 'mar', 'abr', 'may', 'jun', 'jul', 'ago', 'sep', 'oct', 'nov', 'dic'];
 const SYMBOL_REGEX = /^([A-Z0-9]+)-(\d{6})-(\d+(?:\.\d+)?)-([CP])$/;
-
-function num(value) {
-  if (value === null || value === undefined || value === '') return null;
-  const n = Number(value);
-  return Number.isFinite(n) ? n : null;
-}
 
 function positiveOrNull(value) {
   const n = num(value);
@@ -347,6 +343,17 @@ function createOptionsMarketService({
     }, 60_000);
   }
 
+  // Tendencia diaria por cruce de dos medias simples del cierre (velas cerradas).
+  async function getTrend(underlying, { fastLength = 10, slowLength = 55 } = {}) {
+    if (!/^[A-Z0-9]{2,12}$/.test(String(underlying))) throw new ValidationError('Subyacente inválido para la tendencia');
+    // La vela del día en curso viene en la respuesta y no cuenta: margen de sobra.
+    const limit = Math.min(500, Math.max(15, slowLength + 5));
+    return cached(`trend:${underlying}:${fastLength}:${slowLength}`, async () => {
+      const candles = await getClient().getSpotKlines(`${underlying}USDT`, '1d', limit);
+      return smaTrend(candles, { fastLength, slowLength, now: now() });
+    }, 60_000);
+  }
+
   // PRICE_FILTER crudo (cadenas decimales) para validar órdenes manuales con
   // exactitud antes de enviarlas. null si el contrato no está listado.
   async function getPriceFilter(rawSymbol) {
@@ -362,7 +369,7 @@ function createOptionsMarketService({
     cache.clear();
   }
 
-  return { listUnderlyings, getChain, getQuote, getMarks, getTickers, getSpot, getVolatilityInputs, getAtrBand, getPriceFilter, clearCache };
+  return { listUnderlyings, getChain, getQuote, getMarks, getTickers, getSpot, getVolatilityInputs, getAtrBand, getTrend, getPriceFilter, clearCache };
 }
 
 // Instancia por defecto (cliente público sin credenciales).
@@ -381,6 +388,7 @@ module.exports = {
   getSpot: (...args) => defaultService.getSpot(...args),
   getVolatilityInputs: (...args) => defaultService.getVolatilityInputs(...args),
   getAtrBand: (...args) => defaultService.getAtrBand(...args),
+  getTrend: (...args) => defaultService.getTrend(...args),
   getPriceFilter: (...args) => defaultService.getPriceFilter(...args),
   clearCache: () => defaultService.clearCache(),
 };

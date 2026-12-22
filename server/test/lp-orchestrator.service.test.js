@@ -18,6 +18,9 @@ class LpOrchestratorService extends RealLpOrchestratorService {
       rebalanceRepository: { listByProtectedPoolId: async () => [] },
       // El corte es transaccional: sin db fake caería al pool real.
       db: { transaction: async (fn) => fn(undefined) },
+      // Sin redespliegues en curso: que la consulta nunca llegue a pg.
+      redeployRepository: { findLiveForPosition: async () => null },
+      redeployService: { sweepIdle: async () => [] },
       ...deps,
     });
   }
@@ -925,6 +928,31 @@ test('killLp mode keep: prepara close-keep-assets con el payload del orquestador
   // "Missing or invalid parameters" y el usuario no sabe qué pasó.
   assert.ok(result.prepareResult.txPlan[0].to, 'el txPlan debe traer destino');
   assert.ok(result.prepareResult.txPlan[0].data, 'el txPlan debe traer calldata');
+});
+
+test('killLp pasa el slippage elegido al prepare del cierre', async () => {
+  const repo = makeFakeRepo();
+  const id = await bootstrapOrchestrator(repo);
+  const prepareCalls = [];
+  const service = new LpOrchestratorService({
+    lpOrchestratorRepository: repo,
+    positionActionsService: {
+      preparePositionAction: async (args) => {
+        prepareCalls.push(args);
+        return { txPlan: [{ to: '0xnfpm', data: '0xdead' }], estimatedCosts: {} };
+      },
+    },
+    uniswapService: makeFakeUniswapService(basePool()),
+    notifier: makeFakeNotifier(),
+    logger: { warn: () => {}, info: () => {}, error: () => {} },
+    db: fakeDb,
+  });
+
+  await service.killLp({ userId: 1, orchestratorId: id, mode: 'keep', slippageBps: 300 });
+
+  assert.equal(prepareCalls.length, 1);
+  assert.equal(prepareCalls[0].action, 'close-keep-assets');
+  assert.equal(prepareCalls[0].payload.slippageBps, 300);
 });
 
 test('cerrar y archivar: la cadena completa deja el orquestador archivado', async () => {

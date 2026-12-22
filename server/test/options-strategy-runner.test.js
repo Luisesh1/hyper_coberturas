@@ -526,6 +526,37 @@ function withAtrBand(market, { band = { close: SPOT - 100, atr: 400, upper: SPOT
   return market;
 }
 
+test('filtro de tendencia: el runner pide la tendencia diaria solo con el filtro activo y la pasa a la plantilla', async () => {
+  const run = async (params, trend, direction = 'bullish') => {
+    const env = await setup({ template: 'alert_signal', params: { alertIds: [1], ...params } });
+    const calls = [];
+    env.market.getTrend = async (underlying, opts) => {
+      calls.push({ underlying, ...opts });
+      if (trend instanceof Error) throw trend;
+      return trend;
+    };
+    const { produced } = await env.runner.runForSignal(env.strategy, { direction });
+    return { env, produced, calls };
+  };
+  const bearish = { direction: 'bearish', fast: SPOT - 500, slow: SPOT, fastLength: 10, slowLength: 55 };
+
+  const off = await run({}, bearish);
+  assert.equal(off.calls.length, 0, 'sin filtro no se piden velas diarias');
+  assert.ok(off.produced.some((a) => a.type === 'open'));
+
+  const against = await run({ trendFilter: true }, bearish);
+  assert.deepEqual(against.calls, [{ underlying: against.env.strategy.underlying, fastLength: 10, slowLength: 55 }]);
+  assert.deepEqual(against.produced.map((a) => a.reason), ['against_trend']);
+  assert.equal((await against.env.repo.listOpenPositions(against.env.strategy.id, 'shadow')).length, 0);
+
+  const withTrend = await run({ trendFilter: true, trendFastLength: 5, trendSlowLength: 20 }, bearish, 'bearish');
+  assert.deepEqual([withTrend.calls[0].fastLength, withTrend.calls[0].slowLength], [5, 20]);
+  assert.ok(withTrend.produced.some((a) => a.type === 'open'));
+
+  const failed = await run({ trendFilter: true }, new Error('sin velas'));
+  assert.deepEqual(failed.produced.map((a) => a.reason), ['trend_unknown'], 'un fallo de mercado no deja operar');
+});
+
 test('sombra atr_band: la apertura fija y persiste el objetivo una vez; un segundo tick no recalcula', async () => {
   const { repo, runner, market, strategy, clock } = await setup({
     template: 'alert_signal', params: { alertIds: [1], takeProfitMode: 'atr_band', tpMaxGainPct: 200 },

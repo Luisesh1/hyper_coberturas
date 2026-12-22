@@ -258,8 +258,34 @@ function findRevertData(value, seen = new Set()) {
  * Traduce el custom error del revert a `{ code, message }`, o `null` si no
  * lo conocemos (ahi conviene seguir mostrando el mensaje crudo de la wallet).
  */
+// Error(string) del NonfungiblePositionManager de v3 cuando un decrease o un
+// mint dan menos que sus minimos: el precio salio de la banda de slippage.
+const V3_SLIPPAGE_REASON = 'price slippage check';
+const ERROR_STRING_SELECTOR = '0x08c379a0';
+
+function decodeErrorString(data) {
+  if (!data || data.slice(0, 10).toLowerCase() !== ERROR_STRING_SELECTOR || data.length < 10 + 128) return null;
+  const length = Number.parseInt(data.slice(10 + 64, 10 + 128), 16);
+  const hex = data.slice(10 + 128, 10 + 128 + length * 2);
+  if (!Number.isFinite(length) || hex.length !== length * 2) return null;
+  const bytes = new Uint8Array(hex.match(/../g)?.map((byte) => Number.parseInt(byte, 16)) || []);
+  return new TextDecoder().decode(bytes);
+}
+
+function mentionsV3SlippageCheck(err, seen = new Set()) {
+  if (err == null || typeof err !== 'object' || seen.has(err)) return false;
+  seen.add(err);
+  const text = [err.shortMessage, err.message, err.reason, err.details].filter((v) => typeof v === 'string').join(' ').toLowerCase();
+  if (text.includes(V3_SLIPPAGE_REASON)) return true;
+  return mentionsV3SlippageCheck(err.cause, seen) || mentionsV3SlippageCheck(err.error, seen) || mentionsV3SlippageCheck(err.info?.error, seen);
+}
+
 export function describeKnownRevert(err) {
   const data = findRevertData(err);
+  const reason = decodeErrorString(data);
+  if ((reason && reason.toLowerCase().includes(V3_SLIPPAGE_REASON)) || mentionsV3SlippageCheck(err)) {
+    return { code: 'price_moved_beyond_slippage', message: formatFriendlyWalletError('price_moved_beyond_slippage') };
+  }
   if (!data) return null;
   const known = KNOWN_REVERT_SELECTORS[data.slice(0, 10).toLowerCase()];
   if (!known) return null;
@@ -282,6 +308,10 @@ export function formatFriendlyWalletError(code, defaultMessage, detail = null) {
       return 'El plan de transacciones expiró (deadline vencido). Volvé a preparar la acción.';
     case 'v4_maximum_amount_exceeded':
       return 'El pool pidió más tokens de los que autorizó el plan. Volvé a preparar la acción para recotizar.';
+    case 'price_moved_beyond_slippage':
+      return 'El precio del pool se movió más que el slippage elegido desde que se preparó la acción, '
+        + 'así que esta transacción revertiría y no se envió. Volvé a preparar la acción para recotizar '
+        + '(o subí el slippage si el mercado está muy movido).';
     case 'v4_minimum_amount_insufficient':
       return 'El pool devolvería menos tokens que el mínimo del plan (el precio se movió). Volvé a preparar la acción.';
     case 'v4_currency_not_settled':
