@@ -126,7 +126,7 @@ describe('/coberturas: formulario de abrir cobertura', () => {
 
     for (const bad of ['0', '101']) {
       await user.click(screen.getByRole('button', { name: 'Editar porcentaje de auto-exit' }));
-      const pct = screen.getByRole('dialog', { name: 'Editar diferencial automatico' }).querySelector('input');
+      const pct = (await screen.findByRole('dialog', { name: 'Editar diferencial automatico' })).querySelector('input');
       await user.clear(pct);
       await user.type(pct, bad);
       await user.click(screen.getByRole('button', { name: 'Guardar' }));
