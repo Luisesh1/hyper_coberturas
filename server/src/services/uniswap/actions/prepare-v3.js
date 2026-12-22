@@ -62,7 +62,7 @@ const {
   buildClosedPositionPreview,
   appendV3SwapToToken,
   appendFundingSwapTransactions,
-  quoteV3SwapOutRaw,
+  quoteV3Swap,
   loadV3PositionContext,
 } = require('./helpers');
 
@@ -72,13 +72,21 @@ const {
  * conserva la estimacion spot previa.
  */
 async function withQuotedRebalanceSwap(ctx, swap, slippageBps) {
-  const quotedOutRaw = await quoteV3SwapOutRaw({
+  const quote = await quoteV3Swap({
     provider: ctx.provider,
     networkConfig: ctx.networkConfig,
     swap,
     fee: Number(ctx.position.fee),
   });
-  return applyQuotedSwapOut(swap, { quotedOutRaw, slippageBps });
+  const quoted = applyQuotedSwapOut(swap, { quotedOutRaw: quote?.amountOut ?? null, slippageBps });
+  // El swap va por el pool de la propia posicion: el mint que le sigue se
+  // ejecuta al precio que el swap deja, no al de antes.
+  return quoted && quote?.sqrtPriceX96After ? { ...quoted, sqrtPriceX96After: quote.sqrtPriceX96After } : quoted;
+}
+
+/** Precio de referencia del mint de un redespliegue: el que deja el swap previo, o el actual del pool. */
+function redeployMintSqrtPrice(ctx, swap) {
+  return swap?.amountIn > 0n && swap.sqrtPriceX96After ? swap.sqrtPriceX96After : ctx.sqrtPriceX96;
 }
 
 async function prepareIncreaseLiquidity(payload) {
@@ -521,8 +529,7 @@ async function prepareModifyRange(payload) {
     amount1Desired,
     slippageBps: payload.slippageBps,
     recipient: ctx.normalizedWallet,
-    amount0Min: 0n,
-    amount1Min: 0n,
+    referenceSqrtPriceX96: redeployMintSqrtPrice(ctx, swap),
   }));
 
   const slippageCostUsd = estimateSwapValueUsd(ctx, swap) * (Number(payload.slippageBps ?? DEFAULT_SLIPPAGE_BPS) / 10_000);
@@ -626,6 +633,7 @@ async function prepareRebalance(payload) {
     amount1Desired: finalAmount1,
     slippageBps: payload.slippageBps,
     recipient: ctx.normalizedWallet,
+    referenceSqrtPriceX96: redeployMintSqrtPrice(ctx, swap),
   }));
 
   return {

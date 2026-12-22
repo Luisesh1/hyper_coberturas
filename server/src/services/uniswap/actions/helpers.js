@@ -462,7 +462,15 @@ async function appendV3SwapToToken({
  * tiene quoter configurado o si la cotizacion revierte: preferimos el
  * comportamiento anterior a romper el plan entero.
  */
-async function quoteV3SwapOutRaw({ provider, networkConfig, swap, fee }) {
+async function quoteV3SwapOutRaw(options) {
+  return (await quoteV3Swap(options))?.amountOut ?? null;
+}
+
+/**
+ * Como quoteV3SwapOutRaw, pero también devuelve el sqrtPrice que deja el swap
+ * en ese pool (QuoterV2.sqrtPriceX96After), o null si el quoter no lo da.
+ */
+async function quoteV3Swap({ provider, networkConfig, swap, fee }) {
   if (!swap || swap.amountIn <= 0n) return null;
   const quoterAddress = networkConfig?.deployments?.v3?.quoter;
   if (!quoterAddress) return null;
@@ -480,7 +488,9 @@ async function quoteV3SwapOutRaw({ provider, networkConfig, swap, fee }) {
       sqrtPriceLimitX96: 0n,
     });
     const amountOut = BigInt(quoted?.amountOut ?? quoted?.[0] ?? 0n);
-    return amountOut > 0n ? amountOut : null;
+    if (amountOut <= 0n) return null;
+    const after = quoted?.sqrtPriceX96After ?? quoted?.[1] ?? null;
+    return { amountOut, sqrtPriceX96After: after != null && BigInt(after) > 0n ? BigInt(after) : null };
   } catch (err) {
     logger.debug?.('v3_rebalance_quote_failed', {
       network: networkConfig?.id,
@@ -1043,6 +1053,7 @@ module.exports = {
   buildClosedPositionPreview,
   appendV3SwapToToken,
   // Cotizacion de swaps
+  quoteV3Swap,
   quoteV3SwapOutRaw,
   quoteV4SwapOutRaw,
   // Approval

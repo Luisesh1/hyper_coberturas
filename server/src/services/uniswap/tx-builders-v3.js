@@ -10,7 +10,7 @@ const { V3_POSITION_MANAGER_ABI, V3_SWAP_ROUTER_ABI } = require('./abis');
 const { DEFAULT_SLIPPAGE_BPS, getV3SwapRouterAddress } = require('./constants');
 const { encodeTx, deadlineFromNow } = require('./tx-encoders');
 const { amountOutMin } = require('../../domains/uniswap/pools/domain/position-action-math');
-const { decreaseMinimums, normalizeSlippageBps } = require('./liquidity-amounts');
+const { decreaseMinimums, mintMinimums, normalizeSlippageBps } = require('./liquidity-amounts');
 
 const MAX_UINT128 = (1n << 128n) - 1n;
 
@@ -158,8 +158,22 @@ function buildV3MintTx(ctx, {
   recipient,
   amount0Min: overrideAmount0Min,
   amount1Min: overrideAmount1Min,
+  referenceSqrtPriceX96,
   gasEstimate,
 }) {
+  // Con el precio al que se va a ejecutar, los mínimos son los de la banda
+  // ±slippage (revierte si el precio sale de ella). Sin él, el cálculo de
+  // siempre sobre los deseados.
+  const band = referenceSqrtPriceX96 != null
+    ? mintMinimums({
+      sqrtPriceX96: referenceSqrtPriceX96,
+      tickLower,
+      tickUpper,
+      amount0Desired,
+      amount1Desired,
+      slippageBps: normalizeSlippageBps(slippageBps, DEFAULT_SLIPPAGE_BPS),
+    })
+    : null;
   const iface = new ethers.Interface(V3_POSITION_MANAGER_ABI);
   const data = iface.encodeFunctionData('mint', [{
     token0: ctx.token0.address,
@@ -169,8 +183,8 @@ function buildV3MintTx(ctx, {
     tickUpper,
     amount0Desired,
     amount1Desired,
-    amount0Min: overrideAmount0Min ?? amountOutMin(amount0Desired, slippageBps),
-    amount1Min: overrideAmount1Min ?? amountOutMin(amount1Desired, slippageBps),
+    amount0Min: overrideAmount0Min ?? band?.amount0Min ?? amountOutMin(amount0Desired, slippageBps),
+    amount1Min: overrideAmount1Min ?? band?.amount1Min ?? amountOutMin(amount1Desired, slippageBps),
     recipient,
     deadline: deadlineFromNow(),
   }]);

@@ -326,6 +326,31 @@ test('v3 rebalance: el mint respeta la banda ±slippage aunque el peso elegido n
   assertBandMinimum('mint amount1Min', mint.amount1Min, band.amount1, Number(mint.amount1Desired));
 });
 
+// El swap del redespliegue va por el pool de la propia posición y mueve su
+// precio antes del mint: la banda del mint se centra en el precio que deja el
+// swap (QuoterV2.sqrtPriceX96After), no en el de antes.
+test('v3 modify-range: la banda del mint se centra en el precio que deja el swap previo', async () => {
+  const shifted = (SQRT_PRICE_X96 * 1_002_000n) / 1_000_000n; // +0.4 % de precio
+  chain.define(V3_QUOTER, abis.V3_QUOTER_V2_ABI, {
+    quoteExactInputSingle: (params) => [quoteOut(params), shifted, 1n, 100_000n],
+  });
+  try {
+    const plan = await prepareV3.prepareModifyRange({ ...V3_BASE, rangeLowerPrice: 2800, rangeUpperPrice: 3400 });
+    const mint = signedOf(plan).find((tx) => tx.call.fn === 'mint').call.args.params;
+    const { mintMinimums } = require('../../src/services/uniswap/liquidity-amounts');
+    const expected = mintMinimums({
+      sqrtPriceX96: shifted, tickLower: Number(mint.tickLower), tickUpper: Number(mint.tickUpper),
+      amount0Desired: mint.amount0Desired, amount1Desired: mint.amount1Desired, slippageBps: BigInt(SLIPPAGE_BPS),
+    });
+    assert.equal(mint.amount0Min, expected.amount0Min.toString());
+    assert.equal(mint.amount1Min, expected.amount1Min.toString());
+  } finally {
+    chain.define(V3_QUOTER, abis.V3_QUOTER_V2_ABI, {
+      quoteExactInputSingle: (params) => [quoteOut(params), SQRT_PRICE_X96, 1n, 100_000n],
+    });
+  }
+});
+
 for (const [name, liquidity] of [['v4 decrease-liquidity 50%', V4_LIQUIDITY / 2n], ['v4 close-keep-assets', V4_LIQUIDITY]]) {
   test(`${name}: los mínimos del DECREASE_LIQUIDITY salen de la banda y no cuentan las fees`, async () => {
     const [tx] = signedOf(await run(name));
