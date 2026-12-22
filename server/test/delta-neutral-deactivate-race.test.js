@@ -1119,6 +1119,34 @@ test('4e bug 1: una evaluacion normal con la lectura fallando no abre nada ni da
   assert.equal(row.strategyState.positionMissingConsecutiveCount ?? 0, 0);
 });
 
+// Revision money-path m-2: primera lectura vacia y limpia, la relectura falla.
+// Sin la rama `second.error` esa relectura fallida contaba como segunda
+// ausencia y, con una ya acumulada, confirmaba "no hay short".
+test('money-path m-2: primera lectura vacia y la relectura falla: posicion desconocida, el contador no avanza', async () => {
+  const row = pool({ status: 'healthy', lastActualQty: 0.5, positionMissingConsecutiveCount: 1, positionMissingSince: 123 });
+  const ex = fakeExchange(0);
+  const svc = service(row, ex);
+  let reads = 0;
+  const hl = {
+    ...ex.hl,
+    getPosition: async () => {
+      reads += 1;
+      if (reads === 1) return null;
+      throw new Error('ETIMEDOUT');
+    },
+  };
+
+  const obs = await svc._observeHedgePosition({ protection: row, hl, strategyState: row.strategyState });
+
+  assert.equal(reads, 2);
+  assert.equal(obs.positionUnknown, true);
+  assert.equal(obs.positionMissingConfirmed, false);
+  assert.equal(obs.positionMissingConsecutiveCount, 1, 'la relectura fallida no suma una ausencia');
+  assert.equal(obs.positionMissingSince, 123);
+  assert.equal(obs.effectiveActualQty, 0.5, 'se mantiene la ultima cantidad conocida');
+  assert.equal(obs.lastPositionReadSource, 'position_read_failed');
+});
+
 // Revision I-1: la posicion ilegible no pone la fila en el lazo rapido. Solo la
 // posicion esta en duda, no el LP: sin `truthPending` la fila sigue en la
 // cadencia normal (fullEvalMs) y no pide una relectura urgente del LP en cada
