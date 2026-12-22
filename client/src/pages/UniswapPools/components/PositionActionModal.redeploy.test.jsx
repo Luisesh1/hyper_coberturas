@@ -177,4 +177,30 @@ describe('PositionActionModal · redespliegue v3 entre fases', () => {
     expect(await screen.findByText(/La protección sigue en el LP viejo #777/)).toBeTruthy();
     expect(screen.getByText(/volvé a protegerla sobre #888/)).toBeTruthy();
   });
+
+  // Revisión 3 (m-D): el LP nuevo se minteó y la persona lo cerró (quemó)
+  // fuera de la app antes de volver.
+  const BURNED = {
+    alreadyMinted: true, burned: true, newPositionIdentifier: '888', action: 'modify-range', network: 'arbitrum', version: 'v3',
+    walletAddress: WALLET, positionIdentifier: '777', redeploy: { ...REDEPLOY_ROW, phase: 'done' }, finalize: null,
+    protectionMigrated: null,
+  };
+
+  it('con el LP nuevo cerrado fuera de la app, lo dice, dice dónde están los fondos y que la protección sigue en el viejo', async () => {
+    uniswapApi.prepareRedeployMint.mockResolvedValue({ ...BURNED, protectionOnOldLp: true });
+    render(<PositionActionModal action="modify-range" pool={pool} wallet={walletState} pendingRedeploy={REDEPLOY_ROW} onClose={vi.fn()} />);
+    await userEvent.click(screen.getByRole('button', { name: 'Continuar' }));
+    expect(await screen.findByText(/La posición nueva #888 se creó y después se cerró fuera de la app/)).toBeTruthy();
+    expect(screen.getByText(/Los fondos están en tu wallet/)).toBeTruthy();
+    expect(screen.getByText(/La protección sigue en el LP viejo #777/)).toBeTruthy();
+    expect(screen.queryByText(/ya estaba creada/)).toBeNull();
+  });
+
+  it('sin protección, no habla de protección', async () => {
+    uniswapApi.prepareRedeployMint.mockResolvedValue({ ...BURNED, protectionOnOldLp: false });
+    const { container } = render(<PositionActionModal action="modify-range" pool={pool} wallet={walletState} pendingRedeploy={REDEPLOY_ROW} onClose={vi.fn()} />);
+    await userEvent.click(screen.getByRole('button', { name: 'Continuar' }));
+    expect(await screen.findByText(/se cerró fuera de la app/)).toBeTruthy();
+    expect(container.textContent).not.toMatch(/protecci/i);
+  });
 });
