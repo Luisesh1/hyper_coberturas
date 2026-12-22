@@ -78,6 +78,8 @@ function createRedeployService({
   onEvent = () => {},
   findMint = findRedeployMint,
   readFloor = readMintTokenFloor,
+  // Perezoso: finalize carga helpers que también usa este módulo.
+  migrateProtection = (args) => require('./actions/finalize').updateProtectionRecords(args),
   timeoutAbandons = REDEPLOY_TIMEOUT_ABANDONS,
 } = {}) {
   const toDto = (row) => serialize(row, { timeoutAbandons });
@@ -177,11 +179,37 @@ function createRedeployService({
     }
   }
 
+  /**
+   * Cierra como 'done' un redespliegue cuyo LP nuevo se encontró en cadena y
+   * mueve la protección del LP viejo (vacío) al nuevo con el mismo código que
+   * el finalize. Es idempotente: busca las protecciones por el tokenId viejo,
+   * así que un finalize posterior del cliente ya no encuentra nada que mover.
+   * Si falla, el redespliegue queda cerrado igual y se avisa (protectionMigrated
+   * false); con el hash, el finalize del cliente lo vuelve a intentar.
+   */
   async function closeAsDone(row, { tokenId, txHash }) {
     if (txHash && !row.mintTxHash) await repo.setMintTxHash(row.id, txHash, { now: now() });
     const finished = await repo.finish(row.id, { phase: 'done', newPositionIdentifier: String(tokenId), now: now() });
-    if (finished) emit('done', finished);
-    return finished || row;
+    if (!finished) return { row, protectionMigrated: null };
+    let protectionMigrated = true;
+    try {
+      await migrateProtection({
+        userId: row.userId,
+        action: row.action,
+        network: row.network,
+        version: 'v3',
+        walletAddress: row.walletAddress,
+        oldPositionIdentifier: String(row.positionIdentifier),
+        newPositionIdentifier: String(tokenId),
+        txHashes: txHash ? [...row.withdrawTxHashes, txHash] : [...row.withdrawTxHashes],
+        refreshedSnapshot: null,
+      });
+    } catch (err) {
+      protectionMigrated = false;
+      logger.error('uniswap_redeploy_protection_migration_failed', { redeployId: row.id, error: err.message });
+    }
+    emit('done', finished);
+    return { row: finished, protectionMigrated };
   }
 
   /**
@@ -192,7 +220,13 @@ function createRedeployService({
   async function settleFromChain(row) {
     const found = await checkChain(row);
     if (found.status === 'minted') {
-      return { row: await closeAsDone(row, found), tokenId: String(found.tokenId), txHash: found.txHash || row.mintTxHash || null };
+      const closed = await closeAsDone(row, found);
+      return {
+        row: closed.row,
+        protectionMigrated: closed.protectionMigrated,
+        tokenId: String(found.tokenId),
+        txHash: found.txHash || row.mintTxHash || null,
+      };
     }
     if (found.status === 'pending') {
       throw new ConflictError('El mint de la posición nueva está enviado y todavía no se confirmó. Esperá a que se mine antes de volver a intentarlo.', {
@@ -217,6 +251,8 @@ function createRedeployService({
       walletAddress: row.walletAddress,
       newPositionIdentifier: settled.tokenId,
       redeploy: toDto(settled.row),
+      // false: la protección sigue en el LP viejo y hay que volver a protegerla.
+      protectionMigrated: settled.protectionMigrated,
       // Con el hash del mint, el finalize normal migra la protección.
       finalize: settled.txHash ? { txHashes: [...row.withdrawTxHashes, settled.txHash] } : null,
     };
@@ -360,7 +396,7 @@ function createRedeployService({
       // como terminado; con un mint en vuelo o la red caída, a la próxima vuelta.
       const found = await checkChain(row);
       if (found.status === 'minted') {
-        closed.push(toDto(await closeAsDone(row, found)));
+        closed.push(toDto((await closeAsDone(row, found)).row));
         continue;
       }
       if (found.status !== 'none') continue;
