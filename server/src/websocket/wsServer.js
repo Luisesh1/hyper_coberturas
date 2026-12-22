@@ -477,7 +477,10 @@ function createWsServer(httpServer) {
     });
 
     ws.on('error', (err) => {
-      logger.error('ws_client_error', { userId: ws.userId || null, error: err.message });
+      // Un mensaje por encima de maxPayload lo manda el cliente (`ws` ya cerró con 1009):
+      // aviso, no error, para que un script no llene los logs de errores.
+      const tooLarge = err?.code === 'WS_ERR_UNSUPPORTED_MESSAGE_LENGTH';
+      logger[tooLarge ? 'warn' : 'error']('ws_client_error', { userId: ws.userId || null, error: err.message, code: err?.code });
     });
   });
 

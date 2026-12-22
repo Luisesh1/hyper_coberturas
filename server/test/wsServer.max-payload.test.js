@@ -79,3 +79,19 @@ test('un mensaje enorme cierra esa conexion (1009) y las demas siguen', async (t
   healthy.send(JSON.stringify({ type: 'ping' }));
   assert.equal((await nextMessage(healthy)).type, 'pong');
 });
+
+test('un mensaje enorme se anota como aviso, no como error', async (t) => {
+  const logger = require('../src/services/logger.service');
+  const warns = t.mock.method(logger, 'warn', () => {});
+  const errors = t.mock.method(logger, 'error', () => {});
+  const { open } = await startServer(t);
+  const attacker = await open();
+  const closed = once(attacker, 'close');
+  attacker.send('x'.repeat(64 * 1024));
+  await closed;
+  await new Promise((resolve) => { setImmediate(resolve); });
+  assert.deepEqual(errors.mock.calls.map(({ arguments: [message] }) => message).filter((m) => m.startsWith('ws_')), []);
+  const warned = warns.mock.calls.find(({ arguments: [message] }) => message === 'ws_client_error');
+  assert.ok(warned, 'se anota');
+  assert.equal(warned.arguments[1].code, 'WS_ERR_UNSUPPORTED_MESSAGE_LENGTH');
+});
