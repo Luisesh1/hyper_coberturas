@@ -825,31 +825,6 @@ async function loadV3PositionContext({ network, walletAddress, positionIdentifie
   };
 }
 
-async function loadV3DecreaseLiquidityContext({ network, walletAddress, positionIdentifier }) {
-  const networkConfig = getNetworkConfig(network);
-  const provider = getProvider(networkConfig);
-  const normalizedWallet = normalizeAddress(walletAddress, 'walletAddress');
-  const tokenId = String(positionIdentifier);
-  const positionManagerAddress = normalizeAddress(networkConfig.deployments.v3.positionManager, 'positionManager');
-  const pm = onChainManager.getContract({ runner: provider, address: positionManagerAddress, abi: V3_POSITION_MANAGER_ABI });
-
-  const owner = normalizeAddress(await pm.ownerOf(tokenId), 'owner');
-  if (owner.toLowerCase() !== normalizedWallet.toLowerCase()) {
-    throw new ValidationError('La wallet proporcionada no es duena de esta posicion');
-  }
-
-  const position = await pm.positions(tokenId);
-
-  return {
-    networkConfig,
-    provider,
-    normalizedWallet,
-    tokenId,
-    positionManagerAddress,
-    position,
-  };
-}
-
 async function loadV4PositionContext({ network, walletAddress, positionIdentifier }) {
   const networkConfig = getNetworkConfig(network);
   const provider = getProvider(networkConfig);
@@ -1050,7 +1025,6 @@ module.exports = {
   appendFundingSwapTransactions,
   // Context Loaders
   loadV3PositionContext,
-  loadV3DecreaseLiquidityContext,
   loadV4PositionContext,
   loadWalletPoolSnapshot,
 };
