@@ -16,6 +16,7 @@ const db = require('../../db');
 const decisionsRepository = require('../../repositories/strategy-decisions.repository');
 const { evaluateGates } = require('./gates.service');
 const { ValidationError } = require('../../errors/app-error');
+const { cleanDisplayText } = require('../../utils/display-text');
 
 const MIN_WAIVER = 20;
 // Lo que no cuenta como escrito, como en lab.schema.js.
@@ -23,10 +24,14 @@ const INVISIBLE = /[\s\p{Cc}\p{Cf}\p{Co}\p{Z}\p{M}\p{Default_Ignorable_Code_Poin
 
 const visibleLength = (text) => [...String(text ?? '').replace(INVISIBLE, '')].length;
 
-/** null si no viene; el motivo limpio si vale; ValidationError si es corto. */
-function readWaiver(value) {
-  if (value == null || value === '') return null;
-  if (typeof value !== 'string' || visibleLength(value) < MIN_WAIVER) {
+/**
+ * null si no viene; el motivo limpio (sin caracteres de dirección ni invisibles,
+ * cleanDisplayText) si vale; ValidationError si es corto.
+ */
+function readWaiver(input) {
+  if (input == null || input === '') return null;
+  const value = typeof input === 'string' ? cleanDisplayText(input, { lines: true }) : null;
+  if (value == null || visibleLength(value) < MIN_WAIVER) {
     throw new ValidationError(`El motivo de la excepción debe tener al menos ${MIN_WAIVER} caracteres`, {
       fields: [{ field: 'waiverReason', message: `debe tener ${MIN_WAIVER} caracteres visibles como mínimo` }],
     });

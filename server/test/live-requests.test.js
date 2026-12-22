@@ -647,3 +647,24 @@ test('contrato: la forma de los requisitos, la sombra y el bot aprobado es la de
   // Si cambia, hay que regenerarlo (UPDATE_CONTRACTS=1) y ajustar lo que finge e2e/strategy-lab-deploy.spec.js.
   assert.deepEqual(actual, JSON.parse(fs.readFileSync(CONTRACT_FILE, 'utf8')));
 });
+
+test('la nota, el motivo de rechazo y el de la excepción se guardan sin caracteres de dirección ni invisibles', { skip }, async (t) => {
+  const { pool, service, shadowId, person } = await setup(t, { evidence: false });
+  // U+202E da la vuelta a lo que sigue; U+200B y U+2066 no se ven; tantos acentos tapan el texto de alrededor.
+  const { request } = await service.proposeLive(1, { shadowId, note: 'Lista\u202e laer ne\u200b\nsegunda\u2066 línea a\u0301\u0301\u0301\u0301' }, { now: NOW });
+  assert.equal(request.note, 'Lista laer ne\nsegunda línea a\u0301\u0301');
+  const rejected = await service.rejectLive(1, request.id, 'Prefiero\u202e esperar\u200d un poco', { now: NOW });
+  assert.equal(rejected.decisionReason, 'Prefiero esperar un poco');
+  const { request: again } = await service.proposeLive(1, { shadowId }, { now: NOW + (25 * HOUR) });
+  // Sin los invisibles no llega a 20: no vale.
+  await assert.rejects(
+    service.approveLive(1, again.id, { ...APPROVAL, waiverReason: `corto\u202e${'\u2066'.repeat(30)}` }, { actor: person, now: NOW + (25 * HOUR) }),
+    (error) => error.status === 400,
+  );
+  const bot = await service.approveLive(1, again.id, { ...APPROVAL, waiverReason: `\u202e${WAIVER}\u200b` }, { actor: person, now: NOW + (25 * HOUR) });
+  assert.equal(bot.gateExemptReason, 'excepcion');
+  assert.equal((await service.getRequest(1, again.id)).decisionReason, WAIVER);
+  const { rows: [decision] } = await pool.query("SELECT reason FROM strategy_decisions WHERE decision = 'excepcion'");
+  assert.ok(decision.reason.includes(WAIVER));
+  assert.doesNotMatch(decision.reason, /[\u202e\u200b]/);
+});

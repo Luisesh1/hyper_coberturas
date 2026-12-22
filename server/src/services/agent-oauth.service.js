@@ -6,6 +6,7 @@ const repository = require('../repositories/agent-oauth.repository');
 const { AppError, NotFoundError, ValidationError } = require('../errors/app-error');
 const { cleanText } = require('../utils/pg-text');
 const { isAllowedRedirect, isLoopback, isRegisteredRedirect } = require('../utils/oauth-redirects');
+const { cleanDisplayText } = require('../utils/display-text');
 
 /**
  * OAuth 2.1 de los agentes: códigos con PKCE y tokens opacos que solo valen para /mcp.
@@ -117,17 +118,9 @@ async function purgeIfDue(now) {
 
 // ── Registro ─────────────────────────────────────────────────────────────────
 
-/**
- * Sin controles ni caracteres invisibles o de dirección, que permiten falsear el texto, y
- * con dos acentos por letra como mucho: muchos juntos tapan lo que hay alrededor.
- */
+/** En una línea y limpio (cleanDisplayText); sin letras ni números, «Aplicación sin nombre». */
 function cleanClientName(value) {
-  const text = cleanText(typeof value === 'string' ? value : '')
-    .replace(/\s+/g, ' ')
-    .replace(/[\p{C}\p{Default_Ignorable_Code_Point}\u2800]/gu, '')
-    .replace(/(\p{M}{2})\p{M}+/gu, '$1')
-    .replace(/ +/g, ' ')
-    .trim();
+  const text = cleanDisplayText(value).trim();
   const name = [...text].slice(0, MAX_NAME_LENGTH).join('').trim();
   return /[\p{L}\p{N}]/u.test(name) ? name : 'Aplicación sin nombre';
 }

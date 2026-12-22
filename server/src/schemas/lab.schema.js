@@ -8,6 +8,7 @@ const config = require('../config');
 const { CANDLE_LIMITS } = require('../services/lab/candle-sets.service');
 const { PROVIDERS, TIMEFRAME_TO_MS } = require('../services/market-data.service');
 const { ValidationError } = require('../errors/app-error');
+const { cleanDisplayText } = require('../utils/display-text');
 
 const MAX_TEXT = 2_000;
 const MAX_ID = 9_223_372_036_854_775_807n; // bigint de Postgres
@@ -63,10 +64,11 @@ const position = id.transform((value) => Math.min(Number(value), MAX_ROW_ID));
 /** Cuenta antes de mirar cada elemento: una lista enorme no cuesta nada. */
 const listOf = (item, notList, check) => check(z.array(z.unknown(), notList)).pipe(z.array(item));
 
+/** Lo enseña la web a la persona: sin caracteres de dirección ni invisibles (cleanDisplayText). */
 const text = () => z.string()
   .refine((value) => !CONTROL_IN_TEXT.test(value), 'contiene caracteres no válidos')
-  .trim()
-  .max(MAX_TEXT, `debe tener ${MAX_TEXT} caracteres como máximo`);
+  .transform((value) => cleanDisplayText(value, { lines: true }).trim())
+  .pipe(z.string().max(MAX_TEXT, `debe tener ${MAX_TEXT} caracteres como máximo`));
 
 /** El primer problema de unos parámetros, o null. Recorre todos los niveles, hasta un máximo de valores. */
 function findParamsProblem(params) {
