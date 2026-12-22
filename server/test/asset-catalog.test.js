@@ -70,3 +70,16 @@ test('computacion cuantica suma Xanadu, Quantum eMotion, el ETF y las grandes co
     assert.ok(quantum.has(symbol), `falta ${symbol}`);
   }
 });
+
+test('catalogo de Hyperliquid lleva el apalancamiento máximo de cada perpetuo (para elegir los de una cartera)', async (t) => {
+  const httpClient = require('../src/shared/platform/http/http-client');
+  const catalog = require('../src/services/marketdata-providers/asset-catalog');
+  // Sin red: Hyperliquid y Binance contestan aquí.
+  t.mock.method(httpClient, 'post', async () => ({ data: { universe: [{ name: 'BTC', maxLeverage: 40 }, { name: 'NEW' }] } }));
+  t.mock.method(httpClient, 'get', async () => ({ data: { symbols: [] } }));
+  t.after(() => catalog.clearCatalogCache());
+  const assets = await catalog.listCatalogAssets({ refresh: true });
+  const hyperliquid = assets.filter((asset) => asset.datasource === 'hyperliquid');
+  assert.equal(hyperliquid.find((asset) => asset.symbol === 'BTC').maxLeverage, 40);
+  assert.equal(hyperliquid.find((asset) => asset.symbol === 'NEW').maxLeverage, undefined);
+});
