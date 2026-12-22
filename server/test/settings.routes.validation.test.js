@@ -121,8 +121,8 @@ test('PUT /wallet sin privateKey o address responde 400 sin guardar', async (t) 
   assert.equal(set.mock.callCount(), 0);
 });
 
-// HOY: 500 (TypeError en .trim()).
-test('PUT /wallet con privateKey, address o alias que no son texto responde 500 sin guardar', async (t) => {
+// Antes, 500 (TypeError en .trim()).
+test('PUT /wallet con privateKey, address o alias que no son texto responde 400 sin guardar', async (t) => {
   const call = await withApp(t);
   const set = stubWallet(t);
   const cases = [
@@ -133,7 +133,8 @@ test('PUT /wallet con privateKey, address o alias que no son texto responde 500 
   ];
   for (const body of cases) {
     const res = await call('PUT', '/wallet', body);
-    assert.equal(res.status, 500, JSON.stringify(body));
+    assert.equal(res.status, 400, JSON.stringify(body));
+    assert.match(res.json.error, /(privateKey|address|alias) debe ser texto/);
   }
   assert.equal(set.mock.callCount(), 0);
 });
