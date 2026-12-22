@@ -314,3 +314,53 @@ for (const [name, liquidity] of [['v4 decrease-liquidity 50%', V4_LIQUIDITY / 2n
     assertDecreaseMinimums('DECREASE_LIQUIDITY', tx.call.actions.find((a) => a.action === 'DECREASE_LIQUIDITY').params, liquidity);
   });
 }
+
+// --- v4 con hooks: qué hace el decrease según los bits del hook --------------
+//
+// Solo AFTER_REMOVE_LIQUIDITY_RETURNS_DELTA (bit 0) cambia lo que el
+// PositionManager compara con los mínimos: el hook se queda parte del delta
+// del que retira. Esas posiciones ya se rechazan al cargar el contexto
+// (loadV4PositionContext, desde ea5b09e, también en main), antes de construir
+// ninguna tx, así que nunca llegan a firmarse con mínimos. BEFORE_REMOVE_LIQUIDITY
+// o AFTER_REMOVE_LIQUIDITY sin el bit de delta no tocan ese delta: el importe
+// sale del precio del pool, y la banda es justo la protección correcta.
+
+function withV4Hooks(hooks, fn) {
+  const poolKey = { ...V4_POOL_KEY, hooks };
+  const positionInfo = ((BigInt(computeV4PoolId(poolKey)) >> 56n) << 56n) | (int24(TICK_UPPER) << 32n) | (int24(TICK_LOWER) << 8n);
+  chain.define(V4_POSITION_MANAGER, abis.V4_POSITION_MANAGER_ABI, {
+    ownerOf: () => [WALLET],
+    getPoolAndPositionInfo: () => [[NATIVE, USDC, BigInt(FEE), BigInt(TICK_SPACING), hooks], positionInfo],
+    getPositionLiquidity: () => [V4_LIQUIDITY],
+  });
+  return Promise.resolve().then(fn).finally(() => {
+    chain.define(V4_POSITION_MANAGER, abis.V4_POSITION_MANAGER_ABI, {
+      ownerOf: () => [WALLET],
+      getPoolAndPositionInfo: () => [[NATIVE, USDC, BigInt(FEE), BigInt(TICK_SPACING), ethers.ZeroAddress], V4_POSITION_INFO],
+      getPositionLiquidity: () => [V4_LIQUIDITY],
+    });
+  });
+}
+
+// Bits bajos 0x101: AFTER_REMOVE_LIQUIDITY | AFTER_REMOVE_LIQUIDITY_RETURNS_DELTA.
+const HOOK_REMOVE_RETURNS_DELTA = ethers.getAddress('0x1111111111111111111111111111111111110101');
+// Bits bajos 0x300: BEFORE_REMOVE_LIQUIDITY | AFTER_REMOVE_LIQUIDITY, sin delta.
+const HOOK_REMOVE_NO_DELTA = ethers.getAddress('0x2222222222222222222222222222222222220300');
+
+test('v4 con hook que devuelve delta al retirar: se rechaza al cargar, antes de construir txs (como en main)', async () => {
+  await withV4Hooks(HOOK_REMOVE_RETURNS_DELTA, async () => {
+    for (const prepare of [
+      () => prepareV4.prepareDecreaseLiquidityV4({ ...V4_BASE, liquidityPercent: 50 }),
+      () => prepareV4.prepareCloseKeepAssetsV4({ ...V4_BASE }),
+    ]) {
+      await assert.rejects(prepare, /hook que modifica importes de liquidez/);
+    }
+  });
+});
+
+test('v4 con hook de retiro sin delta: el decrease conserva los mínimos de la banda', async () => {
+  await withV4Hooks(HOOK_REMOVE_NO_DELTA, async () => {
+    const [tx] = signedOf(await prepareV4.prepareCloseKeepAssetsV4({ ...V4_BASE }));
+    assertDecreaseMinimums('DECREASE_LIQUIDITY', tx.call.actions.find((a) => a.action === 'DECREASE_LIQUIDITY').params, V4_LIQUIDITY);
+  });
+});
