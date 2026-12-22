@@ -412,3 +412,15 @@ test('cada redespliegue vivo dice cuándo se da por abandonado (y nada si no hay
   t.after(other.uninstall);
   assert.equal((await other.service.recordWithdrawn(WITHDRAWN)).abandonsAt, null);
 });
+
+test('un rango que no cae en el tick spacing del pool o fuera de los límites no se registra', async (t) => {
+  const { service, repo, uninstall } = setup();
+  t.after(uninstall);
+  for (const bad of [
+    { tickLower: WITHDRAWN.tickLower + 3 },
+    { tickLower: -887280, tickUpper: WITHDRAWN.tickUpper },
+  ]) {
+    await assert.rejects(service.recordWithdrawn({ ...WITHDRAWN, ...bad }), { name: 'ValidationError', message: /rango/i }, JSON.stringify(bad));
+  }
+  assert.equal(repo.rows.length, 0);
+});
