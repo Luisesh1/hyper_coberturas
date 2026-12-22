@@ -3,7 +3,7 @@ import {
   activeOps,
   budgetSummary,
   botDirections, buildBotKpis, buildBotPayload, normalizeAlert, buildMapping, filterSignals, initialBotForm,
-  describeParams, maxHoldText, coveredList, botStatus, flowSteps, feeSummary, ladder, signalFeeText, formatCountdown, perSignalBudget, statusLabel, latestSignal, normalizeBot, normalizeSignals, signalStats, quantityPremiumWarning, takeProfitModesFor, validateBotForm, withStructure, withTakeProfitMode,
+  describeParams, maxHoldText, coveredList, botStatus, flowSteps, feeSummary, ladder, signalFeeText, formatCountdown, perSignalBudget, statusLabel, latestSignal, normalizeBot, normalizeSignals, signalStats, quantityPremiumWarning, uptimeText, takeProfitModesFor, validateBotForm, withStructure, withTakeProfitMode,
 } from './botView';
 
 describe('buildMapping', () => {
@@ -687,5 +687,23 @@ describe('operaciones activas de la tarjeta', () => {
     expect(activeOps({ mode: 'shadow', openPositions })).toEqual({ count: 2, max: null });
     expect(activeOps({ mode: 'paused', openPositions })).toEqual({ count: 2, max: null });
     expect(activeOps({ mode: 'shadow' })).toEqual({ count: 0, max: null });
+  });
+});
+
+describe('tiempo activo del bot desde su creación', () => {
+  const NOW = Date.UTC(2026, 11, 22, 12, 0, 0);
+  const MIN = 60000, H = 3600000, D = 86400000;
+  it('usa las dos unidades mayores', () => {
+    expect(uptimeText(NOW - 30000, NOW)).toBe('menos de 1 min');
+    expect(uptimeText(NOW - 45 * MIN, NOW)).toBe('45 min');
+    expect(uptimeText(NOW - (3 * H + 20 * MIN), NOW)).toBe('3 h 20 min');
+    expect(uptimeText(NOW - 5 * H, NOW)).toBe('5 h');
+    expect(uptimeText(NOW - (4 * D + 7 * H + 50 * MIN), NOW)).toBe('4 d 7 h');
+    expect(uptimeText(NOW - 12 * D, NOW)).toBe('12 d');
+  });
+  it('sin fecha válida o en el futuro no dice nada', () => {
+    expect(uptimeText(null, NOW)).toBeNull();
+    expect(uptimeText('x', NOW)).toBeNull();
+    expect(uptimeText(NOW + H, NOW)).toBeNull();
   });
 });
