@@ -9,6 +9,7 @@ const { CANDLE_LIMITS } = require('../services/lab/candle-sets.service');
 const { PROVIDERS, TIMEFRAME_TO_MS } = require('../services/market-data.service');
 const { ValidationError } = require('../errors/app-error');
 const { cleanDisplayText } = require('../utils/display-text');
+const { MAX_TRADES_LIMIT, PORTFOLIO_ASSETS, portfolioProblems } = require('../services/lab/portfolio-plan');
 
 const MAX_TEXT = 2_000;
 const MAX_ID = 9_223_372_036_854_775_807n; // bigint de Postgres
@@ -124,8 +125,21 @@ function checkPeriod({ from, to, timeframe }, maxCandles, ctx, hint = '') {
   else if (candles > maxCandles) fail('from', `se admiten ${maxCandles} velas como máximo y el periodo pedido tiene ${candles}${hint}`);
 }
 
-const runConfig = ({ asset, datasource }) => z.strictObject({
-  asset: z.string().trim().regex(asset, 'no es un activo válido').refine((value) => !isPath(value), 'no es un activo válido'),
+const assetName = (pattern) => z.string().trim().regex(pattern, 'no es un activo válido').refine((value) => !isPath(value), 'no es un activo válido');
+const tradesLimit = () => {
+  const message = `debe ser un entero entre 1 y ${MAX_TRADES_LIMIT}`;
+  return z.number({ error: message }).int(message).min(1, message).max(MAX_TRADES_LIMIT, message).nullish();
+};
+
+/** `portfolio`: admite además los campos de una cartera, y `asset` deja de ser obligatorio (lo mira quien la usa). */
+const runConfig = ({ asset, datasource, portfolio = false }) => z.strictObject({
+  asset: portfolio ? assetName(asset).optional() : assetName(asset),
+  ...(portfolio && {
+    assets: listOf(assetName(asset), 'debe ser una lista de activos', (list) => list.max(PORTFOLIO_ASSETS.max, `admite ${PORTFOLIO_ASSETS.max} activos como máximo`)).optional(),
+    accountUsd: upTo(1e9),
+    maxOpenTrades: tradesLimit(),
+    maxRiskTrades: tradesLimit(),
+  }),
   timeframe: oneOf(Object.keys(TIMEFRAME_TO_MS)),
   datasource,
   from: instant,
@@ -147,7 +161,7 @@ const createExperimentSchema = z.strictObject({
   versionId: id.nullish(),
   strategyId: id.nullish(),
   hypothesis: text().nullish(),
-  kind: z.enum(['single', 'sweep', 'walk_forward'], 'debe ser single, sweep o walk_forward').optional(),
+  kind: z.enum(['single', 'sweep', 'walk_forward', 'portfolio'], 'debe ser single, sweep, walk_forward o portfolio').optional(),
   // Se comprueban contra los parámetros de la estrategia al crear (sweeps.js).
   ranges: z.record(z.string().max(40), z.unknown(), 'debe ser un objeto').optional(),
   windows: z.number().int().min(1).max(12).optional(),
@@ -155,6 +169,7 @@ const createExperimentSchema = z.strictObject({
   config: runConfig({
     asset: /^[A-Za-z0-9:@_./-]{1,40}$/,
     datasource: z.literal('hyperliquid', 'los experimentos solo usan velas de hyperliquid').optional(),
+    portfolio: true,
   }),
   params,
   repeat: z.boolean('debe ser true o false').optional(),
@@ -168,6 +183,21 @@ const createExperimentSchema = z.strictObject({
   }
   if (input.kind === 'walk_forward' && input.windows == null) {
     ctx.addIssue({ code: 'custom', path: ['windows'], message: 'indica cuántas ventanas, de 1 a 12' });
+  }
+  const fail = (field, message) => ctx.addIssue({ code: 'custom', path: ['config', field], message });
+  if (input.kind === 'portfolio') {
+    if (input.ranges != null || input.windows != null || input.trainPct != null) {
+      ctx.addIssue({ code: 'custom', path: ['kind'], message: 'una cartera no admite ranges, windows ni trainPct' });
+    }
+    const { from, to, timeframe } = input.config;
+    const candles = Math.max(0, Math.floor((to - from) / TIMEFRAME_TO_MS[timeframe]));
+    checkPeriod(input.config, Infinity, ctx);
+    for (const { field, message } of portfolioProblems(input.config, { candles, maxCandles: config.lab.maxCandles })) fail(field, message);
+    return;
+  }
+  if (input.config.asset == null) fail('asset', 'es obligatorio');
+  for (const field of ['assets', 'accountUsd', 'maxOpenTrades', 'maxRiskTrades']) {
+    if (input.config[field] != null) fail(field, 'solo vale en una cartera (kind portfolio)');
   }
   checkPeriod(input.config, config.lab.maxCandles, ctx);
 });

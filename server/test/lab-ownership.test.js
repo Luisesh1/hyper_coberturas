@@ -66,6 +66,7 @@ const CASES = {
   'GET /indicators/': { kind: 'list' },
   'GET /lab/experiments': { kind: 'list' },
   'GET /lab/experiments/:id': { path: ({ experiment }) => `/lab/experiments/${experiment}` },
+  'GET /lab/experiments/:id/portfolio': { path: ({ portfolio }) => `/lab/experiments/${portfolio}/portfolio` },
   'GET /lab/runs/:id': { path: ({ run }) => `/lab/runs/${run}` },
   'POST /lab/runs/:id/version': { path: ({ run }) => `/lab/runs/${run}/version` },
   'GET /lab/versions/:id/sweep': { path: ({ version }) => `/lab/versions/${version}/sweep` },
@@ -215,11 +216,17 @@ async function setup(t, role) {
     (user_id,shadow_id,strategy_id,strategy_version_id,asset,timeframe,config_json,status,created_at,expires_at,kind,bot_id,shadow_values_json)
     VALUES (1,$1,1,$2,'BTC','1h','{"sizeUsd":100,"leverage":1,"maxDailyLossUsd":10}','pending',$3,$4,'raise',$5,'{}') RETURNING id`,
   [shadowRow.id, bot.version.id, Date.now(), Date.now() + 86_400_000, bot.id]);
+  // Una cartera ya combinada (su alta y su cálculo se prueban en lab-portfolio-runs.test.js).
+  const { rows: [portfolioRow] } = await pool.query(`INSERT INTO experiments
+    (user_id,strategy_id,strategy_version_id,kind,config_json,status,created_at,portfolio_json,portfolio_detail_json)
+    VALUES (1,1,$1,'portfolio','{"assets":["BTC","ETH"]}','completed',1,'{}','{"equitySeries":[],"operations":[]}') RETURNING id`, [bot.version.id]);
   const foreign = {
+    portfolio: portfolioRow.id,
     strategy: 1, version: bot.version.id, version2: version2.id, bot: bot.id, indicator: indicator.id, account: 1, experiment, run, run2,
     shadow: shadowRow.id, liveRequest: liveRequest.id, raiseRequest: raiseRow.id, own,
   };
   const missing = {
+    portfolio: 900013,
     strategy: 900001, version: 900002, version2: 900003, bot: 900004, indicator: 900005, account: 900006, experiment: 900007, run: 900008, run2: 900009,
     shadow: 900010, liveRequest: 900011, raiseRequest: 900012, own,
   };

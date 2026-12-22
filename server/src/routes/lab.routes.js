@@ -68,6 +68,12 @@ router.get('/runs/:id', abortable(async (req, res, signal) => {
   await respondWithRead(res, { userId, signal }, async () => presentRun(await experimentsService.getRun(userId, req.params.id)));
 }));
 
+// Curva y operaciones de la cuenta de una cartera: también pesan, por los mismos turnos.
+router.get('/experiments/:id/portfolio', abortable(async (req, res, signal) => {
+  const { userId } = req.user;
+  await respondWithRead(res, { userId, signal }, async () => experimentsService.getPortfolioDetail(userId, req.params.id));
+}));
+
 // Qué se puede barrer de una versión: lo usa el formulario del barrido.
 router.get('/versions/:id/sweep', asyncHandler(async (req, res) => {
   const data = await experimentsService.getSweepParams(req.user.userId, req.params.id);

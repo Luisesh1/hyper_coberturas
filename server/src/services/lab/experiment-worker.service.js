@@ -34,6 +34,8 @@ const TIMINGS = {
   maxFreeRetries: 20,
   // También puede ser culpa del script, y cada vez lo ejecuta entero: unos 2 minutos y medio.
   maxOutdatedRetries: 5,
+  // Cada cuánto se miran las carteras sin combinar (tras un reinicio, por ejemplo).
+  combineCheckMs: 30_000,
 };
 const BENCHMARK_POINTS = 200;
 // Velas de las pruebas de un barrido o walk-forward: todas usan las mismas, y se
@@ -106,7 +108,13 @@ function createExperimentWorker({
   timings,
   // Al acabar una prueba de walk-forward, pone las de prueba que ya se puedan hacer.
   advanceWalkForward = (experimentId) => require('./experiments.service').advanceWalkForward(experimentId),
+  // Al acabar el último tramo de una cartera, calcula y guarda el combinado. Por defecto,
+  // con el mismo repositorio, versiones, avisos y registro que el trabajador.
+  portfolios: ownPortfolios,
 } = {}) {
+  const portfolios = ownPortfolios ?? require('./portfolio-runs.service').createPortfolioRuns({
+    repository, versions, events, logger,
+  });
   const times = { ...TIMINGS, ...timings };
   const { concurrency, leaseMs, maxAttempts } = config;
   const jobs = new Map(); // reserva -> { run, controller, isStopping, done }
@@ -125,6 +133,7 @@ function createExperimentWorker({
   let runnerBusy = null;
   let frozenReason = 'La máquina está ocupada'; // motivo de la última congelación propia
   let loading = Promise.resolve();
+  let combineCheckedAt = 0;
   const sharedSets = new Map(); // clave -> { set: Promise, until }
 
   const sleep = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });
@@ -168,7 +177,8 @@ function createExperimentWorker({
    * del mismo experimento y periodo. Un periodo sin cerrar (parcial) no: cambia.
    */
   function loadShared(run, request, signal) {
-    if (run.kind === 'single') return loadInTurn(request, signal);
+    // Los tramos de una cartera son de activos distintos: no hay nada que compartir.
+    if (run.kind === 'single' || run.kind === 'portfolio') return loadInTurn(request, signal);
     const now = Date.now();
     for (const [key, entry] of sharedSets) if (entry.until <= now) sharedSets.delete(key);
     const key = JSON.stringify([run.experimentId, request]);
@@ -287,11 +297,35 @@ function createExperimentWorker({
    * lo hará la siguiente que acabe; no lanza.
    */
   async function advance(run) {
+    if (run.kind === 'portfolio') {
+      await combine(run.experimentId);
+      return;
+    }
     if (run.kind !== 'walk_forward') return;
     try {
       await advanceWalkForward(run.experimentId);
     } catch (error) {
       logger.warn('lab_walk_forward_advance_failed', { experimentId: run.experimentId, error: error.message });
+    }
+  }
+
+  /** El combinado de una cartera; si falla, lo intenta el sondeo siguiente. No lanza. */
+  async function combine(experimentId) {
+    try {
+      await portfolios.combine(experimentId);
+    } catch (error) {
+      logger.warn('lab_portfolio_combine_failed', { experimentId, error: error.message });
+    }
+  }
+
+  /** Las carteras que quedaron sin combinar, como mucho cada combineCheckMs. No lanza. */
+  async function combinePending() {
+    if (Date.now() - combineCheckedAt < times.combineCheckMs) return;
+    combineCheckedAt = Date.now();
+    try {
+      await portfolios.combinePending();
+    } catch (error) {
+      logger.warn('lab_portfolio_combine_failed', { error: error.message });
     }
   }
 
@@ -433,6 +467,7 @@ function createExperimentWorker({
       // tiene en marcha. Si tampoco puede ahora, lanza y no recupera nada.
       await Promise.all([...jobs.values()].map(renew));
       await recover();
+      await combinePending();
       if (!await waitForRunner() || !started) return;
       if (!await hasRunnerRoom() || !started) return;
       // null también puede ser «todo está bloqueado ahora»: se vuelve a mirar.
@@ -489,6 +524,7 @@ function createExperimentWorker({
     if (started) return;
     started = true;
     stopping = new AbortController();
+    combineCheckedAt = 0;
     idleMs = times.pollMinMs;
     pausedUntil = Date.now() + times.initialDelayMs;
     schedule();
