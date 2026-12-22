@@ -130,6 +130,29 @@ test('stop_shadow espera a una revocación en curso y, revocada la aplicación, 
   assert.deepEqual(await status(own.id), { status: 'stopped', by: null });
 });
 
+test('stop_shadow solo detiene las sombras que inició esa aplicación: las de la persona y las de otra, no', { skip }, async (t) => {
+  const { pool, ana, connect } = await start(t);
+  const shadowRuntime = require('../src/services/lab/shadow-runtime');
+  const app = await connect(ana, ALL);
+  const other = await connect(ana, ALL);
+  const mine = await app.ok('start_shadow', { versionId: 1001, idempotencyKey: 'propia', ...SHADOW });
+  const theirs = await other.ok('start_shadow', { versionId: 1001, idempotencyKey: 'ajena', ...SHADOW });
+  const own = await shadowRuntime.startShadow(ana, { versionId: 1001, ...SHADOW });
+  const status = async (id) => (await pool.query('SELECT status FROM bot_instances WHERE id = $1', [id])).rows[0].status;
+
+  for (const id of [own.id, theirs.shadowId]) {
+    const error = await app.fails('stop_shadow', { shadowId: id });
+    assert.equal(error.code, 'SHADOW_NOT_STARTED_BY_APP');
+    assert.match(error.message, /no la inició esta aplicación/);
+    assert.equal(await status(id), 'active');
+  }
+  // Ya detenida por la persona, tampoco: no es suya.
+  await shadowRuntime.stopShadow(ana, own.id);
+  assert.equal((await app.fails('stop_shadow', { shadowId: own.id })).code, 'SHADOW_NOT_STARTED_BY_APP');
+  assert.equal((await app.ok('stop_shadow', { shadowId: mine.shadowId })).status, 'stopped');
+  assert.equal(await status(theirs.shadowId), 'active');
+});
+
 test('propose_live justo después de un rechazo devuelve el motivo: 24 h sin volver a pedirlo desde la aplicación', { skip }, async (t) => {
   const { ana, connect } = await start(t);
   const liveRequests = require('../src/services/lab/live-requests.service');

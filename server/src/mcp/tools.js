@@ -667,7 +667,7 @@ const TOOLS = {
   },
   stop_shadow: {
     title: 'Detener una sombra', scope: 'research', hints: { ...WRITE, destructiveHint: true, idempotentHint: true }, audited: true,
-    description: 'Detiene una sombra, también si la inició la persona. Lo que hizo se conserva como evidencia. Una ya detenida no cambia. Solo sombras: un bot real no se toca desde aquí.',
+    description: 'Detiene una sombra que inició esta aplicación; las de la persona o de otra aplicación solo las detiene la persona, desde la web (SHADOW_NOT_STARTED_BY_APP). Lo que hizo se conserva como evidencia. Una ya detenida no cambia. Solo sombras: un bot real no se toca desde aquí.',
     input: z.strictObject({ shadowId: id('Id de la sombra.') }),
     run: stopShadow,
   },

@@ -238,6 +238,16 @@ async function stop(userId, botId, now, { grantId = null } = {}) {
     let stoppedBy = null;
     if (grantId != null) {
       await agentActivity.lockLiveGrant(client, grantId);
+      // Una aplicación solo detiene las que inició ella: las de la persona y las de otra, no.
+      const { rows: [shadow] } = await client.query(
+        `SELECT b.created_by_grant_id FROM bot_instances b WHERE b.user_id = $1 AND b.id = $2 AND ${SHADOW}`,
+        [userId, botId]
+      );
+      if (shadow && Number(shadow.created_by_grant_id) !== Number(grantId)) {
+        throw new AppError('Esta sombra no la inició esta aplicación: solo la persona puede detenerla, desde la web.', {
+          status: 403, code: 'SHADOW_NOT_STARTED_BY_APP',
+        });
+      }
       const { rows: [grant] } = await client.query('SELECT client_name FROM agent_grants WHERE user_id = $1 AND id = $2', [userId, grantId]);
       stoppedBy = { grantId, app: grant?.client_name ?? null };
     }

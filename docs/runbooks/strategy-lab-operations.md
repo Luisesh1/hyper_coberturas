@@ -29,8 +29,10 @@ ninguna migración para un bot que esté en marcha.
     luego no coincidió, o no llegó a publicarse.
 - Si falta el funding de alguna hora con la posición abierta,
   `funding.complete = false` y esa sombra **no cuenta** para pasar a real.
-- Detenerla (web o `stop_shadow`) conserva todo como evidencia. Si la detuvo una
-  aplicación, queda `stoppedBy` con su nombre y la tarjeta dice «La detuvo «App»».
+- Detenerla (web o `stop_shadow`) conserva todo como evidencia. Una aplicación solo
+  detiene las que inició ella (`created_by_grant_id`); las de la persona o de otra
+  aplicación dan `SHADOW_NOT_STARTED_BY_APP` (403). Si la detuvo una aplicación,
+  queda `stoppedBy` con su nombre y la tarjeta dice «La detuvo «App»».
 - Ver cómo van: la pestaña Despliegue, o `get_shadows` (MCP, permiso `read`).
 
 Consultas útiles (solo lectura):
@@ -154,8 +156,8 @@ De menos a más:
    ```
 
    (Los paréntesis importan: sin ellos saldrían también bots pausados.)
-4. **Detener sombras** si molestan (CPU, cupo de la API): desde Despliegue, o
-   `stop_shadow`. Se conservan como evidencia.
+4. **Detener sombras** si molestan (CPU, cupo de la API): desde Despliegue (todas),
+   o `stop_shadow` (solo las que inició esa aplicación). Se conservan como evidencia.
 5. **Cortar las aplicaciones:** Ajustes › Acceso de agentes, o la emergencia de
    `strategy-lab-mcp.md` § 6.1.
 6. **Volver a una versión anterior del código:** `bots-parity-rollback.md`. Antes de
