@@ -25,13 +25,13 @@ const ABANDON_TEXT = {
     confirm: 'No se crea la posición nueva: se apaga la protección y se cierra el hedge de este LP.',
     confirmButton: 'Sí, cerrar el hedge y dejar los fondos',
     deadline: 'se apaga la protección y se cierra el hedge',
-    noDeadline: 'La protección sigue activa hasta que continúes o dejes los fondos en la wallet.',
+    noDeadline: 'El hedge sigue abierto (paga funding y no se reajusta) hasta que continúes o dejes los fondos en la wallet.',
   },
   protection_stays: {
     confirm: 'No se crea la posición nueva. La protección de este LP no se toca: el hedge sigue abierto. Si ya no lo querés, desactivala desde la protección.',
     confirmButton: 'Sí, dejar los fondos en la wallet',
     deadline: 'la protección no se toca y el hedge sigue abierto',
-    noDeadline: 'La protección sigue activa hasta que continúes o dejes los fondos en la wallet.',
+    noDeadline: 'El hedge sigue abierto (paga funding y no se reajusta) hasta que continúes o dejes los fondos en la wallet.',
   },
   none: {
     confirm: 'No se crea la posición nueva.',

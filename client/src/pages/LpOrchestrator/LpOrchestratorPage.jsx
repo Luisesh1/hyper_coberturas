@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { useSearchParams } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import { settingsApi, lpOrchestratorApi, uniswapApi } from '../../services/api';
 import { useWalletConnection, useWalletState } from '../../hooks/useWalletConnection';
 import { useConfirmAction } from '../../hooks/useConfirmAction';
@@ -18,6 +18,7 @@ import AdoptLpWizard from '../../features/lp-adopt/AdoptLpWizard';
 import CreateOrchestratorChooser from '../../features/lp-adopt/CreateOrchestratorChooser';
 import { wizardDefaultsFromPlan } from '../../features/cross-chain-funding/ResumePlanCard';
 import SmartAddLiquidityModal from '../UniswapPools/components/SmartAddLiquidityModal';
+import PendingRedeploysBanner from '../UniswapPools/components/PendingRedeploysBanner';
 import WalletConnectSetupModal from '../../components/shared/WalletConnectSetupModal';
 import { formatUsd } from '../UniswapPools/utils/pool-formatters';
 import { formatApiError } from '../../utils/errorFormatter';
@@ -58,6 +59,7 @@ export default function LpOrchestratorPage() {
   const [editConfigFor, setEditConfigFor] = useState(null);
   const [resolvingIssueId, setResolvingIssueId] = useState(null);
   const [searchParams, setSearchParams] = useSearchParams();
+  const navigate = useNavigate();
   const [highlightedId, setHighlightedId] = useState(null);
   const { dialog, confirm } = useConfirmAction();
   const walletConn = useWalletConnection();
@@ -700,6 +702,11 @@ export default function LpOrchestratorPage() {
           </div>
         </div>
       )}
+
+      {/* Un redespliegue v3 a medio camino tapa el "LP no encontrado" del
+          orquestador mientras siga vivo (sin plazo): que se vea también aquí.
+          Se continúa (o se dejan los fondos) en Pools de Uniswap. */}
+      <PendingRedeploysBanner onContinue={() => navigate('/uniswap-pools')} actionLabel="Ir a Pools de Uniswap" />
 
       {!accounts.length && (
         <div className={styles.notice}>
