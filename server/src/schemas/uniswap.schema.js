@@ -220,6 +220,11 @@ const redeployWithdrawnSchema = z.object({
   txHashes: z.array(z.string().regex(/^0x[0-9a-fA-F]{64}$/)).min(1).max(10),
 });
 
+// Fase 2: el slippage es opcional (por defecto, el de la fase 1).
+const redeployPrepareMintSchema = z.object({
+  slippageBps: z.number().int().min(1).max(5000).optional(),
+});
+
 const positionActionFinalizeSchema = z.object({
   network: z.string().min(1),
   version: z.enum(['v3', 'v4']),
@@ -271,6 +276,7 @@ const smartCreateFundingPlanSchema = z.object({
 module.exports = {
   slippageBpsField,
   redeployWithdrawnSchema,
+  redeployPrepareMintSchema,
   createProtectedPoolSchema,
   scanPoolsSchema,
   claimFeesPrepareSchema,

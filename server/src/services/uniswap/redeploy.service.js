@@ -123,8 +123,19 @@ function createRedeployService({
     return row;
   }
 
-  async function prepareMint({ userId, id }) {
+  // Tras un mint revertido la persona puede pedir otra banda: el slippage de
+  // la fase 1 es solo el valor por defecto.
+  function resolveSlippageBps(row, slippageBps) {
+    if (slippageBps === undefined || slippageBps === null) return row.slippageBps;
+    if (!Number.isInteger(slippageBps) || slippageBps < 1 || slippageBps > 5000) {
+      throw new ValidationError('slippageBps debe ser un entero entre 1 y 5000');
+    }
+    return slippageBps;
+  }
+
+  async function prepareMint({ userId, id, slippageBps: slippageOverride }) {
     const row = await loadLive(userId, id);
+    const slippageBps = resolveSlippageBps(row, slippageOverride);
     const ctx = await loadV3PositionContext({
       network: row.network, walletAddress: row.walletAddress, positionIdentifier: row.positionIdentifier,
     });
@@ -148,7 +159,7 @@ function createRedeployService({
       tickUpper: row.tickUpper,
       amount0Desired: available.amount0Raw,
       amount1Desired: available.amount1Raw,
-      slippageBps: BigInt(row.slippageBps),
+      slippageBps: BigInt(slippageBps),
     });
 
     const txPlan = [];
@@ -192,7 +203,7 @@ function createRedeployService({
             amount0Raw: (available.amount0Raw - minimums.amount0Desired).toString(),
             amount1Raw: (available.amount1Raw - minimums.amount1Desired).toString(),
           },
-          slippageBps: row.slippageBps,
+          slippageBps,
         },
       },
       requiresApproval,

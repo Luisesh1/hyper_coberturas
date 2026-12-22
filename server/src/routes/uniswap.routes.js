@@ -29,6 +29,7 @@ const {
   smartCreateSuggestSchema,
   smartCreateFundingPlanSchema,
   redeployWithdrawnSchema,
+  redeployPrepareMintSchema,
 } = require('../schemas/uniswap.schema');
 const claimFeesService = require('../services/uniswap-claim-fees.service');
 const positionActionsService = require('../services/uniswap-position-actions.service');
@@ -251,8 +252,10 @@ router.get('/redeploys', asyncHandler(async (req, res) => {
   res.json({ success: true, data });
 }));
 
-router.post('/redeploys/:id/prepare-mint', asyncHandler(async (req, res) => {
-  const data = await redeployService.prepareMint({ userId: req.user.userId, id: requireIntParam(req, 'id') });
+router.post('/redeploys/:id/prepare-mint', validate(redeployPrepareMintSchema), asyncHandler(async (req, res) => {
+  const args = { userId: req.user.userId, id: requireIntParam(req, 'id') };
+  if (req.body?.slippageBps !== undefined) args.slippageBps = req.body.slippageBps;
+  const data = await redeployService.prepareMint(args);
   res.json({ success: true, data });
 }));
 
