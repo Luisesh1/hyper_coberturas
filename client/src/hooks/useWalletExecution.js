@@ -25,15 +25,16 @@ export const WALLET_EXECUTION_STATE = {
   NEEDS_RECONCILE: 'needs_reconcile',
 };
 
-// Txs de LP que llevan mínimos por slippage (retiros, cierres y mints): si se
-// minan con el precio ya fuera de la banda, revierten. El receipt no dice el
-// motivo, pero es la causa probable y la persona tiene que saber qué hacer.
+// Retiros de LP que llevan mínimos de la banda ±slippage: si se minan con el
+// precio ya fuera de la banda, revierten. El receipt no dice el motivo, pero
+// es la causa probable y la persona puede subir el slippage al reintentar
+// (el modal muestra el campo también tras el error). El mint v3 no entra: el
+// del redespliegue se firma todavía sin mínimos.
 const SLIPPAGE_GUARDED_KINDS = new Set([
   'decrease_liquidity',
   'decrease_liquidity_v4',
   'close_keep_assets_v4',
   'close_to_usdc_v4_withdraw',
-  'mint_position',
 ]);
 
 function buildExecutionError(code, message, extra = {}) {

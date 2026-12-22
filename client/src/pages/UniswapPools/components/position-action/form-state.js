@@ -152,6 +152,7 @@ export function buildPayload(action, formState) {
         poolId: formState.poolId || undefined,
         tickSpacing: formState.tickSpacing ? Number(formState.tickSpacing) : undefined,
         hooks: formState.hooks || undefined,
+        slippageBps: Number(formState.slippageBps || 100),
       };
     default:
       return formState;
