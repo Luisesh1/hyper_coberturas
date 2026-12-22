@@ -551,6 +551,61 @@ test('POST /api/uniswap/close-to-usdc/prepare delega al coordinador de acciones'
   }
 });
 
+async function postCloseKeepAssetsPrepare(body) {
+  const originalValidateSessionToken = authService.validateSessionToken;
+  const originalPrepare = positionActionsService.preparePositionAction;
+  const calls = [];
+  authService.validateSessionToken = async () => buildSessionUser();
+  positionActionsService.preparePositionAction = async (payload) => {
+    calls.push(payload);
+    return { action: 'close-keep-assets', txPlan: [] };
+  };
+  const server = http.createServer(app);
+  const baseUrl = await listen(server);
+  try {
+    const res = await fetch(`${baseUrl}/api/uniswap/close-keep-assets/prepare`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${buildToken()}` },
+      body: JSON.stringify({
+        network: 'arbitrum',
+        version: 'v3',
+        walletAddress: '0x00000000000000000000000000000000000000AA',
+        positionIdentifier: '123',
+        ...body,
+      }),
+    });
+    return { status: res.status, calls };
+  } finally {
+    authService.validateSessionToken = originalValidateSessionToken;
+    positionActionsService.preparePositionAction = originalPrepare;
+    server.close();
+  }
+}
+
+// Con los mínimos de la banda, cerrar conservando los tokens revierte si el
+// precio sale de ±slippage: la persona tiene que poder ensancharla.
+test('POST /api/uniswap/close-keep-assets/prepare pasa el slippage elegido al coordinador', async () => {
+  const { status, calls } = await postCloseKeepAssetsPrepare({ slippageBps: 250 });
+  assert.equal(status, 200);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].action, 'close-keep-assets');
+  assert.equal(calls[0].payload.slippageBps, 250);
+});
+
+test('POST /api/uniswap/close-keep-assets/prepare sin slippage no lo inventa (el builder usa 100)', async () => {
+  const { status, calls } = await postCloseKeepAssetsPrepare({});
+  assert.equal(status, 200);
+  assert.equal(calls[0].payload.slippageBps, undefined);
+});
+
+test('POST /api/uniswap/close-keep-assets/prepare rechaza un slippage fuera de [1, 5000] o no entero', async () => {
+  for (const slippageBps of [0, -1, 5001, 1.5, '100']) {
+    const { status, calls } = await postCloseKeepAssetsPrepare({ slippageBps });
+    assert.equal(status, 400, `slippageBps ${JSON.stringify(slippageBps)} debe dar 400`);
+    assert.equal(calls.length, 0);
+  }
+});
+
 test('POST /api/uniswap/close-keep-assets/finalize usa userId autenticado al finalizar', async () => {
   const originalValidateSessionToken = authService.validateSessionToken;
   const originalFinalize = uniswapOperationService.submitPositionActionFinalize;

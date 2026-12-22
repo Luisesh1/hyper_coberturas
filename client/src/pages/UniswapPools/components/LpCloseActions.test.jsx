@@ -135,7 +135,9 @@ describe('LP close actions UI', () => {
     expect(await screen.findByText(/quedará desactivada/i)).toBeTruthy();
   });
 
-  it('prepara close-keep-assets sin campo de slippage', async () => {
+  // El retiro del cierre lleva mínimos de la banda ±slippage: si el mercado
+  // está movido, la persona tiene que poder ensancharla, como en close-to-usdc.
+  it('prepara close-keep-assets con el slippage elegido', async () => {
     uniswapApi.preparePositionAction.mockResolvedValueOnce({
       action: 'close-keep-assets',
       network: 'arbitrum',
@@ -160,13 +162,83 @@ describe('LP close actions UI', () => {
       />
     );
 
-    expect(screen.queryByLabelText(/Slippage/i)).toBeNull();
+    await userEvent.clear(screen.getByLabelText(/Slippage/i));
+    await userEvent.type(screen.getByLabelText(/Slippage/i), '300');
     await userEvent.click(screen.getByRole('button', { name: /Preparar acción/i }));
 
     await waitFor(() => expect(uniswapApi.preparePositionAction).toHaveBeenCalledWith('close-keep-assets', expect.objectContaining({
       positionIdentifier: '123',
+      slippageBps: 300,
     })));
   });
+
+  // El mensaje de un revert por slippage dice «subí el slippage»: tiene que
+  // poder hacerse ahí mismo, también cuando el cierre lo preparó el
+  // orquestador y el modal abrió directo en la revisión, sin formulario.
+  it('tras un error deja cambiar el slippage y Reintentar lo usa', async () => {
+    uniswapApi.preparePositionAction
+      .mockRejectedValueOnce(new Error('El precio del pool se movió más que el slippage elegido'))
+      .mockResolvedValueOnce({
+        action: 'close-keep-assets',
+        network: 'arbitrum',
+        version: 'v3',
+        walletAddress: walletState.address,
+        positionIdentifier: '123',
+        quoteSummary: { closeMode: 'keep_assets' },
+        txPlan: [{ label: 'Decrease liquidity' }],
+      });
+
+    render(
+      <PositionActionModal
+        action="close-keep-assets"
+        pool={basePool}
+        wallet={walletState}
+        sendTransaction={vi.fn()}
+        defaults={{ network: 'arbitrum', version: 'v3', walletAddress: walletState.address }}
+        onClose={vi.fn()}
+      />
+    );
+
+    await userEvent.click(screen.getByRole('button', { name: /Preparar acción/i }));
+    expect(await screen.findByText(/se movió más que el slippage/i)).toBeTruthy();
+
+    await userEvent.clear(screen.getByLabelText(/Slippage/i));
+    await userEvent.type(screen.getByLabelText(/Slippage/i), '400');
+    await userEvent.click(screen.getByRole('button', { name: /Reintentar/i }));
+
+    await waitFor(() => expect(uniswapApi.preparePositionAction).toHaveBeenLastCalledWith('close-keep-assets', expect.objectContaining({
+      slippageBps: 400,
+    })));
+  });
+
+  it('el cierre que preparó el orquestador, si falla, también deja cambiar el slippage', async () => {
+    render(
+      <PositionActionModal
+        action="close-keep-assets"
+        pool={basePool}
+        wallet={walletState}
+        sendTransaction={vi.fn()}
+        defaults={{ network: 'arbitrum', version: 'v3', walletAddress: walletState.address }}
+        prefilledPrepareResult={{
+          action: 'close-keep-assets',
+          network: 'arbitrum',
+          version: 'v3',
+          walletAddress: walletState.address,
+          positionIdentifier: '123',
+          quoteSummary: { closeMode: 'keep_assets' },
+          txPlan: [],
+        }}
+        onClose={vi.fn()}
+      />
+    );
+
+    // Sin formulario: abre en la revisión.
+    expect(screen.queryByRole('button', { name: /Preparar acción/i })).toBeNull();
+    await userEvent.click(screen.getByRole('button', { name: /Firmar/i }));
+    expect(await screen.findByRole('button', { name: /Reintentar/i })).toBeTruthy();
+    expect(screen.getByLabelText(/Slippage/i)).toBeTruthy();
+  });
+
   // Cerrar el LP del orquestador con otra cuenta conectada revertia con
   // NotApproved (un custom error que la wallet muestra como "Execution
   // reverted for an unknown reason"), y no habia forma de cambiar de cuenta

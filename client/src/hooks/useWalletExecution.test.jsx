@@ -203,6 +203,36 @@ describe('useWalletExecution', () => {
     }));
   });
 
+  // Con los mínimos por slippage, un retiro de LP que se mina cuando el precio
+  // ya salió de la banda revierte. El receipt no dice por qué; para esas txs
+  // se explica la causa probable y qué hacer. El mint del redespliegue v3 se
+  // firma todavía sin mínimos, así que su revert no es por slippage.
+  it('un retiro de LP revertido en cadena sugiere el slippage; un mint u otra tx no', async () => {
+    walletMock.waitForTransactionReceipt.mockResolvedValue({ status: 0, transactionHash: '0xdead' });
+    const plan = (kind) => ({
+      action: 'close-keep-assets',
+      chainId: 42161,
+      txPlan: [{ clientTxId: 'tx-1', label: 'Tx', kind, to: '0x00000000000000000000000000000000000000aa', data: '0x1234', value: '0x0' }],
+      finalizePayload: { network: 'arbitrum', version: 'v3', walletAddress: walletMock.address, positionIdentifier: '1' },
+    });
+
+    for (const kind of ['decrease_liquidity', 'decrease_liquidity_v4', 'close_keep_assets_v4', 'close_to_usdc_v4_withdraw']) {
+      const { result } = renderHook(() => useWalletExecution());
+      await act(async () => { await result.current.runPlan(plan(kind)); });
+      await waitFor(() => expect(result.current.state).toBe(WALLET_EXECUTION_STATE.FAILED));
+      expect(result.current.normalizedError.code).toBe('tx_reverted');
+      expect(result.current.normalizedError.message).toMatch(/slippage/);
+      expect(result.current.normalizedError.message).toMatch(/Volvé a preparar/);
+    }
+
+    for (const kind of ['mint_position', 'approve']) {
+      const { result } = renderHook(() => useWalletExecution());
+      await act(async () => { await result.current.runPlan(plan(kind)); });
+      await waitFor(() => expect(result.current.state).toBe(WALLET_EXECUTION_STATE.FAILED));
+      expect(result.current.normalizedError.message).not.toMatch(/slippage/);
+    }
+  });
+
   it('firma normalmente cuando expectedWallet coincide sin importar el case', async () => {
     const { result } = renderHook(() => useWalletExecution());
 

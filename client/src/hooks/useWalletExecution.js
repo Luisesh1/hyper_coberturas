@@ -25,6 +25,18 @@ export const WALLET_EXECUTION_STATE = {
   NEEDS_RECONCILE: 'needs_reconcile',
 };
 
+// Retiros de LP que llevan mínimos de la banda ±slippage: si se minan con el
+// precio ya fuera de la banda, revierten. El receipt no dice el motivo, pero
+// es la causa probable y la persona puede subir el slippage al reintentar
+// (el modal muestra el campo también tras el error). El mint v3 no entra: el
+// del redespliegue se firma todavía sin mínimos.
+const SLIPPAGE_GUARDED_KINDS = new Set([
+  'decrease_liquidity',
+  'decrease_liquidity_v4',
+  'close_keep_assets_v4',
+  'close_to_usdc_v4_withdraw',
+]);
+
 function buildExecutionError(code, message, extra = {}) {
   return {
     code,
@@ -272,7 +284,11 @@ export function useWalletExecution() {
         }
         const normalizedStatus = receipt.status;
         if (normalizedStatus === 0) {
-          const reverted = buildExecutionError('tx_reverted', `La transacción "${txLabel}" falló on-chain.`);
+          const hint = SLIPPAGE_GUARDED_KINDS.has(tx?.kind)
+            ? ' Lo más probable es que el precio del pool se haya movido más que el slippage elegido antes de minarse. '
+              + 'Volvé a preparar la acción para recotizar.'
+            : '';
+          const reverted = buildExecutionError('tx_reverted', `La transacción "${txLabel}" falló on-chain.${hint}`);
           setNormalizedError(reverted);
           setState(WALLET_EXECUTION_STATE.FAILED);
           persistProgress('failed', index - 1, { failedAtIndex: index, failureReason: 'tx_reverted' });

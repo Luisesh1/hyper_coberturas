@@ -133,9 +133,19 @@ export default function PositionActionModal({
 
   const showRangeFields = action === 'modify-range' || action === 'rebalance' || action === 'create-position';
   const showAmountFields = action === 'increase-liquidity' || action === 'create-position';
-  const showSlippageField = action !== 'close-keep-assets';
   const isCloseAction = action === 'close-to-usdc' || action === 'close-keep-assets';
   const isV4 = (pool?.version || formState.version) === 'v4';
+
+  // Todas las acciones del modal firman mínimos que salen del slippage. El
+  // campo se muestra también tras un error: el mensaje de un revert por
+  // slippage pide subirlo, y un cierre preparado por el orquestador abre
+  // directo en la revisión, sin formulario.
+  const slippageField = (
+    <label className={ui.field}>
+      <span className={ui.fieldLabel}>Slippage (bps)</span>
+      <input name="slippageBps" inputMode="numeric" value={formState.slippageBps} onChange={handleChange} />
+    </label>
+  );
 
   const subtitle = action === 'create-position'
     ? 'Nueva posición LP desde la plataforma'
@@ -145,13 +155,19 @@ export default function PositionActionModal({
         ? `${pairLabel}${identifier ? ` · #${identifier}` : ''} · cierre total conservando token0/token1`
         : `${pairLabel}${identifier ? ` · #${identifier}` : ''}`;
 
+  // handlePrepare deja el error en el paso ERROR y además lo relanza (el
+  // autoPrepare lo usa así). Desde un botón no hay quién lo capture.
+  const prepareFromButton = useCallback(() => {
+    handlePrepare().catch(() => {});
+  }, [handlePrepare]);
+
   // Cada paso trae su propio pie; el shell solo lo coloca.
   const footer = (() => {
     if (step === STEP.FORM) {
       return (
         <>
           <button type="button" className={ui.btnSecondary} onClick={onClose}>Cancelar</button>
-          <button type="button" className={ui.btnPrimary} onClick={handlePrepare}>Preparar acción</button>
+          <button type="button" className={ui.btnPrimary} onClick={prepareFromButton}>Preparar acción</button>
         </>
       );
     }
@@ -172,7 +188,7 @@ export default function PositionActionModal({
       return (
         <>
           <button type="button" className={ui.btnSecondary} onClick={onClose}>Cerrar</button>
-          <button type="button" className={ui.btnPrimary} onClick={handlePrepare}>
+          <button type="button" className={ui.btnPrimary} onClick={prepareFromButton}>
             {canResume ? 'Continuar' : 'Reintentar'}
           </button>
         </>
@@ -324,12 +340,7 @@ export default function PositionActionModal({
                 </>
               )}
 
-              {showSlippageField && (
-                <label className={ui.field}>
-                  <span className={ui.fieldLabel}>Slippage (bps)</span>
-                  <input name="slippageBps" value={formState.slippageBps} onChange={handleChange} />
-                </label>
-              )}
+              {slippageField}
             </div>
 
             {pool?.unclaimedFeesUsd != null && (
@@ -548,6 +559,7 @@ export default function PositionActionModal({
           <>
             <div className={ui.section}>
               <p className={ui.errorBox}>{error || 'Error desconocido'}</p>
+              {slippageField}
               {canResume && (
                 <p className={ui.notice}>
                   El retiro de la posición ya se confirmó y los fondos están en la wallet.

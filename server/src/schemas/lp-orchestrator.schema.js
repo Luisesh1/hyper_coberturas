@@ -1,5 +1,6 @@
 const { z } = require('zod');
 const { SEGMENT_OPENING_ACTIONS, SEGMENT_CLOSING_ACTIONS } = require('../services/lp-orchestrator/segments');
+const { slippageBpsField } = require('./uniswap.schema');
 
 const strategyConfigSchema = z.object({
   rangeWidthPct: z.number().positive().lt(100),
@@ -117,6 +118,8 @@ const actionStartedSchema = z.object({
 const killLpSchema = z.object({
   mode: z.enum(['auto', 'usdc', 'keep']).default('auto'),
   archiveAfter: z.boolean().optional().default(false),
+  // El cierre firma mínimos de la banda ±slippage; sin dato, 100 bps.
+  slippageBps: slippageBpsField,
 });
 
 // Versión parcial del schema de estrategia para el flujo de edición: el
