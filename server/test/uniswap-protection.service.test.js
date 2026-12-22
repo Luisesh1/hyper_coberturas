@@ -697,6 +697,28 @@ test('createProtectedPool delta-neutral rechaza conflictos por activo en la mism
   }), /otra proteccion activa en ETH/i);
 });
 
+// Revision final: si no se pueden leer las demas protecciones, no se crea a ciegas.
+test('createProtectedPool delta-neutral no se crea si no se pueden comprobar las demas protecciones', async () => {
+  await assert.rejects(() => createProtectedPool({
+    userId: 1,
+    pool: buildDeltaNeutralPool(),
+    accountId: 5,
+    leverage: 7,
+    configuredNotionalUsd: 2500,
+    protectionMode: 'delta_neutral',
+  }, {
+    availableAssets: [{ name: 'ETH', maxLeverage: 25 }],
+    mids: { ETH: '2500' },
+    hyperliquidAccountsService: {
+      resolveAccount: async () => ({ id: 5, alias: 'Cuenta test', address: '0xabc' }),
+    },
+    protectedPoolRepository: {
+      findReusableByIdentity: async () => null,
+      listActiveByUser: async () => { throw new Error('connection terminated'); },
+    },
+  }), (err) => err.status === 409 && err.code === 'PROTECTION_CHECK_UNAVAILABLE' && /vuelve a intentarlo/i.test(err.message));
+});
+
 test('diagnoseDeltaNeutral usa trading service real y devuelve warnings parciales', async () => {
   const protection = {
     id: 5,

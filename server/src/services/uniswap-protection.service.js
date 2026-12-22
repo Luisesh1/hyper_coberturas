@@ -10,7 +10,7 @@ const protectedPoolRepository = require('../repositories/protected-uniswap-pool.
 const logger = require('./logger.service');
 const timeInRangeService = require('./time-in-range.service');
 const { formatPrice } = require('../utils/format');
-const { ValidationError, NotFoundError, ExternalServiceError } = require('../errors/app-error');
+const { AppError, ValidationError, NotFoundError, ExternalServiceError } = require('../errors/app-error');
 const protectedPoolDeltaNeutralService = require('./protected-pool-delta-neutral.service');
 const { getTradingService } = require('./trading.factory');
 const { SUPPORTED_NETWORKS } = require('./uniswap/networks');
@@ -867,7 +867,14 @@ function normalizeTwapMinNotionalUsd(value) {
  * cancelar una normal o dinamica cierra cualquier posicion del activo.
  */
 async function assertNoActiveProtectionOnAsset(repository, userId, { accountId, asset, excludeId = null }) {
-  const activeForUser = await repository.listActiveByUser(userId).catch(() => []);
+  // Sin poder leerlas no se crea a ciegas. 409 y no 5xx: en produccion el
+  // texto de un 5xx se oculta, y la persona tiene que saber que puede reintentar.
+  const activeForUser = await repository.listActiveByUser(userId).catch((err) => {
+    throw new AppError(
+      'No se pudieron comprobar las demás protecciones de esta cuenta; no se ha creado nada. Vuelve a intentarlo en un momento.',
+      { status: 409, code: 'PROTECTION_CHECK_UNAVAILABLE', cause: err },
+    );
+  });
   const conflict = activeForUser.find((item) => (
     Number(item.accountId) === Number(accountId)
     && String(item.inferredAsset || '').toUpperCase() === String(asset || '').toUpperCase()

@@ -109,7 +109,7 @@ async function recordProtection(t, {
     hyperliquidAccountsService: { resolveAccount: async () => ({ id: 9, alias: 'test', address: ADDRESS }) },
     protectedPoolRepository: {
       findReusableByIdentity: async () => null,
-      listActiveByUser: async () => activeForUser,
+      listActiveByUser: async () => { if (activeForUser instanceof Error) throw activeForUser; return activeForUser; },
       create: async (record) => { records.push(record); return 77; },
       updateSnapshot: async () => 77,
       getById: async () => ({ id: 77, status: 'active' }),
@@ -349,5 +349,14 @@ for (const protectionMode of ['static', 'dynamic']) {
       ],
     });
     assert.equal(record.protectionMode, protectionMode);
+  });
+}
+
+for (const protectionMode of ['static', 'dynamic']) {
+  test(`${protectionMode}: si no se pueden leer las demas protecciones, no se crea y se pide reintentar`, async (t) => {
+    await assert.rejects(
+      recordProtection(t, { stableIsToken0: false, protectionMode, activeForUser: new Error('connection terminated') }),
+      (err) => err.status === 409 && err.code === 'PROTECTION_CHECK_UNAVAILABLE' && /vuelve a intentarlo/i.test(err.message),
+    );
   });
 }
