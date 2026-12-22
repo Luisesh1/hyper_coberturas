@@ -232,7 +232,7 @@ if (UPDATE_GOLDEN) {
 //
 // La auditoría encontró que el decrease v3, el mint del modify-range v3 y todo
 // decrease v4 se firmaban con mínimos CERO, ignorando el slippage elegido.
-// Aquí se corrigen los decrease; el mint del redespliegue v3 sigue en cero.
+// El mint del redespliegue v3 se prepara aparte, en la fase 2 (redeploy.service).
 // Regla correcta para un decrease (la del SDK de Uniswap): la tx revierte si y
 // solo si el precio del pool sale de ±s alrededor del precio con el que se
 // construyó. Cada mínimo es lo que llegaría de ese token en el borde de la
@@ -296,16 +296,16 @@ test('v3 close-keep-assets: los mínimos del decrease salen de la banda y no cue
   assertDecreaseMinimums('decrease', tx.call.calls.find((c) => c.fn === 'decreaseLiquidity').args.params, V3_LIQUIDITY);
 });
 
-test('v3 modify-range: el decrease respeta la banda ±slippage; el mint sigue sin mínimos', async () => {
-  const signed = signedOf(await run('v3 modify-range 2800-3400'));
+test('v3 modify-range: fase 1 (retiro con la banda y swap), sin mint; deja el rango para la fase 2', async () => {
+  const plan = await run('v3 modify-range 2800-3400');
+  const signed = signedOf(plan);
   assertDecreaseMinimums('decrease', signed[0].call.calls.find((c) => c.fn === 'decreaseLiquidity').args.params, V3_LIQUIDITY);
-  // El mint del redespliegue v3 se firma todavía con mínimos 0, como en main:
-  // su regla (redondeo, deseados fuera de proporción, precio tras el swap) se
-  // corrige aparte (fix/lp-slippage-minimums). Si esto cambia, que sea a
-  // propósito.
-  const mint = signed.find((tx) => tx.call.fn === 'mint').call.args.params;
-  assert.equal(String(mint.amount0Min), '0');
-  assert.equal(String(mint.amount1Min), '0');
+  // El mint ya no va en este plan: se prepara cuando el retiro y el swap se
+  // minaron, con el precio de ese momento (redeploy.service, fase 2).
+  assert.equal(signed.some((tx) => tx.call?.fn === 'mint'), false);
+  assert.deepEqual(plan.txPlan.map((tx) => tx.kind), ['decrease_liquidity', 'approval', 'swap']);
+  const { redeploy, newRange } = plan.quoteSummary;
+  assert.deepEqual(redeploy, { phase: 1, phases: 2, tickLower: newRange.tickLower, tickUpper: newRange.tickUpper, slippageBps: SLIPPAGE_BPS });
 });
 
 for (const [name, liquidity] of [['v4 decrease-liquidity 50%', V4_LIQUIDITY / 2n], ['v4 close-keep-assets', V4_LIQUIDITY]]) {
