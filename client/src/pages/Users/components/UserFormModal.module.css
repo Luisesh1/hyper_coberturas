@@ -154,6 +154,8 @@
   .backdrop { align-items: flex-end; padding: 0; }
   .modal {
     max-width: none;
+    box-sizing: border-box; /* el borde cuenta dentro de la altura máxima */
+    max-height: 100vh; /* sin soporte de dvh */
     max-height: 100dvh;
     border-radius: var(--radius-xl) var(--radius-xl) 0 0;
   }

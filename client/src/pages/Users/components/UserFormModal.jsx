@@ -1,4 +1,4 @@
-import { useState, useEffect, useId } from 'react';
+import { useState, useEffect, useId, useRef } from 'react';
 import styles from './UserFormModal.module.css';
 
 const EMPTY = { username: '', password: '', currentPassword: '', name: '', role: 'user' };
@@ -15,6 +15,12 @@ export default function UserFormModal({ user, onSave, onClose, askCurrentPasswor
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   const needsCurrent = isEdit && askCurrentPassword && Boolean(form.password);
+  const errorRef = useRef(null);
+
+  // En un móvil el error queda al final de la hoja, a menudo bajo el teclado: se trae a la vista.
+  useEffect(() => {
+    if (error) errorRef.current?.scrollIntoView?.({ block: 'nearest' });
+  }, [error]);
 
   useEffect(() => {
     if (isEdit) {
@@ -135,7 +141,7 @@ export default function UserFormModal({ user, onSave, onClose, askCurrentPasswor
               </div>
             )}
 
-            {error && <p className={styles.error} role="alert">{error}</p>}
+            {error && <p ref={errorRef} className={styles.error} role="alert">{error}</p>}
           </div>
 
           <div className={styles.footer}>

@@ -56,6 +56,18 @@ describe('cambiar la contraseña desde Usuarios', () => {
     expect(screen.getByRole('dialog')).toBe(dialog);
   });
 
+  it('el error se trae a la vista: en un movil puede quedar debajo del teclado', async () => {
+    const scrolled = vi.fn();
+    Element.prototype.scrollIntoView = function scrollIntoView() { scrolled(this); };
+    render(<UsersPage />);
+    const dialog = await openEditor('root');
+    await userEvent.type(within(dialog).getByLabelText('Nueva contraseña'), 'nueva-1234');
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Guardar cambios' }));
+    const alert = within(dialog).getByRole('alert');
+    expect(scrolled).toHaveBeenCalledWith(alert);
+    delete Element.prototype.scrollIntoView;
+  });
+
   it('restablecer la de otra persona no pide la tuya', async () => {
     render(<UsersPage />);
     const dialog = await openEditor('ana');
