@@ -94,7 +94,7 @@ function checkNum(label, fn, cases = NUM_CASES) {
 }
 
 // --- Helpers compartidos ----------------------------------------------------
-// Sustituyen a las copias idénticas que había en 11 (parseJson), 3 (escapeHtml)
+// Sustituyen a las copias idénticas que había en 10 (parseJson), 3 (escapeHtml)
 // y 3 (num) módulos; la tabla es la misma que fijó su comportamiento antes del
 // cambio. Se llaman como los llaman esos módulos: `parseJson(columna, fallback)`.
 
@@ -107,11 +107,14 @@ checkEscape('utils/html#escapeHtml', escapeHtml);
 checkNum('utils/num#num', num);
 
 // --- Copias idénticas que se dejan en su módulo -----------------------------
-// options-strategy-runner es un runner (zona con trabajo en curso): su copia
-// cumple la tabla y se queda donde está hasta que esa zona esté libre.
+// Cumplen la tabla, pero sus módulos tienen trabajo en curso en otras ramas:
+// options-strategy-runner es un runner y protected-uniswap-pool lo toca
+// fix/hedge-audit. Se quedan donde están hasta que esas zonas estén libres.
 
 checkEscape('services/options/options-strategy-runner.service.js (se queda)',
   extract('services/options/options-strategy-runner.service.js', 'escapeHtml'));
+checkParseJson('repositories/protected-uniswap-pool.repository.js#parseJsonSafe (se queda)',
+  extract('repositories/protected-uniswap-pool.repository.js', 'parseJsonSafe'), { defaultFallback: null });
 
 // --- Copias que NO se unifican: sus diferencias quedan fijadas aquí ----------
 
