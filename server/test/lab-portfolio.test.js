@@ -1,0 +1,331 @@
+/**
+ * Cartera: la repetición de las operaciones de cada tramo sobre una sola cuenta
+ * (lab/portfolio.js). Función pura: tramos hechos a mano y, para comparar con una
+ * prueba de un activo, el motor de verdad con una estrategia que no mira el tamaño.
+ */
+const test = require('node:test');
+const assert = require('node:assert/strict');
+
+const { combinePortfolio } = require('../src/services/lab/portfolio');
+const engineCore = require('./helpers/strategy-engine');
+const { operationsFromBacktest } = require('../src/services/lab/operations');
+const { ValidationError } = require('../src/errors/app-error');
+
+const H = 3_600_000;
+const T0 = 1_700_000_000_000;
+const at = (i) => T0 + (i * H);
+const round = (value, digits = 4) => Number(value.toFixed(digits));
+const close = (actual, expected, tolerance = 1e-6) => assert.ok(Math.abs(actual - expected) <= tolerance, `${actual} ≠ ${expected}`);
+
+/**
+ * Un tramo como lo deja el motor: operaciones (operations.js) y curva de PnL con el
+ * cierre estimado de la posición abierta en cada vela. `prices[i]`: cierre de la vela i
+ * (marca at(i)). `trades`: [{ side, from, to, funding, stops }]; `stops`: [[desde, precio]], el
+ * stop desde esa vela (como levelSegments de operations.js). Sin deslizamiento.
+ */
+function leg(asset, {
+  prices, trades = [], ref = 100, feeRate = 0, start = 0, runId = 1,
+}) {
+  const dir = (side) => (side === 'long' ? 1 : -1);
+  const operations = trades.map(({ side, from, to, funding = 0, stops = [] }, index) => {
+    const entry = prices[from];
+    const qty = ref / entry;
+    const exitPrice = prices[to];
+    const fees = (ref * feeRate) + (qty * exitPrice * feeRate);
+    const pnl = round((dir(side) * qty * (exitPrice - entry)) - fees + funding);
+    return {
+      id: `pos-${index + 1}`, side, entry: { time: at(from), price: entry, reason: null },
+      exits: [{ time: at(to), price: exitPrice, qty: round(qty, 8), reason: 'signal', pnl }],
+      qty: round(qty, 8),
+      stop: stops.map(([since, price], n) => ({ from: at(since), to: at(stops[n + 1]?.[0] ?? to), price })),
+      takeProfit: [], fees: round(fees, 6), funding, pnl, status: 'closed',
+    };
+  });
+  const equitySeries = [];
+  for (let i = start; i < prices.length; i += 1) {
+    let value = 0;
+    trades.forEach(({ side, from, to, funding = 0 }, index) => {
+      if (to <= i) value += operations[index].pnl;
+      else if (from <= i) {
+        const qty = ref / prices[from];
+        value += (dir(side) * qty * (prices[i] - prices[from])) - (ref * feeRate) - (qty * prices[i] * feeRate) + ((funding * (i - from)) / (to - from));
+      }
+    });
+    equitySeries.push({ time: at(i), value: round(value) });
+  }
+  return { asset, runId, reference: { sizingMode: 'usd', sizeUsd: ref, pctEquity: null }, operations, equitySeries };
+}
+
+const META = (assets, maxLeverage = 50) => Object.fromEntries(assets.map((asset) => [asset, { maxLeverage }]));
+const CONFIG = (assets, extra = {}) => ({
+  assets, sizingMode: 'pct_equity', sizeUsd: 1_000, pctEquity: 50, leverage: 1, intervalMs: H, contract: 'legacy', ...extra,
+});
+const flat = (count, price = 100) => Array.from({ length: count }, () => price);
+
+test('escala el resultado, las comisiones y el funding por tamaño combinado / tamaño del tramo', () => {
+  const btc = leg('BTC', { prices: [100, 110, 120], trades: [{ side: 'long', from: 0, to: 2, funding: -0.5 }], feeRate: 0.001 });
+  const { summary, detail } = combinePortfolio([btc], CONFIG(['BTC'], { sizingMode: 'usd', sizeUsd: 300, accountUsd: 1_000 }), META(['BTC']));
+  const [operation] = detail.operations;
+  close(operation.pnl, 3 * 19.28, 1e-4);
+  close(operation.fees, 3 * 0.22, 1e-6);
+  close(operation.funding, -1.5, 1e-9);
+  assert.equal(operation.asset, 'BTC');
+  assert.equal(operation.sizeUsd, 300);
+  close(summary.account.finalUsd, 1_057.84, 1e-4);
+  close(summary.metrics.netPnl, 57.84, 1e-4);
+  assert.equal(summary.metrics.trades, 1);
+  assert.deepEqual(detail.equitySeries.map(({ time }) => time), [at(0), at(1), at(2)]);
+  assert.equal(detail.equitySeries.at(-1).value, 1_057.84);
+});
+
+test('en % del patrimonio, cada entrada se dimensiona con la cuenta compartida de ese momento', () => {
+  const btc = leg('BTC', { prices: [100, 200, 200, 200], trades: [{ side: 'long', from: 0, to: 1 }] });
+  const eth = leg('ETH', { prices: [50, 50, 50, 100], trades: [{ side: 'long', from: 2, to: 3 }] });
+  const { summary, detail } = combinePortfolio([btc, eth], CONFIG(['BTC', 'ETH']), META(['BTC', 'ETH']));
+  // 50 % de 1.000 en BTC (+100 %): +500. Luego 50 % de 1.500 en ETH (+100 %): +750.
+  assert.deepEqual(detail.operations.map(({ asset, sizeUsd, pnl }) => [asset, sizeUsd, pnl]), [['BTC', 500, 500], ['ETH', 750, 750]]);
+  assert.equal(summary.account.finalUsd, 2_250);
+  // Cada uno por separado sobre su propio capital: +500 y +500. Se enseña al lado, rotulado.
+  assert.deepEqual(summary.assets.map(({ asset, netPnl, independent }) => [asset, netPnl, independent.netPnl]), [['BTC', 500, 500], ['ETH', 750, 500]]);
+  assert.deepEqual(summary.simpleSum, { netPnl: 1_000, trades: 2 });
+});
+
+test('en USD fijos, el tamaño no depende del patrimonio y el capital es accountUsd', () => {
+  const btc = leg('BTC', { prices: [100, 200, 200, 200], trades: [{ side: 'long', from: 0, to: 1 }] });
+  const eth = leg('ETH', { prices: [50, 50, 50, 100], trades: [{ side: 'long', from: 2, to: 3 }] });
+  const { summary, detail } = combinePortfolio([btc, eth], CONFIG(['BTC', 'ETH'], { sizingMode: 'usd', sizeUsd: 200, accountUsd: 1_000 }), META(['BTC', 'ETH']));
+  assert.deepEqual(detail.operations.map(({ sizeUsd, pnl }) => [sizeUsd, pnl]), [[200, 200], [200, 200]]);
+  assert.equal(summary.account.initialUsd, 1_000);
+  assert.equal(summary.account.finalUsd, 1_400);
+});
+
+test('una entrada sin margen libre no se abre: 4 activos al 100 % y 1x, solo cabe la primera', () => {
+  const assets = ['BTC', 'ETH', 'SOL', 'ADA'];
+  const legs = assets.map((asset, index) => leg(asset, { prices: [100, 101], trades: [{ side: 'long', from: 0, to: 1 }], runId: index + 1 }));
+  const { summary, detail } = combinePortfolio(legs, CONFIG(assets, { pctEquity: 100 }), META(assets));
+  assert.deepEqual(detail.operations.map(({ asset }) => asset), ['BTC']);
+  assert.equal(summary.account.rejectedEntries, 3);
+  assert.deepEqual(summary.assets.map(({ rejectedEntries }) => rejectedEntries), [0, 1, 1, 1]);
+  assert.equal(summary.account.peakMarginPct, 100);
+  assert.ok(summary.notices.some(({ code }) => code === 'margin_rejections'));
+  // Con 4x caben las cuatro: cada una pide un cuarto del patrimonio.
+  const roomy = combinePortfolio(legs, CONFIG(assets, { pctEquity: 100, leverage: 4 }), META(assets));
+  assert.equal(roomy.detail.operations.length, 4);
+  assert.equal(roomy.summary.account.rejectedEntries, 0);
+  assert.equal(roomy.summary.account.maxOpenPositions, 4);
+});
+
+test('el apalancamiento no pasa del máximo del activo en Hyperliquid', () => {
+  const legs = ['BTC', 'ETH'].map((asset) => leg(asset, { prices: [100, 101], trades: [{ side: 'long', from: 0, to: 1 }] }));
+  const { summary } = combinePortfolio(legs, CONFIG(['BTC', 'ETH'], { pctEquity: 100, leverage: 4 }), { BTC: { maxLeverage: 40 }, ETH: { maxLeverage: 1 } });
+  // ETH a 1x pide todo el patrimonio, y BTC ya usa un cuarto.
+  assert.equal(summary.account.rejectedEntries, 1);
+  assert.ok(summary.notices.some(({ code, asset }) => code === 'leverage_capped' && asset === 'ETH'));
+});
+
+test('varias entradas en la misma marca van en el orden de assets de la petición', () => {
+  const legs = ['BTC', 'ETH'].map((asset) => leg(asset, { prices: [100, 101], trades: [{ side: 'long', from: 0, to: 1 }] }));
+  const first = combinePortfolio(legs, CONFIG(['ETH', 'BTC'], { pctEquity: 100 }), META(['BTC', 'ETH']));
+  assert.deepEqual(first.detail.operations.map(({ asset }) => asset), ['ETH']);
+  const second = combinePortfolio(legs, CONFIG(['BTC', 'ETH'], { pctEquity: 100 }), META(['BTC', 'ETH']));
+  assert.deepEqual(second.detail.operations.map(({ asset }) => asset), ['BTC']);
+});
+
+test('el monto en % sale del valor realizado: una posición abierta que gana no agranda la siguiente', () => {
+  const btc = leg('BTC', { prices: [100, 200, 200, 200], trades: [{ side: 'long', from: 0, to: 3 }] });
+  const eth = leg('ETH', { prices: [50, 50, 50, 100], trades: [{ side: 'long', from: 2, to: 3 }] });
+  const { detail, summary } = combinePortfolio([btc, eth], CONFIG(['BTC', 'ETH'], { leverage: 2 }), META(['BTC', 'ETH']));
+  // En la vela 2 la cuenta vale 1.500 con lo no realizado, pero lo realizado sigue en 1.000.
+  assert.deepEqual(detail.operations.map(({ asset, sizeUsd }) => [asset, sizeUsd]), [['BTC', 500], ['ETH', 500]]);
+  assert.equal(summary.account.finalUsd, 2_000);
+});
+
+test('con el máximo de abiertas alcanzado, la entrada se rechaza y se cuenta por su motivo', () => {
+  const assets = ['BTC', 'ETH', 'SOL'];
+  const legs = assets.map((asset) => leg(asset, { prices: flat(3), trades: [{ side: 'long', from: 0, to: 2 }] }));
+  const { summary, detail } = combinePortfolio(legs, CONFIG(assets, { pctEquity: 10, maxOpenTrades: 2 }), META(assets));
+  assert.deepEqual(detail.operations.map(({ asset }) => asset), ['BTC', 'ETH']);
+  assert.deepEqual(summary.account.rejected, { margin: 0, maxOpen: 1, maxRisk: 0 });
+  assert.equal(summary.account.rejectedEntries, 1);
+  assert.equal(summary.account.maxOpenPositions, 2);
+  assert.deepEqual(summary.assets.map(({ rejected }) => rejected.maxOpen), [0, 0, 1]);
+});
+
+test('con el máximo en riesgo alcanzado, se rechaza; sin stop siempre está en riesgo', () => {
+  const assets = ['BTC', 'ETH', 'SOL'];
+  const legs = [
+    leg('BTC', { prices: flat(3), trades: [{ side: 'long', from: 0, to: 2, stops: [[0, 95]] }] }),
+    leg('ETH', { prices: flat(3), trades: [{ side: 'long', from: 0, to: 2 }] }), // sin stop
+    leg('SOL', { prices: flat(3), trades: [{ side: 'long', from: 0, to: 2, stops: [[0, 90]] }] }),
+  ];
+  const { summary, detail } = combinePortfolio(legs, CONFIG(assets, { pctEquity: 10, maxOpenTrades: 10, maxRiskTrades: 2 }), META(assets));
+  assert.deepEqual(detail.operations.map(({ asset }) => asset), ['BTC', 'ETH']);
+  assert.deepEqual(summary.account.rejected, { margin: 0, maxOpen: 0, maxRisk: 1 });
+  assert.equal(summary.account.maxRiskPositions, 2);
+});
+
+test('un stop que pasa la entrada libera un hueco de riesgo, también en la misma marca de la entrada', () => {
+  const btc = leg('BTC', { prices: flat(6), trades: [{ side: 'long', from: 0, to: 5, stops: [[0, 95], [2, 100]] }] });
+  // Corto: deja de estar en riesgo con el stop en la entrada o por debajo.
+  const eth = leg('ETH', { prices: flat(6), trades: [{ side: 'short', from: 1, to: 5, stops: [[1, 105], [3, 99]] }] });
+  const sol = leg('SOL', { prices: flat(6), trades: [{ side: 'long', from: 1, to: 2 }, { side: 'long', from: 2, to: 3 }, { side: 'long', from: 3, to: 5 }] });
+  const assets = ['BTC', 'ETH', 'SOL'];
+  const { summary, detail } = combinePortfolio([btc, eth, sol], CONFIG(assets, { pctEquity: 10, maxRiskTrades: 1 }), META(assets));
+  // Vela 1: BTC en riesgo, ETH y SOL rechazadas. Vela 2: el stop de BTC llega a la entrada y
+  // SOL entra en esa misma vela. Vela 3: SOL cierra y vuelve a entrar en la misma vela.
+  assert.deepEqual(detail.operations.map(({ asset, entry }) => [asset, entry.time]), [['BTC', at(0)], ['SOL', at(2)], ['SOL', at(3)]]);
+  assert.deepEqual(summary.account.rejected, { margin: 0, maxOpen: 0, maxRisk: 2 });
+  const shortOnly = combinePortfolio([eth, sol], CONFIG(['ETH', 'SOL'], { pctEquity: 10, maxRiskTrades: 1 }), META(['ETH', 'SOL']));
+  // ETH entra en la 1 y SOL se rechaza en la 2; el corto deja de estar en riesgo en la 3 (stop 99 ≤ entrada 100).
+  assert.deepEqual(shortOnly.detail.operations.map(({ asset, entry }) => [asset, entry.time]), [['ETH', at(1)], ['SOL', at(3)]]);
+});
+
+test('una salida en la misma marca libera margen antes de las entradas', () => {
+  const btc = leg('BTC', { prices: [100, 100, 100], trades: [{ side: 'long', from: 0, to: 1 }] });
+  const eth = leg('ETH', { prices: [100, 100, 100], trades: [{ side: 'long', from: 1, to: 2 }] });
+  const { detail, summary } = combinePortfolio([btc, eth], CONFIG(['BTC', 'ETH'], { pctEquity: 100 }), META(['BTC', 'ETH']));
+  assert.deepEqual(detail.operations.map(({ asset }) => asset), ['BTC', 'ETH']);
+  assert.equal(summary.account.rejectedEntries, 0);
+});
+
+test('usa el periodo común: lo de antes y lo que empieza antes no cuenta, y lo dice', () => {
+  const btc = leg('BTC', {
+    prices: [100, 110, 120, 130, 140, 150],
+    trades: [{ side: 'long', from: 0, to: 1 }, { side: 'long', from: 1, to: 3 }, { side: 'long', from: 3, to: 4 }],
+  });
+  const ada = leg('ADA', { prices: flat(6, 1), start: 2 });
+  const { summary, detail } = combinePortfolio([btc, ada], CONFIG(['BTC', 'ADA']), META(['BTC', 'ADA']));
+  assert.deepEqual(summary.period, { from: at(2), to: at(5) });
+  assert.deepEqual(detail.operations.map(({ entry }) => entry.time), [at(3)]);
+  assert.equal(detail.equitySeries[0].time, at(2));
+  assert.deepEqual(summary.coverage, [{ asset: 'BTC', from: at(0), to: at(5) }, { asset: 'ADA', from: at(2), to: at(5) }]);
+  const notice = summary.notices.find(({ code }) => code === 'common_period');
+  assert.equal(notice.asset, 'ADA');
+  assert.equal(notice.from, at(2));
+  assert.match(notice.message, /ADA solo tiene datos desde/);
+});
+
+test('lo que sigue abierto al final del periodo común se cierra con su valor de ese momento', () => {
+  const btc = leg('BTC', { prices: [100, 100, 100, 110, 130, 150], trades: [{ side: 'long', from: 2, to: 5 }] });
+  const ada = leg('ADA', { prices: flat(4, 1) });
+  const { summary, detail } = combinePortfolio([btc, ada], CONFIG(['BTC', 'ADA']), META(['BTC', 'ADA']));
+  assert.equal(summary.period.to, at(3));
+  const [operation] = detail.operations;
+  assert.equal(operation.exits.at(-1).reason, 'end_of_period');
+  assert.equal(operation.exits.at(-1).time, at(3));
+  // 50 % de 1.000 en BTC, que sube un 10 %.
+  close(operation.pnl, 50, 1e-6);
+  assert.equal(summary.account.finalUsd, 1_050);
+});
+
+test('sin datos de un activo en el periodo, error con su nombre', () => {
+  const btc = leg('BTC', { prices: flat(3) });
+  assert.throws(() => combinePortfolio([btc, { ...leg('ADA', { prices: flat(3) }), equitySeries: [] }], CONFIG(['BTC', 'ADA']), META(['BTC', 'ADA'])), (error) => (
+    error instanceof ValidationError && /ADA/.test(error.message)
+  ));
+  const late = leg('ADA', { prices: flat(9), start: 5 });
+  assert.throws(() => combinePortfolio([btc, late], CONFIG(['BTC', 'ADA']), META(['BTC', 'ADA'])), /ADA/);
+});
+
+test('liquidación: con el patrimonio bajo el margen de mantenimiento se cierra todo en 0 y no entra nada más', () => {
+  const btc = leg('BTC', {
+    prices: [100, 95, 84, 90, 100, 100], ref: 1_000, trades: [{ side: 'long', from: 0, to: 3 }],
+  });
+  const eth = leg('ETH', { prices: flat(6), trades: [{ side: 'long', from: 4, to: 5 }] });
+  const config = CONFIG(['BTC', 'ETH'], { sizingMode: 'usd', sizeUsd: 5_000, accountUsd: 1_000, leverage: 10 });
+  const { summary, detail } = combinePortfolio([btc, eth], config, META(['BTC', 'ETH'], 10));
+  // A 84: -800 sobre 1.000; el mantenimiento es 5.000 × 0,84 / 20 = 210.
+  assert.deepEqual(summary.account.liquidation, { time: at(2) });
+  assert.equal(summary.account.finalUsd, 0);
+  assert.equal(detail.equitySeries.find(({ time }) => time === at(2)).value, 0);
+  assert.ok(detail.equitySeries.filter(({ time }) => time > at(2)).every(({ value }) => value === 0));
+  assert.deepEqual(detail.operations.map(({ asset, exits }) => [asset, exits.at(-1).reason]), [['BTC', 'liquidation']]);
+  close(summary.metrics.netPnl, -1_000, 1e-6);
+  assert.equal(summary.account.skippedAfterLiquidation, 1);
+  assert.ok(summary.notices.some(({ code }) => code === 'liquidation'));
+});
+
+test('mismo resultado byte a byte al repetirlo, sin tocar lo que recibe', () => {
+  const legs = [
+    leg('BTC', { prices: [100, 103, 99, 104, 101, 108], trades: [{ side: 'long', from: 0, to: 2 }, { side: 'short', from: 2, to: 5 }], feeRate: 0.00045 }),
+    leg('ETH', { prices: [10, 10.3, 10.1, 9.7, 9.9, 10.4], trades: [{ side: 'short', from: 1, to: 3 }, { side: 'long', from: 3, to: 5 }], feeRate: 0.00045 }),
+  ];
+  const before = JSON.stringify(legs);
+  const config = CONFIG(['BTC', 'ETH'], { leverage: 3, pctEquity: 37 });
+  const first = JSON.stringify(combinePortfolio(legs, config, META(['BTC', 'ETH'])));
+  assert.equal(JSON.stringify(combinePortfolio(structuredClone(legs), { ...config }, META(['BTC', 'ETH']))), first);
+  assert.equal(JSON.stringify(legs), before);
+});
+
+test('las métricas tienen las mismas definiciones que una prueba suelta y dicen por qué falta una', () => {
+  const { summary } = combinePortfolio([leg('BTC', { prices: flat(3) })], CONFIG(['BTC']), META(['BTC']));
+  assert.equal(summary.metrics.trades, 0);
+  assert.equal(summary.metrics.profitFactor, null);
+  assert.equal(summary.metrics.undefinedMetrics.profitFactor, 'no_trades');
+  assert.equal(summary.metrics.slippagePaid, null);
+  assert.equal(summary.metrics.undefinedMetrics.slippagePaid, 'not_tracked');
+});
+
+test('si la estrategia elige su propio tamaño, el combinado se marca como aproximado', () => {
+  const btc = leg('BTC', { prices: [100, 110, 120], trades: [{ side: 'long', from: 0, to: 1 }] });
+  btc.operations[0].qty = 0.5; // 50 USD con un tramo de 100
+  const { summary } = combinePortfolio([btc], CONFIG(['BTC']), META(['BTC']));
+  assert.equal(summary.approximate.sizesVary, true);
+  assert.ok(summary.notices.some(({ code }) => code === 'approximate'));
+  const fine = combinePortfolio([leg('BTC', { prices: [100, 110] })], CONFIG(['BTC']), META(['BTC']));
+  assert.equal(fine.summary.approximate.sizesVary, false);
+  // En v2 la estrategia ve el patrimonio de su tramo, no el de la cuenta: siempre se avisa.
+  const v2 = combinePortfolio([leg('BTC', { prices: [100, 110] })], CONFIG(['BTC'], { contract: 'v2' }), META(['BTC']));
+  assert.equal(v2.summary.approximate.seesOwnEquity, true);
+});
+
+// ── Contra el motor ──────────────────────────────────────────────────────────
+
+const SOURCE = `module.exports.evaluate = async (ctx) => {
+  const n = ctx.market.candles().length;
+  const position = ctx.account.position();
+  if (n % 7 === 0) return position ? signal.close() : signal.long();
+  if (n % 11 === 0) return position && position.side === 'short' ? signal.close() : signal.short();
+  return signal.hold();
+};`;
+const candles = (count) => Array.from({ length: count }, (_, i) => {
+  const base = 100 + (10 * Math.sin(i / 9)) + (i / 20);
+  return {
+    time: at(i), closeTime: at(i + 1) - 1, open: base, high: base * 1.012, low: base * 0.988, close: base * (1 + (0.003 * Math.cos(i))), volume: 1,
+  };
+});
+const runEngine = (execution) => engineCore.runBacktest({
+  source: SOURCE, baseContext: { market: { candles: candles(320) }, account: {}, params: {} }, warmupBars: 20,
+  feeBps: 4.5, slippageBps: 2, stopLossPct: 3, leverage: 1, ...execution,
+});
+const legFromEngine = async (asset, execution) => {
+  const result = await runEngine(execution);
+  return { result, leg: { asset, runId: 1, reference: { sizingMode: 'usd', sizeUsd: execution.sizeUsd, pctEquity: null }, operations: operationsFromBacktest(result), equitySeries: result.equitySeries } };
+};
+
+test('el orden de las comprobaciones es abiertas, riesgo y margen', () => {
+  const assets = ['BTC', 'ETH'];
+  const legs = assets.map((asset) => leg(asset, { prices: flat(2), trades: [{ side: 'long', from: 0, to: 1 }] }));
+  const { summary } = combinePortfolio(legs, CONFIG(assets, { pctEquity: 100, maxOpenTrades: 1, maxRiskTrades: 1 }), META(assets));
+  assert.deepEqual(summary.account.rejected, { margin: 0, maxOpen: 1, maxRisk: 0 });
+  const risk = combinePortfolio(legs, CONFIG(assets, { pctEquity: 100, maxRiskTrades: 1 }), META(assets));
+  assert.deepEqual(risk.summary.account.rejected, { margin: 0, maxOpen: 0, maxRisk: 1 });
+});
+
+test('una «cartera» de un activo da lo mismo que la prueba de ese activo, en USD y en % del patrimonio', async () => {
+  const { leg: tramo } = await legFromEngine('BTC', { sizingMode: 'usd', sizeUsd: 100 });
+  assert.ok(tramo.operations.length > 10);
+  for (const [execution, config] of [
+    [{ sizingMode: 'usd', sizeUsd: 250 }, { sizingMode: 'usd', sizeUsd: 250, accountUsd: 1_000 }],
+    [{ sizingMode: 'pct_equity', sizeUsd: 1_000, pctEquity: 25 }, { sizingMode: 'pct_equity', sizeUsd: 1_000, pctEquity: 25 }],
+  ]) {
+    const single = (await runEngine(execution)).metrics;
+    const { summary } = combinePortfolio([tramo], CONFIG(['BTC'], config), META(['BTC']));
+    for (const key of ['netPnl', 'maxDrawdown', 'expectancy', 'grossProfit', 'grossLoss', 'feePaid', 'endingEquity']) {
+      close(summary.metrics[key], single[key], 0.01);
+    }
+    for (const key of ['trades', 'winRate', 'longTrades', 'shortTrades', 'avgBarsInTrade', 'exposurePct']) assert.equal(summary.metrics[key], single[key], key);
+    close(summary.metrics.profitFactor, single.profitFactor, 1e-3);
+    assert.equal(summary.account.rejectedEntries, 0);
+  }
+});
