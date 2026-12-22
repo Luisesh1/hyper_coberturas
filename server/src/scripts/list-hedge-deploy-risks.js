@@ -62,7 +62,8 @@ async function hasColumn(client, column) {
   const { rows } = await client.query(
     `SELECT EXISTS (
        SELECT 1 FROM information_schema.columns
-        WHERE table_name = 'protected_uniswap_pools' AND column_name = $1
+        WHERE table_schema = current_schema()
+          AND table_name = 'protected_uniswap_pools' AND column_name = $1
      ) AS found`,
     [column],
   );

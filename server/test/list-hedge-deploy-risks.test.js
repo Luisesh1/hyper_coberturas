@@ -146,6 +146,21 @@ test('funciona sobre el esquema de antes del despliegue (sin las columnas nuevas
   assert.deepEqual(idsIn(out, 'dn_deactivation_pending'), [], out);
 });
 
+// Revision 2, m-16: las columnas se buscan en el esquema que se consulta.
+test('otra tabla con el mismo nombre en otro esquema no confunde la deteccion de columnas', { skip }, async (t) => {
+  const { url, db } = await withMigratedDatabase(t);
+  const ids = await seed(db);
+  await db.query('ALTER TABLE protected_uniswap_pools DROP COLUMN hedge_price_orientation, DROP COLUMN deactivation_requested_at');
+  await db.query('CREATE SCHEMA other');
+  await db.query('CREATE TABLE other.protected_uniswap_pools (hedge_price_orientation TEXT, deactivation_requested_at BIGINT)');
+
+  const { code, out } = await runScript(url);
+
+  assert.equal(code, 0, out);
+  assert.deepEqual(idsIn(out, 'dn_deactivation_pending'), [], out);
+  assert.ok(idsIn(out, 'legacy_orientation').includes(ids.newToken0), out);
+});
+
 test('en resumen (log publico del despliegue) solo salen cuentas por categoria', { skip }, async (t) => {
   const { url, db } = await withMigratedDatabase(t);
   await seed(db);
