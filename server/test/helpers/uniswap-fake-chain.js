@@ -20,11 +20,23 @@ const marketService = require('../../src/services/market.service');
 const MULTICALL3_ADDRESS = '0xcA11bde05977b3631167028862bE2a173976CA11';
 const MULTICALL3_IFACE = new ethers.Interface([
   'function aggregate3((address target, bool allowFailure, bytes callData)[] calls) payable returns ((bool success, bytes returnData)[] returnData)',
+  'function getEthBalance(address addr) view returns (uint256 balance)',
 ]);
 
-function createFakeChain({ gasPrice = 10_000_000n, nativeUsdPrice = 3000 } = {}) {
+/** `prices`: lo que devolvería `marketService.getAllPrices()` (mids de Hyperliquid). */
+function createFakeChain({ gasPrice = 10_000_000n, nativeUsdPrice = 3000, prices = null } = {}) {
   const contracts = new Map();
+  const nativeBalances = new Map();
   const reads = [];
+  // Lecturas a contratos o métodos no declarados: el código puede tragarse el
+  // error (allowFailure, catch), así que el test puede comprobar cuáles hubo.
+  const misses = [];
+
+  /** Saldo nativo (ETH) de una dirección, para getEthBalance y getBalance. */
+  function setNativeBalance(address, amount) {
+    nativeBalances.set(ethers.getAddress(address).toLowerCase(), BigInt(amount));
+  }
+  const nativeBalanceOf = (address) => nativeBalances.get(ethers.getAddress(address).toLowerCase()) ?? 0n;
 
   /** `methods[name](...args)` devuelve el array de salidas del ABI. */
   function define(address, abi, methods) {
@@ -38,7 +50,12 @@ function createFakeChain({ gasPrice = 10_000_000n, nativeUsdPrice = 3000 } = {})
   async function call(tx) {
     const to = ethers.getAddress(tx.to).toLowerCase();
     if (to === MULTICALL3_ADDRESS.toLowerCase()) {
-      const [subcalls] = MULTICALL3_IFACE.decodeFunctionData('aggregate3', tx.data);
+      const parsed = MULTICALL3_IFACE.parseTransaction({ data: tx.data });
+      if (parsed?.name === 'getEthBalance') {
+        reads.push(`getEthBalance(${parsed.args[0]})`);
+        return MULTICALL3_IFACE.encodeFunctionResult('getEthBalance', [nativeBalanceOf(parsed.args[0])]);
+      }
+      const [subcalls] = parsed.args;
       const results = [];
       for (const sub of subcalls) {
         try {
@@ -51,15 +68,22 @@ function createFakeChain({ gasPrice = 10_000_000n, nativeUsdPrice = 3000 } = {})
       return MULTICALL3_IFACE.encodeFunctionResult('aggregate3', [results]);
     }
     const entry = contracts.get(to);
-    if (!entry) throw new Error(`cadena falsa: no hay contrato en ${tx.to}`);
+    if (!entry) {
+      misses.push(`${String(tx.data).slice(0, 10)}@${ethers.getAddress(tx.to)}`);
+      throw new Error(`cadena falsa: no hay contrato en ${tx.to}`);
+    }
     for (const iface of entry.ifaces) {
       const parsed = iface.parseTransaction({ data: tx.data });
       if (!parsed) continue;
       const handler = entry.methods[parsed.name];
-      if (!handler) throw new Error(`cadena falsa: ${parsed.name} no está declarado en ${tx.to}`);
+      if (!handler) {
+        misses.push(`${parsed.name}@${ethers.getAddress(tx.to)}`);
+        throw new Error(`cadena falsa: ${parsed.name} no está declarado en ${tx.to}`);
+      }
       reads.push(`${parsed.name}@${ethers.getAddress(tx.to)}`);
       return iface.encodeFunctionResult(parsed.fragment, await handler(...parsed.args));
     }
+    misses.push(`${String(tx.data).slice(0, 10)}@${ethers.getAddress(tx.to)}`);
     throw new Error(`cadena falsa: llamada desconocida a ${tx.to}`);
   }
 
@@ -67,7 +91,7 @@ function createFakeChain({ gasPrice = 10_000_000n, nativeUsdPrice = 3000 } = {})
     call,
     getFeeData: async () => ({ gasPrice, maxFeePerGas: null, maxPriorityFeePerGas: null }),
     estimateGas: async () => { throw new Error('cadena falsa: estimateGas no está declarado'); },
-    getBalance: async () => { throw new Error('cadena falsa: getBalance no está declarado'); },
+    getBalance: async (address) => nativeBalanceOf(address),
   };
 
   /** Instala la cadena; devuelve la función que la retira. */
@@ -75,12 +99,12 @@ function createFakeChain({ gasPrice = 10_000_000n, nativeUsdPrice = 3000 } = {})
     const mocks = [
       mock.method(onChainManager, 'buildProvider', () => { throw new Error('cadena falsa: provider real pedido'); }),
       mock.method(onChainManager, 'getProvider', () => provider),
-      mock.method(marketService, 'getAllPrices', async () => ({ ETH: String(nativeUsdPrice) })),
+      mock.method(marketService, 'getAllPrices', async () => ({ ...(prices || { ETH: String(nativeUsdPrice) }) })),
     ];
     return () => mocks.forEach((m) => m.mock.restore());
   }
 
-  return { define, install, provider, reads };
+  return { define, setNativeBalance, install, provider, reads, misses };
 }
 
 module.exports = { createFakeChain, MULTICALL3_ADDRESS };
