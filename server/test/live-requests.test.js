@@ -906,3 +906,16 @@ test('rutas de pedir más: con una clave de aplicación, 401 sin mirar la contra
   assert.equal(approved.status, 200, JSON.stringify(approved.body));
   assert.equal(approved.body.data.maxSizeUsd, 250);
 });
+
+test('pedir más: el apalancamiento máximo se mira con el activo que tiene el bot al aprobar, no al pedirlo', { skip }, async (t) => {
+  const { pool, service, person, bot, runInputs } = await approvedBot(t);
+  runInputs.loadMaxLeverage.mock.mockImplementation(async (asset) => (asset === 'ETH' ? 3 : 20));
+  const request = await service.proposeRaise(1, bot.id, { sizeUsd: 250, leverage: 5, maxDailyLossUsd: 40 }, { actor: person, now: NOW });
+  // Pausado, se cambia de activo sin tocar sus máximos.
+  await pool.query("UPDATE bot_instances SET asset = 'ETH' WHERE id = $1", [bot.id]);
+  await assert.rejects(service.approveRaise(1, request.id, { confirm: true }, { actor: person, now: NOW }), /apalancamiento máximo de ETH es x3/);
+  assert.deepEqual(runInputs.loadMaxLeverage.mock.calls.at(-1).arguments[0], 'ETH');
+  const { rows: [row] } = await pool.query('SELECT max_leverage FROM bot_instances WHERE id = $1', [bot.id]);
+  assert.equal(Number(row.max_leverage), 3);
+  assert.equal((await service.getRequest(1, request.id, { now: NOW })).status, 'pending');
+});

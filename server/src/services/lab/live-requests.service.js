@@ -420,12 +420,15 @@ async function approveRaise(userId, requestId, input, { actor = null, now = Date
   if (!seen || seen.kind !== 'raise') throw new NotFoundError(NOT_FOUND);
   if (seen.status === 'approved') return botsService.getBot(userId, seen.bot_id);
   const wanted = seen.config_json;
-  const timeframeProblem = riskLimits.dailyLossTimeframeProblem(marketDataService.TIMEFRAME_TO_MS[seen.timeframe]);
+  // El activo y la temporalidad que tiene el bot ahora, no los de cuando se pidió: pausado
+  // se pueden cambiar sin tocar sus máximos. Si cambian otra vez antes de aprobar, 409.
+  const current = await botsService.getBot(userId, seen.bot_id);
+  const timeframeProblem = riskLimits.dailyLossTimeframeProblem(marketDataService.TIMEFRAME_TO_MS[current.timeframe]);
   if (timeframeProblem) throw new ValidationError(timeframeProblem, { fields: [{ field: 'maxDailyLossUsd', message: timeframeProblem }] });
   // Fuera de la transacción: lee Hyperliquid (sin claves).
-  const maxLeverage = await runInputs.loadMaxLeverage(seen.asset, { lane: 'interactive', userId });
+  const maxLeverage = await runInputs.loadMaxLeverage(current.asset, { lane: 'interactive', userId });
   if (wanted.leverage > maxLeverage) {
-    throw new ValidationError(`El apalancamiento máximo de ${seen.asset} es x${maxLeverage}`, {
+    throw new ValidationError(`El apalancamiento máximo de ${current.asset} es x${maxLeverage}`, {
       fields: [{ field: 'leverage', message: `debe ser ${maxLeverage} como máximo` }],
     });
   }
@@ -442,9 +445,13 @@ async function approveRaise(userId, requestId, input, { actor = null, now = Date
     const bot = await repository.getLimitedBot(client, userId, row.bot_id);
     if (!bot) throw new NotFoundError('Bot no encontrado');
     const before = limitsOf(bot);
-    const changed = shadowChanges(row.shadow_values_json, before);
+    const changed = [
+      ...shadowChanges(row.shadow_values_json, before),
+      ...(bot.asset !== current.asset ? ['asset'] : []),
+      ...(bot.timeframe !== current.timeframe ? ['timeframe'] : []),
+    ];
     if (changed.length) {
-      throw new AppError('Los máximos del bot cambiaron desde que se pidió: vuelve a pedir más para revisarlos', {
+      throw new AppError('El bot cambió (sus máximos, su activo o su temporalidad) desde que se pidió: vuelve a pedir más para revisarlo', {
         status: 409, code: 'LIVE_REQUEST_BOT_CHANGED', details: { changed },
       });
     }

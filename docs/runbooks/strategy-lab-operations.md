@@ -164,7 +164,8 @@ Los fija la persona al aprobar (`max_size_usd`, `max_leverage`,
   `shadow_values_json`. Solo la persona con su sesión web la pide
   (`POST /api/lab/bots/:id/raise-requests`) y la aprueba con su contraseña
   (`POST /api/lab/live-requests/:id/approve-raise`). Al aprobar, en una transacción:
-  si los máximos cambiaron desde que se pidió, 409 `LIVE_REQUEST_BOT_CHANGED`; se
+  si los máximos, el activo o la temporalidad del bot cambiaron, 409
+  `LIVE_REQUEST_BOT_CHANGED` (el apalancamiento máximo se mira con el activo de ahora); se
   vuelven a comprobar los requisitos del bot (sin excepción nueva; vale la que ya
   tenga); se ponen los máximos pedidos tal cual y queda la decisión `real` con el
   antes y el después. El tamaño del bot no cambia: se sube después en el formulario.
