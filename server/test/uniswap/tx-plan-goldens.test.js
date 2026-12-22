@@ -317,7 +317,7 @@ test('v3 modify-range: el decrease y el mint respetan la banda ±slippage', { to
 });
 
 for (const [name, liquidity] of [['v4 decrease-liquidity 50%', V4_LIQUIDITY / 2n], ['v4 close-keep-assets', V4_LIQUIDITY]]) {
-  test(`${name}: los mínimos del DECREASE_LIQUIDITY salen de la banda y no cuentan las fees`, { todo: TODO }, async () => {
+  test(`${name}: los mínimos del DECREASE_LIQUIDITY salen de la banda y no cuentan las fees`, async () => {
     const [tx] = signedOf(await run(name));
     assertDecreaseMinimums('DECREASE_LIQUIDITY', tx.call.actions.find((a) => a.action === 'DECREASE_LIQUIDITY').params, liquidity);
   });
