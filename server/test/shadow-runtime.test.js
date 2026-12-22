@@ -80,9 +80,15 @@ async function setup(t) {
     const end = endTime ?? world.now;
     const start = startTime ?? (end - ((limit ?? 200) * interval));
     world.fetches.push({ asset, lane: turn?.lane ?? null, startTime: start, endTime: end });
-    // Como Hyperliquid: también la vela en curso.
+    // Como Hyperliquid: también la vela en curso. `endMatch`: cómo se lee endTime (por
+    // defecto, la apertura, incluida; también el cierre incluido o la apertura excluida).
+    const within = {
+      'open-inclusive': (c) => c.time <= end,
+      'close-inclusive': (c) => c.time + interval - 1 <= end,
+      'open-exclusive': (c) => c.time < end,
+    }[world.endMatch ?? 'open-inclusive'];
     return (world.markets[asset] ?? world.candles)
-      .filter((c) => c.time >= start && c.time <= end && c.time <= world.now)
+      .filter((c) => c.time >= start && within(c) && c.time <= world.now)
       .slice(0, world.pageLimit);
   });
   t.mock.method(strategyEngine, 'describeStrategy', async ({ lane }) => {
@@ -497,8 +503,8 @@ test('las velas atrasadas van por el carril batch y la cola del historial, con t
   await pass();
   assert.deepEqual(world.evaluated.slice(160).map(({ index, lane }) => [index, lane]), [[80, 'live'], [80, 'live']]);
   assert.ok(world.fetches.every(({ lane, startTime }) => lane === null && startTime >= BASE + (80 * HOUR)));
-  // Hasta la última vela cerrada, no hasta ahora: la misma petición para las dos.
-  assert.deepEqual([...new Set(world.fetches.map(({ endTime }) => endTime))], [BASE + (80 * HOUR)]);
+  // Hasta el cierre de la última vela cerrada, no hasta ahora: la misma petición para las dos.
+  assert.deepEqual([...new Set(world.fetches.map(({ endTime }) => endTime))], [BASE + (81 * HOUR) - 1]);
 });
 
 test('al día, una sombra espera al siguiente repaso si el cupo de Hyperliquid pasa de la parte del historial', { skip }, async (t) => {
@@ -890,4 +896,24 @@ test('las detenidas de una aplicación tienen su propio máximo', { skip }, asyn
   await shadows.stopShadow(1, own.id);
   const { rows } = await pool.query("SELECT id FROM bot_instances WHERE mode = 'shadow' AND archived_at IS NOT NULL ORDER BY id");
   assert.deepEqual(rows.map(({ id }) => id), [ids[0]]);
+});
+
+test('al día, la vela más nueva llega lea Hyperliquid endTime como apertura, como cierre o sin incluirla', { skip }, async (t) => {
+  for (const mode of ['open-inclusive', 'close-inclusive', 'open-exclusive']) {
+    await t.test(mode, async (st) => {
+      const { world, shadows, pass } = await setup(st);
+      world.endMatch = mode;
+      world.candles = series(20, (i) => 100 + i);
+      await startOne(shadows);
+      world.now = BASE + (3 * HOUR) + 60_000;
+      await pass();
+      world.now += HOUR;
+      await pass();
+      world.now += HOUR;
+      await pass();
+      assert.deepEqual(world.evaluated.map(({ index }) => index), [2, 3, 4], mode);
+      const shadow = await shadows.getShadow(1, (await shadows.listShadows(1, {})).items[0].id);
+      assert.deepEqual(shadow.shadow.gaps, [], mode);
+    });
+  }
 });

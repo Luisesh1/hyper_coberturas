@@ -558,9 +558,12 @@ async function loadSeries(series, { asset, timeframe, from, now, turn }) {
   const known = series && series.from <= from && series.candles.length ? series : null;
   const lastReal = known && [...known.candles].reverse().find((candle) => !known.synthetic.has(candle.time));
   const fetchFrom = lastReal ? lastReal.time + interval : from;
-  // Hasta la última vela que ya se puede contar, no hasta `now`: la misma petición
-  // durante toda la vela, así que las sombras del mismo activo comparten la caché.
-  const fresh = (await fetchRange(asset, timeframe, fetchFrom, newestDueOpen(now, interval), turn)).filter((candle) => isClosed(candle, now));
+  // Hasta el cierre de la última vela que ya se puede contar, no hasta `now`: la misma
+  // petición durante toda la vela, así que las sombras del mismo activo comparten la
+  // caché. El cierre y no la apertura: esa vela llega lea Hyperliquid `endTime` como
+  // apertura o como cierre, incluido o no.
+  const until = newestDueOpen(now, interval) + interval - 1;
+  const fresh = (await fetchRange(asset, timeframe, fetchFrom, until, turn)).filter((candle) => isClosed(candle, now));
   const byTime = new Map((known?.candles ?? []).map((candle) => [candle.time, candle]));
   const synthetic = new Set(known?.synthetic ?? []);
   for (const candle of fresh) {
