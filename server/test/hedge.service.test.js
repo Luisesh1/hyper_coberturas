@@ -1476,6 +1476,17 @@ test('SL pendiente: si poner el SL falla, cuenta el intento, avisa y sigue pendi
   assert.equal(calls.opened, 0);
 });
 
+test('SL pendiente: el octavo intento aun se hace', async () => {
+  const { service, log } = pendingSlService({ placeSL: async () => { throw new Error('rejected'); } });
+  const hedge = pendingSlHedge({ slRetryCount: 7 });
+
+  await service._monitorPendingSl(hedge, { openOrders: [], openOidSet: new Set(), openOrdersAvailable: true });
+
+  assert.equal(hedge.status, 'entry_filled_pending_sl');
+  assert.equal(hedge.error, 'SL pendiente (intento 8/8): rejected');
+  assert.deepEqual(log.sls, []);
+});
+
 test('SL pendiente: al noveno fallo pasa a error sin volver a intentarlo', async () => {
   const { service, calls, log } = pendingSlService();
   const hedge = pendingSlHedge({ slRetryCount: 8 });
