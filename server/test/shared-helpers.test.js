@@ -130,6 +130,17 @@ for (const file of [
   checkNum(file, extract(file, 'num'));
 }
 
+// --- Helpers compartidos ----------------------------------------------------
+// Se llaman como los llaman los módulos: `parseJson(columna, fallback)`.
+
+const { parseJson } = require('../src/utils/json');
+const { escapeHtml } = require('../src/utils/html');
+const { num } = require('../src/utils/num');
+
+checkParseJson('utils/json#parseJson', parseJson, { defaultFallback: null });
+checkEscape('utils/html#escapeHtml', escapeHtml);
+checkNum('utils/num#num', num);
+
 // --- Copias que NO se unifican: sus diferencias quedan fijadas aquí ----------
 
 function withOverrides(cases, overrides) {
