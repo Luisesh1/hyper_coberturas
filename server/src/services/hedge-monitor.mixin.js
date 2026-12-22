@@ -10,6 +10,7 @@
 const logger = require('./logger.service');
 const config = require('../config');
 const { fundingReceivedUsd } = require('../utils/hl-funding');
+const { midForAsset } = require('./hedge.state');
 
 const MONITOR_INTERVAL_MS = config.intervals.hedgeMonitorMs;
 const CLOSING_TIMEOUT_MS = config.intervals.hedgeClosingTimeoutMs;
@@ -225,7 +226,7 @@ const monitorMethods = {
       }
     } else if (openOrdersAvailable) {
       const midsEntry = await this.hl.getAllMids().catch((err) => { logger.warn('getAllMids failed', { hedgeId: hedge?.id, asset: hedge?.asset, error: err.message }); return null; });
-      const midEntry = midsEntry ? parseFloat(midsEntry[hedge.asset]) : null;
+      const midEntry = midsEntry ? parseFloat(midForAsset(midsEntry, hedge.asset)) : null;
       if (this._isEntryConditionMet(hedge, midEntry)) {
         logger.warn('hedge_entry_condition_met', { hedgeId: hedge.id, price: midEntry, entryPrice: hedge.entryPrice });
         await this._reconcileTriggeredEntry(hedge, {
@@ -271,7 +272,7 @@ const monitorMethods = {
     }
 
     const mids = await this.hl.getAllMids().catch((err) => { logger.warn('getAllMids failed', { hedgeId: hedge?.id, asset: hedge?.asset, error: err.message }); return null; });
-    const currentPrice = mids ? parseFloat(mids[hedge.asset]) : null;
+    const currentPrice = mids ? parseFloat(midForAsset(mids, hedge.asset)) : null;
     const exitBreached = currentPrice && (
       hedge.direction === 'short'
         ? currentPrice >= hedge.exitPrice
@@ -389,7 +390,7 @@ const monitorMethods = {
 
     // Validación en tiempo real: ¿ya cruzó el precio de salida?
     const midsRT = await this.hl.getAllMids().catch((err) => { logger.warn('getAllMids failed', { hedgeId: hedge?.id, asset: hedge?.asset, error: err.message }); return null; });
-    const currentPriceRT = midsRT ? parseFloat(midsRT[hedge.asset]) : null;
+    const currentPriceRT = midsRT ? parseFloat(midForAsset(midsRT, hedge.asset)) : null;
     if (currentPriceRT && hedge.exitPrice) {
       const exitBreachedRT = hedge.direction === 'short'
         ? currentPriceRT >= parseFloat(hedge.exitPrice)

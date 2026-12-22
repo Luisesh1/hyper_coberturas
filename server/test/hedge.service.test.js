@@ -1560,20 +1560,38 @@ test('onPriceUpdate ignora otro activo, estados en transicion y entradas sin ord
   assert.equal(exits, 0);
 });
 
-test('onPriceUpdate compara el activo tal cual llega: kPEPE no llega a un hedge KPEPE', async () => {
+// Bug 3 (4e): Hyperliquid manda `kPEPE` (allMids y WebSocket) y el hedge guarda
+// `KPEPE`. La comparacion y las busquedas en mids no dependen de mayusculas.
+test('onPriceUpdate compara el activo sin distinguir mayusculas: kPEPE llega a un hedge KPEPE', async () => {
   const { service } = createService();
   let rescues = 0;
   service._reconcileTriggeredEntry = async () => { rescues += 1; };
   service.hedges.set(1, buildHedge({ asset: 'KPEPE', entryPrice: 0.01, exitPrice: 0.011 }));
+  service.hedges.set(2, buildHedge({ id: 2, asset: 'PEPE', entryPrice: 0.01, exitPrice: 0.011 }));
 
   service.onPriceUpdate('kPEPE', 0.009);
   await settle();
 
-  assert.equal(rescues, 0, 'comportamiento actual: el WebSocket no rescata activos con minusculas');
-  assert.equal(service._lastPrices.get('KPEPE').price, 0.009, 'el precio si se guarda');
+  assert.equal(rescues, 1, 'solo el hedge de KPEPE, no el de PEPE');
+  assert.equal(service._lastPrices.get('KPEPE').price, 0.009);
 });
 
-test.todo('onPriceUpdate deberia comparar el activo sin distinguir mayusculas (kPEPE, kSHIB, kBONK) como ya hace _lastPrices');
+test('SL pendiente: el precio de mids se encuentra aunque Hyperliquid lo mande en minusculas (kPEPE)', async () => {
+  const { service } = pendingSlService({ getAllMids: async () => ({ kPEPE: '0.012' }) });
+  const hedge = pendingSlHedge({ asset: 'KPEPE', entryPrice: 0.01, exitPrice: 0.011, openPrice: 0.01 });
+
+  await service._monitorPendingSl(hedge, { openOrders: [], openOidSet: new Set(), openOrdersAvailable: true });
+
+  assert.equal(hedge.status, 'closing', 'con el precio ya pasado la salida cierra a mercado');
+});
+
+test('midForAsset: la clave exacta primero y, si no, sin distinguir mayusculas', () => {
+  const { midForAsset } = require('../src/services/hedge.state');
+  assert.equal(midForAsset({ kPEPE: '0.012', BTC: '1' }, 'KPEPE'), '0.012');
+  assert.equal(midForAsset({ BTC: '1' }, 'BTC'), '1');
+  assert.equal(midForAsset({ BTC: '1' }, 'ETH'), undefined);
+  assert.equal(midForAsset(null, 'BTC'), undefined);
+});
 
 test('onPriceUpdate: con la salida cruzada cancela el SL, pasa a closing y cierra reduceOnly', async () => {
   const { log, hl } = recordingHl({

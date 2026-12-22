@@ -17,7 +17,7 @@ const EventEmitter = require('events');
 const hedgeRepository = require('../repositories/hedge.repository');
 const HedgeNotifier = require('./hedge.notifier');
 const { placePositionProtection } = require('./protection.service');
-const { getTrackedPositionSize } = require('./hedge.state');
+const { assetKey, getTrackedPositionSize, midForAsset } = require('./hedge.state');
 const { formatPrice, formatSize, numericEqual } = require('../utils/format');
 const { ValidationError } = require('../errors/app-error');
 const config = require('../config');
@@ -723,7 +723,7 @@ class HedgeService extends EventEmitter {
       let price = Number(currentPrice);
       if (!Number.isFinite(price) || price <= 0) {
         const mids = await this.hl.getAllMids().catch((err) => { logger.warn('getAllMids failed', { hedgeId: hedge?.id, asset: hedge?.asset, error: err.message }); return null; });
-        price = mids ? parseFloat(mids[hedge.asset]) : NaN;
+        price = mids ? parseFloat(midForAsset(mids, hedge.asset)) : NaN;
       }
       if (!this._isEntryConditionMet(hedge, price)) {
         return { acted: false, reason: 'condition_not_met' };
@@ -964,12 +964,12 @@ class HedgeService extends EventEmitter {
    */
   async _triggerRetryBlockedBy(hedge) {
     if (Date.now() < hedge._triggerRejection.retryAt) return 'trigger_retry_wait';
-    const last = this._lastPrices.get(hedge.asset);
+    const last = this._lastPrices.get(assetKey(hedge.asset));
     let price = last && Date.now() - last.at < FRESH_PRICE_MS ? last.price : null;
     if (price == null) {
       const mids = await this.hl.getAllMids().catch((err) => { logger.warn('getAllMids failed', { hedgeId: hedge.id, asset: hedge.asset, error: err.message }); return null; });
       // `hedge.asset` va en mayúsculas y Hyperliquid no siempre (`kPEPE`).
-      price = parseFloat(Object.entries(mids || {}).find(([coin]) => coin.toUpperCase() === hedge.asset)?.[1]);
+      price = parseFloat(midForAsset(mids, hedge.asset));
     }
     if (!(price > 0)) return 'price_unavailable';
     if (!this._isEntryConditionMet(hedge, price)) return null;
@@ -1229,7 +1229,7 @@ class HedgeService extends EventEmitter {
       }
     }
     if (mids) {
-      const currentMid = parseFloat(mids[hedge.asset]);
+      const currentMid = parseFloat(midForAsset(mids, hedge.asset));
       const exitBreached = hedge.direction === 'short'
         ? currentMid >= parseFloat(hedge.exitPrice)
         : currentMid <= parseFloat(hedge.exitPrice);
@@ -1298,7 +1298,7 @@ class HedgeService extends EventEmitter {
     }
 
     const mids = await this.hl.getAllMids().catch(() => null);
-    const price = mids ? parseFloat(mids[hedge.asset]) : NaN;
+    const price = mids ? parseFloat(midForAsset(mids, hedge.asset)) : NaN;
     if (!Number.isFinite(price) || price <= 0) return false;
 
     // No hacer topup si el precio ya cruzó el exit; sería abrir exposición a pérdida.
@@ -1333,7 +1333,7 @@ class HedgeService extends EventEmitter {
     if (!pos || parseFloat(pos.szi) === 0) return;
     const szi = parseFloat(pos.szi);
     const mids = await this.hl.getAllMids();
-    const mid = parseFloat(mids[hedge.asset]);
+    const mid = parseFloat(midForAsset(mids, hedge.asset));
     if (!mid) throw new Error(`Precio no disponible para ${hedge.asset}`);
     const slip = 0.002;
     const isBuy = szi < 0;
@@ -1507,9 +1507,10 @@ class HedgeService extends EventEmitter {
    * Fire-and-forget: no bloquea el event loop.
    */
   onPriceUpdate(asset, price) {
-    this._lastPrices.set(String(asset).toUpperCase(), { price, at: Date.now() });
+    const key = assetKey(asset);
+    this._lastPrices.set(key, { price, at: Date.now() });
     for (const hedge of this.hedges.values()) {
-      if (hedge.asset !== asset) continue;
+      if (assetKey(hedge.asset) !== key) continue;
       if (!['entry_pending', 'open_protected'].includes(hedge.status)) continue;
 
       if (hedge.status === 'entry_pending' && hedge.entryOid) {
