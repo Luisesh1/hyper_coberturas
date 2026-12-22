@@ -259,7 +259,8 @@ test('con un redespliegue vivo, el LP vacío no cuenta como perdido ni pasado el
     const res = await ctx.service.evaluateOne(1, ctx.id);
     assert.deepEqual(res, { skipped: 'redeploying', redeployId: 5 });
   }
-  assert.deepEqual(ctx.liveLookups[0], { network: 'arbitrum', walletAddress: '0xabc', positionIdentifier: '777' });
+  // Solo cuenta el redespliegue de la misma cuenta: otra no puede hacer que este orquestador espere.
+  assert.deepEqual(ctx.liveLookups[0], { userId: 1, network: 'arbitrum', walletAddress: '0xabc', positionIdentifier: '777' });
   assert.notEqual(ctx.orch().phase, 'failed');
   assert.equal(ctx.orch().activePositionIdentifier, '777');
   assert.equal(ctx.repo.log.filter((e) => e.reason === 'position_not_found').length, 0);

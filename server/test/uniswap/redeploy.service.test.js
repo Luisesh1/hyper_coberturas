@@ -36,7 +36,7 @@ const WITHDRAW_HASH = `0x${'a1'.repeat(32)}`;
 const SWAP_HASH = `0x${'b2'.repeat(32)}`;
 const RECEIPTS = {
   [WITHDRAW_HASH]: {
-    status: 1, from: WALLET, to: NPM, hash: WITHDRAW_HASH,
+    status: 1, from: WALLET, to: NPM, hash: WITHDRAW_HASH, blockNumber: 1234,
     logs: [
       log(npmEvents, NPM, 'Collect', [BigInt(TOKEN_ID), WALLET, 10n ** 18n, 3_000_000_000n]),
       log(erc20Events, WETH, 'Transfer', [POOL, WALLET, 10n ** 18n]),
@@ -77,22 +77,39 @@ function buildChain({ balances }) {
   return chain;
 }
 
-function fakeRepo() {
+function fakeRepo({ otherOwner = false } = {}) {
   const rows = [];
   let nextId = 1;
   return {
     rows,
     async createRedeploying(record) {
-      const existing = rows.find((r) => r.withdrawTxHashes[0] === record.withdrawTxHashes[0]);
+      const existing = rows.find((r) => r.userId === record.userId && r.withdrawTxHashes[0] === record.withdrawTxHashes[0]);
       if (existing) return existing;
-      const row = { ...record, id: nextId++, phase: 'redeploying', createdAt: record.now, abandonReason: null, newPositionIdentifier: null };
+      const row = {
+        ...record, id: nextId++, phase: 'redeploying', createdAt: record.now, updatedAt: record.now,
+        abandonReason: null, newPositionIdentifier: null, mintTxHash: null,
+      };
       rows.push(row);
       return row;
     },
     async getForUser(userId, id) { return rows.find((r) => r.id === id && r.userId === userId) || null; },
     async listLiveForUser(userId) { return rows.filter((r) => r.userId === userId && r.phase === 'redeploying'); },
-    async findByWithdrawTxHash(hash) { return rows.find((r) => r.withdrawTxHashes[0].toLowerCase() === String(hash).toLowerCase()) || null; },
-    async listLiveCreatedBefore(cutoff) { return rows.filter((r) => r.phase === 'redeploying' && r.createdAt <= cutoff); },
+    async findByWithdrawTxHash(userId, hash) {
+      return rows.find((r) => r.userId === userId && r.withdrawTxHashes[0].toLowerCase() === String(hash).toLowerCase()) || null;
+    },
+    async listLiveIdleBefore(cutoff) { return rows.filter((r) => r.phase === 'redeploying' && r.updatedAt <= cutoff); },
+    async touch(id, { now }) {
+      const row = rows.find((r) => r.id === id && r.phase === 'redeploying');
+      if (row) row.updatedAt = now;
+      return row || null;
+    },
+    async setMintTxHash(id, txHash, { now }) {
+      const row = rows.find((r) => r.id === id && r.phase === 'redeploying');
+      if (!row) return null;
+      Object.assign(row, { mintTxHash: String(txHash).toLowerCase(), updatedAt: now });
+      return row;
+    },
+    async hasOtherOwner() { return otherOwner; },
     async finish(id, { phase, abandonReason = null, newPositionIdentifier = null }) {
       const row = rows.find((r) => r.id === id && r.phase === 'redeploying');
       if (!row) return null;
@@ -102,19 +119,25 @@ function fakeRepo() {
   };
 }
 
-function setup({ balances = { WETH: 5n * 10n ** 18n, USDC: 20_000_000_000n } } = {}) {
+function setup({
+  balances = { WETH: 5n * 10n ** 18n, USDC: 20_000_000_000n },
+  findMint = async () => ({ status: 'none' }),
+  otherOwner = false,
+} = {}) {
   const chain = buildChain({ balances });
   const uninstall = chain.install();
-  const repo = fakeRepo();
+  const repo = fakeRepo({ otherOwner });
   const events = [];
   let now = 1_000_000;
+  const mintChecks = [];
   const service = createRedeployService({
     repo,
     loadReceipts: async (_network, hashes) => hashes.map((hash) => RECEIPTS[hash]),
     now: () => now,
     onEvent: (event) => events.push(event),
+    findMint: async (row) => { mintChecks.push(row.id); return findMint(row); },
   });
-  return { service, repo, events, uninstall, advance: (ms) => { now += ms; } };
+  return { service, repo, events, uninstall, mintChecks, advance: (ms) => { now += ms; } };
 }
 
 const WITHDRAWN = {
@@ -224,13 +247,15 @@ test('el finalize de la fase 2 lo cierra con la posición nueva', async (t) => {
   const { service, events, uninstall } = setup();
   t.after(uninstall);
   const { id } = await service.recordWithdrawn(WITHDRAWN);
-  const done = await service.markDoneFromFinalize({ txHashes: [WITHDRAW_HASH, SWAP_HASH, `0x${'c3'.repeat(32)}`], newPositionIdentifier: '424243' });
+  const done = await service.markDoneFromFinalize({ userId: 1, txHashes: [WITHDRAW_HASH, SWAP_HASH, `0x${'c3'.repeat(32)}`], newPositionIdentifier: '424243' });
   assert.equal(done.id, id);
   assert.equal(done.phase, 'done');
   assert.equal(done.newPositionIdentifier, '424243');
   assert.deepEqual(events.map((e) => e.type), ['withdrawn', 'done']);
   // Un finalize que no es de un redespliegue no toca nada.
-  assert.equal(await service.markDoneFromFinalize({ txHashes: [SWAP_HASH], newPositionIdentifier: '1' }), null);
+  assert.equal(await service.markDoneFromFinalize({ userId: 1, txHashes: [SWAP_HASH], newPositionIdentifier: '1' }), null);
+  // Ni el de otra persona con el mismo hash.
+  assert.equal(await service.markDoneFromFinalize({ userId: 2, txHashes: [WITHDRAW_HASH], newPositionIdentifier: '1' }), null);
 });
 
 test(`si nadie vuelve en ${REDEPLOY_ABANDON_MS / 3_600_000} h, se da por abandonado (los fondos siguen en la wallet)`, async (t) => {
@@ -244,4 +269,115 @@ test(`si nadie vuelve en ${REDEPLOY_ABANDON_MS / 3_600_000} h, se da por abandon
   assert.equal(expired.phase, 'abandoned');
   assert.equal(expired.abandonReason, 'timeout');
   assert.deepEqual(events.map((e) => e.type), ['withdrawn', 'abandoned']);
+});
+
+// ---- Revisión de B: doble mint, abandono con el LP nuevo vivo, pertenencia ----
+
+const MINT_HASH = `0x${'c3'.repeat(32)}`;
+
+test('la fila guarda el bloque del retiro', async (t) => {
+  const { service, repo, uninstall } = setup();
+  t.after(uninstall);
+  await service.recordWithdrawn(WITHDRAWN);
+  assert.equal(repo.rows[0].withdrawBlock, 1234);
+});
+
+test('una posición orquestada o protegida por otra cuenta no se registra', async (t) => {
+  const { service, repo, events, uninstall } = setup({ otherOwner: true });
+  t.after(uninstall);
+  await assert.rejects(service.recordWithdrawn(WITHDRAWN), { name: 'ForbiddenError' });
+  assert.equal(repo.rows.length, 0);
+  assert.equal(events.length, 0);
+});
+
+test('el hash del mint se guarda en cuanto se envía', async (t) => {
+  const { service, repo, uninstall } = setup();
+  t.after(uninstall);
+  const { id } = await service.recordWithdrawn(WITHDRAWN);
+  await service.markMintSent({ userId: 1, id, txHash: MINT_HASH });
+  assert.equal(repo.rows[0].mintTxHash, MINT_HASH);
+  await assert.rejects(service.markMintSent({ userId: 2, id, txHash: MINT_HASH }), { name: 'NotFoundError' });
+  await assert.rejects(service.markMintSent({ userId: 1, id, txHash: '0x12' }), { name: 'ValidationError' });
+});
+
+test('si el mint de la fase 2 ya se minó, preparar no arma otro: cierra el redespliegue', async (t) => {
+  const { service, repo, events, uninstall } = setup({
+    findMint: async () => ({ status: 'minted', tokenId: '999', txHash: MINT_HASH }),
+  });
+  t.after(uninstall);
+  const { id } = await service.recordWithdrawn(WITHDRAWN);
+  const out = await service.prepareMint({ userId: 1, id });
+  assert.equal(out.alreadyMinted, true);
+  assert.equal(out.newPositionIdentifier, '999');
+  assert.equal(out.txPlan, undefined, 'sin nada que firmar');
+  assert.deepEqual(out.finalize.txHashes, [WITHDRAW_HASH, SWAP_HASH, MINT_HASH]);
+  assert.equal(repo.rows[0].phase, 'done');
+  assert.deepEqual(events.map((e) => e.type), ['withdrawn', 'done']);
+});
+
+test('con un mint enviado sin confirmar, preparar y abandonar esperan (409)', async (t) => {
+  const { service, repo, uninstall } = setup({ findMint: async () => ({ status: 'pending', txHash: MINT_HASH }) });
+  t.after(uninstall);
+  const { id } = await service.recordWithdrawn(WITHDRAWN);
+  await assert.rejects(service.prepareMint({ userId: 1, id }), (err) => err.status === 409 && err.code === 'REDEPLOY_MINT_PENDING');
+  await assert.rejects(service.abandon({ userId: 1, id }), (err) => err.status === 409 && err.code === 'REDEPLOY_MINT_PENDING');
+  assert.equal(repo.rows[0].phase, 'redeploying');
+});
+
+test('abandonar con el LP nuevo ya minado no abandona: lo cierra como terminado', async (t) => {
+  const { service, repo, events, uninstall } = setup({
+    findMint: async () => ({ status: 'minted', tokenId: '999', txHash: MINT_HASH }),
+  });
+  t.after(uninstall);
+  const { id } = await service.recordWithdrawn(WITHDRAWN);
+  const out = await service.abandon({ userId: 1, id });
+  assert.equal(out.phase, 'done');
+  assert.equal(out.alreadyMinted, true);
+  assert.equal(repo.rows[0].newPositionIdentifier, '999');
+  assert.deepEqual(events.map((e) => e.type), ['withdrawn', 'done'], 'nunca abandoned: la cobertura no se cierra');
+});
+
+test('si no se puede comprobar la cadena, no se abandona', async (t) => {
+  const { service, repo, events, uninstall } = setup({ findMint: async () => { throw new Error('rpc caído'); } });
+  t.after(uninstall);
+  const { id } = await service.recordWithdrawn(WITHDRAWN);
+  await assert.rejects(service.abandon({ userId: 1, id }), (err) => err.status === 409 && err.code === 'REDEPLOY_CHAIN_UNCHECKED');
+  assert.equal(repo.rows[0].phase, 'redeploying');
+  assert.deepEqual(events.map((e) => e.type), ['withdrawn']);
+});
+
+test('el vencimiento comprueba la cadena por fila y cuenta desde la última actividad', async (t) => {
+  const outcomes = new Map();
+  const { service, repo, events, uninstall, advance } = setup({
+    findMint: async (row) => {
+      const outcome = outcomes.get(row.id);
+      if (outcome instanceof Error) throw outcome;
+      return outcome || { status: 'none' };
+    },
+  });
+  t.after(uninstall);
+  const rows = [];
+  for (const [i, hash] of [WITHDRAW_HASH, `0x${'d4'.repeat(32)}`, `0x${'e5'.repeat(32)}`, `0x${'f6'.repeat(32)}`].entries()) {
+    RECEIPTS[hash] = RECEIPTS[hash] || { ...RECEIPTS[WITHDRAW_HASH], hash };
+    rows.push(await service.recordWithdrawn({ ...WITHDRAWN, positionIdentifier: TOKEN_ID, txHashes: [hash], userId: 1 + i }));
+  }
+  outcomes.set(rows[0].id, { status: 'minted', tokenId: '999', txHash: MINT_HASH });
+  outcomes.set(rows[1].id, { status: 'pending', txHash: MINT_HASH });
+  outcomes.set(rows[2].id, new Error('rpc caído'));
+  advance(REDEPLOY_ABANDON_MS - 10);
+  // Preparar el mint es actividad: el plazo de la fila 4 vuelve a empezar.
+  await service.prepareMint({ userId: 4, id: rows[3].id });
+  advance(10);
+
+  const closed = await service.abandonExpired();
+  assert.deepEqual(closed.map((r) => [r.id, r.phase]), [[rows[0].id, 'done']]);
+  assert.deepEqual(repo.rows.map((r) => r.phase), ['done', 'redeploying', 'redeploying', 'redeploying']);
+  assert.deepEqual(events.filter((e) => e.type !== 'withdrawn').map((e) => e.type), ['done']);
+});
+
+test('sin liquidez posible al precio de ahora, la fase 2 no arma un mint que revertiría', async (t) => {
+  const { service, uninstall } = setup({ balances: { WETH: 0n, USDC: 20_000_000_000n } });
+  t.after(uninstall);
+  const { id } = await service.recordWithdrawn(WITHDRAWN);
+  await assert.rejects(service.prepareMint({ userId: 1, id }), { name: 'ValidationError', message: /no alcanza/ });
 });

@@ -29,6 +29,7 @@ function stubs(t) {
 for (const [action, mark] of [['modify-range', '11'], ['rebalance', '22']]) {
   test(`finalize v3 ${action}: cierra el redespliegue con la posición nueva`, async (t) => {
     const markDone = stubs(t);
+    markDone.mock.mockImplementation(async () => ({ id: 5, phase: 'done' }));
     // El finalize cachea por hashes: cada caso con los suyos.
     const PHASE1 = [`0x${mark.repeat(32)}`, `0x${'b2'.repeat(32)}`];
     const result = await finalizePositionActionAfterReceipts({
@@ -37,7 +38,8 @@ for (const [action, mark] of [['modify-range', '11'], ['rebalance', '22']]) {
     });
     assert.equal(result.positionChanges.newPositionIdentifier, '999');
     assert.equal(markDone.mock.callCount(), 1);
-    assert.deepEqual(markDone.mock.calls[0].arguments[0], { txHashes: [...PHASE1, mintReceipt.hash], newPositionIdentifier: '999' });
+    assert.deepEqual(markDone.mock.calls[0].arguments[0], { userId: 1, txHashes: [...PHASE1, mintReceipt.hash], newPositionIdentifier: '999' });
+    assert.deepEqual(result.redeploy, { closed: true });
   });
 }
 
@@ -49,11 +51,36 @@ test('finalize de otras acciones, de v4 o sin mint no toca redespliegues', async
   assert.equal(markDone.mock.callCount(), 0);
 });
 
-test('si cerrar el redespliegue falla, el finalize sigue (se registra el error)', async (t) => {
-  stubs(t).mock.mockImplementation(async () => { throw new Error('db caída'); });
+test('un mint v3 que no es de un redespliegue no informa nada del redespliegue', async (t) => {
+  stubs(t);
+  const result = await finalizePositionActionAfterReceipts({
+    userId: 1, action: 'modify-range', network: 'arbitrum', version: 'v3', walletAddress: WALLET, positionIdentifier: '424242',
+    txHashes: [`0x${'b8'.repeat(32)}`], receipts: [mintReceipt],
+  });
+  assert.equal(result.redeploy, null);
+});
+
+test('si cerrar el redespliegue falla, se reintenta y el fallo se ve en el resultado (no se traga)', async (t) => {
+  const markDone = stubs(t);
+  markDone.mock.mockImplementation(async () => { throw new Error('db caída'); });
   const result = await finalizePositionActionAfterReceipts({
     userId: 1, action: 'modify-range', network: 'arbitrum', version: 'v3', walletAddress: WALLET, positionIdentifier: '424242',
     txHashes: [`0x${'f6'.repeat(32)}`], receipts: [mintReceipt],
   });
+  // La migración de la protección sigue: la posición nueva existe.
   assert.equal(result.positionChanges.newPositionIdentifier, '999');
+  assert.equal(markDone.mock.callCount(), 2, 'un reintento');
+  assert.equal(result.redeploy.closed, false);
+  assert.match(result.redeploy.error, /db caída/);
+});
+
+test('un fallo pasajero al cerrar el redespliegue se resuelve con el reintento', async (t) => {
+  const markDone = stubs(t);
+  let calls = 0;
+  markDone.mock.mockImplementation(async () => { calls += 1; if (calls === 1) throw new Error('timeout'); return { id: 3 }; });
+  const result = await finalizePositionActionAfterReceipts({
+    userId: 1, action: 'rebalance', network: 'arbitrum', version: 'v3', walletAddress: WALLET, positionIdentifier: '424242',
+    txHashes: [`0x${'a7'.repeat(32)}`], receipts: [mintReceipt],
+  });
+  assert.deepEqual(result.redeploy, { closed: true });
 });

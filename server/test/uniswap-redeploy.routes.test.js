@@ -99,3 +99,28 @@ test('POST /redeploys/:id/prepare-mint acepta un slippage nuevo y rechaza uno fu
     assert.equal(bad.calls.length, 0);
   }
 });
+
+test('POST /redeploys/:id/mint-sent guarda el hash del mint con el usuario autenticado', async () => {
+  const MINT = `0x${'c3'.repeat(32)}`;
+  const ok = await call('POST', '/redeploys/5/mint-sent', { txHash: MINT }, { markMintSent: () => ({ id: 5, mintTxHash: MINT }) });
+  assert.equal(ok.status, 200);
+  assert.deepEqual(ok.calls[0].args, { userId: 1, id: 5, txHash: MINT });
+  const bad = await call('POST', '/redeploys/5/mint-sent', { txHash: '0x12' }, { markMintSent: () => ({}) });
+  assert.equal(bad.status, 400);
+  assert.equal(bad.calls.length, 0);
+});
+
+test('un mint en vuelo, una posición de otra cuenta o un redespliegue ya vivo llegan como 409/403 legibles', async () => {
+  const { ConflictError, ForbiddenError } = require('../src/errors/app-error');
+  const pending = await call('POST', '/redeploys/5/prepare-mint', {}, {
+    prepareMint: () => { throw new ConflictError('El mint está enviado y todavía no se confirmó.', { code: 'REDEPLOY_MINT_PENDING' }); },
+  });
+  assert.equal(pending.status, 409);
+  assert.match(JSON.stringify(pending.json), /todavía no se confirmó/);
+  assert.match(JSON.stringify(pending.json), /REDEPLOY_MINT_PENDING/);
+  const foreign = await call('POST', '/redeploys', WITHDRAWN, {
+    recordWithdrawn: () => { throw new ForbiddenError('Esta posición la gestiona otra cuenta'); },
+  });
+  assert.equal(foreign.status, 403);
+  assert.match(JSON.stringify(foreign.json), /otra cuenta/);
+});
