@@ -3,6 +3,7 @@ import { useAuth } from '../../context/AuthContext';
 import { formatAccountIdentity, formatUsd } from '../../utils/hyperliquidAccounts';
 import { AccountAutocomplete } from '../shared/AccountAutocomplete';
 import { loadPct } from './constants';
+import { autoExitPrice, entryHint, hedgeSizing, parseAutoExitPct } from './hedgeFormModel';
 import styles from './HedgePanel.module.css';
 
 /**
@@ -57,18 +58,14 @@ export function HedgeForm({
   // Cuando autoExit esta activo, recalcula exitPrice como +/-X% del entryPrice
   useEffect(() => {
     if (!autoExit) return;
-    const entry = parseFloat(entryPrice);
-    if (!entry || entry <= 0) return;
-    const factor = autoExitPct / 100;
-    const auto = isLong
-      ? (entry * (1 - factor)).toFixed(2)
-      : (entry * (1 + factor)).toFixed(2);
+    const auto = autoExitPrice({ entryPrice, isLong, pct: autoExitPct });
+    if (auto === null) return;
     setExitPrice(auto);
   }, [autoExit, entryPrice, isLong, autoExitPct]);
 
   const savePct = () => {
-    const n = parseFloat(pctInput);
-    if (!Number.isFinite(n) || n <= 0 || n > 100) return;
+    const n = parseAutoExitPct(pctInput);
+    if (n === null) return;
     setAutoExitPct(n);
     localStorage.setItem(`hedge_autoexit_pct_${user?.username}`, n.toString());
     setShowPctModal(false);
@@ -76,20 +73,9 @@ export function HedgeForm({
 
   const currentPrice = prices[asset] ? parseFloat(prices[asset]) : null;
 
-  const entryNum    = parseFloat(entryPrice);
-  const exitNum     = parseFloat(exitPrice);
-  const refPrice    = entryNum > 0 ? entryNum : currentPrice;
-  const sizeInAsset = size && refPrice
-    ? denomination === 'USDC' ? parseFloat(size) / refPrice : parseFloat(size)
-    : null;
-  const notional  = sizeInAsset && entryNum ? sizeInAsset * entryNum : null;
-  const margin    = notional ? notional / leverage : null;
-  const priceValid = entryNum > 0 && exitNum > 0;
-
-  // SHORT: exit > entry (SL arriba); LONG: exit < entry (SL abajo)
-  const logicValid = isLong
-    ? priceValid && exitNum < entryNum
-    : priceValid && exitNum > entryNum;
+  const { entryNum, exitNum, sizeInAsset, notional, margin, priceValid, logicValid } = hedgeSizing({
+    entryPrice, exitPrice, size, denomination, currentPrice, leverage, isLong,
+  });
 
   const handleCreate = async (e) => {
     e.preventDefault();
@@ -201,13 +187,7 @@ export function HedgeForm({
             </div>
             {currentPrice && entryNum > 0 && (
               <span className={styles.fieldHint}>
-                {isLong
-                  ? (entryNum > currentPrice
-                      ? `+${((entryNum / currentPrice - 1) * 100).toFixed(2)}% del precio actual`
-                      : '⚡ Activaria inmediatamente')
-                  : (entryNum < currentPrice
-                      ? `-${((1 - entryNum / currentPrice) * 100).toFixed(2)}% del precio actual`
-                      : '⚡ Activaria inmediatamente')}
+                {entryHint({ isLong, entryNum, currentPrice })}
               </span>
             )}
           </div>
