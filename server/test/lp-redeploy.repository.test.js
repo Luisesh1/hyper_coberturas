@@ -142,4 +142,21 @@ test('redespliegues por usuario: aislados, con conflicto claro, hash del mint y 
   await repoModule.touch(foreign.id, { now: 4000 }, scoped);
   const idle = await repoModule.listLiveIdleBefore(4500, scoped);
   assert.deepEqual(idle.map((r) => r.id), [foreign.id]);
+
+  // Revisión 2 (n3/n4): qué hace dejar los fondos según quién gestiona el LP, y
+  // la comprobación de otra cuenta con filas reales (no solo con un stub).
+  const where = { network: 'arbitrum', walletAddress: '0xwallet', positionIdentifier: '77' };
+  assert.equal(await repoModule.abandonEffect({ userId: victim, ...where }, scoped), 'none');
+  assert.equal(await repoModule.hasOtherOwner({ userId: victim, ...where }, scoped), false);
+  await scoped.query(
+    `INSERT INTO lp_orchestrators (user_id, name, network, version, wallet_address, token0_address, token1_address,
+       token0_symbol, token1_symbol, initial_total_usd, strategy_config_json, accounting_json, created_at, updated_at,
+       status, active_position_identifier)
+     VALUES ($1, 'o', 'arbitrum', 'v3', '0xWallet', '0x0', '0x1', 'A', 'B', 1, '{}', '{}', 1, 1, 'active', '77')`,
+    [other]
+  );
+  assert.equal(await repoModule.hasOtherOwner({ userId: victim, ...where }, scoped), true);
+  assert.equal(await repoModule.hasOtherOwner({ userId: other, ...where }, scoped), false);
+  // Orquestador sin protección ligada: no hay hedge que cerrar.
+  assert.equal(await repoModule.abandonEffect({ userId: other, ...where }, scoped), 'none');
 });

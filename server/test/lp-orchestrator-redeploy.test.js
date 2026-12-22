@@ -396,7 +396,7 @@ test('los avisos dicen sin rodeos que los fondos están en la wallet sin LP', as
     logger: silentLogger,
     telegramRegistry: { getOrCreate: async () => ({ enabled: true, send: async (text) => { sent.push(text); } }) },
   });
-  const orch = { id: 3, userId: 1, name: 'RD', token0Symbol: 'WETH', token1Symbol: 'USDC', network: 'arbitrum', version: 'v3' };
+  const orch = { id: 3, userId: 1, name: 'RD', token0Symbol: 'WETH', token1Symbol: 'USDC', network: 'arbitrum', version: 'v3', activeProtectedPoolId: 9 };
 
   await notifier.redeployPending(orch, redeployRow());
   assert.match(sent[0], /#3 · RD/);
@@ -415,4 +415,9 @@ test('los avisos dicen sin rodeos que los fondos están en la wallet sin LP', as
 
   await notifier.redeployAbandoned(orch, redeployRow({ phase: 'abandoned', abandonReason: 'user' }));
   assert.match(sent[2], /Elegiste dejar los fondos en la wallet/);
+
+  // Sin protección ligada no hay hedge que cerrar: el aviso no lo promete.
+  await notifier.redeployPending({ ...orch, activeProtectedPoolId: null }, redeployRow());
+  assert.doesNotMatch(sent[sent.length - 1], /hedge/);
+  assert.match(sent[sent.length - 1], /24 h/);
 });

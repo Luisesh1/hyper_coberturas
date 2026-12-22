@@ -77,7 +77,7 @@ function buildChain({ balances }) {
   return chain;
 }
 
-function fakeRepo({ otherOwner = false } = {}) {
+function fakeRepo({ otherOwner = false, abandonEffect = 'closes_hedge' } = {}) {
   const rows = [];
   let nextId = 1;
   return {
@@ -110,6 +110,7 @@ function fakeRepo({ otherOwner = false } = {}) {
       return row;
     },
     async hasOtherOwner() { return otherOwner; },
+    async abandonEffect() { return abandonEffect; },
     async finish(id, { phase, abandonReason = null, newPositionIdentifier = null }) {
       const row = rows.find((r) => r.id === id && r.phase === 'redeploying');
       if (!row) return null;
@@ -126,10 +127,11 @@ function setup({
   timeoutAbandons,
   readFloor = async () => '424250',
   migrateProtection = async () => ({ migratedCount: 0 }),
+  abandonEffect,
 } = {}) {
   const chain = buildChain({ balances });
   const uninstall = chain.install();
-  const repo = fakeRepo({ otherOwner });
+  const repo = fakeRepo({ otherOwner, ...(abandonEffect ? { abandonEffect } : {}) });
   const events = [];
   let now = 1_000_000;
   const mintChecks = [];
@@ -489,4 +491,15 @@ test('si migrar la protección falla, el redespliegue igual se cierra y se avisa
   const out = await service.prepareMint({ userId: 1, id });
   assert.equal(repo.rows[0].phase, 'done');
   assert.equal(out.protectionMigrated, false);
+});
+
+test('cada redespliegue vivo dice qué pasa al dejar los fondos según quién gestiona el LP', async (t) => {
+  for (const effect of ['closes_hedge', 'protection_stays', 'none']) {
+    const { service, uninstall } = setup({ abandonEffect: effect });
+    t.after(uninstall);
+    const recorded = await service.recordWithdrawn(WITHDRAWN);
+    assert.equal(recorded.abandonEffect, effect);
+    const [live] = await service.listLive({ userId: 1 });
+    assert.equal(live.abandonEffect, effect);
+  }
 });
