@@ -514,16 +514,22 @@ class HedgeService extends EventEmitter {
     });
 
     return this._hedgeMutex.runExclusive(id, async () => {
-      hedge.exitPrice = nextExitPrice;
-      hedge.lastReconciledAt = Date.now();
-      hedge.error = null;
+      const applyLevels = () => {
+        hedge.exitPrice = nextExitPrice;
+        hedge.lastReconciledAt = Date.now();
+        hedge.error = null;
+      };
 
       if (!['open', 'open_protected', 'entry_filled_pending_sl'].includes(hedge.status)) {
+        applyLevels();
         await this._emitUpdated(hedge);
         return hedge;
       }
 
       await this._ensureEntryConfig(hedge);
+      // El nivel nuevo se asigna solo con el SL viejo ya cancelado: si el cancel
+      // falla, memoria, base de datos y exchange siguen en el nivel del SL vivo
+      // y quien llama ve la diferencia y reintenta.
       if (hedge.slOid) {
         await this.hl.cancelOrder(hedge.assetIndex, hedge.slOid).catch((err) => {
           throw new Error(`No se pudo cancelar el stop actual: ${err.message}`);
@@ -531,6 +537,7 @@ class HedgeService extends EventEmitter {
         hedge.slOid = null;
         hedge.slPlacedAt = null;
       }
+      applyLevels();
 
       hedge.status = 'entry_filled_pending_sl';
       await this._emitUpdated(hedge);
@@ -558,18 +565,24 @@ class HedgeService extends EventEmitter {
     });
 
     return this._hedgeMutex.runExclusive(id, async () => {
-      hedge.dynamicAnchorPrice = nextAnchor;
-      hedge.exitPrice = nextExit;
-      if (label) hedge.label = label;
-      hedge.lastReconciledAt = Date.now();
-      hedge.error = null;
+      const applyLevels = () => {
+        hedge.dynamicAnchorPrice = nextAnchor;
+        hedge.exitPrice = nextExit;
+        if (label) hedge.label = label;
+        hedge.lastReconciledAt = Date.now();
+        hedge.error = null;
+      };
 
       if (!['open', 'open_protected', 'entry_filled_pending_sl'].includes(hedge.status)) {
+        applyLevels();
         await this._emitUpdated(hedge);
         return hedge;
       }
 
       await this._ensureEntryConfig(hedge);
+      // El nivel nuevo se asigna solo con el SL viejo ya cancelado: si el cancel
+      // falla, memoria, base de datos y exchange siguen en el nivel del SL vivo
+      // y quien llama ve la diferencia y reintenta.
       if (hedge.slOid) {
         await this.hl.cancelOrder(hedge.assetIndex, hedge.slOid).catch((err) => {
           throw new Error(`No se pudo cancelar el stop actual: ${err.message}`);
@@ -577,6 +590,7 @@ class HedgeService extends EventEmitter {
         hedge.slOid = null;
         hedge.slPlacedAt = null;
       }
+      applyLevels();
 
       hedge.status = 'entry_filled_pending_sl';
       await this._emitUpdated(hedge);
