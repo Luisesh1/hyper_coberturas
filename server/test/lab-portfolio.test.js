@@ -88,6 +88,8 @@ test('en % del patrimonio, cada entrada se dimensiona con la cuenta compartida d
   // Cada uno por separado sobre su propio capital: +500 y +500. Se enseña al lado, rotulado.
   assert.deepEqual(summary.assets.map(({ asset, netPnl, independent }) => [asset, netPnl, independent.netPnl]), [['BTC', 500, 500], ['ETH', 750, 500]]);
   assert.deepEqual(summary.simpleSum, { netPnl: 1_000, trades: 2 });
+  // Lo que aporta cada activo, marca a marca, suma el resultado de la cuenta.
+  assert.deepEqual(detail.assetSeries.map(({ asset, points }) => [asset, points.map(({ value }) => value)]), [['BTC', [0, 500, 500, 500]], ['ETH', [0, 0, 0, 750]]]);
 });
 
 test('en USD fijos, el tamaño no depende del patrimonio y el capital es accountUsd', () => {
@@ -242,6 +244,7 @@ test('liquidación: con el patrimonio bajo el margen de mantenimiento se cierra 
   assert.deepEqual(detail.operations.map(({ asset, exits }) => [asset, exits.at(-1).reason]), [['BTC', 'liquidation']]);
   close(summary.metrics.netPnl, -1_000, 1e-6);
   assert.equal(summary.account.skippedAfterLiquidation, 1);
+  assert.deepEqual([summary.account.maxDrawdownPct, summary.account.maxDrawdownAt, summary.account.signals], [100, at(2), 2]);
   assert.ok(summary.notices.some(({ code }) => code === 'liquidation'));
 });
 
@@ -328,4 +331,74 @@ test('una «cartera» de un activo da lo mismo que la prueba de ese activo, en U
     close(summary.metrics.profitFactor, single.profitFactor, 1e-3);
     assert.equal(summary.account.rejectedEntries, 0);
   }
+});
+
+// ── Extremos y rachas ────────────────────────────────────────────────────────
+
+const usdConfig = (assets) => CONFIG(assets, { sizingMode: 'usd', sizeUsd: 100, accountUsd: 1_000 });
+
+test('extremos y rachas: mayor ganancia y pérdida con su activo y fecha, medias, rachas, días, recuperación y tiempo abierta', () => {
+  const btc = leg('BTC', {
+    prices: [100, 120, 120, 90, 90, 110],
+    trades: [{ side: 'long', from: 0, to: 1 }, { side: 'long', from: 2, to: 3, funding: -1 }, { side: 'long', from: 4, to: 5 }],
+    feeRate: 0.001,
+  });
+  const eth = leg('ETH', { prices: [50, 50, 50, 50, 40, 40], trades: [{ side: 'short', from: 3, to: 4 }] });
+  const { summary, detail } = combinePortfolio([btc, eth], usdConfig(['BTC', 'ETH']), META(['BTC', 'ETH']));
+  const { extremes } = summary;
+  const pnls = detail.operations.map(({ pnl }) => pnl);
+  assert.deepEqual([extremes.bestTrade.asset, extremes.bestTrade.time], ['BTC', at(5)]);
+  assert.equal(extremes.bestTrade.pnl, Math.max(...pnls));
+  assert.deepEqual([extremes.worstTrade.asset, extremes.worstTrade.time, extremes.worstTrade.pnl], ['BTC', at(3), Math.min(...pnls)]);
+  // Las mismas definiciones que una prueba suelta.
+  assert.equal(extremes.avgWin, summary.metrics.avgWin);
+  close(extremes.avgWin, (pnls[0] + pnls[2] + pnls[3]) / 3, 1e-3);
+  close(extremes.avgLoss, -pnls[1], 1e-3);
+  // Cierres: gana, pierde, gana (ETH), gana.
+  assert.deepEqual([extremes.maxWinStreak, extremes.maxLossStreak], [2, 1]);
+  assert.equal(extremes.avgTimeOpenMs, H);
+  close(extremes.feesPaid, detail.operations.reduce((total, { fees }) => total + fees, 0), 1e-4);
+  assert.equal(extremes.funding, -1);
+  // Días UTC: at(0) y at(1) son del 14 nov 2023; el resto, del 15.
+  assert.deepEqual(extremes.bestDay, { day: Date.UTC(2023, 10, 14), pnl: pnls[0] });
+  assert.equal(extremes.worstDay.day, Date.UTC(2023, 10, 15));
+  close(extremes.worstDay.pnl, detail.equitySeries.at(-1).value - detail.equitySeries[1].value, 1e-4);
+  // Por debajo del máximo de la vela 1 (en la 2 ya resta la comisión de entrar) hasta la 5.
+  assert.deepEqual(extremes.longestRecovery, { ms: 4 * H, from: at(1), to: at(5), recovered: true });
+  assert.deepEqual(extremes.undefinedMetrics, {});
+  // La curva de caídas: cuánto por debajo del máximo anterior.
+  const dip = detail.drawdownSeries.find(({ time }) => time === at(3));
+  close(dip.value, Math.max(...detail.equitySeries.slice(0, 4).map(({ value }) => value)) - detail.equitySeries[3].value, 1e-4);
+  assert.ok(dip.pct > 0);
+  assert.equal(detail.drawdownSeries.at(-1).value, 0);
+});
+
+test('sin operaciones, solo ganadas o una sola: cada cifra tiene valor o su motivo, nunca NaN', () => {
+  const none = combinePortfolio([leg('BTC', { prices: flat(3) }), leg('ETH', { prices: flat(3) })], usdConfig(['BTC', 'ETH']), META(['BTC', 'ETH'])).summary.extremes;
+  assert.deepEqual([none.bestTrade, none.worstTrade, none.avgWin, none.avgLoss, none.maxWinStreak, none.maxLossStreak, none.avgTimeOpenMs], [null, null, null, null, null, null, null]);
+  assert.deepEqual(none.undefinedMetrics, {
+    bestTrade: 'no_trades', worstTrade: 'no_trades', maxWinStreak: 'no_trades', maxLossStreak: 'no_trades', avgTimeOpenMs: 'no_trades', avgWin: 'no_trades', avgLoss: 'no_trades',
+  });
+  assert.deepEqual([none.bestDay.pnl, none.worstDay.pnl, none.longestRecovery.ms, none.feesPaid, none.funding], [0, 0, 0, 0, 0]);
+
+  const wins = combinePortfolio([leg('BTC', { prices: [100, 110, 120], trades: [{ side: 'long', from: 0, to: 1 }, { side: 'long', from: 1, to: 2 }] })], usdConfig(['BTC']), META(['BTC'])).summary.extremes;
+  assert.deepEqual([wins.maxWinStreak, wins.maxLossStreak, wins.avgLoss, wins.undefinedMetrics.avgLoss], [2, 0, null, 'no_losses']);
+
+  const single = combinePortfolio([leg('BTC', { prices: [100, 90], trades: [{ side: 'long', from: 0, to: 1 }] })], usdConfig(['BTC']), META(['BTC'])).summary.extremes;
+  assert.deepEqual([single.maxWinStreak, single.maxLossStreak, single.bestTrade.pnl, single.worstTrade.pnl], [0, 1, -10, -10]);
+  assert.deepEqual([single.avgWin, single.undefinedMetrics.avgWin], [null, 'no_wins']);
+  assert.deepEqual(single.longestRecovery, { ms: H, from: at(0), to: null, recovered: false });
+  for (const value of [none, wins, single].flatMap((item) => Object.values(item))) assert.ok(!Number.isNaN(value));
+});
+
+test('con liquidación a mitad: la peor operación es la liquidada y la cuenta no se recupera', () => {
+  const btc = leg('BTC', { prices: [100, 95, 84, 90, 100, 100], ref: 1_000, trades: [{ side: 'long', from: 0, to: 3 }] });
+  const eth = leg('ETH', { prices: flat(6), trades: [{ side: 'long', from: 4, to: 5 }] });
+  const config = CONFIG(['BTC', 'ETH'], { sizingMode: 'usd', sizeUsd: 5_000, accountUsd: 1_000, leverage: 10 });
+  const { summary, detail } = combinePortfolio([btc, eth], config, META(['BTC', 'ETH'], 10));
+  const { extremes } = summary;
+  assert.deepEqual([extremes.worstTrade.asset, extremes.worstTrade.time], ['BTC', at(2)]);
+  close(extremes.worstTrade.pnl, -1_000, 1e-6);
+  assert.equal(extremes.longestRecovery.recovered, false);
+  assert.equal(detail.drawdownSeries.at(-1).pct, 100);
 });

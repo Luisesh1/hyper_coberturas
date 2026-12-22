@@ -113,6 +113,9 @@ function replay(legs, marks, settings) {
   let open = []; // { item, k, remaining, notional, margin, exitIndex, exitsOut, realized, fees }
   const closed = [];
   const curve = [];
+  // Lo que lleva aportado cada activo en cada marca: realizado + lo abierto.
+  const realizedByLeg = legs.map(() => 0);
+  const contributions = [];
   const rejected = { margin: 0, maxOpen: 0, maxRisk: 0 };
   const rejectedByLeg = legs.map(() => ({ margin: 0, maxOpen: 0, maxRisk: 0 }));
   let skippedAfterLiquidation = 0;
@@ -138,6 +141,7 @@ function replay(legs, marks, settings) {
       const exit = item.exits[position.exitIndex];
       const pnl = position.k * Number(exit.pnl || 0);
       realized += pnl;
+      realizedByLeg[item.legIndex] += pnl;
       position.realized += pnl;
       position.remaining -= Number(exit.qty || 0);
       position.exitsOut.push({ time: exit.time, price: exit.price, qty: position.k * Number(exit.qty || 0), reason: exit.reason ?? null, pnl });
@@ -150,6 +154,7 @@ function replay(legs, marks, settings) {
     const { item } = position;
     const pnl = openMtm(position) + extra;
     realized += pnl;
+    realizedByLeg[item.legIndex] += pnl;
     position.realized += pnl;
     const refQty = position.remaining;
     const price = refQty > 0 ? item.operation.entry.price + (dirOf(item.operation.side) * ((pnl - extra) / position.k) / refQty) : null;
@@ -244,12 +249,15 @@ function replay(legs, marks, settings) {
     maxOpenPositions = Math.max(maxOpenPositions, open.length);
     maxRiskPositions = Math.max(maxRiskPositions, open.filter((position) => isAtRisk(position.item, time)).length);
     curve.push({ time, value: equity });
+    const byLeg = [...realizedByLeg];
+    if (!liquidation) for (const position of open) byLeg[position.item.legIndex] += openMtm(position);
+    contributions.push(byLeg);
   }
   const end = marks.at(-1);
   for (const position of open) closeAtValue(position, end, 'end_of_period');
   open = [];
   return {
-    closed, curve, rejected, rejectedByLeg, skippedAfterLiquidation, liquidation, peakMarginPct, maxOpenPositions, maxRiskPositions,
+    closed, curve, contributions, rejected, rejectedByLeg, skippedAfterLiquidation, liquidation, peakMarginPct, maxOpenPositions, maxRiskPositions,
   };
 }
 
@@ -300,6 +308,87 @@ function accountMetrics(operations, curve, initial, intervalMs) {
   const metrics = describeMetrics(buildBacktestMetrics(trades, pnlSeries, drawdownSeries, curve.length));
   // Las operaciones del tramo no separan el deslizamiento: va dentro del resultado.
   return { ...metrics, slippagePaid: null, undefinedMetrics: { ...metrics.undefinedMetrics, slippagePaid: 'not_tracked' } };
+}
+
+const DAY = 86_400_000;
+
+/**
+ * Extremos y rachas de la cuenta. Ganada y perdida como en las métricas (pnl ≥ 0 gana);
+ * las rachas, en el orden en que se cerraron. Días en UTC: lo que cambió el valor de la
+ * cuenta (realizado + lo abierto) desde el cierre del día anterior. Lo que no se puede
+ * calcular va a null con su motivo en `undefinedMetrics`, como las métricas.
+ */
+function extremesOf(operations, curve, initial, metrics) {
+  const undefinedMetrics = {};
+  const missing = (key, reason) => { undefinedMetrics[key] = reason; return null; };
+  const byClose = [...operations].sort((a, b) => a.exits.at(-1).time - b.exits.at(-1).time);
+  const describeTrade = (operation) => ({ pnl: roundTo(operation.rawPnl), asset: operation.asset, time: operation.exits.at(-1).time });
+  let best = null;
+  let worst = null;
+  let winStreak = 0;
+  let lossStreak = 0;
+  let maxWinStreak = 0;
+  let maxLossStreak = 0;
+  for (const operation of byClose) {
+    if (!best || operation.rawPnl > best.rawPnl) best = operation;
+    if (!worst || operation.rawPnl < worst.rawPnl) worst = operation;
+    if (operation.rawPnl >= 0) { winStreak += 1; lossStreak = 0; } else { lossStreak += 1; winStreak = 0; }
+    maxWinStreak = Math.max(maxWinStreak, winStreak);
+    maxLossStreak = Math.max(maxLossStreak, lossStreak);
+  }
+  const noTrades = !operations.length;
+  // Días: el último valor de cada día UTC frente al del día anterior (el primero, frente al capital).
+  const days = [];
+  for (const { time, value } of curve) {
+    const day = Math.floor(time / DAY) * DAY;
+    if (days.at(-1)?.day === day) days.at(-1).close = value;
+    else days.push({ day, close: value });
+  }
+  const changes = days.map(({ day, close }, i) => ({ day, pnl: close - (i ? days[i - 1].close : initial) }));
+  const bestDay = changes.reduce((found, item) => (!found || item.pnl > found.pnl ? item : found), null);
+  const worstDay = changes.reduce((found, item) => (!found || item.pnl < found.pnl ? item : found), null);
+  // La recuperación más larga: desde un máximo hasta volver a él (o hasta el final, sin volver).
+  let peak = { value: initial, time: curve[0]?.time ?? null };
+  let longest = null;
+  let below = null;
+  for (const { time, value } of curve) {
+    if (value >= peak.value) {
+      if (below) {
+        const span = { ms: time - below.time, from: below.time, to: time, recovered: true };
+        if (!longest || span.ms > longest.ms) longest = span;
+        below = null;
+      }
+      peak = { value, time };
+    } else {
+      below ??= peak;
+    }
+  }
+  if (below && curve.length) {
+    const end = curve.at(-1).time;
+    const span = { ms: end - below.time, from: below.time, to: null, recovered: false };
+    if (!longest || span.ms >= longest.ms) longest = span;
+  }
+  const openTimes = operations.map((operation) => operation.exits.at(-1).time - operation.entry.time);
+  return {
+    bestTrade: noTrades ? missing('bestTrade', 'no_trades') : describeTrade(best),
+    worstTrade: noTrades ? missing('worstTrade', 'no_trades') : describeTrade(worst),
+    avgWin: metrics.avgWin,
+    avgLoss: metrics.avgLoss,
+    maxWinStreak: noTrades ? missing('maxWinStreak', 'no_trades') : maxWinStreak,
+    maxLossStreak: noTrades ? missing('maxLossStreak', 'no_trades') : maxLossStreak,
+    bestDay: bestDay ? { day: bestDay.day, pnl: roundTo(bestDay.pnl) } : missing('bestDay', 'not_finite'),
+    worstDay: worstDay ? { day: worstDay.day, pnl: roundTo(worstDay.pnl) } : missing('worstDay', 'not_finite'),
+    longestRecovery: longest ?? { ms: 0, from: null, to: null, recovered: true },
+    avgTimeOpenMs: noTrades ? missing('avgTimeOpenMs', 'no_trades') : Math.round(openTimes.reduce((a, b) => a + b, 0) / openTimes.length),
+    feesPaid: roundTo(operations.reduce((total, { fees }) => total + fees, 0)),
+    // Con su signo, como en las operaciones: negativo es pagado.
+    funding: roundTo(operations.reduce((total, { funding }) => total + funding, 0)),
+    undefinedMetrics: {
+      ...undefinedMetrics,
+      ...(metrics.avgWin == null && { avgWin: metrics.undefinedMetrics.avgWin }),
+      ...(metrics.avgLoss == null && { avgLoss: metrics.undefinedMetrics.avgLoss }),
+    },
+  };
 }
 
 function notice(code, message, data = {}) {
@@ -385,6 +474,14 @@ function combinePortfolio(legs, config, assetsMeta) {
   const seesOwnEquity = config.contract === 'v2';
   const rejectedEntries = account.rejected.margin + account.rejected.maxOpen + account.rejected.maxRisk;
   const finalUsd = account.curve.at(-1)?.value ?? initial;
+  // La peor caída en %, desde su pico, y cuándo tocó fondo.
+  let peak = initial;
+  let worst = { pct: 0, time: null };
+  for (const { time, value } of account.curve) {
+    peak = Math.max(peak, value);
+    const pct = peak > 0 ? ((peak - value) / peak) * 100 : 0;
+    if (pct > worst.pct) worst = { pct, time };
+  }
 
   const notices = [];
   for (const leg of prepared) {
@@ -409,7 +506,7 @@ function combinePortfolio(legs, config, assetsMeta) {
   if (sizesVary || seesOwnEquity) {
     const reasons = [
       sizesVary && 'la estrategia elige su propio tamaño',
-      seesOwnEquity && 'la estrategia ve el patrimonio de su tramo, no el de la cuenta',
+      seesOwnEquity && 'la estrategia ve el patrimonio de su propia prueba, no el de la cuenta',
     ].filter(Boolean).join(' y ');
     notices.push(notice('approximate', `Esta estrategia puede decidir según su tamaño (${reasons}): el combinado es aproximado.`, { sizesVary, seesOwnEquity }));
   }
@@ -422,6 +519,9 @@ function combinePortfolio(legs, config, assetsMeta) {
       finalUsd: roundTo(finalUsd),
       returnPct: roundTo(((finalUsd - initial) / initial) * 100, 2),
       peakMarginPct: roundTo(account.peakMarginPct, 2),
+      maxDrawdownPct: roundTo(worst.pct, 2),
+      maxDrawdownAt: worst.time,
+      signals: operations.length + rejectedEntries + account.skippedAfterLiquidation,
       rejected: account.rejected,
       rejectedEntries,
       skippedAfterLiquidation: account.skippedAfterLiquidation,
@@ -437,12 +537,24 @@ function combinePortfolio(legs, config, assetsMeta) {
       trades: independent.reduce((total, { trades }) => total + trades, 0),
     },
     approximate: { sizesVary, seesOwnEquity },
+    extremes: extremesOf(operations, account.curve, initial, metrics),
     notices,
   };
+  let top = initial;
   return {
     summary,
     detail: {
       equitySeries: account.curve.map(({ time, value }) => ({ time, value: roundTo(value) })),
+      // Cuánto está la cuenta por debajo de su máximo anterior, en USD y en %.
+      drawdownSeries: account.curve.map(({ time, value }) => {
+        top = Math.max(top, value);
+        return { time, value: roundTo(top - value), pct: top > 0 ? roundTo(((top - value) / top) * 100, 2) : 0 };
+      }),
+      // Lo aportado por cada activo a la cuenta, marca a marca (para dibujarlo junto a ella).
+      assetSeries: prepared.map((leg, i) => ({
+        asset: leg.asset,
+        points: account.curve.map(({ time }, n) => ({ time, value: roundTo(account.contributions[n][i]) })),
+      })),
       operations: operations.map(({ rawPnl: _raw, ...operation }) => operation),
     },
   };
