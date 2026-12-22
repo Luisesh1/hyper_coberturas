@@ -55,6 +55,9 @@ const autoBotParams = z.record(
   z.string(),
   z.union([
     z.number(), z.string(), z.null(), z.array(z.number().int().positive()), underlyings,
+    // Interruptores del bot (`trendFilter`, `anticipateDailyLoss`): el template
+    // rechaza un booleano donde no corresponde.
+    z.boolean(),
     // `notify`: el template valida que sean dos booleanos.
     z.record(z.string(), z.boolean()),
   ])

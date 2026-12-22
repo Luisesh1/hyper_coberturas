@@ -50,3 +50,13 @@ test('la pérdida diaria máx. de un auto-bot debe ser > 0 (o null = sin límite
   assert.equal(createAutoBotSchema.safeParse(body({ maxDailyLossUsdt: -1 })).success, false);
   assert.equal(updateAutoBotSchema.safeParse({ limits: { maxDailyLossUsdt: 120 } }).success, true);
 });
+
+test('el schema de la ruta acepta los interruptores booleanos del bot (filtro de tendencia)', () => {
+  // Lo que envía el editor en cada alta y edición, con el filtro apagado o encendido.
+  for (const trendFilter of [false, true]) {
+    const params = { structure: 'buy_with', trendFilter, trendFastLength: 10, trendSlowLength: 55, notify: { trades: true, errors: true } };
+    assert.equal(createAutoBotSchema.safeParse({ name: 'Bot', underlying: 'BTC', alertIds: [1], params }).success, true);
+    assert.equal(updateAutoBotSchema.safeParse({ params }).success, true);
+  }
+  assert.equal(updateAutoBotSchema.safeParse({ params: { trendFilter: { on: 1 } } }).success, false);
+});
