@@ -68,6 +68,39 @@ describe('BotForm · modos Simple, Avanzado y Presets', () => {
     expect(sent.limits.maxDailyLossUsdt).toBe(300);
   });
 
+  it('filtro de tendencia: se activa en Simple, las medias se ajustan en Avanzado y se envían', async () => {
+    const onSubmit = vi.fn(() => Promise.resolve());
+    renderEdit({ ...bot('atr_band', []), alertIds: [7], alerts: [{ id: 7, name: 'A', direction: 'bullish', assetList: ['ETHUSDT'], coveredUnderlyings: ['ETH'] }] }, { onSubmit });
+    const check = screen.getByRole('checkbox', { name: 'Operar solo a favor de la tendencia diaria' });
+    expect(check.checked).toBe(false);
+    expect(screen.getByText('Apagado: opera todas las señales.')).toBeTruthy();
+    fireEvent.click(check);
+    expect(screen.getByText(/Opera solo a favor de la tendencia diaria \(medias de 10 y 55\)\.$/)).toBeTruthy();
+    toMode('Avanzado');
+    expect(screen.getByRole('checkbox', { name: 'Operar solo a favor de la tendencia diaria' }).checked).toBe(true);
+    fireEvent.change(screen.getByRole('textbox', { name: /Media lenta de la tendencia/ }), { target: { value: '8' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Guardar cambios' }));
+    expect(await screen.findByText('Debe ser mayor que la media rápida')).toBeTruthy();
+    expect(onSubmit).not.toHaveBeenCalled();
+    fireEvent.change(screen.getByRole('textbox', { name: /Media lenta de la tendencia/ }), { target: { value: '100' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Guardar cambios' }));
+    await waitFor(() => expect(onSubmit).toHaveBeenCalled());
+    expect(onSubmit.mock.calls[0][0].params).toMatchObject({ trendFilter: true, trendFastLength: 10, trendSlowLength: 100 });
+  });
+
+  it('sin filtro de tendencia se envía apagado y con las medias por defecto, y sus campos no aparecen', async () => {
+    const onSubmit = vi.fn(() => Promise.resolve());
+    const saved = bot('atr_band', []);
+    renderEdit({ ...saved, params: { ...saved.params, trendFilter: true, trendFastLength: 20, trendSlowLength: 60 }, alertIds: [7], alerts: [{ id: 7, name: 'A', direction: 'bullish', assetList: ['ETHUSDT'], coveredUnderlyings: ['ETH'] }] }, { onSubmit });
+    toMode('Avanzado');
+    expect(screen.getByRole('textbox', { name: /Media rápida de la tendencia/ }).value).toBe('20');
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Operar solo a favor de la tendencia diaria' }));
+    expect(screen.queryByRole('textbox', { name: /Media rápida de la tendencia/ })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Guardar cambios' }));
+    await waitFor(() => expect(onSubmit).toHaveBeenCalled());
+    expect(onSubmit.mock.calls[0][0].params).toMatchObject({ trendFilter: false, trendFastLength: 10, trendSlowLength: 55 });
+  });
+
   it('Riesgo por operación envía capitalUsdt y sube la cantidad máxima al tope', async () => {
     const onSubmit = vi.fn(() => Promise.resolve());
     renderEdit({ ...bot('fixed', []), alertIds: [7], alerts: [{ id: 7, name: 'A', direction: 'bullish', assetList: ['ETHUSDT'], coveredUnderlyings: ['ETH'] }] }, { onSubmit });

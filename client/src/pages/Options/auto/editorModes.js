@@ -1,7 +1,7 @@
 // Modos del editor de bots: Simple (lo esencial), Avanzado (todos los campos)
 // y Presets (estilos que rellenan strike, vencimiento, salida y tiempo máximo). Todos
 // escriben los mismos parámetros del bot: no hay nada nuevo en el servidor.
-import { COMMON_DEFAULTS, STRUCTURE_DEFAULTS, maxHoldText, perSignalBudget, withTakeProfitMode } from './botView';
+import { COMMON_DEFAULTS, STRUCTURE_DEFAULTS, maxHoldText, perSignalBudget, trendFilterText, withTakeProfitMode } from './botView';
 import { formatNumber } from '../strategies/common/format';
 
 export const EDITOR_MODES = [
@@ -230,6 +230,14 @@ export function maxHoldHelp(form) {
   return `Si lleva ${maxHoldText(m)} abierta, se cierra al precio de mercado${atr}.`;
 }
 
+// Ayuda del filtro de tendencia (Simple y Avanzado).
+export function trendFilterHelp(form) {
+  if (form.trendFilter !== true) return 'Apagado: opera todas las señales.';
+  const fast = formatNumber(form.trendFastLength, { decimals: 0 });
+  const slow = formatNumber(form.trendSlowLength, { decimals: 0 });
+  return `Señales alcistas solo con la media diaria de ${fast} por encima de la de ${slow}; bajistas solo con la de ${fast} por debajo. La señal contra la tendencia se ignora.`;
+}
+
 // Lo que hará el bot, en una frase (se muestra en Simple y Presets).
 export function botSummary(form) {
   const strike = STRIKE_OPTIONS.find((o) => o.value === strikeOf(form));
@@ -239,7 +247,8 @@ export function botSummary(form) {
     : 'vende la opción en contra (put si es alcista, call si es bajista)';
   const strikeTxt = strike ? strike.text : `con delta ${formatNumber(form.targetDelta, { decimals: 2, minDecimals: 0 })}`;
   const expiryTxt = expiry ? expiry.label : `~${formatNumber(form.expiryDays, { decimals: 0 })} días`;
-  return `Con cada alerta en ${listText(form.underlyings || [])} ${action}, ${strikeTxt}, que vence en ${expiryTxt}, ${riskText(form)}. ${exitText(form)}`;
+  const trend = form.trendFilter ? ` Opera ${trendFilterText(form.trendFastLength, form.trendSlowLength)}.` : '';
+  return `Con cada alerta en ${listText(form.underlyings || [])} ${action}, ${strikeTxt}, que vence en ${expiryTxt}, ${riskText(form)}. ${exitText(form)}${trend}`;
 }
 
 // Modo en el que el usuario puede ver todos los errores de validación.

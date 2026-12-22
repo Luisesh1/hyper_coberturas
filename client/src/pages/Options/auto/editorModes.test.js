@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { initialBotForm, validateBotForm } from './botView';
 import {
-  EDITOR_MODES, PRESETS, applyPreset, botSummary, errorMode, expiryOf, exitOf, maxHoldHelp, maxHoldOf, presetOf, presetTags, strikeOf,
+  EDITOR_MODES, PRESETS, applyPreset, botSummary, errorMode, expiryOf, exitOf, maxHoldHelp, maxHoldOf, presetOf, presetTags, strikeOf, trendFilterHelp,
   withExit, withExpiry, withMaxHold, withRisk, withStrike, RISK_QUANTITY_CAP,
 } from './editorModes';
 
@@ -125,6 +125,21 @@ describe('editorModes', () => {
     expect(botSummary(f)).toBe('Con cada alerta en BTC o ETH compra la opción a favor (call si es alcista, put si es bajista), cercana al precio, que vence en 1–3 días, arriesgando hasta 10 USDT. Vende al tocar la banda ATR. Cierra como máximo tras 4 h en posición.');
     const sell = applyPreset({ ...base(), structure: 'sell_against', underlyings: ['ETH'] }, 'swing');
     expect(botSummary(sell)).toMatch(/^Con cada alerta en ETH vende la opción en contra \(put si es alcista, call si es bajista\), equilibrada, que vence en ~1 semana, con la cantidad configurada\. Sale con TP \+50 % o stop −200 %\. Cierra como máximo tras 3 días en posición\.$/);
+  });
+
+  it('filtro de tendencia: apagado por defecto; activo aparece en el resumen y no rompe el preset', () => {
+    const f = applyPreset(base(), 'letrun');
+    expect(f.trendFilter).toBe(false);
+    expect(botSummary(f)).not.toMatch(/tendencia/);
+    expect(trendFilterHelp(f)).toBe('Apagado: opera todas las señales.');
+    const on = { ...f, trendFilter: true };
+    expect(presetOf(on)).toBe('letrun');
+    expect(botSummary(on)).toMatch(/Vende al tocar la banda ATR\. Opera solo a favor de la tendencia diaria \(medias de 10 y 55\)\.$/);
+    expect(trendFilterHelp({ ...on, trendFastLength: 20, trendSlowLength: 100 }))
+      .toBe('Señales alcistas solo con la media diaria de 20 por encima de la de 100; bajistas solo con la de 20 por debajo. La señal contra la tendencia se ignora.');
+    // Cambiar de preset no toca el filtro.
+    expect(applyPreset(on, 'fast').trendFilter).toBe(true);
+    expect(errorMode({ trendSlowLength: 'x' }, 'simple')).toBe('advanced');
   });
 
   it('tiempo máximo en Simple: seis opciones, otro valor = Personalizado', () => {
