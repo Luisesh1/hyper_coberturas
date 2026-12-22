@@ -762,3 +762,398 @@ test('#70: con el LP a medio redesplegar (marca de la fase 2 o la de antes) la e
     assert.equal(row.status, 'active', String(lastOnchainAction));
   }
 });
+
+// --- Lote 4e: cada salida de _continueDeactivation y del tick ---------------------
+//
+// Se entra como entra produccion: `requestDeactivate` (boton, cierre del LP) y,
+// para reintentar, `evaluateProtection` (el lazo). Lo que se fija es el short en
+// el exchange falso, el estado de la fila y lo que se guarda.
+
+// Repo que ademas apunta cada `deactivate` y cada escritura de estado.
+function recordingService(row, ex, extraDeps = {}) {
+  const svc = service(row, ex, extraDeps);
+  const writes = { deactivate: [], strategyState: [] };
+  svc.repo.deactivate = async (_u, _id, payload, client) => {
+    writes.deactivate.push({ payload, client });
+    row.status = 'inactive';
+  };
+  svc.repo.updateStrategyState = async (_u, _id, payload, client) => {
+    writes.strategyState.push({ state: payload.strategyState, client });
+    row.strategyState = payload.strategyState;
+  };
+  return { svc, writes };
+}
+
+const closeFill = (time, overrides = {}) => ({ coin: 'ETH', time, closedPnl: '-12.5', fee: '0.8', ...overrides });
+
+test('4e: cerrar el short reconcilia el PnL del cierre y desactiva con las metricas de rango finales', async (t) => {
+  t.mock.method(timeInRangeService, 'computeIncrementalRangeMetrics', async () => ({ timeInRangeMs: 1000, timeTrackedMs: 2000 }));
+  t.mock.method(timeInRangeService, 'applyRangeMetricsToSnapshot', (snapshot, metrics) => ({ ...snapshot, applied: metrics }));
+  const row = pool({ status: 'healthy', lastActualQty: 0.5 });
+  const ex = fakeExchange(0.5);
+  const { svc, writes } = recordingService(row, ex);
+  ex.hl.getUserFills = async () => (ex.szi === 0 ? [closeFill(Date.now())] : []);
+
+  const result = await svc.requestDeactivate(row);
+
+  assert.deepEqual(ex.orders, [{ kind: 'close', size: 0.5 }]);
+  assert.equal(ex.szi, 0);
+  assert.equal(result.status, 'inactive');
+  const state = row.strategyState;
+  assert.equal(state.status, 'deactivating');
+  assert.equal(state.hedgeRealizedPnlUsd, -12.5, 'sin reconciliar antes: el PnL es el del cierre, no se suma');
+  assert.equal(state.executionFeesUsd, 0.8);
+  assert.equal(state.hedgeUnrealizedPnlUsd, 0);
+  assert.equal(state.lastActualQty, 0);
+  assert.ok(state.lastReconciledFillsAt > 0);
+  assert.equal(writes.deactivate.length, 1);
+  const { payload } = writes.deactivate[0];
+  assert.ok(payload.deactivatedAt > 0);
+  assert.equal(payload.timeInRangeMs, 1000);
+  assert.deepEqual(payload.poolSnapshot.applied, { timeInRangeMs: 1000, timeTrackedMs: 2000 });
+});
+
+test('4e: con fills ya reconciliados, el cierre suma solo los fills nuevos del activo', async (t) => {
+  t.mock.method(timeInRangeService, 'computeIncrementalRangeMetrics', async () => null);
+  const T0 = Date.now() - 60_000;
+  const row = pool({ status: 'healthy', lastActualQty: 0.5, lastReconciledFillsAt: T0, hedgeRealizedPnlUsd: 100, executionFeesUsd: 3 });
+  const ex = fakeExchange(0.5);
+  const { svc, writes } = recordingService(row, ex);
+  ex.hl.getUserFills = async () => [
+    closeFill(T0 + 1_000),
+    closeFill(T0 - 1_000, { closedPnl: '999', fee: '9' }),
+    closeFill(T0 + 2_000, { coin: 'BTC', closedPnl: '999', fee: '9' }),
+  ];
+
+  await svc.requestDeactivate(row);
+
+  assert.equal(row.strategyState.hedgeRealizedPnlUsd, 87.5);
+  assert.ok(Math.abs(row.strategyState.executionFeesUsd - 3.8) < 1e-9);
+  assert.equal(row.strategyState.lastReconciledFillsAt, T0 + 1_000);
+  assert.equal(row.status, 'inactive');
+  assert.equal(writes.deactivate[0].payload.poolSnapshot, undefined, 'sin metricas no se toca la foto');
+});
+
+test('4e: sin short abierto no ordena nada; reconcilia, desactiva y guarda el estado en la misma transaccion', async (t) => {
+  t.mock.method(timeInRangeService, 'computeIncrementalRangeMetrics', async () => ({ timeInRangeMs: 7 }));
+  t.mock.method(timeInRangeService, 'applyRangeMetricsToSnapshot', (snapshot, metrics) => ({ ...snapshot, applied: metrics }));
+  // Fills de hace horas: sin evidencia reciente, una lectura vacia basta.
+  const T0 = Date.now() - 6 * 60 * 60_000;
+  const row = pool({ status: 'healthy', lastReconciledFillsAt: T0, hedgeRealizedPnlUsd: 10, executionFeesUsd: 1 });
+  const ex = fakeExchange(0);
+  ex.hl.getUserFills = async () => [closeFill(T0 + 5_000, { closedPnl: '4', fee: '0.5' })];
+  const txClient = { tx: true };
+  const { svc, writes } = recordingService(row, ex, { db: { transaction: async (fn) => fn(txClient) } });
+
+  const result = await svc.requestDeactivate(row);
+
+  assert.deepEqual(ex.orders, []);
+  assert.equal(result.status, 'inactive');
+  assert.equal(writes.deactivate.length, 1);
+  assert.equal(writes.deactivate[0].client, txClient);
+  assert.equal(writes.deactivate[0].payload.timeInRangeMs, 7);
+  assert.deepEqual(writes.deactivate[0].payload.poolSnapshot.applied, { timeInRangeMs: 7 });
+  const last = writes.strategyState.at(-1);
+  assert.equal(last.client, txClient, 'estado y desactivacion van juntos');
+  assert.equal(last.state.status, 'deactivating');
+  assert.equal(last.state.lastActualQty, 0);
+  assert.equal(last.state.hedgeRealizedPnlUsd, 14);
+  assert.equal(last.state.executionFeesUsd, 1.5);
+  assert.equal(last.state.lastReconciledFillsAt, T0 + 5_000);
+});
+
+test('4e: sin short pero con fills recientes, la primera lectura vacia no basta: desactiva al tick siguiente', async (t) => {
+  t.mock.method(timeInRangeService, 'computeIncrementalRangeMetrics', async () => null);
+  const row = pool({ status: 'healthy', lastReconciledFillsAt: Date.now() - 60_000 });
+  const ex = fakeExchange(0);
+  const { svc } = recordingService(row, ex);
+
+  const first = await svc.requestDeactivate(row);
+  assert.equal(first.status, 'deactivation_pending');
+  assert.equal(first.positionMissingConsecutiveCount, 1);
+  assert.equal(row.status, 'active');
+
+  await svc.evaluateProtection(row);
+  assert.equal(row.status, 'inactive');
+  assert.deepEqual(ex.orders, []);
+});
+
+test('4e: sin short y con la transaccion fallando, la fila sigue activa y el siguiente tick la desactiva', async (t) => {
+  t.mock.method(timeInRangeService, 'computeIncrementalRangeMetrics', async () => null);
+  const row = pool({ status: 'healthy' });
+  const ex = fakeExchange(0);
+  const { svc } = recordingService(row, ex);
+  const deactivate = svc.repo.deactivate;
+  svc.repo.deactivate = async () => { throw new Error('connection terminated'); };
+
+  const result = await svc.requestDeactivate(row);
+
+  assert.equal(result.status, 'active', 'el fallo se registra y no se lanza');
+  assert.equal(row.status, 'active');
+  assert.equal(row.strategyState.status, 'deactivating', 'queda la marca para reintentar');
+
+  svc.repo.deactivate = deactivate;
+  await svc.evaluateProtection(row);
+  assert.equal(row.status, 'inactive');
+  assert.deepEqual(ex.orders, []);
+});
+
+test('4e: si el cierre falla en Hyperliquid queda pendiente con el error y el siguiente tick lo cierra', async (t) => {
+  t.mock.method(timeInRangeService, 'computeIncrementalRangeMetrics', async () => null);
+  const row = pool({ status: 'healthy', lastActualQty: 0.5 });
+  const ex = fakeExchange(0.5);
+  const { svc, writes } = recordingService(row, ex);
+  const close = ex.trading.closePosition;
+  ex.trading.closePosition = async () => { throw new Error('HL 502'); };
+
+  const result = await svc.requestDeactivate(row);
+
+  assert.equal(result.status, 'deactivation_pending');
+  assert.equal(result.lastError, 'HL 502');
+  assert.equal(row.strategyState.status, 'deactivation_pending');
+  assert.equal(row.status, 'active');
+  assert.equal(ex.szi, -0.5);
+  assert.equal(writes.deactivate.length, 0);
+
+  ex.trading.closePosition = close;
+  await svc.evaluateProtection(row);
+  assert.deepEqual(ex.orders, [{ kind: 'close', size: 0.5 }]);
+  assert.equal(ex.szi, 0);
+  assert.equal(row.status, 'inactive');
+});
+
+test('4e: un cierre parcial deja el residuo pendiente y el siguiente tick cierra solo el residuo', async (t) => {
+  t.mock.method(timeInRangeService, 'computeIncrementalRangeMetrics', async () => null);
+  const row = pool({ status: 'healthy', lastActualQty: 0.5 });
+  const ex = fakeExchange(0.5);
+  const { svc, writes } = recordingService(row, ex);
+  const close = ex.trading.closePosition;
+  // La IOC solo llena 0,3 de 0,5.
+  ex.trading.closePosition = async ({ size }) => close({ size: Math.min(size, 0.3) });
+
+  const result = await svc.requestDeactivate(row);
+
+  assert.equal(result.status, 'deactivation_pending');
+  assert.ok(Math.abs(result.lastActualQty - 0.2) < 1e-9);
+  assert.match(result.lastError, /^Cierre parcial: residuo 0\.20000000 \(500\.00 USD\)\. Reintentando\.$/);
+  assert.equal(row.status, 'active');
+  assert.equal(writes.deactivate.length, 0);
+
+  ex.trading.closePosition = close;
+  await svc.evaluateProtection(row);
+  assert.equal(ex.orders.length, 2);
+  assert.ok(Math.abs(ex.orders[1].size - 0.2) < 1e-9, JSON.stringify(ex.orders));
+  assert.ok(Math.abs(ex.szi) < 1e-9);
+  assert.equal(row.status, 'inactive');
+});
+
+test('4e: un residuo por debajo del polvo (max 1 USD, 1 %) se da por cerrado y desactiva', async (t) => {
+  t.mock.method(timeInRangeService, 'computeIncrementalRangeMetrics', async () => null);
+  const row = pool({ status: 'healthy', lastActualQty: 0.5 });
+  const ex = fakeExchange(0.5);
+  const { svc } = recordingService(row, ex);
+  const close = ex.trading.closePosition;
+  // Queda 0,004 ETH = 10 USD, por debajo del 1 % de 1.250 USD (12,5).
+  ex.trading.closePosition = async ({ size }) => close({ size: size - 0.004 });
+
+  const result = await svc.requestDeactivate(row);
+
+  assert.equal(result.status, 'inactive');
+  assert.ok(Math.abs(ex.szi + 0.004) < 1e-9, 'comportamiento actual: el polvo se queda abierto');
+});
+
+test('4e: si no se puede leer la posicion tras cerrar, no desactiva; se confirma en los ticks siguientes', async (t) => {
+  t.mock.method(timeInRangeService, 'computeIncrementalRangeMetrics', async () => null);
+  const row = pool({ status: 'healthy', lastActualQty: 0.5 });
+  const ex = fakeExchange(0.5);
+  const { svc } = recordingService(row, ex);
+  const getPosition = ex.hl.getPosition;
+  ex.hl.getPosition = async (...args) => {
+    if (ex.orders.length > 0) throw new Error('ETIMEDOUT');
+    return getPosition(...args);
+  };
+
+  const result = await svc.requestDeactivate(row);
+
+  assert.equal(ex.szi, 0, 'el cierre si se hizo');
+  assert.equal(result.status, 'deactivation_pending');
+  assert.equal(result.lastActualQty, 0.5, 'sin lectura se asume el tamano original');
+  assert.equal(row.status, 'active');
+
+  // Con la lectura de vuelta, la posicion vacia contradice lastActualQty: primero
+  // queda sin confirmar y a la segunda lectura vacia se desactiva. Sin otra orden.
+  ex.hl.getPosition = getPosition;
+  const ticks = [];
+  for (let i = 0; i < 3 && row.status === 'active'; i += 1) {
+    await svc.evaluateProtection(row);
+    ticks.push(row.status);
+  }
+  assert.deepEqual(ticks, ['active', 'inactive']);
+  assert.deepEqual(ex.orders.map((o) => o.kind), ['close']);
+});
+
+test('4e: una lectura de posicion fallida con short conocido no cierra ni desactiva y guarda el contador', async (t) => {
+  t.mock.method(timeInRangeService, 'computeIncrementalRangeMetrics', async () => null);
+  const row = pool({ status: 'healthy', lastActualQty: 0.5 });
+  const ex = fakeExchange(0.5);
+  const { svc, writes } = recordingService(row, ex);
+  ex.hl.getPosition = async () => { throw new Error('ETIMEDOUT'); };
+
+  const result = await svc.requestDeactivate(row);
+
+  assert.equal(result.status, 'deactivation_pending');
+  assert.equal(result.positionMissingConsecutiveCount, 1);
+  assert.ok(result.positionMissingSince > 0);
+  assert.equal(result.lastPositionReadSource, 'missing_unconfirmed_after_retry');
+  assert.equal(result.lastError, 'Lectura de posición no confirmada; se reintenta cierre antes de desactivar.');
+  assert.deepEqual(row.strategyState, result);
+  assert.deepEqual(ex.orders, []);
+  assert.equal(row.status, 'active');
+  assert.equal(writes.deactivate.length, 0);
+});
+
+test('4e: con la lectura fallando en dos ticks seguidos, hoy desactiva como si no hubiera short', async (t) => {
+  t.mock.method(timeInRangeService, 'computeIncrementalRangeMetrics', async () => null);
+  const row = pool({ status: 'healthy', lastActualQty: 0.5 });
+  const ex = fakeExchange(0.5);
+  const { svc } = recordingService(row, ex);
+  ex.hl.getPosition = async () => { throw new Error('ETIMEDOUT'); };
+
+  await svc.requestDeactivate(row);
+  await svc.evaluateProtection(row);
+
+  // Comportamiento actual: un fallo de lectura cuenta como "sin posicion" y a
+  // las dos lecturas la ausencia se da por confirmada.
+  assert.equal(row.status, 'inactive');
+  assert.deepEqual(ex.orders, []);
+  assert.equal(ex.szi, -0.5, 'el short queda abierto sobre una fila inactiva');
+});
+
+test.todo('4e: un error al leer la posicion no deberia confirmar la ausencia del short en la desactivacion (deja el short huerfano)');
+
+test('4e: con la cantidad ya leida (contexto de la evaluacion) cierra esa cantidad sin releer antes', async (t) => {
+  t.mock.method(timeInRangeService, 'computeIncrementalRangeMetrics', async () => null);
+  const row = pool({ status: 'healthy' });
+  const ex = fakeExchange(0.5);
+  const { svc } = recordingService(row, ex);
+  let reads = 0;
+  const getPosition = ex.hl.getPosition;
+  ex.hl.getPosition = async (...args) => { reads += 1; return getPosition(...args); };
+
+  const result = await svc._continueDeactivation(
+    { ...row, strategyState: { ...row.strategyState, status: 'deactivating' } },
+    { tradingService: ex.trading, hl: ex.hl, actualQty: 0.5, currentPrice: PRICE },
+  );
+
+  assert.deepEqual(ex.orders, [{ kind: 'close', size: 0.5 }]);
+  assert.equal(reads, 1, 'solo la verificacion tras el cierre');
+  assert.equal(result.status, 'inactive');
+});
+
+test('4e: con los fills cacheados de hace menos de 30 s, el PnL del cierre no se reconcilia', async (t) => {
+  t.mock.method(timeInRangeService, 'computeIncrementalRangeMetrics', async () => null);
+  const row = pool({ status: 'healthy', lastActualQty: 0.5 });
+  const ex = fakeExchange(0.5);
+  const { svc } = recordingService(row, ex);
+  ex.hl.getUserFills = async () => (ex.szi === 0 ? [closeFill(Date.now())] : []);
+  // La evaluacion de hace un momento ya leyo los fills (aun sin el cierre).
+  await svc._getUserFillsCached(ex.hl, row);
+
+  await svc.requestDeactivate(row);
+
+  assert.equal(row.status, 'inactive');
+  assert.equal(row.strategyState.hedgeRealizedPnlUsd, 0, 'comportamiento actual: el fill del cierre (-12,5) no entra');
+  assert.equal(row.strategyState.lastReconciledFillsAt ?? null, null);
+});
+
+test.todo('4e: la desactivacion deberia invalidar la cache de fills tras cerrar el short, como hace la ejecucion de rebalanceos');
+
+// _tickProtection: que evalua el lazo de produccion y con que motivo.
+
+function tickRow(overrides = {}, state = { status: 'healthy' }) {
+  const row = { ...pool(state), deactivationRequestedAt: null, ...overrides };
+  row.poolSnapshot = { ...row.poolSnapshot, priceCurrent: row.priceCurrent };
+  return row;
+}
+
+function tickService(t, row) {
+  const svc = service(row, fakeExchange(0.5), { fullEvalMs: 30_000 });
+  const clock = { now: 1_800_000_000_000 };
+  t.mock.method(Date, 'now', () => clock.now);
+  return { svc, clock };
+}
+
+test('4e tick: dentro del rango evalua al vencer la cadencia, sin motivo forzado', async (t) => {
+  const row = tickRow();
+  const { svc, clock } = tickService(t, row);
+
+  const first = await svc._tickProtection(row);
+  assert.deepEqual(first, { marketContext: first.marketContext, forceReason: null });
+  assert.equal(svc.lastEvalAt.get(row.id), clock.now);
+
+  clock.now += 29_999;
+  assert.equal(await svc._tickProtection(row), null);
+  assert.equal(svc.lastEvalAt.get(row.id), clock.now - 29_999, 'un tick que no evalua no mueve la cadencia');
+  clock.now += 1;
+  assert.ok(await svc._tickProtection(row));
+});
+
+test('4e tick: cruzar el borde evalua en el acto con boundary_cross', async (t) => {
+  const row = tickRow({ priceCurrent: 3100 }, { status: 'healthy', lastObservedBoundarySide: 'inside' });
+  const { svc, clock } = tickService(t, row);
+  await svc._tickProtection(row);
+  clock.now += 2_000;
+
+  const decision = await svc._tickProtection(row);
+
+  assert.equal(decision.forceReason, 'boundary_cross');
+});
+
+test('4e tick: en el borde sin cruzar evalua con boundary_watch', async (t) => {
+  const row = tickRow({ priceCurrent: 2995 }, { status: 'healthy', lastObservedBoundarySide: 'inside' });
+  const { svc, clock } = tickService(t, row);
+  await svc._tickProtection(row);
+  clock.now += 2_000;
+
+  const decision = await svc._tickProtection(row);
+
+  assert.equal(decision.forceReason, 'boundary_watch');
+});
+
+for (const [label, state] of [
+  ['una verdad pendiente (truthPending)', { status: 'healthy', truthPending: true }],
+  ['una senal forzada pendiente', { status: 'healthy', pendingForceReason: 'segment_opened' }],
+]) {
+  test(`4e tick: ${label} evalua en cada tick aunque no venza la cadencia`, async (t) => {
+    const row = tickRow({}, state);
+    const { svc, clock } = tickService(t, row);
+    await svc._tickProtection(row);
+    clock.now += 2_000;
+
+    const decision = await svc._tickProtection(row);
+
+    assert.ok(decision);
+    assert.equal(decision.forceReason, null);
+  });
+}
+
+test('4e tick: si el contexto de mercado falla, evalua igual con marketContext nulo', async (t) => {
+  const row = tickRow();
+  const { svc } = tickService(t, row);
+  svc._getHybridMarketContext = async () => { throw new Error('ws down'); };
+
+  const decision = await svc._tickProtection(row);
+
+  assert.deepEqual(decision, { marketContext: null, forceReason: null });
+});
+
+test('4e tick: el contexto de mercado que devuelve es el que leyo', async (t) => {
+  const row = tickRow();
+  const { svc } = tickService(t, row);
+  const ctx = { midPrice: PRICE, source: 'test' };
+  svc._getHybridMarketContext = async () => ctx;
+
+  const decision = await svc._tickProtection(row);
+
+  assert.equal(decision.marketContext, ctx);
+});
