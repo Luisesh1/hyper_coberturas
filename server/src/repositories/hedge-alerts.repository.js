@@ -4,18 +4,6 @@ function exec(executor) {
   return executor || db;
 }
 
-const COLUMNS = `
-  id,
-  protected_pool_id AS "protectedPoolId",
-  alert_type        AS "alertType",
-  severity,
-  episode_started_at AS "episodeStartedAt",
-  message,
-  details_json      AS "details",
-  resolved_at       AS "resolvedAt",
-  created_at        AS "createdAt"
-`;
-
 /**
  * Registra un escalon de un episodio. Un episodio (`episodeStartedAt`) puede
  * producir varias filas — una por severidad — y eso es deliberado: interesa
@@ -42,23 +30,6 @@ async function create(payload, executor) {
   return rows[0]?.id || null;
 }
 
-/**
- * Cierra el episodio completo (todos sus escalones). Idempotente: vuelve a
- * llamarse en cada tick sano y no hace nada si ya estaba cerrado.
- */
-async function resolveEpisode({ protectedPoolId, alertType, episodeStartedAt, resolvedAt }, executor) {
-  const { rowCount } = await exec(executor).query(
-    `UPDATE hedge_alerts
-        SET resolved_at = $4
-      WHERE protected_pool_id = $1
-        AND alert_type = $2
-        AND episode_started_at = $3
-        AND resolved_at IS NULL`,
-    [protectedPoolId, alertType, episodeStartedAt, resolvedAt ?? Date.now()]
-  );
-  return rowCount;
-}
-
 /** Cierra cualquier episodio abierto de ese tipo, sin conocer su inicio. */
 async function resolveOpenByType({ protectedPoolId, alertType, resolvedAt }, executor) {
   const { rowCount } = await exec(executor).query(
@@ -70,18 +41,6 @@ async function resolveOpenByType({ protectedPoolId, alertType, resolvedAt }, exe
     [protectedPoolId, alertType, resolvedAt ?? Date.now()]
   );
   return rowCount;
-}
-
-async function listOpen({ limit = 100 } = {}, executor) {
-  const { rows } = await exec(executor).query(
-    `SELECT ${COLUMNS}
-       FROM hedge_alerts
-      WHERE resolved_at IS NULL
-      ORDER BY created_at DESC
-      LIMIT $1`,
-    [limit]
-  );
-  return rows;
 }
 
 /**
@@ -113,8 +72,6 @@ async function summarizeOpen(executor) {
 
 module.exports = {
   create,
-  resolveEpisode,
   resolveOpenByType,
-  listOpen,
   summarizeOpen,
 };
