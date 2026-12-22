@@ -15,6 +15,7 @@
  * Todo se redondea hacia abajo, y ningún mínimo supera lo esperado al precio
  * actual.
  */
+const { ValidationError } = require('../../errors/app-error');
 const { getSqrtPriceX96AtTick } = require('./v4-tick-math');
 
 const Q96 = 1n << 96n;
@@ -100,11 +101,19 @@ function bigintSqrt(value) {
   }
 }
 
-/** Slippage en bps como BigInt: sin dato, el de por defecto; acotado a [0, 5000]. */
+/**
+ * Slippage en bps como BigInt. Sin dato (null, undefined, ''), el de por
+ * defecto. 0 vale (mínimo = lo esperado). Lo que no sea un entero en
+ * [0, MAX_SLIPPAGE_BPS] es un error del que llama: se rechaza en vez de
+ * acotarlo en silencio.
+ */
 function normalizeSlippageBps(slippageBps, defaultBps) {
-  const numeric = slippageBps == null || slippageBps === '' ? Number(defaultBps) : Number(slippageBps);
-  if (!Number.isFinite(numeric)) return BigInt(defaultBps);
-  return BigInt(Math.max(0, Math.min(MAX_SLIPPAGE_BPS, Math.floor(numeric))));
+  if (slippageBps == null || slippageBps === '') return BigInt(defaultBps);
+  const numeric = typeof slippageBps === 'number' || typeof slippageBps === 'string' ? Number(slippageBps) : NaN;
+  if (!Number.isInteger(numeric) || numeric < 0 || numeric > MAX_SLIPPAGE_BPS) {
+    throw new ValidationError(`slippageBps inválido: ${String(slippageBps)}. Debe ser un entero entre 0 y ${MAX_SLIPPAGE_BPS}.`);
+  }
+  return BigInt(numeric);
 }
 
 /** sqrtPrice de los bordes de la banda ±s (en precio, no en sqrtPrice), redondeados hacia abajo. */

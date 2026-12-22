@@ -1056,7 +1056,7 @@ class LpOrchestratorService {
    * devuelve `{ alreadyClosed: true }` y limpia el `activePositionIdentifier`
    * del orquestador para que el caller pueda archivarlo directamente.
    */
-  async killLp({ userId, orchestratorId, mode = 'auto', archiveAfter = false }) {
+  async killLp({ userId, orchestratorId, mode = 'auto', archiveAfter = false, slippageBps } = {}) {
     const orch = await this._loadOrThrow(userId, orchestratorId);
     if (!orch.activePositionIdentifier) {
       throw new ValidationError('No hay LP activo para cerrar');
@@ -1201,6 +1201,7 @@ class LpOrchestratorService {
         walletAddress: orchEffective.walletAddress,
         positionIdentifier: orchEffective.activePositionIdentifier,
         ...this._v4IdentityPayload(orchEffective),
+        ...(slippageBps != null ? { slippageBps } : {}),
       },
     });
 

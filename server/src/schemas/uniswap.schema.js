@@ -92,12 +92,16 @@ const claimFeesFinalizeSchema = z.object({
   txHash: z.string().min(1),
 });
 
+// Mismo tope que los builders (MAX_SLIPPAGE_BPS en liquidity-amounts). Sin
+// dato, los builders usan 100 bps.
+const slippageBpsField = z.number().int().min(1).max(5000).optional();
+
 const positionActionBaseSchema = z.object({
   network: z.string().min(1),
   version: z.enum(['v3', 'v4']),
   walletAddress: z.string().min(1),
   positionIdentifier: z.union([z.string().min(1), z.number().int().positive()]).optional(),
-  slippageBps: z.number().int().min(1).max(5000).optional(),
+  slippageBps: slippageBpsField,
   poolId: optionalStringField,
   tickSpacing: optionalPositiveIntField,
   hooks: optionalStringField,
@@ -197,14 +201,10 @@ const closeToUsdcPrepareSchema = positionActionBaseSchema.extend({
   positionIdentifier: z.union([z.string().min(1), z.number().int().positive()]),
 });
 
-const closeKeepAssetsPrepareSchema = z.object({
-  network: z.string().min(1),
-  version: z.enum(['v3', 'v4']),
-  walletAddress: z.string().min(1),
+// Igual que close-to-usdc: el decrease del cierre lleva mínimos de la banda
+// ±slippageBps, así que la persona tiene que poder elegirlo.
+const closeKeepAssetsPrepareSchema = positionActionBaseSchema.extend({
   positionIdentifier: z.union([z.string().min(1), z.number().int().positive()]),
-  poolId: optionalStringField,
-  tickSpacing: optionalPositiveIntField,
-  hooks: optionalStringField,
 });
 
 const positionActionFinalizeSchema = z.object({
@@ -256,6 +256,7 @@ const smartCreateFundingPlanSchema = z.object({
   .refine(refineDistinctTokens.fn, refineDistinctTokens.opts);
 
 module.exports = {
+  slippageBpsField,
   createProtectedPoolSchema,
   scanPoolsSchema,
   claimFeesPrepareSchema,
