@@ -352,6 +352,31 @@ async function reloadRuntime(userId, botId, { withoutPosition }) {
   await botRegistry.get(userId, botId)?.reloadAfterEdit({ withoutPosition });
 }
 
+/** Un bot en marcha vuelve a leer lo guardado (p. ej. sus máximos nuevos, live-requests.service.js). */
+async function reloadBot(userId, botId) {
+  await reloadRuntime(userId, botId, { withoutPosition: false });
+}
+
+/**
+ * Un bot con máximos aprobados (pasó a real desde el Laboratorio) no se cambia por
+ * encima de ellos: no abriría nunca (risk-limits.js) y su confirmación diría otra
+ * cosa. Tampoco a tamaño en % del capital. Subirlos es «Pedir más», otra aprobación.
+ */
+function assertWithinApproved(limits, bot) {
+  const fields = [];
+  if (limits.maxSizeUsd != null && bot.sizingMode === 'pct_equity') {
+    fields.push({ field: 'sizingMode', message: 'Con máximos aprobados el tamaño va en USD, no en % del capital' });
+  } else if (limits.maxSizeUsd != null && Number(bot.sizeUsd) > Number(limits.maxSizeUsd)) {
+    fields.push({ field: 'sizeUsd', message: `El tamaño máximo aprobado es ${limits.maxSizeUsd} USD` });
+  }
+  if (limits.maxLeverage != null && Number(bot.leverage) > Number(limits.maxLeverage)) {
+    fields.push({ field: 'leverage', message: `El apalancamiento máximo aprobado es x${limits.maxLeverage}` });
+  }
+  if (fields.length) {
+    throw new ValidationError(`${fields.map(({ message }) => message).join('. ')}. Para subirlo, usa «Pedir más»: es otra aprobación.`, { fields });
+  }
+}
+
 async function listBots(userId) {
   const [rows, pending] = await Promise.all([botsRepository.listByUser(userId), readPendingChanges(userId)]);
   return rows.map((row) => mapBot(row, pending.get(row.id) ?? null));
@@ -421,6 +446,7 @@ async function updateBot(userId, botId, { expectedUpdatedAt = null, ...input }, 
     throw new ValidationError('No se puede editar un bot activo. Paúsalo primero.');
   }
   const { strategy, ...bot } = await normalizeInput(userId, input, current);
+  assertWithinApproved(current, bot);
   assertDailyLossFits(current.maxDailyLossUsd, bot.timeframe);
   const executionProfile = resolveProfile(current, bot, { person: isWebPerson(actor, userId), acceptParity: input.acceptParity });
   const usesDraft = !current.version || bot.strategyId !== current.strategyId;
@@ -502,6 +528,7 @@ async function deleteBot(userId, botId) {
 async function duplicateBot(userId, botId) {
   const current = mapBot(await getBotRow(userId, botId));
   // Copia los máximos aprobados: con ellos, la misma regla que al cambiarlo.
+  assertWithinApproved(current, current);
   assertDailyLossFits(current.maxDailyLossUsd, current.timeframe);
   const strategy = await ensureStrategy(userId, current.strategyId);
   const emptyWallet = await checkWallet(userId, current.accountId);
@@ -526,6 +553,7 @@ module.exports = {
   listBots,
   mapBot,
   mapRun,
+  reloadBot,
   updateBot,
   resolveProfile,
   updateBotVersion,

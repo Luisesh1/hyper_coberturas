@@ -163,6 +163,16 @@ router.post('/live-requests/:id/approve', requireWebSession, requirePassword(), 
   res.json({ success: true, data });
 }));
 
+// «Pedir más»: subir los máximos de un bot real es otra solicitud, solo de la persona;
+// aprobarla pide además su contraseña.
+router.post('/bots/:id/raise-requests', requireWebSession, asyncHandler(async (req, res) => {
+  res.status(201).json({ success: true, data: await liveRequests.proposeRaise(req.user.userId, req.params.id, req.body, { actor: req.actor }) });
+}));
+
+router.post('/live-requests/:id/approve-raise', requireWebSession, requirePassword(), asyncHandler(async (req, res) => {
+  res.json({ success: true, data: await liveRequests.approveRaise(req.user.userId, req.params.id, req.body, { actor: req.actor }) });
+}));
+
 router.post('/live-requests/:id/reject', asyncHandler(async (req, res) => {
   res.json({ success: true, data: await liveRequests.rejectLive(req.user.userId, req.params.id, req.body?.reason) });
 }));

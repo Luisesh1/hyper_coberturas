@@ -10,14 +10,14 @@ import styles from './BotCard.module.css';
 
 const TONES = { active: 'ok', paused: 'warn', error: 'bad' };
 
-/** Los máximos que aprobó la persona al pasarlo a real (subirlos pide otra aprobación). */
+/** Los máximos que aprobó la persona al pasarlo a real (subirlos es «Pedir más», otra aprobación). */
 export function limitsText(bot) {
   const parts = [
     bot.maxSizeUsd != null && `${formatUsd(bot.maxSizeUsd)} por operación`,
     bot.maxLeverage != null && `x${bot.maxLeverage}`,
     bot.maxDailyLossUsd != null && `pérdida de ${formatUsd(bot.maxDailyLossUsd)} al día`,
   ].filter(Boolean);
-  if (parts.length) return `Máximos aprobados: ${parts.join(', ')}. Para subirlos hace falta otra aprobación.`;
+  if (parts.length) return `Máximos aprobados: ${parts.join(', ')}. Para subirlos, «Pedir más»: es otra aprobación.`;
   // Con una excepción dada desde Bots no se fija ninguno: que no pase en silencio.
   return bot.gateExemptReason === 'excepcion' ? NO_LIMITS : null;
 }

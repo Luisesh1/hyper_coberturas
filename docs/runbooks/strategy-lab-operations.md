@@ -155,7 +155,21 @@ Los fija la persona al aprobar (`max_size_usd`, `max_leverage`,
   abre (falla cerrado).
 - Tamaño en % del capital (solo con la ejecución nueva y estrategias v2): si falta el
   valor de la cuenta o no es un número, no abre y queda anotado (falla cerrado).
-- Subirlos exige otra aprobación. Los bots de antes no tienen límites.
+- Al editar o duplicar el bot no se pueden poner por encima: 400 con el máximo y
+  «Pedir más» (`assertWithinApproved` en `bots.service.js`); tampoco tamaño en % del
+  capital. El formulario de Bots enseña los máximos junto a los campos.
+- **Pedir más** (botón en Bots): otra solicitud en `live_requests`, `kind = 'raise'`
+  (migración 078), con el bot en `bot_id` y los máximos de ahora en
+  `shadow_values_json`. Solo la persona con su sesión web la pide
+  (`POST /api/lab/bots/:id/raise-requests`) y la aprueba con su contraseña
+  (`POST /api/lab/live-requests/:id/approve-raise`). Al aprobar, en una transacción:
+  si los máximos cambiaron desde que se pidió, 409 `LIVE_REQUEST_BOT_CHANGED`; se
+  vuelven a comprobar los requisitos del bot (sin excepción nueva; vale la que ya
+  tenga); se ponen los máximos pedidos tal cual y queda la decisión `real` con el
+  antes y el después. El tamaño del bot no cambia: se sube después en el formulario.
+  Una pendiente por bot: pedir otra deja la anterior caducada. No salen en la lista
+  de pasos a real (`GET /api/lab/live-requests`); se rechazan igual que ellas.
+- Los bots de antes no tienen límites.
 - Cada rechazo queda en los detalles de la ejecución del bot (`bot_runs`).
 
 ## 6. El interruptor de la ejecución nueva (`BOTS_PARITY_ENABLED`)
@@ -217,7 +231,7 @@ De menos a más:
 
 - `docker exec testbot-server-prod printenv BOTS_PARITY_ENABLED BOTS_LIVE_ACTIVATION_ENABLED`:
   los valores que se esperaban. No leer el `.env` entero.
-- `SELECT max(version) FROM schema_migrations` da 76.
+- `SELECT max(version) FROM schema_migrations` da 78.
 - Los bots legacy activos siguen igual: sus primeras `bot_runs` con los mismos
   tamaños, ningún `execution_profile_unknown` ni `runner_unavailable`.
 - `SELECT mode, execution_profile, status, count(*) FROM bot_instances WHERE archived_at IS NULL GROUP BY 1, 2, 3;`

@@ -289,12 +289,33 @@ const approveLiveSchema = z.strictObject({
   }
 });
 
+/**
+ * Pedir más: los máximos nuevos de un bot real con máximos aprobados. Los aprueba la
+ * persona después, con approveRaiseSchema, tal cual se pidieron.
+ */
+const raiseRequestSchema = z.strictObject({
+  sizeUsd: positiveUsd(1e9),
+  leverage: leverageField,
+  maxDailyLossUsd: positiveUsd(1e9),
+  note: text().nullish(),
+}).superRefine((input, ctx) => {
+  if (input.maxDailyLossUsd > input.sizeUsd) {
+    ctx.addIssue({ code: 'custom', path: ['maxDailyLossUsd'], message: 'no puede ser mayor que el tamaño' });
+  }
+});
+
+const approveRaiseSchema = z.strictObject({
+  confirm: z.literal(true, { error: 'debe ser true: confirma los máximos nuevos del bot' }),
+});
+
 const rejectLiveSchema = z.strictObject({
   reason: text().refine((value) => [...value.replace(INVISIBLE, '')].length >= MIN_REASON, `debe tener ${MIN_REASON} caracteres visibles como mínimo`),
 });
 
 module.exports = {
   approveLiveSchema,
+  approveRaiseSchema,
+  raiseRequestSchema,
   compareRunsSchema,
   createExperimentSchema,
   decisionSchema,

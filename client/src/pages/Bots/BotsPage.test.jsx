@@ -24,7 +24,7 @@ const { botsApi, strategiesApi, labApi, addNotification, trading } = vi.hoisted(
   strategiesApi: {
     list: vi.fn(),
   },
-  labApi: { listExperiments: vi.fn() },
+  labApi: { listExperiments: vi.fn(), proposeRaise: vi.fn(), approveRaise: vi.fn() },
   addNotification: vi.fn(),
 }));
 
@@ -701,6 +701,68 @@ describe('BotsPage', () => {
       renderPage();
       await openBot();
       expect(await screen.findByText(/no tiene versión: no se puede activar así/)).toBeTruthy();
+    });
+  });
+
+  describe('máximos aprobados', () => {
+    const limited = (extra = {}) => buildBot({ status: 'paused', sizeUsd: 100, leverage: 2, maxSizeUsd: 100, maxLeverage: 2, maxDailyLossUsd: 20, ...extra });
+
+    it('el formulario enseña los máximos y no deja guardar por encima', async () => {
+      botsApi.list.mockResolvedValue([limited()]);
+      renderPage();
+      await openBot();
+      expect(screen.getByText(/Máximo aprobado: \$100\.00\. Para más, «Pedir más»/)).toBeTruthy();
+      expect(screen.getByText('Máximo aprobado: x2.')).toBeTruthy();
+      const size = screen.getByLabelText(/Monto en USD/);
+      await userEvent.clear(size);
+      await userEvent.type(size, '150');
+      await userEvent.click(screen.getByRole('button', { name: /Guardar/ }));
+      expect(await screen.findByText(/Máximo aprobado: \$100\.00\. Para más/)).toBeTruthy();
+      expect(botsApi.update).not.toHaveBeenCalled();
+    });
+
+    it('«Pedir más» pide los máximos nuevos, enseña antes y después, y aprueba con la contraseña', async () => {
+      botsApi.list.mockResolvedValue([limited()]);
+      labApi.proposeRaise.mockResolvedValue({ id: 80, kind: 'raise' });
+      labApi.approveRaise
+        .mockRejectedValueOnce(Object.assign(new Error('La contraseña no es correcta'), { status: 403, code: 'PASSWORD_WRONG' }))
+        .mockResolvedValue(limited({ maxSizeUsd: 250, maxLeverage: 5, maxDailyLossUsd: 40 }));
+      renderPage();
+      await openBot();
+      // Un bot sin máximos no lo ofrece; este sí.
+      await userEvent.click(screen.getByRole('button', { name: 'Pedir más' }));
+      const sheet = await screen.findByRole('dialog', { name: 'Pedir más para el bot #21' });
+      const field = (name) => within(sheet).getByLabelText(name);
+      expect(field(/^Tamaño máximo por operación/).value).toBe('100');
+      await userEvent.clear(field(/^Tamaño máximo por operación/));
+      await userEvent.type(field(/^Tamaño máximo por operación/), '250');
+      await userEvent.clear(field(/^Apalancamiento máximo/));
+      await userEvent.type(field(/^Apalancamiento máximo/), '5');
+      await userEvent.clear(field(/^Pérdida máxima al día/));
+      await userEvent.type(field(/^Pérdida máxima al día/), '400');
+      await userEvent.click(within(sheet).getByRole('button', { name: 'Revisar' }));
+      expect(within(sheet).getByText('No puede ser mayor que el tamaño')).toBeTruthy();
+      await userEvent.clear(field(/^Pérdida máxima al día/));
+      await userEvent.type(field(/^Pérdida máxima al día/), '40');
+      await userEvent.click(within(sheet).getByRole('button', { name: 'Revisar' }));
+      const confirm = await screen.findByRole('dialog', { name: 'Confirmar los máximos nuevos' });
+      const row = (label) => within(confirm).getByText(label).closest('div');
+      expect(within(row('Tamaño por operación')).getByText('$250.00')).toBeTruthy();
+      expect(within(row('Tamaño por operación')).getByText('Antes: $100.00')).toBeTruthy();
+      expect(within(row('Apalancamiento')).getByText('x5')).toBeTruthy();
+      const go = within(confirm).getByRole('button', { name: 'Aprobar los máximos' });
+      expect(go.disabled).toBe(true);
+      await userEvent.click(within(confirm).getByLabelText('Entiendo que es dinero real'));
+      expect(go.disabled).toBe(true);
+      await userEvent.type(within(confirm).getByLabelText('Tu contraseña'), 'mala');
+      await userEvent.click(go);
+      expect(await within(confirm).findByText('La contraseña no es correcta')).toBeTruthy();
+      await userEvent.type(within(confirm).getByLabelText('Tu contraseña'), 'secreta');
+      await userEvent.click(within(confirm).getByRole('button', { name: 'Aprobar los máximos' }));
+      await waitFor(() => expect(addNotification).toHaveBeenCalledWith('success', 'Máximos del bot #21 aprobados'));
+      expect(labApi.proposeRaise).toHaveBeenLastCalledWith(21, { sizeUsd: 250, leverage: 5, maxDailyLossUsd: 40 });
+      expect(labApi.approveRaise).toHaveBeenLastCalledWith(80, 'secreta');
+      expect(screen.queryByRole('dialog', { name: /máximos nuevos/ })).toBeNull();
     });
   });
 });

@@ -138,7 +138,7 @@ describe('sombra y real se distinguen por el texto', () => {
     expect(screen.queryByText('Sombra')).toBeNull();
     expect(screen.getByText('Anterior al Laboratorio')).toBeTruthy();
     expect(screen.getByRole('link', { name: 'Ver el bot #12 en la gráfica' }).getAttribute('href')).toBe('/trading-view?layer=live%3A12');
-    expect(screen.getByText(/Máximos aprobados: .*100.* por operación, x2, pérdida de .*20.* al día\. Para subirlos hace falta otra aprobación/)).toBeTruthy();
+    expect(screen.getByText(/Máximos aprobados: .*100.* por operación, x2, pérdida de .*20.* al día\. Para subirlos, «Pedir más»: es otra aprobación/)).toBeTruthy();
   });
 
   it('una sombra que detuvo una aplicación lo dice, con su nombre; si la detuvo la persona, no', () => {

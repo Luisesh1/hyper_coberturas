@@ -120,6 +120,10 @@ const CASES = {
     path: ({ liveRequest }) => `/lab/live-requests/${liveRequest}/approve`,
     body: () => ({ accountId: 1, sizeUsd: 100, leverage: 1, maxDailyLossUsd: 10, marginMode: 'cross', stopLossPct: 5, takeProfitPct: null, confirm: true, password: 'pw' }),
   },
+  'POST /lab/live-requests/:id/approve-raise': {
+    path: ({ raiseRequest }) => `/lab/live-requests/${raiseRequest}/approve-raise`, body: () => ({ confirm: true, password: 'pw' }),
+  },
+  'POST /lab/bots/:id/raise-requests': { path: ({ bot }) => `/lab/bots/${bot}/raise-requests`, body: () => ({ sizeUsd: 100, leverage: 1, maxDailyLossUsd: 10 }) },
   'POST /lab/live-requests/:id/reject': { path: ({ liveRequest }) => `/lab/live-requests/${liveRequest}/reject`, body: () => ({ reason: 'no la quiero' }) },
 
   'POST /bots/': [
@@ -206,13 +210,18 @@ async function setup(t, role) {
     (user_id,strategy_id,strategy_version_id,mode,execution_profile,asset,timeframe,status,shadow_equity_usd,shadow_state_json,created_at,updated_at)
     VALUES (1,1,$1,'shadow','parity','BTC','1h','active',1000,'{}',1,1) RETURNING id`, [bot.version.id]);
   const { request: liveRequest } = await liveRequests.proposeLive(1, { shadowId: shadowRow.id });
+  // Una de subir los máximos de su bot («Pedir más»).
+  const { rows: [raiseRow] } = await pool.query(`INSERT INTO live_requests
+    (user_id,shadow_id,strategy_id,strategy_version_id,asset,timeframe,config_json,status,created_at,expires_at,kind,bot_id,shadow_values_json)
+    VALUES (1,$1,1,$2,'BTC','1h','{"sizeUsd":100,"leverage":1,"maxDailyLossUsd":10}','pending',$3,$4,'raise',$5,'{}') RETURNING id`,
+  [shadowRow.id, bot.version.id, Date.now(), Date.now() + 86_400_000, bot.id]);
   const foreign = {
     strategy: 1, version: bot.version.id, version2: version2.id, bot: bot.id, indicator: indicator.id, account: 1, experiment, run, run2,
-    shadow: shadowRow.id, liveRequest: liveRequest.id, own,
+    shadow: shadowRow.id, liveRequest: liveRequest.id, raiseRequest: raiseRow.id, own,
   };
   const missing = {
     strategy: 900001, version: 900002, version2: 900003, bot: 900004, indicator: 900005, account: 900006, experiment: 900007, run: 900008, run2: 900009,
-    shadow: 900010, liveRequest: 900011, own,
+    shadow: 900010, liveRequest: 900011, raiseRequest: 900012, own,
   };
   // El límite global (100 por minuto y usuario) no es lo que se prueba aquí: hay más
   // de 50 rutas y cada una se pide dos veces.

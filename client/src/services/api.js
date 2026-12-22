@@ -568,6 +568,9 @@ export const labApi = {
     ...(acceptNoStopLoss === true && { acceptNoStopLoss }), ...(waiverReason && { waiverReason }), ...(password && { password }), confirm: true,
   }),
   rejectLive: (id, reason) => request('POST', `/lab/live-requests/${id}/reject`, { reason }),
+  // «Pedir más»: los máximos nuevos de un bot real, y aprobarlos con la contraseña.
+  proposeRaise: (botId, { sizeUsd, leverage, maxDailyLossUsd }) => request('POST', `/lab/bots/${botId}/raise-requests`, { sizeUsd, leverage, maxDailyLossUsd }),
+  approveRaise: (id, password) => request('POST', `/lab/live-requests/${id}/approve-raise`, { confirm: true, password }),
   // { versionId, config, params, overlays }. Una a la vez: al abortar `signal`, el servidor la para.
   simulate: (payload, { signal } = {}) => request('POST', '/lab/simulate', payload, {
     signal,

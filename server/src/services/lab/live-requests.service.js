@@ -12,6 +12,10 @@
  *   BOTS_LIVE_ACTIVATION_ENABLED) y deja la decisión 'real' o 'excepcion'.
  *   Aprobar dos veces da el mismo bot.
  * - rejectLive: la rechaza con motivo.
+ * - proposeRaise / approveRaise («Pedir más»): subir los máximos aprobados de un bot
+ *   real es otra solicitud (kind 'raise'), solo de la persona en la web. Al aprobarla,
+ *   con su contraseña (en la ruta), se vuelven a comprobar los requisitos del bot y
+ *   se ponen los máximos que se pidieron, tal cual.
  */
 const db = require('../../db');
 const agentActivity = require('../../repositories/agent-activity.repository');
@@ -26,7 +30,9 @@ const marketDataService = require('../market-data.service');
 const gatesService = require('./gates.service');
 const { isWebPerson } = require('../session-actor');
 const { getActivationBlock } = require('../bot-activation');
-const { approveLiveSchema, pageSchema, parse, proposeLiveSchema, rejectLiveSchema } = require('../../schemas/lab.schema');
+const {
+  approveLiveSchema, approveRaiseSchema, pageSchema, parse, proposeLiveSchema, raiseRequestSchema, rejectLiveSchema,
+} = require('../../schemas/lab.schema');
 const { AppError, AuthError, NotFoundError, ValidationError } = require('../../errors/app-error');
 
 const DAY = 86_400_000;
@@ -43,12 +49,16 @@ const MAX_CACHED_GATES = 500;
 const existingGates = new Map(); // `${userId}:${requestId}` -> { at, value }
 const NOT_FOUND = 'Solicitud no encontrada';
 const WEB_ONLY = 'Aprobar que una estrategia opere con dinero real solo se puede hacer con tu sesión en la web';
+const RAISE_WEB_ONLY = 'Subir los máximos de un bot real solo se puede hacer con tu sesión en la web';
+const NOT_LIVE = 'Esta solicitud es para subir los máximos de un bot: apruébala desde Bots, con «Pedir más»';
 
 const isExpired = (row, now) => row.status === 'pending' && Number(row.expires_at) <= now;
 
 function mapRequest(row, now = Date.now()) {
+  const isRaise = row.kind === 'raise';
   return {
     id: row.id,
+    kind: isRaise ? 'raise' : 'live',
     shadowId: row.shadow_id,
     strategyId: row.strategy_id,
     versionId: row.strategy_version_id,
@@ -67,8 +77,10 @@ function mapRequest(row, now = Date.now()) {
     botId: row.bot_id ?? null,
     decisionId: row.decision_id ?? null,
     // Lo que tenía la sombra al pedirlo, y lo que se aprobó (null en las de antes).
-    shadowValues: row.shadow_values_json ?? null,
+    shadowValues: isRaise ? null : row.shadow_values_json ?? null,
     approvedValues: row.approved_values_json ?? null,
+    // De una de subir: los máximos que tenía el bot al pedirlo.
+    currentLimits: isRaise ? row.shadow_values_json ?? null : null,
   };
 }
 
@@ -244,6 +256,7 @@ async function approveLive(userId, requestId, input, { actor = null, now = Date.
   const id = parseRequestId(requestId);
   const seen = await repository.getById(userId, id);
   if (!seen) throw new NotFoundError(NOT_FOUND);
+  if (seen.kind === 'raise') throw new ValidationError(NOT_LIVE);
   if (seen.status === 'approved') return sameApproval(userId, seen, values);
   // El bot nace con la ejecución nueva (la que probó la sombra). Si este servidor aún no
   // la deja activar, no se crea: quedaría un bot real que no se puede poner en marcha.
@@ -266,6 +279,7 @@ async function approveLive(userId, requestId, input, { actor = null, now = Date.
   const outcome = await db.transaction(async (client) => {
     const row = await repository.getById(userId, id, client, { lock: true });
     if (!row) throw new NotFoundError(NOT_FOUND);
+    if (row.kind === 'raise') throw new ValidationError(NOT_LIVE);
     if (row.status === 'approved') return { approved: row };
     if (row.status === 'rejected') throw new ValidationError('La solicitud ya se rechazó');
     if (row.status === 'expired') throw expiredError();
@@ -336,6 +350,127 @@ async function approveLive(userId, requestId, input, { actor = null, now = Date.
   return botsService.getBot(userId, outcome.created.bot_id);
 }
 
+/** Los máximos de un bot, como se guardan en una solicitud de subirlos. */
+const limitsOf = (bot) => ({
+  maxSizeUsd: toNumberOrNull(bot.max_size_usd),
+  maxLeverage: toNumberOrNull(bot.max_leverage),
+  maxDailyLossUsd: toNumberOrNull(bot.max_daily_loss_usd),
+});
+
+function parseBotId(value) {
+  const id = Number(value);
+  if (!Number.isInteger(id) || id <= 0 || id > 2_147_483_647 || String(value).trim() !== String(id)) throw new NotFoundError('Bot no encontrado');
+  return id;
+}
+
+/**
+ * «Pedir más»: pide subir los máximos aprobados del bot real `botId` a `input`
+ * ({ sizeUsd, leverage, maxDailyLossUsd, note }). Solo la persona en la web; solo un
+ * bot que pasó a real desde el Laboratorio (tiene máximos). Si ya había una pendiente
+ * para ese bot, la deja caducada y pide la nueva. Guarda los máximos de ahora: si
+ * cambian antes de aprobarla, aprobar se niega.
+ */
+async function proposeRaise(userId, botId, input, { actor = null, now = Date.now() } = {}) {
+  if (!isWebPerson(actor, userId)) throw new AuthError(RAISE_WEB_ONLY);
+  const { note, ...limits } = parse(raiseRequestSchema, input);
+  const id = parseBotId(botId);
+  const create = () => db.transaction(async (client) => {
+    const bot = await repository.getLimitedBot(client, userId, id);
+    if (!bot) throw new NotFoundError('Bot no encontrado');
+    if (bot.max_size_usd == null || bot.source_shadow_id == null || bot.strategy_version_id == null) {
+      throw new ValidationError('Este bot no tiene máximos aprobados: no hay nada que subir');
+    }
+    const pending = await repository.getPendingRaise(client, userId, bot.id);
+    if (pending) await repository.decide(client, userId, pending.id, { status: 'expired', now });
+    await assertRoomForRequest(client, userId, { grantId: null, now });
+    return repository.insert(client, userId, {
+      kind: 'raise', botId: bot.id, shadowId: bot.source_shadow_id, strategyId: bot.strategy_id, versionId: bot.strategy_version_id,
+      asset: bot.asset, timeframe: bot.timeframe, config: limits, note, now, expiresAt: now + VALID_MS, shadowValues: limitsOf(bot),
+    });
+  });
+  let row;
+  try {
+    row = await create();
+  } catch (error) {
+    // Dos a la vez (índice único): la segunda deja caducada la primera y pide la suya.
+    if (error.code !== '23505') throw error;
+    row = await create();
+  }
+  return mapRequest(row, now);
+}
+
+function raiseReason(request, before, after) {
+  return `Subidos los máximos del bot #${request.bot_id} (solicitud #${request.id}) en ${request.asset} ${request.timeframe}: `
+    + `tamaño ${before.maxSizeUsd} → ${after.sizeUsd} USD, apalancamiento x${before.maxLeverage} → x${after.leverage}, `
+    + `pérdida diaria máxima ${before.maxDailyLossUsd} → ${after.maxDailyLossUsd} USD.`;
+}
+
+/**
+ * Aprueba una solicitud de subir los máximos: pone los que se pidieron, tal cual. Solo
+ * la persona en la web (y la ruta le pide la contraseña). En una transacción: los
+ * máximos del bot tienen que seguir siendo los de cuando se pidió (si no, 409), y los
+ * requisitos para operar en real se comprueban con los datos de ahora, sin excepción
+ * nueva (la que ya tenga el bot vale). Aprobar dos veces devuelve el mismo bot.
+ */
+async function approveRaise(userId, requestId, input, { actor = null, now = Date.now() } = {}) {
+  if (!isWebPerson(actor, userId)) throw new AuthError(RAISE_WEB_ONLY);
+  parse(approveRaiseSchema, input);
+  const id = parseRequestId(requestId);
+  const seen = await repository.getById(userId, id);
+  if (!seen || seen.kind !== 'raise') throw new NotFoundError(NOT_FOUND);
+  if (seen.status === 'approved') return botsService.getBot(userId, seen.bot_id);
+  const wanted = seen.config_json;
+  const timeframeProblem = riskLimits.dailyLossTimeframeProblem(marketDataService.TIMEFRAME_TO_MS[seen.timeframe]);
+  if (timeframeProblem) throw new ValidationError(timeframeProblem, { fields: [{ field: 'maxDailyLossUsd', message: timeframeProblem }] });
+  // Fuera de la transacción: lee Hyperliquid (sin claves).
+  const maxLeverage = await runInputs.loadMaxLeverage(seen.asset, { lane: 'interactive', userId });
+  if (wanted.leverage > maxLeverage) {
+    throw new ValidationError(`El apalancamiento máximo de ${seen.asset} es x${maxLeverage}`, {
+      fields: [{ field: 'leverage', message: `debe ser ${maxLeverage} como máximo` }],
+    });
+  }
+  const outcome = await db.transaction(async (client) => {
+    const row = await repository.getById(userId, id, client, { lock: true });
+    if (!row || row.kind !== 'raise') throw new NotFoundError(NOT_FOUND);
+    if (row.status === 'approved') return { botId: row.bot_id };
+    if (row.status === 'rejected') throw new ValidationError('La solicitud ya se rechazó');
+    if (row.status === 'expired') throw new ValidationError('La solicitud caducó: vuelve a pedir más desde Bots');
+    if (isExpired(row, now)) {
+      await repository.decide(client, userId, id, { status: 'expired', now });
+      return { expired: true };
+    }
+    const bot = await repository.getLimitedBot(client, userId, row.bot_id);
+    if (!bot) throw new NotFoundError('Bot no encontrado');
+    const before = limitsOf(bot);
+    const changed = shadowChanges(row.shadow_values_json, before);
+    if (changed.length) {
+      throw new AppError('Los máximos del bot cambiaron desde que se pidió: vuelve a pedir más para revisarlos', {
+        status: 409, code: 'LIVE_REQUEST_BOT_CHANGED', details: { changed },
+      });
+    }
+    const checked = await liveGates.checkLiveGates(userId, {
+      versionId: bot.strategy_version_id, asset: bot.asset, timeframe: bot.timeframe,
+      accountId: bot.hyperliquid_account_id, botId: bot.id, waiverReason: null,
+    }, { now });
+    await repository.setBotLimits(client, userId, bot.id, {
+      maxSizeUsd: wanted.sizeUsd, maxLeverage: wanted.leverage, maxDailyLossUsd: wanted.maxDailyLossUsd, now,
+    });
+    const decision = await decisionsRepository.create({
+      userId, versionId: bot.strategy_version_id, decision: 'real',
+      reason: `${raiseReason(row, before, wanted)}${checked.decision === 'exento' ? ' Con la excepción que ya tenía el bot.' : ''}`, now,
+    }, client);
+    await repository.decide(client, userId, id, {
+      status: 'approved', now, decidedBy: userId, decisionId: decision.id,
+      approvedValues: { sizeUsd: wanted.sizeUsd, leverage: wanted.leverage, maxDailyLossUsd: wanted.maxDailyLossUsd },
+    });
+    return { botId: bot.id, raised: true };
+  });
+  if (outcome.expired) throw new ValidationError('La solicitud caducó: vuelve a pedir más desde Bots');
+  // Un bot en marcha vuelve a leer sus máximos (hasta entonces sigue con los de antes).
+  if (outcome.raised) await botsService.reloadBot(userId, outcome.botId);
+  return botsService.getBot(userId, outcome.botId);
+}
+
 /** Lo aprobado, tal cual se guarda en la solicitud. */
 const approvedValuesOf = ({ accountId, sizeUsd, leverage, maxDailyLossUsd, marginMode, stopLossPct, takeProfitPct }) => ({
   accountId, sizeUsd, leverage, maxDailyLossUsd, marginMode, stopLossPct, takeProfitPct,
@@ -361,6 +496,7 @@ async function rejectLive(userId, requestId, reason, { now = Date.now() } = {}) 
 }
 
 module.exports = {
-  MAX_PENDING, MAX_PENDING_PER_APP, PROPOSE_COOLDOWN_MS, VALID_MS, approveLive, getRequest, listRequests, proposeLive, rejectLive,
+  MAX_PENDING, MAX_PENDING_PER_APP, PROPOSE_COOLDOWN_MS, VALID_MS,
+  approveLive, approveRaise, getRequest, listRequests, proposeLive, proposeRaise, rejectLive,
   _forgetGates: () => existingGates.clear(),
 };

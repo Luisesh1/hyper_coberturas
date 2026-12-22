@@ -780,3 +780,129 @@ test('si la sombra cambió desde que se pidió, aprobar se niega y no crea nada'
   await pool.query('UPDATE live_requests SET shadow_values_json = NULL WHERE id = $1', [request.id]);
   assert.equal((await service.approveLive(1, request.id, APPROVAL, { actor: person, now: NOW })).stopLossPct, 5);
 });
+
+// ── Pedir más: subir los máximos de un bot real ──────────────────────────────
+
+async function approvedBot(t) {
+  const lab = await setup(t);
+  const { request } = await lab.service.proposeLive(1, { shadowId: lab.shadowId }, { now: NOW });
+  const bot = await lab.service.approveLive(1, request.id, APPROVAL, { actor: lab.person, now: NOW });
+  return { ...lab, bot, liveRequest: request };
+}
+
+test('un bot con máximos aprobados no se cambia ni se duplica por encima de ellos', { skip }, async (t) => {
+  const { pool, bot } = await approvedBot(t);
+  const botsService = require('../src/services/bots.service');
+  await assert.rejects(botsService.updateBot(1, bot.id, { sizeUsd: 150 }), (error) => {
+    assert.equal(error.status, 400);
+    assert.match(error.message, /El tamaño máximo aprobado es 100 USD\. Para subirlo, usa «Pedir más»/);
+    assert.deepEqual(error.details.fields.map(({ field }) => field), ['sizeUsd']);
+    return true;
+  });
+  await assert.rejects(botsService.updateBot(1, bot.id, { leverage: 4 }), /apalancamiento máximo aprobado es x3/);
+  await assert.rejects(botsService.updateBot(1, bot.id, { sizingMode: 'pct_equity', pctEquity: 10 }), /no en % del capital/);
+  // Por debajo, sí.
+  assert.equal((await botsService.updateBot(1, bot.id, { sizeUsd: 80, leverage: 2 })).sizeUsd, 80);
+  // Uno que ya estaba por encima (de antes de esta comprobación) no se copia así.
+  await pool.query('UPDATE bot_instances SET size = 500 WHERE id = $1', [bot.id]);
+  await assert.rejects(botsService.duplicateBot(1, bot.id), /tamaño máximo aprobado/);
+  assert.equal((await liveBots(pool)).length, 1);
+});
+
+test('pedir más: solo la persona; al aprobarlo, los máximos que pidió, una decisión y la solicitud cerrada', { skip }, async (t) => {
+  const { pool, service, person, bot } = await approvedBot(t);
+  const raise = { sizeUsd: 250, leverage: 5, maxDailyLossUsd: 40 };
+  await assert.rejects(service.proposeRaise(1, bot.id, raise), { status: 401 });
+  await assert.rejects(service.proposeRaise(2, bot.id, raise, { actor: require('../src/services/session-actor').mintWebPerson(2) }), { status: 404 });
+  await assert.rejects(service.proposeRaise(1, bot.id, { ...raise, maxDailyLossUsd: 300 }, { actor: person }), /no puede ser mayor que el tamaño/);
+  const first = await service.proposeRaise(1, bot.id, { ...raise, sizeUsd: 200 }, { actor: person, now: NOW });
+  const request = await service.proposeRaise(1, bot.id, raise, { actor: person, now: NOW + 1 });
+  assert.equal(request.kind, 'raise');
+  assert.equal(request.botId, bot.id);
+  assert.deepEqual(request.config, raise);
+  assert.deepEqual(request.currentLimits, { maxSizeUsd: 100, maxLeverage: 3, maxDailyLossUsd: 20 });
+  // La de antes del mismo bot queda caducada; no salen en la lista de pasos a real.
+  assert.equal((await service.getRequest(1, first.id, { now: NOW })).status, 'expired');
+  assert.ok((await service.listRequests(1, {}, { now: NOW })).items.every(({ kind }) => kind === 'live'));
+  // No se aprueba como un paso a real, ni un paso a real como una de subir.
+  await assert.rejects(service.approveLive(1, request.id, APPROVAL, { actor: person, now: NOW }), /«Pedir más»/);
+  await assert.rejects(service.approveRaise(1, request.id, { confirm: true }), { status: 401 });
+  await assert.rejects(service.approveRaise(1, request.id, {}, { actor: person, now: NOW }), /confirm/);
+  const raised = await service.approveRaise(1, request.id, { confirm: true }, { actor: person, now: NOW + 2 });
+  assert.deepEqual([raised.maxSizeUsd, raised.maxLeverage, raised.maxDailyLossUsd, raised.sizeUsd], [250, 5, 40, 100]);
+  const stored = await service.getRequest(1, request.id, { now: NOW });
+  assert.equal(stored.status, 'approved');
+  assert.deepEqual(stored.approvedValues, raise);
+  const { rows: [decision] } = await pool.query('SELECT decision, reason FROM strategy_decisions WHERE id = $1', [stored.decisionId]);
+  assert.equal(decision.decision, 'real');
+  assert.match(decision.reason, /tamaño 100 → 250 USD, apalancamiento x3 → x5, pérdida diaria máxima 20 → 40 USD/);
+  // Otra vez: el mismo bot, sin otra decisión.
+  assert.equal((await service.approveRaise(1, request.id, { confirm: true }, { actor: person, now: NOW + 3 })).id, bot.id);
+  assert.equal((await pool.query("SELECT 1 FROM strategy_decisions WHERE decision = 'real'")).rowCount, 2);
+  // Ahora sí cabe subir el tamaño.
+  const botsService = require('../src/services/bots.service');
+  assert.equal((await botsService.updateBot(1, bot.id, { sizeUsd: 250, leverage: 5 })).sizeUsd, 250);
+});
+
+test('pedir más se niega si los máximos cambiaron o si ya no cumple los requisitos; un bot sin máximos no pide', { skip }, async (t) => {
+  const { pool, service, person, bot } = await approvedBot(t);
+  const raise = { sizeUsd: 250, leverage: 5, maxDailyLossUsd: 40 };
+  const request = await service.proposeRaise(1, bot.id, raise, { actor: person, now: NOW });
+  await pool.query('UPDATE bot_instances SET max_leverage = 2 WHERE id = $1', [bot.id]);
+  await assert.rejects(service.approveRaise(1, request.id, { confirm: true }, { actor: person, now: NOW }), (error) => {
+    assert.deepEqual([error.status, error.code, error.details.changed], [409, 'LIVE_REQUEST_BOT_CHANGED', ['maxLeverage']]);
+    return true;
+  });
+  await pool.query('UPDATE bot_instances SET max_leverage = 3 WHERE id = $1', [bot.id]);
+  // Sin la prueba con precios pasados ya no cumple: no sube, y no hay excepción nueva.
+  await pool.query('DELETE FROM experiment_runs');
+  await assert.rejects(service.approveRaise(1, request.id, { confirm: true }, { actor: person, now: NOW }), /No cumple los requisitos/);
+  const { rows: [row] } = await pool.query('SELECT max_size_usd, max_leverage FROM bot_instances WHERE id = $1', [bot.id]);
+  assert.deepEqual([Number(row.max_size_usd), Number(row.max_leverage)], [100, 3]);
+  assert.equal((await service.getRequest(1, request.id, { now: NOW })).status, 'pending');
+  // Rechazarla, como cualquier otra.
+  assert.equal((await service.rejectLive(1, request.id, 'ahora no')).status, 'rejected');
+  // Un bot de Bots, sin máximos: no hay nada que subir.
+  const botsService = require('../src/services/bots.service');
+  const plain = await botsService.createBot(1, { strategyId: 1, strategyVersionId: VERSION, accountId: 1, asset: 'ETH', timeframe: '1h', sizeUsd: 100, leverage: 1, params: {} });
+  await assert.rejects(service.proposeRaise(1, plain.id, raise, { actor: person, now: NOW }), /no tiene máximos aprobados/);
+});
+
+test('rutas de pedir más: con una clave de aplicación, 401 sin mirar la contraseña; aprobar sin ella o mal no sube nada', { skip }, async (t) => {
+  const { pool, bot } = await approvedBot(t);
+  const authService = require('../src/services/auth.service');
+  const { AuthError } = require('../src/errors/app-error');
+  const { errorHandler } = require('../src/middleware/errorHandler');
+  require('../src/middleware/confirm-password')._forgetFailures();
+  t.mock.method(authService, 'validateSessionToken', async (token) => {
+    if (token.startsWith('t')) throw new AuthError('Sesión inválida');
+    return { userId: Number(token), role: 'user', active: true };
+  });
+  const checked = t.mock.method(authService, 'confirmPassword', async (_userId, password) => password === 'pw');
+  const app = express();
+  app.use(express.json());
+  app.use('/api/lab', require('../src/routes/lab.routes'));
+  app.use(errorHandler);
+  const server = http.createServer(app);
+  await new Promise((resolve) => { server.listen(0, '127.0.0.1', resolve); });
+  t.after(() => server.close());
+  const api = async (user, url, body) => {
+    const response = await fetch(`http://127.0.0.1:${server.address().port}/api/lab${url}`, {
+      method: 'POST', headers: { authorization: `Bearer ${user}`, 'content-type': 'application/json' }, body: JSON.stringify(body),
+    });
+    return { status: response.status, body: await response.json() };
+  };
+  const raise = { sizeUsd: 250, leverage: 5, maxDailyLossUsd: 40 };
+  assert.equal((await api('t1', `/bots/${bot.id}/raise-requests`, raise)).status, 401);
+  const created = await api(1, `/bots/${bot.id}/raise-requests`, raise);
+  assert.equal(created.status, 201, JSON.stringify(created.body));
+  const { id } = created.body.data;
+  assert.equal((await api('t1', `/live-requests/${id}/approve-raise`, { confirm: true, password: 'pw' })).status, 401);
+  assert.equal(checked.mock.callCount(), 0);
+  assert.equal((await api(1, `/live-requests/${id}/approve-raise`, { confirm: true })).body.code, 'PASSWORD_REQUIRED');
+  assert.equal((await api(1, `/live-requests/${id}/approve-raise`, { confirm: true, password: 'mala' })).status, 403);
+  assert.equal(Number((await pool.query('SELECT max_size_usd FROM bot_instances WHERE id = $1', [bot.id])).rows[0].max_size_usd), 100);
+  const approved = await api(1, `/live-requests/${id}/approve-raise`, { confirm: true, password: 'pw' });
+  assert.equal(approved.status, 200, JSON.stringify(approved.body));
+  assert.equal(approved.body.data.maxSizeUsd, 250);
+});

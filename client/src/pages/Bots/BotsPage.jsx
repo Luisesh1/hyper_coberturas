@@ -26,6 +26,7 @@ import { BotActionBar } from './components/BotActionBar';
 import { BotLiveStatus } from './components/BotLiveStatus';
 import { BotRunLogs } from './components/BotRunLogs';
 import { GateWaiverSheet } from './components/GateWaiverSheet';
+import { RaiseLimitsSheet } from './components/RaiseLimitsSheet';
 import { limitsText, preLabText } from '../Lab/components/BotCard';
 import { TIMEFRAMES } from '../../config/timeframes';
 import {
@@ -99,6 +100,7 @@ function BotsPage({ selectedAsset }) {
   const [strategies, setStrategies] = useState([]);
   const [isLoading, setIsLoading] = useState(true);
   const [loadError, setLoadError] = useState('');
+  const [raising, setRaising] = useState(null); // el bot al que se piden máximos más altos
   const { dialog, confirm } = useConfirmAction();
 
   // Donde no caben lista y ficha, abrir la ficha añade una entrada al historial.
@@ -208,6 +210,10 @@ function BotsPage({ selectedAsset }) {
   }, [lastBotEvent]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const handleAction = async (act) => {
+    if (act === 'raise') {
+      setRaising(selected);
+      return;
+    }
     let question = CONFIRM[act]?.(selected);
     let updatedAt;
     if (act === 'activate') {
@@ -378,6 +384,7 @@ function BotsPage({ selectedAsset }) {
                 <span>Monto en USD *</span>
                 <input inputMode="decimal" value={form.size} onChange={(e) => update('size', e.target.value)} placeholder="100" />
                 {form.sizingMode === 'pct_equity' && <small className={styles.hint}>Con % del capital no se usa: se guarda por si vuelves al monto fijo.</small>}
+                {form.sizingMode !== 'pct_equity' && shown?.maxSizeUsd != null && !errors.size && <small className={styles.hint}>Máximo aprobado: {formatUsd(shown.maxSizeUsd)}. Para más, «Pedir más».</small>}
                 {errors.size && <span className={styles.fieldError}>{errors.size}</span>}
               </label>
               {form.sizingMode === 'pct_equity' && (
@@ -390,6 +397,7 @@ function BotsPage({ selectedAsset }) {
               <label className={styles.field}>
                 <span>Apalancamiento</span>
                 <input inputMode="decimal" value={form.leverage} onChange={(e) => update('leverage', e.target.value)} placeholder="10" />
+                {shown?.maxLeverage != null && !errors.leverage && <small className={styles.hint}>Máximo aprobado: x{shown.maxLeverage}.</small>}
                 {errors.leverage && <span className={styles.fieldError}>{errors.leverage}</span>}
               </label>
               <label className={styles.field}>
@@ -488,6 +496,16 @@ function BotsPage({ selectedAsset }) {
           block={botForm.gateBlock} asset={botForm.gateBlock.kind === 'create' ? form.asset : selected?.asset}
           botId={botForm.gateBlock.kind === 'create' ? null : selected?.id}
           onSubmit={waive} onClose={botForm.clearGateBlock} error={botForm.actionError}
+        />
+      )}
+      {raising && (
+        <RaiseLimitsSheet
+          bot={raising} onClose={() => setRaising(null)}
+          onDone={async (bot) => {
+            setRaising(null);
+            addNotification('success', `Máximos del bot #${bot.id} aprobados`);
+            await loadData();
+          }}
         />
       )}
       <ConfirmDialog {...(guard.dialog.open ? guard.dialog : dialog)} />

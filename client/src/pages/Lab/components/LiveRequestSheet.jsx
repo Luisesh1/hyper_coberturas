@@ -17,7 +17,7 @@ import styles from './LiveRequestSheet.module.css';
 const ACCOUNTS = '/config?section=accounts';
 const MARGIN = { cross: 'Cruzado', isolated: 'Aislado' };
 const pctText = (value) => (value == null ? '' : String(value));
-export const LIMITS_NOTE = 'El tamaño, el apalancamiento y la pérdida diaria que apruebes quedan como máximos del bot. Para subirlos hará falta otra aprobación.';
+export const LIMITS_NOTE = 'El tamaño, el apalancamiento y la pérdida diaria que apruebes quedan como máximos del bot: no se pueden poner más altos al editarlo. Para subirlos, «Pedir más» en Bots: es otra aprobación, con tu contraseña.';
 
 /**
  * Pasar a real una versión desde su sombra. Solo lo aprueba la persona, aquí, con su

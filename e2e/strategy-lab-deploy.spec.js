@@ -213,7 +213,7 @@ for (const size of SIZES) {
         const sheet = page.getByRole('dialog', { name: 'Pasar la v3 a real' });
         await expect(sheet.getByText('Robots')).toBeVisible();
         await expect(sheet.getByText('Liquidez principal')).toHaveCount(0);
-        await expect(sheet.getByText(/Para subirlos hará falta otra aprobación/)).toBeVisible();
+        await expect(sheet.getByText(/Para subirlos, «Pedir más» en Bots: es otra aprobación/)).toBeVisible();
         await sheet.getByLabel(/^Pérdida máxima al día, USD/).fill('40');
         // Margen, stop loss y take profit: los de la sombra, a la vista. Sin stop loss, otra casilla.
         await expect(sheet.getByLabel(/^Margen/)).toHaveValue('isolated');
