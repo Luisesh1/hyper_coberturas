@@ -11,6 +11,7 @@ import { botsApi, labApi } from '../../../services/api';
 import { updateBlock } from '../../Bots/botView';
 import { botPath, strategyPath } from '../labRoutes';
 import { appDoubts, doubtsQuestion, markReviewed } from '../lib/appDoubts';
+import { activeShadowCount } from '../lib/deploy';
 import { describeLabError } from '../lib/labErrors';
 import { describeHistoryWarning, historyWarning } from '../lib/runView';
 import ui from '../Lab.module.css';
@@ -57,7 +58,7 @@ export function DeployView({ strategy, versions, bots, allBots, experiments, dec
   const maxShadows = policy.data?.maxActiveShadows ?? null;
   const hasBotsAccount = accounts.some(({ purpose }) => purpose === 'bots');
   const mine = (shadows.data || []).filter(({ strategyId }) => Number(strategyId) === Number(strategy.id));
-  const activeShadows = (shadows.data || []).filter(({ status }) => status !== 'stopped').length;
+  const activeShadows = activeShadowCount(shadows.data);
   // La sombra de la que sale el paso a real: la más reciente de esta versión, activo y temporalidad.
   const source = version ? mine.filter((item) => item.version?.id === version.id && item.asset === asset && item.timeframe === timeframe).sort((a, b) => b.id - a.id)[0] || null : null;
   const pending = (requests.data?.items || []).filter((item) => Number(item.strategyId) === Number(strategy.id) && item.status === 'pending');

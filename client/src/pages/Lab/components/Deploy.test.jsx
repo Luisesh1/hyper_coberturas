@@ -2,7 +2,7 @@ import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { approvalProblems, describeDuration, gapsSummary, shadowStatus, waiverProblem } from '../lib/deploy';
+import { activeShadowCount, approvalProblems, describeDuration, gapsSummary, shadowStatus, waiverProblem } from '../lib/deploy';
 import { BotCard, NO_LIMITS } from './BotCard';
 import { GateList } from './GateList';
 import { LIMITS_NOTE, LiveRequestSheet, RejectRequestSheet } from './LiveRequestSheet';
@@ -49,6 +49,13 @@ const accounts = [
 
 beforeEach(() => {
   Object.values(labApi).forEach((fn) => fn.mockReset());
+});
+
+describe('sombras en uso', () => {
+  it('cuenta como el servidor: solo las activas, no las paradas por un fallo ni las detenidas', () => {
+    expect(activeShadowCount([shadow(), shadow({ id: 6, status: 'error' }), shadow({ id: 7, status: 'stopped' }), shadow({ id: 8 })])).toBe(2);
+    expect(activeShadowCount(undefined)).toBe(0);
+  });
 });
 
 describe('requisitos', () => {

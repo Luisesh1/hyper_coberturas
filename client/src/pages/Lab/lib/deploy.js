@@ -90,6 +90,9 @@ function signed(value) {
   return `${number > 0 ? '+' : number < 0 ? '−' : ''}${Math.abs(number).toFixed(2)} USD`;
 }
 
+/** Las que cuentan para el máximo de sombras a la vez: como en el servidor, solo las activas. */
+export const activeShadowCount = (shadows = []) => (shadows || []).filter(({ status }) => status === 'active').length;
+
 /**
  * En qué está una sombra, en palabras: { label, tone, text }.
  * - detenida, o parada por un fallo de la estrategia (error);
