@@ -205,6 +205,9 @@ export function usePositionActionFlow({
       oldPositionIdentifier: data.positionIdentifier ?? null,
       // El servidor ya movió la protección al LP nuevo (o no pudo: false).
       protectionMigrated: data.protectionMigrated ?? null,
+      // Se minteó y la persona lo cerró fuera de la app (NFT quemado).
+      burned: data.burned === true,
+      protectionOnOldLp: data.protectionOnOldLp ?? null,
     };
     let result = { status: 'done', ...base };
     let finalized = false;

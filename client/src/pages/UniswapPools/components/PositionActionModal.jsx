@@ -658,10 +658,21 @@ export default function PositionActionModal({
                   ? 'El LP se cerró y los fondos se convirtieron a USDC correctamente.'
                   : action === 'close-keep-assets'
                     ? 'El LP se cerró y los activos se devolvieron a la wallet correctamente.'
-                    : finalResult?.alreadyMinted
+                    : finalResult?.alreadyMinted && finalResult.burned
+                      ? `La posición nueva #${newPositionIdentifier} se creó y después se cerró fuera de la app.`
+                      : finalResult?.alreadyMinted
                       ? `La posición nueva #${newPositionIdentifier} ya estaba creada: no hacía falta firmar nada.`
                       : 'La acción se completó correctamente.'}
               </p>
+              {finalResult?.alreadyMinted && finalResult.burned && (
+                <p className={ui.sectionHint}>Los fondos están en tu wallet, sin posición.</p>
+              )}
+              {finalResult?.alreadyMinted && finalResult.burned && finalResult.protectionOnOldLp && (
+                <p className={`${ui.notice} ${ui.noticeWarn}`}>
+                  La protección sigue en el LP viejo #{finalResult.oldPositionIdentifier}, que está vacío, y su hedge
+                  sigue abierto. Desactivala, o protegé la posición que crees después.
+                </p>
+              )}
               {finalResult?.alreadyMinted && finalResult.protectionMigrated === false && (
                 <p className={`${ui.notice} ${ui.noticeWarn}`}>
                   La protección sigue en el LP viejo #{finalResult.oldPositionIdentifier}, que está vacío: su hedge
