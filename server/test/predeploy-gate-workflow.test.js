@@ -280,3 +280,90 @@ test('los dos ejecutores se miran sanos antes de levantar el servidor', () => {
   assert.ok(inspected.every((i) => i > firstUp(r.calls) && i < server), r.calls.join('\n'));
   assert.ok(r.calls.some((c) => / ps -q strategy-runner-live$/.test(c)));
 });
+
+// ── Quien puede lanzar el deploy (job `if`) ──
+// Evalua la condicion real del job como lo haria Actions, con el evento que
+// recibiria el workflow. `==` de Actions compara cadenas sin mayusculas.
+
+function jobCondition() {
+  const lines = WORKFLOW.split('\n');
+  const job = lines.findIndex((l) => /^ {2}deploy:\s*$/.test(l));
+  const at = lines.findIndex((l, i) => i > job && /^ {4}if:/.test(l));
+  const first = lines[at].replace(/^ {4}if:\s*/, '');
+  if (!/^[>|]-?\s*$/.test(first)) return first;
+  const body = [];
+  for (let i = at + 1; i < lines.length && /^ {6}/.test(lines[i]); i += 1) body.push(lines[i].trim());
+  return body.join(' ');
+}
+
+function evaluate(expr, ctx) {
+  const tokens = expr.match(/'(?:[^']|'')*'|==|!=|&&|\|\||!|\(|\)|[A-Za-z_][\w.-]*/g);
+  assert.equal(tokens.join(''), expr.replace(/\s+/g, ''), `expresion no reconocida: ${expr}`);
+  let pos = 0;
+  const peek = () => tokens[pos];
+  const next = () => tokens[pos++];
+  const lookup = (name) => name.split('.').reduce((o, k) => (o == null ? undefined : o[k]), ctx);
+  const eq = (a, b) => (typeof a === 'string' && typeof b === 'string' ? a.toLowerCase() === b.toLowerCase() : a === b);
+  function primary() {
+    const t = next();
+    if (t === '(') { const v = or(); assert.equal(next(), ')'); return v; }
+    if (t === '!') return !primary();
+    if (t.startsWith("'")) return t.slice(1, -1).replace(/''/g, "'");
+    if (t === 'true') return true;
+    if (t === 'false') return false;
+    return lookup(t);
+  }
+  function cmp() {
+    let v = primary();
+    while (peek() === '==' || peek() === '!=') { const op = next(); const r = primary(); v = op === '==' ? eq(v, r) : !eq(v, r); }
+    return v;
+  }
+  function and() { let v = cmp(); while (peek() === '&&') { next(); const r = cmp(); v = v && r; } return v; }
+  function or() { let v = and(); while (peek() === '||') { next(); const r = and(); v = v || r; } return v; }
+  const value = or();
+  assert.equal(pos, tokens.length, `sobra algo en: ${expr}`);
+  return Boolean(value);
+}
+
+const REPO = 'Luisesh1/testbotCobertura';
+const ciRun = (over = {}) => ({
+  conclusion: 'success', event: 'push', head_branch: 'main', head_sha: 'abc123', head_repository: { full_name: REPO }, ...over,
+});
+const deploys = (workflowRun, eventName = 'workflow_run') => evaluate(jobCondition(), {
+  github: { event_name: eventName, repository: REPO, event: { workflow_run: workflowRun } },
+});
+
+test('un CI verde de un push a main de este repo despliega, tambien si es una re-ejecucion', () => {
+  assert.equal(deploys(ciRun()), true);
+  // Una re-ejecucion conserva event, rama y repositorio del run original.
+  assert.equal(deploys(ciRun({ run_attempt: 2 })), true);
+});
+
+test('el despliegue manual sigue disponible', () => {
+  assert.equal(deploys(undefined, 'workflow_dispatch'), true);
+});
+
+test('un CI rojo o cancelado no despliega', () => {
+  for (const conclusion of ['failure', 'cancelled', 'skipped', 'timed_out', '']) {
+    assert.equal(deploys(ciRun({ conclusion })), false, conclusion);
+  }
+});
+
+test('un PR desde un fork nunca despliega, aunque su rama se llame main', () => {
+  const fork = { full_name: 'atacante/testbotCobertura' };
+  assert.equal(deploys(ciRun({ event: 'pull_request', head_repository: fork })), false);
+  // Aunque el evento llegara como push, el repositorio de origen es otro.
+  assert.equal(deploys(ciRun({ head_repository: fork })), false);
+  assert.equal(deploys(ciRun({ head_repository: undefined })), false);
+});
+
+test('un PR o un push de otra rama de este repo no despliega', () => {
+  assert.equal(deploys(ciRun({ event: 'pull_request' })), false, 'PR desde main de este repo');
+  assert.equal(deploys(ciRun({ event: 'pull_request', head_branch: 'feature/x' })), false);
+  for (const head_branch of ['develop', 'feature/main', 'main-old', '']) {
+    assert.equal(deploys(ciRun({ head_branch })), false, head_branch);
+  }
+  for (const event of ['pull_request_target', 'workflow_dispatch', 'schedule', 'merge_group']) {
+    assert.equal(deploys(ciRun({ event })), false, event);
+  }
+});
