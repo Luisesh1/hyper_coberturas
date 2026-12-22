@@ -25,12 +25,13 @@ export const WALLET_EXECUTION_STATE = {
   NEEDS_RECONCILE: 'needs_reconcile',
 };
 
-// Retiros de LP que llevan mínimos de la banda ±slippage: si se minan con el
+// Txs de LP que llevan mínimos de la banda ±slippage: si se minan con el
 // precio ya fuera de la banda, revierten. El receipt no dice el motivo, pero
 // es la causa probable y la persona puede subir el slippage al reintentar
-// (el modal muestra el campo también tras el error). El mint v3 no entra: el
-// del redespliegue se firma todavía sin mínimos.
+// (el modal muestra el campo también tras el error). El mint v3 entra: el de
+// la fase 2 del redespliegue firma los mínimos de la banda.
 const SLIPPAGE_GUARDED_KINDS = new Set([
+  'mint_position',
   'decrease_liquidity',
   'decrease_liquidity_v4',
   'close_keep_assets_v4',
@@ -321,6 +322,20 @@ export function useWalletExecution() {
 
     let submitResponse;
     try {
+      if (finalizeKind === 'redeploy_withdrawn') {
+        // Fase 1 de un redespliegue v3: no hay operación que conciliar, el
+        // servidor valida los receipts y guarda lo que liberó el retiro.
+        const redeploy = await uniswapApi.recordRedeployWithdrawn({
+          ...finalizePayload,
+          txHashes: [...hashes],
+        });
+        const pending = { status: 'redeploy_pending', redeploy, txHashes: [...hashes] };
+        setFinalResult(pending);
+        setProgress((prev) => ({ ...prev, step: WALLET_EXECUTION_STATE.DONE, completed: txPlan.length }));
+        setState(WALLET_EXECUTION_STATE.DONE);
+        clearInFlightPlan(planKey);
+        return pending;
+      }
       if (finalizeKind === 'claim_fees') {
         submitResponse = await uniswapApi.finalizeClaimFees({
           ...finalizePayload,
@@ -335,7 +350,10 @@ export function useWalletExecution() {
     } catch (err) {
       const normalized = buildExecutionError(
         'server_finalize_failed',
-        err?.message || 'No se pudo registrar la operación en el backend.'
+        finalizeKind === 'redeploy_withdrawn'
+          ? `El retiro se minó, pero no se pudo registrar el redespliegue (${err?.message || 'error de red'}). `
+            + 'Los fondos están en tu wallet, sin posición. Reintentá para registrarlo y crear la posición nueva.'
+          : (err?.message || 'No se pudo registrar la operación en el backend.')
       );
       setNormalizedError(normalized);
       setState(WALLET_EXECUTION_STATE.FAILED);

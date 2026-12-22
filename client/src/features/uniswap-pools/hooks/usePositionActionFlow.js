@@ -11,7 +11,29 @@ export const POSITION_ACTION_STEP = {
   FINALIZING: 'finalizing',
   DONE: 'done',
   ERROR: 'error',
+  // Redespliegue v3 entre fases: el LP viejo se retiró, falta el mint.
+  REDEPLOY_PENDING: 'redeploy_pending',
 };
+
+function redeployPhase(prepareData) {
+  return prepareData?.quoteSummary?.redeploy?.phase ?? null;
+}
+
+// Lo que POST /uniswap/redeploys necesita de un plan de fase 1.
+function phase1RecordPayload(action, prepareData, txHashes) {
+  const summary = prepareData.quoteSummary.redeploy;
+  return {
+    action,
+    network: prepareData.network,
+    version: 'v3',
+    walletAddress: prepareData.walletAddress,
+    positionIdentifier: prepareData.positionIdentifier,
+    tickLower: summary.tickLower,
+    tickUpper: summary.tickUpper,
+    slippageBps: summary.slippageBps,
+    ...(txHashes ? { txHashes } : {}),
+  };
+}
 
 // Acciones que cambian el LP: las únicas que el servidor acepta en
 // `action-started` (collect-fees y demás no abren ni cierran tramo).
@@ -28,10 +50,16 @@ export function usePositionActionFlow({
   onExecuteStarted,
   autoPrepare = false,
   prefilledPrepareResult = null,
+  // Redespliegue v3 que quedó entre fases (p. ej. tras recargar la página):
+  // el flujo arranca en REDEPLOY_PENDING.
+  pendingRedeploy = null,
 }) {
-  const initialStep = prefilledPrepareResult
-    ? POSITION_ACTION_STEP.REVIEW
-    : (autoPrepare ? POSITION_ACTION_STEP.PREPARING : POSITION_ACTION_STEP.FORM);
+  const initialStepFor = () => {
+    if (pendingRedeploy) return POSITION_ACTION_STEP.REDEPLOY_PENDING;
+    if (prefilledPrepareResult) return POSITION_ACTION_STEP.REVIEW;
+    return autoPrepare ? POSITION_ACTION_STEP.PREPARING : POSITION_ACTION_STEP.FORM;
+  };
+  const initialStep = initialStepFor();
   const [formState, setFormState] = useState(initialFormState);
   const [step, setStep] = useState(initialStep);
   const [prepareData, setPrepareData] = useState(prefilledPrepareResult);
@@ -41,6 +69,11 @@ export function usePositionActionFlow({
   // Si el plan se cortó después de minar el retiro, "Reintentar" retoma desde
   // el swap/mint con el capital que quedó en la wallet (ver redeployResume).
   const [resume, setResume] = useState(null);
+  // Redespliegue v3 registrado (fila de lp_redeploys) y cómo terminó.
+  const [redeploy, setRedeploy] = useState(pendingRedeploy);
+  const [redeployOutcome, setRedeployOutcome] = useState(null);
+  // Fase 1 minada que no se pudo registrar: "Reintentar" la registra.
+  const [pendingRecord, setPendingRecord] = useState(null);
 
   // Mantenemos `execution.reset` y `execution.runPlan` en refs estables
   // para poder invocarlos desde effects/callbacks SIN agregar `execution`
@@ -56,18 +89,37 @@ export function usePositionActionFlow({
 
   useEffect(() => {
     setFormState(initialFormState);
-    setStep(prefilledPrepareResult
-      ? POSITION_ACTION_STEP.REVIEW
-      : (autoPrepare ? POSITION_ACTION_STEP.PREPARING : POSITION_ACTION_STEP.FORM));
+    setStep(initialStepFor());
     setPrepareData(prefilledPrepareResult);
     setFinalResult(null);
     executionResetRef.current?.();
     setError(null);
     setResume(null);
+    setRedeploy(pendingRedeploy);
+    setRedeployOutcome(null);
+    setPendingRecord(null);
     // Solo se re-inicializa cuando cambian las inputs externas del modal
     // (acción / pool / autoPrepare / prefill). NO incluir `execution` aquí.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [autoPrepare, initialFormState, prefilledPrepareResult]);
+  }, [autoPrepare, initialFormState, prefilledPrepareResult, pendingRedeploy]);
+
+  // Registra una fase 1 minada (entera o cortada tras el retiro). Si falla,
+  // los fondos ya están en la wallet: queda en error y "Reintentar" registra.
+  const recordPhase1 = useCallback(async (payload) => {
+    try {
+      const row = await uniswapApi.recordRedeployWithdrawn(payload);
+      setPendingRecord(null);
+      setRedeploy(row);
+      setStep(POSITION_ACTION_STEP.REDEPLOY_PENDING);
+      return row;
+    } catch (err) {
+      setPendingRecord(payload);
+      setError(`El retiro se minó, pero no se pudo registrar el redespliegue (${err.message}). `
+        + 'Los fondos están en tu wallet, sin posición. Reintentá para registrarlo y crear la posición nueva.');
+      setStep(POSITION_ACTION_STEP.ERROR);
+      return null;
+    }
+  }, []);
 
   useEffect(() => {
     if (!execution.normalizedError?.message) return;
@@ -88,12 +140,34 @@ export function usePositionActionFlow({
         setStep(POSITION_ACTION_STEP.FINALIZING);
         break;
       case WALLET_EXECUTION_STATE.DONE:
+        if (execution.finalResult?.status === 'redeploy_pending') {
+          setRedeploy(execution.finalResult.redeploy);
+          setStep(POSITION_ACTION_STEP.REDEPLOY_PENDING);
+          break;
+        }
+        if (redeployPhase(prepareData) === 2) setRedeployOutcome('redeployed');
         setStep(POSITION_ACTION_STEP.DONE);
         break;
       case WALLET_EXECUTION_STATE.NEEDS_RECONCILE:
         setStep(POSITION_ACTION_STEP.ERROR);
         break;
       case WALLET_EXECUTION_STATE.FAILED:
+        if (redeployPhase(prepareData) === 1) {
+          const mined = execution.progress.completed;
+          const hashes = execution.txHashes.slice(0, mined);
+          if (execution.normalizedError?.code === 'server_finalize_failed') {
+            // Todo minado, falló el registro: Reintentar lo registra.
+            setPendingRecord(phase1RecordPayload(action, prepareData, hashes));
+            setStep(POSITION_ACTION_STEP.ERROR);
+          } else if (mined > 0) {
+            // Cortada tras minar el retiro: el LP ya está vacío y los fondos
+            // en la wallet. Se registra lo minado y se sigue con la fase 2.
+            recordPhase1(phase1RecordPayload(action, prepareData, hashes));
+          } else {
+            setStep(POSITION_ACTION_STEP.ERROR);
+          }
+          break;
+        }
         setResume((previous) => buildRedeployResume({
           action,
           prepareData,
@@ -111,7 +185,51 @@ export function usePositionActionFlow({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [execution.state]);
 
+  const prepareMint = useCallback(async (row) => {
+    setStep(POSITION_ACTION_STEP.PREPARING);
+    setError(null);
+    try {
+      const data = await uniswapApi.prepareRedeployMint(row.id);
+      setPrepareData(data);
+      executionResetRef.current?.();
+      setStep(POSITION_ACTION_STEP.REVIEW);
+      return data;
+    } catch (err) {
+      setError(err.message);
+      setStep(POSITION_ACTION_STEP.ERROR);
+      return null;
+    }
+  }, []);
+
+  const handleContinueRedeploy = useCallback(
+    () => (redeploy ? prepareMint(redeploy) : Promise.resolve(null)),
+    [prepareMint, redeploy]
+  );
+
+  const handleAbandonRedeploy = useCallback(async () => {
+    if (!redeploy) return null;
+    setError(null);
+    try {
+      const row = await uniswapApi.abandonRedeploy(redeploy.id);
+      setRedeploy(null);
+      setRedeployOutcome('abandoned');
+      setStep(POSITION_ACTION_STEP.DONE);
+      return row;
+    } catch (err) {
+      setError(err.message);
+      return null;
+    }
+  }, [redeploy]);
+
   const handlePrepare = useCallback(async () => {
+    // Redespliegue v3 a medio camino: reintentar nunca vuelve a preparar el
+    // ajuste entero (el LP ya está vacío); registra la fase 1 o el mint.
+    if (pendingRecord) {
+      setStep(POSITION_ACTION_STEP.PREPARING);
+      setError(null);
+      return recordPhase1(pendingRecord);
+    }
+    if (redeploy) return prepareMint(redeploy);
     setStep(POSITION_ACTION_STEP.PREPARING);
     setError(null);
     try {
@@ -129,7 +247,7 @@ export function usePositionActionFlow({
       setStep(POSITION_ACTION_STEP.ERROR);
       throw err;
     }
-  }, [action, buildPayload, formState, resume]);
+  }, [action, buildPayload, formState, pendingRecord, prepareMint, recordPhase1, redeploy, resume]);
 
   useEffect(() => {
     if (!autoPrepare) return undefined;
@@ -154,23 +272,30 @@ export function usePositionActionFlow({
     } catch (err) {
       console.warn('onExecuteStarted failed', err);
     }
-    const finalizePayload = {
-      network: prepareData.network,
-      version: prepareData.version,
-      walletAddress: prepareData.walletAddress,
-      positionIdentifier: prepareData.positionIdentifier,
-    };
+    const phase = redeployPhase(prepareData);
+    const finalizePayload = phase === 1
+      // Fase 1 v3: no se finaliza, se registra (los hashes los pone runPlan).
+      ? phase1RecordPayload(action, prepareData)
+      : {
+        network: prepareData.network,
+        version: prepareData.version,
+        walletAddress: prepareData.walletAddress,
+        positionIdentifier: prepareData.positionIdentifier,
+      };
+    let priorTxHashes = [];
+    if (phase === 2) priorTxHashes = prepareData.priorTxHashes || [];
+    else if (prepareData.quoteSummary?.resumed) priorTxHashes = resume?.priorTxHashes || [];
 
     const result = await executionRunPlanRef.current?.({
       action,
       chainId: prepareData.txPlan[0]?.chainId || null,
       txPlan: prepareData.txPlan,
       finalizePayload,
-      finalizeKind: 'position_action',
+      finalizeKind: phase === 1 ? 'redeploy_withdrawn' : 'position_action',
       // El backend arma el plan contra la wallet dueña de la posición: si la
       // conectada es otra, la tx revierte sin razón legible.
       expectedWallet: prepareData.walletAddress || null,
-      priorTxHashes: prepareData.quoteSummary?.resumed ? (resume?.priorTxHashes || []) : [],
+      priorTxHashes,
     });
     if (result) {
       setFinalResult(result);
@@ -193,7 +318,11 @@ export function usePositionActionFlow({
     setStep,
     step,
     txHashes: execution.txHashes,
-    canResume: !!resume,
+    canResume: !!resume || !!redeploy || !!pendingRecord,
+    redeploy,
+    redeployOutcome,
+    handleContinueRedeploy,
+    handleAbandonRedeploy,
     awaitingWallet: execution.state === WALLET_EXECUTION_STATE.AWAITING_WALLET,
     cancelWalletWait: execution.cancelWalletWait,
     handleExecute,
