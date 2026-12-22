@@ -348,6 +348,7 @@ class OptionsStrategyRunner {
       const actions = template.evaluate({
         now: tickCtx.now, underlying, signal, spot, chain, positions: [],
         atrBand: await this.entryAtrBand(params, underlying, signal),
+        trend: await this.entryTrend(params, underlying, signal),
         openCountAll: all.length + livePendingCount(orders),
         pendingEntries: livePendingEntries(orders, underlying),
         blockedUnderlyings: strategy.state?.blockedUnderlyings || {},
@@ -385,6 +386,22 @@ class OptionsStrategyRunner {
       }) || null;
     } catch (err) {
       this.logger.warn('options_entry_atr_band_failed', { underlying, error: err.message });
+      return null;
+    }
+  }
+
+  /**
+   * Tendencia diaria para el filtro de tendencia: solo se pide con señal y
+   * `trendFilter`. Un fallo de mercado deja null (la plantilla no opera).
+   */
+  async entryTrend(params, underlying, signal) {
+    if (!signal || !params?.trendFilter) return null;
+    try {
+      return await this.market.getTrend(underlying, {
+        fastLength: params.trendFastLength, slowLength: params.trendSlowLength,
+      }) || null;
+    } catch (err) {
+      this.logger.warn('options_entry_trend_failed', { underlying, error: err.message });
       return null;
     }
   }
@@ -699,6 +716,7 @@ class OptionsStrategyRunner {
         mode,
         signal: tickCtx.signal || null,
         atrBand: await this.entryAtrBand(params, market.underlying, tickCtx.signal),
+        trend: await this.entryTrend(params, market.underlying, tickCtx.signal),
         tradesToday,
         committedUsdt: tickCtx.signal
           ? await this.committedFor(strategy, mode, params, allPositions, { spot, underlying: market.underlying, tickCtx, orders: reserved })

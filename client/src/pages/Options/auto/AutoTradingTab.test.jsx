@@ -353,6 +353,7 @@ describe('AutoTradingTab · escritorio', () => {
         takeProfitPct: 50, stopLossPct: 200, exitHoursBeforeExpiry: 12, maxHoldMinutes: 240, maxOpenPositions: 1, maxTradesPerDay: 4,
         contractCount: 1, capitalUsdt: null, budgetUsdt: null, budgetFractions: 4,
         maxPremiumUsdt: null, maxSpreadPct: null, minLeverage: null, minTpPct: null,
+        trendFilter: false, trendFastLength: 10, trendSlowLength: 55,
         takeProfitMode: 'fixed', tpAtrMultiplier: 1, tpHorizonHours: 4,
         notify: { trades: true, errors: true },
       },

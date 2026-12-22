@@ -51,6 +51,78 @@ describe('BotForm · modos Simple, Avanzado y Presets', () => {
     expect(screen.getByText('Preset: Personalizado')).toBeTruthy();
   });
 
+  it('el preset Dejar correr 1h ×10 guarda la banda, la señal contraria y la pérdida diaria', async () => {
+    const onSubmit = vi.fn(() => Promise.resolve());
+    renderEdit({ ...bot('atr_band', []), alertIds: [7], alerts: [{ id: 7, name: 'A', direction: 'bullish', assetList: ['ETHUSDT'], coveredUnderlyings: ['ETH'] }] }, { onSubmit });
+    toMode('Presets');
+    fireEvent.click(screen.getByRole('radio', { name: /Dejar correr 1h ×10/ }));
+    expect(screen.getByRole('radio', { name: /Dejar correr 1h ×10/ }).getAttribute('aria-checked')).toBe('true');
+    // La etiqueta de la banda sale en los dos presets que la fijan.
+    expect(screen.getAllByText('Banda ATR 1 h ×10 · tope +2000 %')).toHaveLength(2);
+    fireEvent.click(screen.getByRole('button', { name: 'Guardar cambios' }));
+    await waitFor(() => expect(onSubmit).toHaveBeenCalled());
+    const sent = onSubmit.mock.calls[0][0];
+    expect(sent.params).toMatchObject({
+      targetDelta: 0.95, expiryDays: 2, expiryMinDays: 1, expiryMaxDays: 3, takeProfitMode: 'atr_band', atrBandInterval: '1h',
+      atrBandLength: 14, atrBandMultiplier: 10, tpMaxGainPct: 2000, maxHoldMinutes: null, minTpPct: null, onOpposite: 'ignore',
+    });
+    expect(sent.limits.maxDailyLossUsdt).toBe(300);
+  });
+
+  it('el preset Dejar correr + tendencia 1D guarda el filtro con las medias 10 y 55', async () => {
+    const onSubmit = vi.fn(() => Promise.resolve());
+    renderEdit({ ...bot('atr_band', []), alertIds: [7], alerts: [{ id: 7, name: 'A', direction: 'bullish', assetList: ['ETHUSDT'], coveredUnderlyings: ['ETH'] }] }, { onSubmit });
+    toMode('Presets');
+    fireEvent.click(screen.getByRole('radio', { name: /Dejar correr \+ tendencia 1D/ }));
+    expect(screen.getByRole('radio', { name: /Dejar correr \+ tendencia 1D/ }).getAttribute('aria-checked')).toBe('true');
+    expect(screen.getByRole('radio', { name: /Dejar correr 1h ×10/ }).getAttribute('aria-checked')).toBe('false');
+    expect(screen.getByText('Tendencia 1D 10/55')).toBeTruthy();
+    toMode('Simple');
+    expect(screen.getByText('Preset: Dejar correr + tendencia 1D')).toBeTruthy();
+    expect(screen.getByRole('checkbox', { name: 'Operar solo a favor de la tendencia diaria' }).checked).toBe(true);
+    fireEvent.click(screen.getByRole('button', { name: 'Guardar cambios' }));
+    await waitFor(() => expect(onSubmit).toHaveBeenCalled());
+    const sent = onSubmit.mock.calls[0][0];
+    expect(sent.params).toMatchObject({
+      takeProfitMode: 'atr_band', atrBandInterval: '1h', atrBandMultiplier: 10, tpMaxGainPct: 2000, maxHoldMinutes: null,
+      onOpposite: 'ignore', trendFilter: true, trendFastLength: 10, trendSlowLength: 55,
+    });
+    expect(sent.limits.maxDailyLossUsdt).toBe(300);
+  });
+
+  it('filtro de tendencia: se activa en Simple, las medias se ajustan en Avanzado y se envían', async () => {
+    const onSubmit = vi.fn(() => Promise.resolve());
+    renderEdit({ ...bot('atr_band', []), alertIds: [7], alerts: [{ id: 7, name: 'A', direction: 'bullish', assetList: ['ETHUSDT'], coveredUnderlyings: ['ETH'] }] }, { onSubmit });
+    const check = screen.getByRole('checkbox', { name: 'Operar solo a favor de la tendencia diaria' });
+    expect(check.checked).toBe(false);
+    expect(screen.getByText('Apagado: opera todas las señales.')).toBeTruthy();
+    fireEvent.click(check);
+    expect(screen.getByText(/Opera solo a favor de la tendencia diaria \(medias de 10 y 55\)\.$/)).toBeTruthy();
+    toMode('Avanzado');
+    expect(screen.getByRole('checkbox', { name: 'Operar solo a favor de la tendencia diaria' }).checked).toBe(true);
+    fireEvent.change(screen.getByRole('textbox', { name: /Media lenta de la tendencia/ }), { target: { value: '8' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Guardar cambios' }));
+    expect(await screen.findByText('Debe ser mayor que la media rápida')).toBeTruthy();
+    expect(onSubmit).not.toHaveBeenCalled();
+    fireEvent.change(screen.getByRole('textbox', { name: /Media lenta de la tendencia/ }), { target: { value: '100' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Guardar cambios' }));
+    await waitFor(() => expect(onSubmit).toHaveBeenCalled());
+    expect(onSubmit.mock.calls[0][0].params).toMatchObject({ trendFilter: true, trendFastLength: 10, trendSlowLength: 100 });
+  });
+
+  it('sin filtro de tendencia se envía apagado y con las medias por defecto, y sus campos no aparecen', async () => {
+    const onSubmit = vi.fn(() => Promise.resolve());
+    const saved = bot('atr_band', []);
+    renderEdit({ ...saved, params: { ...saved.params, trendFilter: true, trendFastLength: 20, trendSlowLength: 60 }, alertIds: [7], alerts: [{ id: 7, name: 'A', direction: 'bullish', assetList: ['ETHUSDT'], coveredUnderlyings: ['ETH'] }] }, { onSubmit });
+    toMode('Avanzado');
+    expect(screen.getByRole('textbox', { name: /Media rápida de la tendencia/ }).value).toBe('20');
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Operar solo a favor de la tendencia diaria' }));
+    expect(screen.queryByRole('textbox', { name: /Media rápida de la tendencia/ })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Guardar cambios' }));
+    await waitFor(() => expect(onSubmit).toHaveBeenCalled());
+    expect(onSubmit.mock.calls[0][0].params).toMatchObject({ trendFilter: false, trendFastLength: 10, trendSlowLength: 55 });
+  });
+
   it('Riesgo por operación envía capitalUsdt y sube la cantidad máxima al tope', async () => {
     const onSubmit = vi.fn(() => Promise.resolve());
     renderEdit({ ...bot('fixed', []), alertIds: [7], alerts: [{ id: 7, name: 'A', direction: 'bullish', assetList: ['ETHUSDT'], coveredUnderlyings: ['ETH'] }] }, { onSubmit });

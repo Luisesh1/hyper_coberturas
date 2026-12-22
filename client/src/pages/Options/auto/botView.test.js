@@ -123,6 +123,7 @@ describe('formulario de bot', () => {
         takeProfitPct: 80, stopLossPct: 50, exitHoursBeforeExpiry: 12, maxHoldMinutes: null, maxOpenPositions: 1, maxTradesPerDay: 4,
         maxPremiumUsdt: 150, contractCount: 1, capitalUsdt: null, budgetUsdt: null, budgetFractions: 4,
         maxSpreadPct: null, minLeverage: null, minTpPct: null,
+        trendFilter: false, trendFastLength: 10, trendSlowLength: 55,
         takeProfitMode: 'fixed', tpAtrMultiplier: 1, tpHorizonHours: 4,
         notify: { trades: true, errors: true },
       },
@@ -263,6 +264,27 @@ describe('formulario de bot', () => {
     expect(buildBotPayload({ ...form, minTpPct: '' }).params.minTpPct).toBeNull();
     expect(buildBotPayload({ ...form, takeProfitMode: 'fixed' }).params.minTpPct).toBeNull();
     expect(describeParams(bot).exits).toContainEqual(expect.objectContaining({ label: 'TP mínimo para entrar', value: '+40 %' }));
+  });
+
+  it('filtro de tendencia: formulario, validación, payload y ficha', () => {
+    const fresh = initialBotForm({ underlying: 'BTC' });
+    expect([fresh.trendFilter, fresh.trendFastLength, fresh.trendSlowLength]).toEqual([false, 10, 55]);
+    const bot = normalizeBot({ id: 1, underlying: 'BTC', params: { structure: 'buy_with', takeProfitMode: 'atr_band', trendFilter: true, trendFastLength: 20, trendSlowLength: 100, alertIds: [1] } });
+    const form = initialBotForm({ bot });
+    expect([form.trendFilter, form.trendFastLength, form.trendSlowLength]).toEqual([true, 20, 100]);
+    expect(validateBotForm(form).trendSlowLength).toBeUndefined();
+    expect(validateBotForm({ ...form, trendSlowLength: 20 }).trendSlowLength).toBe('Debe ser mayor que la media rápida');
+    expect(validateBotForm({ ...form, trendFastLength: 1 }).trendFastLength).toBe('Mínimo 2');
+    expect(validateBotForm({ ...form, trendSlowLength: 401 }).trendSlowLength).toBe('Máximo 400');
+    expect(validateBotForm({ ...form, trendFastLength: 2.5 }).trendFastLength).toBe('Debe ser un número entero');
+    // Apagado no valida las medias (están ocultas) ni las envía con el valor roto.
+    const off = { ...form, trendFilter: false, trendFastLength: 999 };
+    expect(validateBotForm(off).trendFastLength).toBeUndefined();
+    expect(buildBotPayload(off).params).toMatchObject({ trendFilter: false, trendFastLength: 10, trendSlowLength: 55 });
+    expect(buildBotPayload(form).params).toMatchObject({ trendFilter: true, trendFastLength: 20, trendSlowLength: 100 });
+    expect(describeParams(bot).entry).toContainEqual(expect.objectContaining({ label: 'Filtro de tendencia', value: 'solo a favor de la tendencia diaria (medias de 20 y 100)' }));
+    const plain = normalizeBot({ id: 2, underlying: 'BTC', params: { structure: 'buy_with', alertIds: [1] } });
+    expect(describeParams(plain).entry.some((r) => r.key === 'trendFilter')).toBe(false);
   });
 
   it('al editar parte de los parámetros guardados', () => {
