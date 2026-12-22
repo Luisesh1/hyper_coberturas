@@ -1,17 +1,24 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useId } from 'react';
 import styles from './UserFormModal.module.css';
 
-const EMPTY = { username: '', password: '', name: '', role: 'user' };
+const EMPTY = { username: '', password: '', currentPassword: '', name: '', role: 'user' };
+const CURRENT_REQUIRED = 'Escribe tu contraseña actual para cambiarla';
 
-export default function UserFormModal({ user, onSave, onClose }) {
+/**
+ * `askCurrentPassword`: es tu propia cuenta. Para cambiar tu contraseña hace falta la
+ * actual (el servidor la comprueba); restablecer la de otra persona no la pide.
+ */
+export default function UserFormModal({ user, onSave, onClose, askCurrentPassword = false }) {
   const isEdit = Boolean(user?.id);
+  const ids = useId();
   const [form, setForm] = useState(EMPTY);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
+  const needsCurrent = isEdit && askCurrentPassword && Boolean(form.password);
 
   useEffect(() => {
     if (isEdit) {
-      setForm({ username: user.username, password: '', name: user.name, role: user.role });
+      setForm({ username: user.username, password: '', currentPassword: '', name: user.name, role: user.role });
     } else {
       setForm(EMPTY);
     }
@@ -33,10 +40,11 @@ export default function UserFormModal({ user, onSave, onClose }) {
     if (!form.name.trim()) { setError('El nombre es obligatorio'); return; }
     if (!isEdit && !form.username.trim()) { setError('El usuario es obligatorio'); return; }
     if (!isEdit && !form.password) { setError('La contraseña es obligatoria'); return; }
+    if (needsCurrent && !form.currentPassword) { setError(CURRENT_REQUIRED); return; }
 
     setSaving(true);
     try {
-      await onSave(form, user);
+      await onSave(needsCurrent ? form : { ...form, currentPassword: '' }, user);
       onClose();
     } catch (err) {
       setError(err.message);
@@ -47,17 +55,18 @@ export default function UserFormModal({ user, onSave, onClose }) {
 
   return (
     <div className={styles.backdrop} onClick={(e) => e.target === e.currentTarget && onClose()}>
-      <div className={styles.modal}>
+      <div className={styles.modal} role="dialog" aria-modal="true" aria-labelledby={`${ids}-title`}>
         <div className={styles.header}>
-          <span className={styles.headerTitle}>{isEdit ? 'Editar usuario' : 'Nuevo usuario'}</span>
-          <button type="button" className={styles.closeBtn} onClick={onClose}>&times;</button>
+          <span id={`${ids}-title`} className={styles.headerTitle}>{isEdit ? 'Editar usuario' : 'Nuevo usuario'}</span>
+          <button type="button" className={styles.closeBtn} onClick={onClose} aria-label="Cerrar">&times;</button>
         </div>
 
         <form onSubmit={handleSubmit}>
           <div className={styles.body}>
             <div className={styles.field}>
-              <label className={styles.label}>Nombre completo</label>
+              <label className={styles.label} htmlFor={`${ids}-name`}>Nombre completo</label>
               <input
+                id={`${ids}-name`}
                 className={styles.input}
                 name="name"
                 value={form.name}
@@ -69,8 +78,9 @@ export default function UserFormModal({ user, onSave, onClose }) {
             </div>
 
             <div className={styles.field}>
-              <label className={styles.label}>Usuario</label>
+              <label className={styles.label} htmlFor={`${ids}-username`}>Usuario</label>
               <input
+                id={`${ids}-username`}
                 className={styles.input}
                 name="username"
                 value={form.username}
@@ -83,8 +93,9 @@ export default function UserFormModal({ user, onSave, onClose }) {
             </div>
 
             <div className={styles.field}>
-              <label className={styles.label}>{isEdit ? 'Nueva contraseña' : 'Contraseña'}</label>
+              <label className={styles.label} htmlFor={`${ids}-password`}>{isEdit ? 'Nueva contraseña' : 'Contraseña'}</label>
               <input
+                id={`${ids}-password`}
                 className={styles.input}
                 name="password"
                 type="password"
@@ -92,21 +103,39 @@ export default function UserFormModal({ user, onSave, onClose }) {
                 onChange={handleChange}
                 placeholder={isEdit ? 'Dejar vacio para no cambiar' : '••••••••'}
                 disabled={saving}
-                autoComplete="off"
+                autoComplete="new-password"
               />
             </div>
 
+            {needsCurrent && (
+              <div className={styles.field}>
+                <label className={styles.label} htmlFor={`${ids}-current`}>Contraseña actual</label>
+                <input
+                  id={`${ids}-current`}
+                  className={styles.input}
+                  name="currentPassword"
+                  type="password"
+                  value={form.currentPassword}
+                  onChange={handleChange}
+                  disabled={saving}
+                  autoComplete="current-password"
+                  aria-describedby={`${ids}-current-hint`}
+                />
+                <span id={`${ids}-current-hint`} className={styles.hint}>Para confirmar que eres tú. No se guarda.</span>
+              </div>
+            )}
+
             {!isEdit && (
               <div className={styles.field}>
-                <label className={styles.label}>Rol</label>
-                <select className={styles.input} name="role" value={form.role} onChange={handleChange} disabled={saving}>
+                <label className={styles.label} htmlFor={`${ids}-role`}>Rol</label>
+                <select id={`${ids}-role`} className={styles.input} name="role" value={form.role} onChange={handleChange} disabled={saving}>
                   <option value="user">Usuario</option>
                   <option value="superuser">Superusuario</option>
                 </select>
               </div>
             )}
 
-            {error && <p className={styles.error}>{error}</p>}
+            {error && <p className={styles.error} role="alert">{error}</p>}
           </div>
 
           <div className={styles.footer}>

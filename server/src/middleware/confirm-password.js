@@ -14,6 +14,8 @@
  *   En memoria, por proceso: al reiniciar empieza de cero.
  *
  * `when(req)`: solo pedirla si devuelve true (p. ej. crear un bot solo con excepción).
+ * `field`: el campo del cuerpo que la trae (`currentPassword` al cambiarla, donde
+ * `password` es la nueva).
  */
 const authService = require('../services/auth.service');
 const { AppError, AuthError } = require('../errors/app-error');
@@ -32,12 +34,12 @@ function recent(userId, now) {
   return kept;
 }
 
-function requirePassword({ when = () => true, now = Date.now } = {}) {
+function requirePassword({ when = () => true, now = Date.now, field = 'password' } = {}) {
   return async function confirmPassword(req, res, next) {
     try {
       const body = req.body && typeof req.body === 'object' ? req.body : {};
-      const { password } = body;
-      delete body.password;
+      const password = body[field];
+      delete body[field];
       if (!when(req)) return next();
       const userId = req.user?.userId;
       if (!isWebPerson(req.actor, userId)) throw new AuthError('Esto solo se puede hacer con tu sesión en la web, no con una clave de aplicación');
@@ -49,13 +51,13 @@ function requirePassword({ when = () => true, now = Date.now } = {}) {
         });
       }
       if (typeof password !== 'string' || !password) {
-        throw new AppError(REQUIRED, { status: 400, code: 'PASSWORD_REQUIRED', details: { fields: [{ field: 'password', message: REQUIRED }] } });
+        throw new AppError(REQUIRED, { status: 400, code: 'PASSWORD_REQUIRED', details: { fields: [{ field, message: REQUIRED }] } });
       }
       // El intento cuenta como fallo ANTES de comprobarlo (sin await entre leer y apuntar):
       // N peticiones a la vez cuentan N y la que pasa del límite ya no llega a comprobar.
       failures.set(userId, [...seen, at]);
       if (!(await authService.confirmPassword(userId, password))) {
-        throw new AppError(WRONG, { status: 403, code: 'PASSWORD_WRONG', details: { fields: [{ field: 'password', message: WRONG }] } });
+        throw new AppError(WRONG, { status: 403, code: 'PASSWORD_WRONG', details: { fields: [{ field, message: WRONG }] } });
       }
       failures.delete(userId);
       return next();

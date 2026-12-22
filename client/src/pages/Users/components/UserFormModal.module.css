@@ -147,3 +147,21 @@
 
 .saveBtn:hover:not(:disabled) { background: var(--indigo-hover); }
 .saveBtn:disabled { opacity: 0.5; cursor: not-allowed; }
+
+/* Móvil: hoja desde abajo que cabe con el teclado abierto, campos de 16px (con menos
+   el navegador amplía la página al escribir) y botones del tamaño de un dedo. */
+@media (max-width: 768px) {
+  .backdrop { align-items: flex-end; padding: 0; }
+  .modal {
+    max-width: none;
+    max-height: 100dvh;
+    border-radius: var(--radius-xl) var(--radius-xl) 0 0;
+  }
+  .modal > form { display: flex; flex: 1 1 auto; flex-direction: column; min-height: 0; }
+  .body { overflow-y: auto; padding: 18px 16px; }
+  .header { padding: 14px 16px; }
+  .closeBtn { width: 44px; height: 44px; }
+  .input { min-height: 44px; font-size: 16px; }
+  .footer { padding: 12px 16px calc(12px + env(safe-area-inset-bottom)); }
+  .cancelBtn, .saveBtn { flex: 1; min-height: 44px; }
+}
