@@ -41,14 +41,19 @@ test('bigintSqrt es la raíz entera de abajo, también para números enormes', (
   }
 });
 
-test('normalizeSlippageBps: sin dato el de por defecto; 0 se respeta; se acota a 5000', () => {
+test('normalizeSlippageBps: sin dato el de por defecto; 0 se respeta; rechaza lo que no es un entero en [0, 5000]', () => {
   assert.equal(normalizeSlippageBps(undefined, 100), 100n);
   assert.equal(normalizeSlippageBps(null, 100), 100n);
+  assert.equal(normalizeSlippageBps('', 100), 100n);
   assert.equal(normalizeSlippageBps(0, 100), 0n);
   assert.equal(normalizeSlippageBps(37, 100), 37n);
-  assert.equal(normalizeSlippageBps(9_999, 100), 5_000n);
-  assert.equal(normalizeSlippageBps(-5, 100), 0n);
-  assert.equal(normalizeSlippageBps('abc', 100), 100n);
+  assert.equal(normalizeSlippageBps('250', 100), 250n);
+  assert.equal(normalizeSlippageBps(5_000, 100), 5_000n);
+  // Antes se acotaba en silencio: 9999 firmaba con 5000 y -5 con 0 (mínimo =
+  // lo esperado). Un valor así es un error del que llama, no una preferencia.
+  for (const bad of [9_999, 5_001, -5, -1, 1.5, '1.5', 'abc', NaN, Infinity, true, {}]) {
+    assert.throws(() => normalizeSlippageBps(bad, 100), { name: 'ValidationError' }, `debe rechazar ${String(bad)}`);
+  }
 });
 
 test('la banda ±s es en precio: sus bordes al cuadrado son P·(1±s)', () => {

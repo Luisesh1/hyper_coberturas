@@ -927,6 +927,31 @@ test('killLp mode keep: prepara close-keep-assets con el payload del orquestador
   assert.ok(result.prepareResult.txPlan[0].data, 'el txPlan debe traer calldata');
 });
 
+test('killLp pasa el slippage elegido al prepare del cierre', async () => {
+  const repo = makeFakeRepo();
+  const id = await bootstrapOrchestrator(repo);
+  const prepareCalls = [];
+  const service = new LpOrchestratorService({
+    lpOrchestratorRepository: repo,
+    positionActionsService: {
+      preparePositionAction: async (args) => {
+        prepareCalls.push(args);
+        return { txPlan: [{ to: '0xnfpm', data: '0xdead' }], estimatedCosts: {} };
+      },
+    },
+    uniswapService: makeFakeUniswapService(basePool()),
+    notifier: makeFakeNotifier(),
+    logger: { warn: () => {}, info: () => {}, error: () => {} },
+    db: fakeDb,
+  });
+
+  await service.killLp({ userId: 1, orchestratorId: id, mode: 'keep', slippageBps: 300 });
+
+  assert.equal(prepareCalls.length, 1);
+  assert.equal(prepareCalls[0].action, 'close-keep-assets');
+  assert.equal(prepareCalls[0].payload.slippageBps, 300);
+});
+
 test('cerrar y archivar: la cadena completa deja el orquestador archivado', async () => {
   const repo = makeFakeRepo();
   const id = await bootstrapOrchestrator(repo, { activeProtectedPoolId: 9 });
