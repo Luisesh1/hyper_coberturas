@@ -50,6 +50,8 @@ const DRPC_PATH_KEY_RE = /(drpc\.(?:org|live)\/[a-z0-9-]+\/)[A-Za-z0-9_-]{12,}/g
 const AGENT_SECRET_RE = /\bhc[akr]_[A-Za-z0-9_-]{43}/g;
 
 const REDACTED = '[REDACTED]';
+const TRUNCATED = '[Truncated]';
+const CIRCULAR = '[Circular]';
 
 function redactString(value) {
   if (typeof value !== 'string') return value;
@@ -64,40 +66,56 @@ function redactString(value) {
     .replace(DRPC_PATH_KEY_RE, `$1${REDACTED}`);
 }
 
-function redact(input, depth = 0) {
+const MAX_DEPTH = 6;
+
+/**
+ * Copia de `input` sin secretos. Lo que pasa de MAX_DEPTH sale como `[Truncated]` y
+ * lo que vuelve a un objeto que lo contiene, como `[Circular]`: nunca el original.
+ * De un Error salen también su nombre y su mensaje (no son enumerables).
+ */
+function redact(input, depth = 0, ancestors = new WeakSet()) {
   if (input == null) return input;
-  if (depth > 6) return input; // corte defensivo contra ciclos/profundidad
   const type = typeof input;
   if (type === 'string') return redactString(input);
   if (type !== 'object') return input;
-  if (Array.isArray(input)) return input.map((v) => redact(v, depth + 1));
-  const out = {};
-  for (const [k, v] of Object.entries(input)) {
-    // Un booleano o un vacío no guardan ningún secreto (`hasPrivateKey: true`).
-    if (isSensitiveKey(k) && v != null && typeof v !== 'boolean') {
-      out[k] = REDACTED;
-    } else {
-      out[k] = redact(v, depth + 1);
+  if (depth > MAX_DEPTH) return TRUNCATED;
+  if (ancestors.has(input)) return CIRCULAR;
+  ancestors.add(input);
+  try {
+    if (Array.isArray(input)) return input.map((v) => redact(v, depth + 1, ancestors));
+    const out = {};
+    const entries = Object.entries(input);
+    if (input instanceof Error) entries.unshift(['name', input.name], ['message', input.message]);
+    for (const [k, v] of entries) {
+      // Un booleano o un vacío no guardan ningún secreto (`hasPrivateKey: true`).
+      if (isSensitiveKey(k) && v != null && typeof v !== 'boolean') {
+        out[k] = REDACTED;
+      } else {
+        out[k] = redact(v, depth + 1, ancestors);
+      }
     }
+    return out;
+  } finally {
+    ancestors.delete(input);
   }
-  return out;
 }
 
 function log(level, message, meta = {}) {
-  let safeMeta = meta;
-  try {
-    safeMeta = redact(meta);
-  } catch {
-    // fallback: nunca bloqueamos un log por error de redacción
-  }
-  const payload = {
+  const head = {
     ts: new Date().toISOString(),
     level,
     message: typeof message === 'string' ? redactString(message) : message,
-    ...safeMeta,
   };
-
-  const line = JSON.stringify(payload);
+  let payload;
+  let line;
+  try {
+    payload = { ...head, ...redact(meta) };
+    line = JSON.stringify(payload);
+  } catch {
+    // Nunca el meta original: puede llevar justo lo que no se pudo ocultar.
+    payload = { ...head, message: redactString(String(message)), redactionFailed: true };
+    line = JSON.stringify(payload);
+  }
   if (level === 'error') {
     console.error(line);
   } else if (level === 'warn') {
@@ -114,7 +132,7 @@ function log(level, message, meta = {}) {
     if (sink.isEnabled()) {
       sink.publish({
         ...payload,
-        source: meta?.source || 'server',
+        source: payload.source || 'server',
       });
     }
   }

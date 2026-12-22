@@ -50,3 +50,45 @@ test('los datos de diagnostico normales se quedan como estan', (t) => {
   assert.deepEqual(rest, meta);
   assert.equal(message, 'normal');
 });
+
+test('un secreto muy anidado no sale aunque pase del limite de profundidad', (t) => {
+  let deep = { apiKey: SECRET };
+  for (let i = 0; i < 8; i += 1) deep = { nivel: deep };
+  const arrays = { x: [[[[[[[[{ apiSecret: SECRET }]]]]]]]] };
+  const [a, b] = capture(t, () => { logger.warn('hondo', deep); logger.warn('listas', arrays); });
+  assert.doesNotMatch(JSON.stringify(a), new RegExp(SECRET));
+  assert.doesNotMatch(JSON.stringify(b), new RegExp(SECRET));
+  assert.match(JSON.stringify(a), /\[Truncated\]/);
+});
+
+test('un meta circular (como un error de axios) ni lanza al que llama ni filtra secretos', (t) => {
+  const request = { method: 'GET' };
+  const err = { message: 'boom', config: { headers: { 'X-MBX-APIKEY': SECRET } }, request };
+  request.owner = err;
+  err.response = { status: 401, request };
+  let entry;
+  assert.doesNotThrow(() => { [entry] = capture(t, () => logger.error('binance', { err })); });
+  assert.doesNotMatch(JSON.stringify(entry), new RegExp(SECRET));
+  assert.equal(entry.err.config.headers['X-MBX-APIKEY'], '[REDACTED]');
+  assert.equal(entry.err.request.owner, '[Circular]');
+  assert.equal(entry.err.response.status, 401);
+});
+
+test('un Error con propiedades que llevan secretos se registra sin ellos', (t) => {
+  const error = Object.assign(new Error(`fallo con ${BARE_KEY}`), { apiKey: SECRET, details: { password: SECRET } });
+  const [entry] = capture(t, () => logger.error('fallo', { error }));
+  assert.doesNotMatch(JSON.stringify(entry), new RegExp(SECRET));
+  assert.doesNotMatch(JSON.stringify(entry), /abababab/i);
+  assert.equal(entry.error.message, 'fallo con [REDACTED]');
+  assert.equal(entry.error.details.password, '[REDACTED]');
+});
+
+test('si la redaccion falla, no sale el meta original sino un aviso', (t) => {
+  const meta = { apiKey: SECRET };
+  Object.defineProperty(meta, 'roto', { enumerable: true, get() { throw new Error('getter roto'); } });
+  let entry;
+  assert.doesNotThrow(() => { [entry] = capture(t, () => logger.warn('meta raro', meta)); });
+  assert.doesNotMatch(JSON.stringify(entry), new RegExp(SECRET));
+  assert.equal(entry.message, 'meta raro');
+  assert.equal(entry.redactionFailed, true);
+});
