@@ -704,3 +704,17 @@ test('N-4: con el precio en el borde tampoco se reintenta en cada tick', async (
   const live = { ...row, deactivationRequestedAt: null };
   assert.ok(await svc._tickProtection(live));
 });
+
+test('N-4: una fila con solo la marca de LP cerrado tambien va cada 30 s, aunque el precio este en el borde', async (t) => {
+  const row = { ...pool({ status: 'healthy' }), priceCurrent: 2995, lastOnchainAction: 'close-to-usdc', deactivationRequestedAt: null };
+  row.poolSnapshot = { ...row.poolSnapshot, priceCurrent: 2995 };
+  const svc = service(row, fakeExchange(0.5), { fullEvalMs: 30_000 });
+  let now = 1_800_000_000_000;
+  t.mock.method(Date, 'now', () => now);
+
+  assert.ok(await svc._tickProtection(row));
+  now += 2_000;
+  assert.equal(await svc._tickProtection(row), null);
+  now += 28_000;
+  assert.ok(await svc._tickProtection(row));
+});

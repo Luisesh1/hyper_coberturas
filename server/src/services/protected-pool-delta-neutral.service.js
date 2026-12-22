@@ -105,6 +105,7 @@ const {
   deriveBandSettings,
   resolveProtectionLivePolicy,
   computeVolatilityStats,
+  hasPendingDeactivation,
 } = require('./protected-pool-delta-neutral.helpers');
 const { zoneMultiplier } = require('./legacy-zones-policy.service');
 const { marginMethods } = require('./protected-pool-delta-neutral/margin');
@@ -1525,7 +1526,7 @@ class ProtectedPoolDeltaNeutralService {
       // Una senal forzada esperando a que venza el min-dwell no puede quedarse
       // a merced de la cadencia larga: es capital descubierto.
       || strategyState.pendingForceReason != null;
-    // Una desactivacion pedida y sin cumplir va con la cadencia normal: tras un
+    // Una desactivacion pendiente (pedida o con el LP cerrado) va con la cadencia normal: tras un
     // reinicio entra en la primera vuelta (lastEvalAt vacio) y, si el cierre
     // falla en Hyperliquid, se reintenta cada fullEvalMs y no cada 2 s.
 
@@ -1550,7 +1551,7 @@ class ProtectedPoolDeltaNeutralService {
       && (now - (this.nearBoundarySince.get(protection.id) || now)) <= NEAR_BOUNDARY_URGENCY_MS;
 
     // Lo mismo con el precio en el borde: desactivar no depende del rango.
-    const pendingDeactivation = protection.deactivationRequestedAt != null;
+    const pendingDeactivation = hasPendingDeactivation(protection);
     if (!evalDue && (pendingDeactivation || (!crossedBoundary && !nearBoundaryFresh))) return null;
 
     this._recordHybridStat('marketTicks');
