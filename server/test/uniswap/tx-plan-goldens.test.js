@@ -243,7 +243,6 @@ if (UPDATE_GOLDEN) {
 // Solo cuenta el principal: el escenario tiene fees pendientes (tokensOwed en
 // v3, fees sin cobrar en v4) y no deben entrar en los mínimos.
 
-const TODO = 'mínimos en cero: ignora el slippage elegido (auditoría); pendiente de corregir los builders';
 const FLOAT_TOLERANCE = 1e-9; // relativo; la aritmética exacta y la float coinciden mucho más
 
 const sqrtAtTick = (tick) => Math.sqrt(1.0001 ** tick);
@@ -307,10 +306,21 @@ test('v3 close-keep-assets: los mínimos del decrease salen de la banda y no cue
   assertDecreaseMinimums('decrease', tx.call.calls.find((c) => c.fn === 'decreaseLiquidity').args.params, V3_LIQUIDITY);
 });
 
-test('v3 modify-range: el decrease y el mint respetan la banda ±slippage', { todo: TODO }, async () => {
+test('v3 modify-range: el decrease y el mint respetan la banda ±slippage', async () => {
   const signed = signedOf(await run('v3 modify-range 2800-3400'));
   assertDecreaseMinimums('decrease', signed[0].call.calls.find((c) => c.fn === 'decreaseLiquidity').args.params, V3_LIQUIDITY);
   const mint = signed.find((tx) => tx.call.fn === 'mint').call.args.params;
+  const band = mintBand(Number(mint.amount0Desired), Number(mint.amount1Desired), Number(mint.tickLower), Number(mint.tickUpper));
+  assertBandMinimum('mint amount0Min', mint.amount0Min, band.amount0, Number(mint.amount0Desired));
+  assertBandMinimum('mint amount1Min', mint.amount1Min, band.amount1, Number(mint.amount1Desired));
+});
+
+// El rebalance mintea con un peso que elige la persona, que casi nunca es la
+// proporción del rango: el contrato usa entero solo el lado que limita. Un
+// mínimo de "deseado menos s" en el otro lado revertiría siempre; la banda no.
+test('v3 rebalance: el mint respeta la banda ±slippage aunque el peso elegido no sea el del rango', async () => {
+  const plan = await prepareV3.prepareRebalance({ ...V3_BASE, targetWeightToken0Pct: 70, rangeLowerPrice: 2800, rangeUpperPrice: 3400 });
+  const mint = signedOf(plan).find((tx) => tx.call.fn === 'mint').call.args.params;
   const band = mintBand(Number(mint.amount0Desired), Number(mint.amount1Desired), Number(mint.tickLower), Number(mint.tickUpper));
   assertBandMinimum('mint amount0Min', mint.amount0Min, band.amount0, Number(mint.amount0Desired));
   assertBandMinimum('mint amount1Min', mint.amount1Min, band.amount1, Number(mint.amount1Desired));
