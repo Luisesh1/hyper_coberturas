@@ -19,9 +19,25 @@ function getDevLogSink() {
 // de serializar. Ante un fallo de redacción, retornamos el original
 // (no queremos tirar logs por un bug en el redactor).
 // ──────────────────────────────────────────────────────────────────
-const SENSITIVE_KEY_RE = /^(?:authorization|cookie|set-cookie|password|password_hash|jwt|token|access_token|refresh_token|private_key|privatekey|seed|mnemonic|signature|sig|settings_encryption_key|encryption_key|api_key|api_secret|secret|session)$/i;
+// El nombre se compara en minúsculas y sin separadores: `apiKey`, `API_KEY`
+// y `x-mbx-apikey` son el mismo campo.
+const SENSITIVE_KEY_EXACT = new Set([
+  'authorization', 'cookie', 'setcookie', 'jwt', 'token', 'accesstoken', 'refreshtoken', 'idtoken',
+  'sessiontoken', 'authtoken', 'bottoken', 'apitoken', 'bearertoken', 'seed', 'signature', 'sig',
+  'session', 'dkey',
+]);
+// Cualquier campo que contenga estas palabras (`currentPassword`, `apiSecret`,
+// `privateKeyEncrypted`, `PGPASSWORD`...). `token` no va aquí: `tokenId`,
+// `tokenIn` o `fromToken` son datos normales de pools y swaps.
+const SENSITIVE_KEY_PART_RE = /password|passwd|passphrase|secret|privatekey|apikey|mnemonic|seedphrase|encryptionkey/;
+function isSensitiveKey(key) {
+  const name = String(key).toLowerCase().replace(/[^a-z0-9]/g, '');
+  return SENSITIVE_KEY_EXACT.has(name) || SENSITIVE_KEY_PART_RE.test(name);
+}
 // `0x` + 64 hex (claves/firmas canónicas) y `0x` + 128/130 hex (sigs).
 const HEX_SECRET_RE = /0x[a-fA-F0-9]{64}(?:[a-fA-F0-9]{2})?(?:[a-fA-F0-9]{64})?/g;
+// 64 hex sueltos: una clave privada sin `0x` (normalizePrivateKey las acepta).
+const BARE_HEX_SECRET_RE = /(?<![A-Za-z0-9])[a-fA-F0-9]{64}(?![A-Za-z0-9])/g;
 // Bearer tokens y JWTs comunes
 const BEARER_RE = /(Bearer\s+)[A-Za-z0-9._~+/-]+=*/gi;
 const JWT_RE = /eyJ[A-Za-z0-9_-]+?\.[A-Za-z0-9_-]+?\.[A-Za-z0-9_-]+/g;
@@ -39,6 +55,7 @@ function redactString(value) {
   if (typeof value !== 'string') return value;
   return value
     .replace(HEX_SECRET_RE, REDACTED)
+    .replace(BARE_HEX_SECRET_RE, REDACTED)
     .replace(BEARER_RE, `$1${REDACTED}`)
     .replace(JWT_RE, REDACTED)
     .replace(AGENT_SECRET_RE, REDACTED)
@@ -56,7 +73,8 @@ function redact(input, depth = 0) {
   if (Array.isArray(input)) return input.map((v) => redact(v, depth + 1));
   const out = {};
   for (const [k, v] of Object.entries(input)) {
-    if (SENSITIVE_KEY_RE.test(k)) {
+    // Un booleano o un vacío no guardan ningún secreto (`hasPrivateKey: true`).
+    if (isSensitiveKey(k) && v != null && typeof v !== 'boolean') {
       out[k] = REDACTED;
     } else {
       out[k] = redact(v, depth + 1);
