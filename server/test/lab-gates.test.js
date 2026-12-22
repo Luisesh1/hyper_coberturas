@@ -128,28 +128,66 @@ test('backtest: 29 operaciones no bastan y 30 sí', { skip }, async (t) => {
   assert.equal(gate.current.trades, 30);
 });
 
-test('backtest: el tramo reservado es el que marcó un barrido de esa versión (fase 4), si cabe en la prueba', { skip }, async (t) => {
-  const { pool, gates } = await setup(t);
-  // Las 5 del corte propio (desde la vela 1.260) ganan; después de la 1.400 no hay ninguna.
-  await backtest(pool, { ops: operations(40, { reservedPnl: 1, pnl: -1 }) });
-  let gate = gateOf(await evaluate(gates), 'backtest');
-  assert.deepEqual([gate.passed, gate.current.reservedNetPnl, gate.current.reservedMarked], [true, 5, false]);
-  const sweep = async ({ asset = 'BTC', versionId = 1, reserved }) => pool.query(
+/** Un barrido (fase 4) de esa estrategia que marcó `reserved` como su tramo reservado. */
+const sweepOf = (pool) => async ({ asset = 'BTC', versionId = 1, status = 'completed', reserved }) => {
+  const id = nextExperiment++;
+  await pool.query(
     `INSERT INTO experiments(id,user_id,strategy_id,strategy_version_id,kind,config_json,status,created_at)
-     VALUES ($1,1,1,$2,'sweep',$3,'completed',1)`,
-    [nextExperiment++, versionId, { asset, timeframe: '1h', datasource: 'hyperliquid', from: FROM, to: TO, reserved }],
+     VALUES ($1,1,1,$2,'sweep',$3,$4,1)`,
+    [id, versionId, { asset, timeframe: '1h', datasource: 'hyperliquid', from: FROM, to: TO, reserved }, status],
   );
-  // De otro activo, de otra versión o fuera del periodo: no cuentan.
-  await sweep({ asset: 'ETH', reserved: { from: BASE + (1_400 * HOUR), to: TO } });
-  await sweep({ versionId: 2, reserved: { from: BASE + (1_400 * HOUR), to: TO } });
-  await sweep({ reserved: { from: TO + HOUR, to: TO + (100 * HOUR) } });
-  gate = gateOf(await evaluate(gates), 'backtest');
+  return id;
+};
+
+/** Una operación cerrada que entra a la hora `hour` del periodo con ese resultado. */
+const tradeAt = (hour, pnl) => ({
+  id: `extra-${hour}`, side: 'long', entry: { time: BASE + (hour * HOUR), price: 100, reason: null },
+  exits: [{ time: BASE + ((hour + 1) * HOUR), price: 101, qty: 1, reason: 'signal', pnl }],
+  qty: 1, stop: [], takeProfit: [], fees: 0.1, funding: 0, pnl, status: 'closed',
+});
+
+test('backtest: un barrido no elige el tramo reservado; uno corto o cancelado alrededor de una ganadora no lo aprueba', { skip }, async (t) => {
+  const { pool, gates } = await setup(t);
+  const sweep = sweepOf(pool);
+  // Su último 30 % pierde 5; al principio, una sola operación gana 50.
+  await backtest(pool, { ops: [tradeAt(100, 50), ...operations(40, { reservedPnl: -1, pnl: -1 })] });
+  const before = gateOf(await evaluate(gates), 'backtest');
+  assert.deepEqual([before.passed, before.current.reservedNetPnl], [false, -5]);
+  // Un barrido de 4 velas alrededor de la ganadora, cancelado, y otro igual terminado.
+  await sweep({ status: 'cancelled', reserved: { from: BASE + (99 * HOUR), to: BASE + (103 * HOUR) } });
+  await sweep({ reserved: { from: BASE + (99 * HOUR), to: BASE + (103 * HOUR) } });
+  // Al final de la prueba pero con menos del 30 %, o fallido: tampoco cuentan.
+  await sweep({ reserved: { from: BASE + (1_700 * HOUR), to: TO } });
+  await sweep({ status: 'failed', reserved: { from: BASE + (1_200 * HOUR), to: TO } });
+  const gate = gateOf(await evaluate(gates), 'backtest');
+  assert.deepEqual([gate.passed, gate.current.reservedNetPnl, gate.current.reservedMarked, gate.current.markedNetPnl], [false, -5, false, null]);
+  assert.match(gate.detail, /en su último 30 % reservado el neto es -5 USD/);
+  assert.doesNotMatch(gate.detail, /barrido/);
+});
+
+test('backtest: el tramo que reservó un barrido terminado al final de la prueba solo la hace más exigente', { skip }, async (t) => {
+  const { pool, gates } = await setup(t);
+  const sweep = sweepOf(pool);
+  // El último 30 % (desde la vela 1.260) gana 5; justo antes, en la 1.210, una pierde 10.
+  await backtest(pool, { ops: [...operations(40, { reservedPnl: 1, pnl: -1 }), tradeAt(1_210, -10)] });
+  assert.equal(gateOf(await evaluate(gates), 'backtest').passed, true);
+  // De otro activo, de otra versión, cancelado o fuera de la prueba: no cuentan.
+  await sweep({ asset: 'ETH', reserved: { from: BASE + (1_200 * HOUR), to: TO } });
+  await sweep({ versionId: 2, reserved: { from: BASE + (1_200 * HOUR), to: TO } });
+  await sweep({ status: 'cancelled', reserved: { from: BASE + (1_200 * HOUR), to: TO } });
+  await sweep({ reserved: { from: TO + HOUR, to: TO + (900 * HOUR) } });
+  let gate = gateOf(await evaluate(gates), 'backtest');
   assert.deepEqual([gate.passed, gate.current.reservedMarked], [true, false]);
-  // El que marcó el barrido de esta versión y activo: ahí no hay ninguna ganadora.
-  await sweep({ reserved: { from: BASE + (1_400 * HOUR), to: TO } });
+  // Terminado, de esta versión y activo, al final y con más del 30 %: también tiene que ganar.
+  const id = await sweep({ reserved: { from: BASE + (1_200 * HOUR), to: TO } });
   gate = gateOf(await evaluate(gates), 'backtest');
-  assert.deepEqual([gate.passed, gate.current.reservedNetPnl, gate.current.reservedMarked], [false, 0, true]);
-  assert.match(gate.detail, /en el tramo que reservó el barrido el neto es 0 USD/);
+  assert.deepEqual([gate.passed, gate.current.reservedNetPnl, gate.current.reservedMarked, gate.current.markedNetPnl], [false, 5, true, -5]);
+  assert.match(gate.detail, new RegExp(`en el tramo que reservó el barrido #${id} el neto es -5 USD`));
+  // Si ese tramo también gana, pasa, y dice que contaron los dos.
+  await sweep({ reserved: { from: BASE + (1_240 * HOUR), to: TO } });
+  gate = gateOf(await evaluate(gates), 'backtest');
+  assert.deepEqual([gate.passed, gate.current.markedNetPnl], [true, 5]);
+  assert.match(gate.detail, /gana 5 USD en su último 30 % reservado y 5 USD en el tramo que reservó el barrido #\d+/);
 });
 
 test('backtest: el neto del 30 % reservado tiene que ser positivo, no cero', { skip }, async (t) => {

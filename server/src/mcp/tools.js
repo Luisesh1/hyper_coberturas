@@ -444,8 +444,8 @@ async function startShadow({ userId, grantId }, { idempotencyKey, ...input }) {
   return presentShadowFor(await shadowRuntime.startShadow(userId, input, { agent: { grantId, idempotencyKey } }));
 }
 
-async function stopShadow({ userId }, { shadowId }) {
-  return presentShadowFor(await shadowRuntime.stopShadow(userId, shadowId));
+async function stopShadow({ userId, grantId }, { shadowId }) {
+  return presentShadowFor(await shadowRuntime.stopShadow(userId, shadowId, { agent: { grantId } }));
 }
 
 async function proposeLive({ userId, grantId }, { shadowId, sizeUsd, leverage, maxDailyLossUsd, note }) {

@@ -228,18 +228,32 @@ async function recordFailure(userId, botId, { expectedCursor, state, error, halt
   return rows[0] || null;
 }
 
-/** Detiene la sombra. null si no existe o no es suya; una ya detenida se devuelve tal cual. */
-async function stop(userId, botId, now) {
-  const { rows } = await db.query(
-    `UPDATE bot_instances b
-        SET status = 'stopped', runtime_state = 'healthy', updated_at = GREATEST($3::bigint, b.updated_at + 1),
-            shadow_state_json = jsonb_set(COALESCE(b.shadow_state_json, '{}'::jsonb), '{stoppedAt}', to_jsonb($3::bigint))
-      WHERE b.user_id = $1 AND b.id = $2 AND ${SHADOW} AND b.status IN ('active', 'error')
-      RETURNING b.id`,
-    [userId, botId, now]
-  );
-  if (rows[0]) return rows[0];
-  return getById(userId, botId);
+/**
+ * Detiene la sombra. null si no existe o no es suya; una ya detenida se devuelve tal cual.
+ * `grantId`: la aplicación (MCP stop_shadow) que la detiene. Su concesión tiene que seguir
+ * viva (una revocación en curso se espera) y queda en el estado, `stoppedBy`, con su nombre.
+ */
+async function stop(userId, botId, now, { grantId = null } = {}) {
+  const stopped = await db.transaction(async (client) => {
+    let stoppedBy = null;
+    if (grantId != null) {
+      await agentActivity.lockLiveGrant(client, grantId);
+      const { rows: [grant] } = await client.query('SELECT client_name FROM agent_grants WHERE user_id = $1 AND id = $2', [userId, grantId]);
+      stoppedBy = { grantId, app: grant?.client_name ?? null };
+    }
+    const { rows } = await client.query(
+      `UPDATE bot_instances b
+          SET status = 'stopped', runtime_state = 'healthy', updated_at = GREATEST($3::bigint, b.updated_at + 1),
+              shadow_state_json = jsonb_set(
+                jsonb_set(COALESCE(b.shadow_state_json, '{}'::jsonb), '{stoppedAt}', to_jsonb($3::bigint)),
+                '{stoppedBy}', $4::jsonb)
+        WHERE b.user_id = $1 AND b.id = $2 AND ${SHADOW} AND b.status IN ('active', 'error')
+        RETURNING b.id`,
+      [userId, botId, now, JSON.stringify(stoppedBy)]
+    );
+    return rows[0] ?? null;
+  });
+  return stopped ?? getById(userId, botId);
 }
 
 module.exports = {

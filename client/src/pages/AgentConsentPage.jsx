@@ -16,7 +16,7 @@ export const browser = {
 const SCOPE_TEXT = {
   read: { title: 'Ver tus estrategias', detail: 'Su código, sus versiones, los resultados de las pruebas y el estado de tus bots.' },
   research: { title: 'Crear estrategias y versiones, y probarlas', detail: 'También puede anotar decisiones y cancelar pruebas, también las tuyas, e iniciar o detener sombras, con dinero simulado. No cambia tu borrador ni los bots en marcha.' },
-  propose: { title: 'Proponer que una estrategia pase a real', detail: 'Solo deja una solicitud: tú eliges la cuenta y los valores, y la apruebas o la rechazas aquí. No puede crear ni activar un bot real.' },
+  propose: { title: 'Proponer que una estrategia pase a real', detail: 'Solo deja una solicitud: tú eliges la cuenta y los valores, y la apruebas o la rechazas en esta web, con tu sesión. No puede crear ni activar un bot real.' },
 };
 
 /** Permiso a una aplicación externa. La petición viaja en la URL y no se toca. */

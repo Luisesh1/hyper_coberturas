@@ -318,5 +318,6 @@ function DecisionFact({ strategyId, version, decisions }) {
     // De una aplicación: es su propuesta, no tu visto bueno.
     return <Fact title={byApp}><ByApp verb="Anotada" name={last.createdByApp} />: {last.reason}</Fact>;
   }
-  return <Fact isOk={last.decision !== 'descartar'} title={own}>{last.reason}</Fact>;
+  // Con excepción no es un requisito cumplido: lleva la marca de aviso, no la ✓.
+  return <Fact isOk={['continuar', 'real'].includes(last.decision)} title={own}>{last.reason}</Fact>;
 }

@@ -85,7 +85,7 @@ describe('AgentConsentPage', () => {
     open({ ...REQUEST, scope: 'read propose' });
     await approve();
     expect(screen.getByText(/Proponer que una estrategia pase a real/)).toBeTruthy();
-    expect(screen.getByText(/Solo deja una solicitud: tú eliges la cuenta y los valores/)).toBeTruthy();
+    expect(screen.getByText(/Solo deja una solicitud: tú eliges la cuenta y los valores, y la apruebas o la rechazas en esta web, con tu sesión\./)).toBeTruthy();
     expect(screen.getByText(/No puede crear ni activar un bot real/)).toBeTruthy();
     expect(screen.queryByText(/Crear estrategias y versiones/)).toBeNull();
   });

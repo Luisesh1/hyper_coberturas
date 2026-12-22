@@ -129,6 +129,14 @@ describe('sombra y real se distinguen por el texto', () => {
     expect(screen.getByText(/Máximos aprobados: .*100.* por operación, x2, pérdida de .*20.* al día\. Para subirlos hace falta otra aprobación/)).toBeTruthy();
   });
 
+  it('una sombra que detuvo una aplicación lo dice, con su nombre; si la detuvo la persona, no', () => {
+    const { unmount } = inRouter(<ShadowCard shadow={shadow({ status: 'stopped', shadow: { ...shadow().shadow, stoppedAt: NOW, stoppedBy: { grantId: 3, app: 'Claude' } } })} now={NOW} />);
+    expect(screen.getByText('La detuvo «Claude».')).toBeTruthy();
+    unmount();
+    inRouter(<ShadowCard shadow={shadow({ status: 'stopped', shadow: { ...shadow().shadow, stoppedAt: NOW, stoppedBy: null } })} now={NOW} />);
+    expect(screen.queryByText(/La detuvo/)).toBeNull();
+  });
+
   it('un bot real parado también dice «Real», sin el borde de dinero en juego', () => {
     inRouter(<BotCard bot={{ id: 16, status: 'paused', asset: 'BTC', timeframe: '1h', sizeUsd: 100, leverage: 2, account: { alias: 'Robots' }, version: { id: 42, number: 2 }, gateExemptReason: null }} />);
     expect(screen.getByText('Real')).toBeTruthy();

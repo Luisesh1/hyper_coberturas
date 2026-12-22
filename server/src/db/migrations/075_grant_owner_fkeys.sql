@@ -3,10 +3,14 @@
 -- foránea compuesta (user_id, created_by_grant_id). Sin ON DELETE CASCADE: una concesión
 -- con algo creado no se borra (se revoca).
 --
--- Primero NOT VALID (candado breve, sin leer la tabla) y luego VALIDATE, que lee las
--- filas sin bloquear las escrituras: un bot que esté operando sigue igual. Las filas de
--- antes tienen created_by_grant_id NULL, que no se comprueba. Se puede repetir. Si un
--- bot tiene la tabla ocupada más de 10 s, falla (migration_failed) sin cambios.
+-- NOT VALID y luego VALIDATE, en la misma transacción (el migrador envuelve cada archivo
+-- en BEGIN/COMMIT): el candado SHARE ROW EXCLUSIVE de ADD CONSTRAINT sobre bot_instances,
+-- live_requests y agent_grants dura hasta el COMMIT, así que las escrituras en esas
+-- tablas esperan mientras se comprueban las filas. Es poco: corre al arrancar el servidor,
+-- antes de cargar los bots, las tablas son pequeñas y las filas de antes tienen
+-- created_by_grant_id NULL, que no se comprueba. Se puede repetir (no hace nada la segunda
+-- vez). Si algo tiene una de las tablas ocupada más de 10 s, falla (migration_failed) sin
+-- cambios.
 SET LOCAL lock_timeout = '10s';
 
 DO $$

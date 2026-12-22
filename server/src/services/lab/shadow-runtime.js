@@ -257,6 +257,8 @@ function mapShadow(row) {
       position: publicPosition(state.simulator),
       startedAt: state.startedAt ?? null,
       stoppedAt: state.stoppedAt ?? null,
+      // La aplicación que la detuvo ({ grantId, app }), o null si fue la persona.
+      stoppedBy: state.stoppedBy ?? null,
       processedCandles: state.processedCandles ?? 0,
       costs: state.costs ?? null,
       gaps: state.gaps ?? [],
@@ -397,10 +399,15 @@ async function startShadow(userId, input = {}, { agent = null } = {}) {
   return bot;
 }
 
-/** La detiene: deja de evaluar y conserva todo como evidencia. Ajena o inexistente, 404. */
-async function stopShadow(userId, botId) {
+/**
+ * La detiene: deja de evaluar y conserva todo como evidencia. Ajena o inexistente, 404.
+ * `agent`: { grantId } si la detiene una aplicación (MCP stop_shadow): queda dicho quién.
+ */
+async function stopShadow(userId, botId, { agent = null } = {}) {
   const id = Number(botId);
-  const stopped = Number.isSafeInteger(id) && id > 0 ? await shadowRepository.stop(userId, id, Date.now()) : null;
+  const stopped = Number.isSafeInteger(id) && id > 0
+    ? await shadowRepository.stop(userId, id, Date.now(), { grantId: agent?.grantId ?? null })
+    : null;
   if (!stopped) throw new NotFoundError('Sombra no encontrada');
   windows.delete(id);
   const bot = await getShadow(userId, id);

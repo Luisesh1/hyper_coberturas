@@ -453,6 +453,14 @@ describe('despliegue', () => {
     expect((await screen.findByText('Decidiste seguir con ella')).closest('li').textContent).toContain('✓');
   });
 
+  it('pasarla a real con excepción lleva la marca de aviso, no el visto bueno', async () => {
+    labApi.listDecisions.mockResolvedValue(page([decision(4, { decision: 'excepcion', reason: 'Excepción: la sombra lleva 9 días' })]));
+    renderLab('/laboratorio/7/despliegue?version=42');
+    const fact = (await screen.findByText('La pasaste a real con excepción')).closest('li');
+    expect(fact.textContent).not.toContain('✓');
+    expect(fact.textContent).toContain('!');
+  });
+
   it('una aplicación que la descartó no habla por ti', async () => {
     labApi.listDecisions.mockResolvedValue(page([decision(3, { decision: 'descartar', createdByApp: 'ChatGPT' })]));
     renderLab('/laboratorio/7/despliegue?version=42');

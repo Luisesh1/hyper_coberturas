@@ -3,6 +3,7 @@
     "backtest": [
       "current",
       "current.ageDays",
+      "current.markedNetPnl",
       "current.periodDays",
       "current.reservedMarked",
       "current.reservedNetPnl",
@@ -101,6 +102,7 @@
     "shadow.realizedPnl",
     "shadow.startedAt",
     "shadow.stoppedAt",
+    "shadow.stoppedBy",
     "shadow.warning",
     "size",
     "sizeUsd",

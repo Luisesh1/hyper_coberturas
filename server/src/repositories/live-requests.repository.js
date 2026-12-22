@@ -40,6 +40,18 @@ async function getPendingForShadow(client, userId, shadowId) {
   return rows[0] || null;
 }
 
+/** La última rechazada después de `since` para esa versión, activo y temporalidad, o null. */
+async function getLastRejected(client, userId, { versionId, asset, timeframe, since }) {
+  const { rows } = await client.query(
+    `SELECT ${COLUMNS} FROM live_requests
+      WHERE user_id = $1 AND strategy_version_id = $2 AND asset = $3 AND timeframe = $4
+        AND status = 'rejected' AND decided_at > $5
+      ORDER BY decided_at DESC, id DESC LIMIT 1`,
+    [userId, versionId, asset, timeframe, since]
+  );
+  return rows[0] || null;
+}
+
 async function insert(client, userId, payload) {
   const { rows } = await client.query(
     `INSERT INTO live_requests (
@@ -80,4 +92,4 @@ async function listByUser(userId, { cursor = null, limit = 50 } = {}) {
   return { rows: rows.slice(0, limit), nextCursor: rows.length > limit ? rows[limit - 1].id : null };
 }
 
-module.exports = { decide, getById, getPendingForShadow, getShadow, insert, listByUser };
+module.exports = { decide, getById, getLastRejected, getPendingForShadow, getShadow, insert, listByUser };

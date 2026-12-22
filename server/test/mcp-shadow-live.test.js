@@ -70,6 +70,10 @@ test('start_shadow, propose_live y stop_shadow: dinero simulado y una solicitud 
   const stopped = await ok('stop_shadow', { shadowId: shadow.shadowId });
   assert.equal(stopped.status, 'stopped');
   assert.equal((await ok('stop_shadow', { shadowId: shadow.shadowId })).status, 'stopped', 'repetirla no cambia nada');
+  const { rows: [byApp] } = await pool.query(
+    `SELECT b.shadow_state_json->'stoppedBy' AS by, g.client_name FROM bot_instances b JOIN agent_grants g ON g.id = $2 WHERE b.id = $1`,
+    [shadow.shadowId, grantId]);
+  assert.deepEqual(byApp.by, { grantId, app: byApp.client_name }, 'queda qué aplicación la detuvo');
 
   // Ni la sombra ni la propuesta tocan un bot real: el suyo, tampoco por su id.
   assert.equal((await fails('stop_shadow', { shadowId: 1 })).code, 'NOT_FOUND');
@@ -82,6 +86,57 @@ test('start_shadow, propose_live y stop_shadow: dinero simulado y una solicitud 
     ['stop_shadow', true], ['stop_shadow', true], ['stop_shadow', false], ['propose_live', false],
   ]);
   assert.deepEqual(audit[3].details_json, { shadowId: shadow.shadowId, requestId: proposed.requestId, strategyId: 1, versionId: 1001 });
+});
+
+test('stop_shadow espera a una revocación en curso y, revocada la aplicación, no detiene nada', { skip }, async (t) => {
+  const { pool, ana, connect } = await start(t);
+  const shadowRuntime = require('../src/services/lab/shadow-runtime');
+  const { ok, grantId } = await connect(ana, ALL);
+  const first = await ok('start_shadow', { versionId: 1001, idempotencyKey: 'r-1', ...SHADOW });
+  const own = await shadowRuntime.startShadow(ana, { versionId: 1001, ...SHADOW });
+
+  // La persona la revoca mientras la aplicación la detiene: la detención espera y falla.
+  const revoking = await pool.connect();
+  try {
+    await revoking.query('BEGIN');
+    await revoking.query("UPDATE agent_grants SET revoked_at = $2, revoked_reason = 'user' WHERE id = $1", [grantId, Date.now()]);
+    const stopping = shadowRuntime.stopShadow(ana, first.shadowId, { agent: { grantId } });
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    await revoking.query('COMMIT');
+    await assert.rejects(stopping, /ya no está conectada/);
+  } finally {
+    revoking.release();
+  }
+  const status = async (id) => (await pool.query('SELECT status, shadow_state_json->\'stoppedBy\' AS by FROM bot_instances WHERE id = $1', [id])).rows[0];
+  assert.deepEqual(await status(first.shadowId), { status: 'active', by: null });
+
+  // La persona sí puede: sin aplicación, no queda ninguna.
+  await shadowRuntime.stopShadow(ana, own.id);
+  assert.deepEqual(await status(own.id), { status: 'stopped', by: null });
+});
+
+test('propose_live justo después de un rechazo devuelve el motivo: 24 h sin volver a pedirlo desde la aplicación', { skip }, async (t) => {
+  const { ana, connect } = await start(t);
+  const liveRequests = require('../src/services/lab/live-requests.service');
+  const { ok, fails, grantId } = await connect(ana, ALL);
+  const shadow = await ok('start_shadow', { versionId: 1001, idempotencyKey: 'rechazo', ...SHADOW });
+  const proposed = await ok('propose_live', { shadowId: shadow.shadowId });
+  const reason = 'Todavía pierde en las semanas de poco volumen';
+  await liveRequests.rejectLive(ana, proposed.requestId, reason);
+
+  const refused = await fails('propose_live', { shadowId: shadow.shadowId });
+  assert.equal(refused.code, 'LIVE_REQUEST_RECENTLY_REJECTED');
+  assert.match(refused.message, new RegExp(`«${reason}»`));
+  assert.match(refused.message, new RegExp(`solicitud #${proposed.requestId}`));
+  // Otra sombra de la misma versión, activo y temporalidad: tampoco.
+  const other = await ok('start_shadow', { versionId: 1001, idempotencyKey: 'rechazo-2', ...SHADOW });
+  assert.equal((await fails('propose_live', { shadowId: other.shadowId })).code, 'LIVE_REQUEST_RECENTLY_REJECTED');
+
+  // Pasadas 24 h, sí; y la persona, desde la web, en cualquier momento.
+  const later = await liveRequests.proposeLive(ana, { shadowId: shadow.shadowId }, { agent: { grantId }, now: Date.now() + 86_400_000 + 1_000 });
+  assert.equal(later.existing, false);
+  const byPerson = await liveRequests.proposeLive(ana, { shadowId: other.shadowId });
+  assert.equal(byPerson.request.status, 'pending');
 });
 
 test('el tope de 5 sombras activas es el de la persona: cuentan las suyas y las de sus aplicaciones', { skip }, async (t) => {
@@ -173,17 +228,34 @@ test('con todos los permisos, un token de aplicación no llega a un bot real por
   const server = http.createServer(api);
   await new Promise((resolve) => { server.listen(0, '127.0.0.1', resolve); });
   t.after(() => server.close());
+  const hit = async (method, path, bearer) => {
+    const url = path.replace(/:(\w+)/g, (_, name) => (name === 'id' ? String(requestId) : '1'));
+    const response = await fetch(`http://127.0.0.1:${server.address().port}${url}`, {
+      method, headers: { authorization: `Bearer ${bearer}`, 'content-type': 'application/json' },
+      ...(method !== 'GET' && { body: JSON.stringify({ accountId: 1, sizeUsd: 10, leverage: 1, maxDailyLossUsd: 5, confirm: true, waiverReason: 'x'.repeat(30) }) }),
+    });
+    return response.status;
+  };
   const reached = [];
   for (const { method, path } of listed) {
     if (PUBLIC.test(path)) continue;
-    const url = path.replace(/:(\w+)/g, (_, name) => (name === 'id' ? String(requestId) : '1'));
-    const response = await fetch(`http://127.0.0.1:${server.address().port}${url}`, {
-      method, headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
-      ...(method !== 'GET' && { body: JSON.stringify({ accountId: 1, sizeUsd: 10, leverage: 1, maxDailyLossUsd: 5, confirm: true, waiverReason: 'x'.repeat(30) }) }),
-    });
-    if (response.status !== 401) reached.push(`${method} ${path} → ${response.status}`);
+    const status = await hit(method, path, token);
+    if (status !== 401) reached.push(`${method} ${path} → ${status}`);
   }
   assert.deepEqual(reached, [], 'el token de una aplicación no es una sesión en ninguna ruta');
+
+  // Control: con las mismas URL y cuerpos, una sesión web de verdad sí llega a los
+  // manejadores (no es 401), así que el recorrido de arriba prueba algo. Solo lecturas y
+  // un rechazo, que no tocan el bot real. Una basura con forma de token, 401 como el de la app.
+  const { issueSession } = require('../src/services/auth.service');
+  const session = await issueSession(ana);
+  const SAMPLE = [['GET', '/api/bots'], ['GET', '/api/bots/:id'], ['GET', '/api/lab/shadows'], ['GET', '/api/lab/live-requests'],
+    ['GET', '/api/lab/live-requests/:id'], ['GET', '/api/strategies']];
+  for (const [method, path] of SAMPLE) {
+    assert.ok(listed.some((route) => route.method === method && route.path === path), path);
+    assert.notEqual(await hit(method, path, session), 401, `con sesión web: ${method} ${path}`);
+    assert.equal(await hit(method, path, 'hca_xyz'), 401, `con un token basura: ${method} ${path}`);
+  }
   assert.ok(listed.filter(({ path }) => PUBLIC.test(path)).every(({ path }) => !/bots|lab|live|shadow/.test(path)));
 
   assert.deepEqual(await liveState(pool), before, 'ningún bot real nuevo ni cambiado, ninguna solicitud decidida');

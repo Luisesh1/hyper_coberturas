@@ -31,6 +31,7 @@ const { AppError, AuthError, NotFoundError, ValidationError } = require('../../e
 
 const DAY = 86_400_000;
 const VALID_MS = 7 * DAY;
+const REJECTED_COOLDOWN_MS = DAY;
 const NOT_FOUND = 'Solicitud no encontrada';
 const WEB_ONLY = 'Aprobar que una estrategia opere con dinero real solo se puede hacer con tu sesión en la web';
 
@@ -79,6 +80,7 @@ async function proposeLive(userId, input, { now = Date.now(), agent = null } = {
     const pending = await repository.getPendingForShadow(client, userId, shadow.id);
     if (pending && !isExpired(pending, now)) return { row: pending, existing: true };
     if (pending) await repository.decide(client, userId, pending.id, { status: 'expired', now });
+    if (agent) await assertNotRecentlyRejected(client, userId, shadow, now);
     const row = await repository.insert(client, userId, {
       shadowId: shadow.id, strategyId: shadow.strategy_id, versionId: shadow.strategy_version_id,
       asset: shadow.asset, timeframe: shadow.timeframe, config, note, grantId: agent?.grantId ?? null,
@@ -98,6 +100,24 @@ async function proposeLive(userId, input, { now = Date.now(), agent = null } = {
     versionId: shadow.strategy_version_id, asset: shadow.asset, timeframe: shadow.timeframe, accountId: config.accountId ?? null,
   }, { now });
   return { request: mapRequest(result.row, now), existing: result.existing, ready, gates };
+}
+
+/**
+ * Una aplicación no vuelve a pedir lo que la persona acaba de rechazar: durante
+ * REJECTED_COOLDOWN_MS, misma versión, activo y temporalidad, 409 con el motivo. La
+ * persona, desde la web, sí puede.
+ */
+async function assertNotRecentlyRejected(client, userId, shadow, now) {
+  const rejected = await repository.getLastRejected(client, userId, {
+    versionId: shadow.strategy_version_id, asset: shadow.asset, timeframe: shadow.timeframe, since: now - REJECTED_COOLDOWN_MS,
+  });
+  if (!rejected) return;
+  const retryAt = Number(rejected.decided_at) + REJECTED_COOLDOWN_MS;
+  throw new AppError(
+    `La persona rechazó hace menos de 24 h el paso a real de esta versión en ${shadow.asset} ${shadow.timeframe} (solicitud #${rejected.id}): «${rejected.decision_reason}». `
+      + `Desde una aplicación no se puede volver a pedir hasta ${new Date(retryAt).toISOString()}.`,
+    { status: 409, code: 'LIVE_REQUEST_RECENTLY_REJECTED', details: { requestId: rejected.id, reason: rejected.decision_reason, retryAt } }
+  );
 }
 
 async function getRequest(userId, requestId, { now = Date.now() } = {}) {

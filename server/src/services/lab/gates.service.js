@@ -93,35 +93,42 @@ const FLAWS = {
 };
 
 /**
- * El tramo reservado de una prueba, `{ from, to, marked }`. El único sitio que lo decide:
- * el último que marcó un barrido o walk-forward (`marked`, de más reciente a más antiguo)
- * y cabe en su periodo; si no, el último P % de su periodo, como lo marcaría un barrido
+ * El tramo reservado de una prueba: su último P % (`own`), como lo marcaría un barrido
  * (reservePeriod). Lanza si el periodo es demasiado corto para reservar.
+ *
+ * Un barrido o walk-forward solo puede hacer el requisito MÁS exigente, nunca elegir el
+ * tramo: si uno terminado de esa versión, activo y temporalidad marcó un tramo reservado
+ * que está al final de la prueba y cubre al menos el P % de ella, ese tramo (`marked`, el
+ * más reciente) también tiene que ganar. Los cancelados o fallidos, los cortos y los que
+ * caen en otro sitio no cuentan.
  */
 function reservedOf(run, { interval, reservedPct, marked = [] }) {
   const from = Number(run.actual_from_ms);
   const to = Number(run.actual_to_ms);
-  const fits = marked.find((reserved) => reserved.from >= from && reserved.from < to && reserved.to <= to + interval);
-  if (fits) return { from: fits.from, to: fits.to, marked: true };
-  return { ...reservePeriod({ from, to, interval, pct: reservedPct }).reserved, marked: false };
+  const own = reservePeriod({ from, to, interval, pct: reservedPct }).reserved;
+  const minLength = ((to - from) * reservedPct) / 100 - interval;
+  const fits = marked.find((reserved) => reserved.from >= from && reserved.to >= to - interval && reserved.to <= to + interval
+    && reserved.to - reserved.from >= minLength);
+  return { own, marked: fits ?? null };
 }
 
-/** Los tramos reservados que marcaron los barridos y walk-forward, del más reciente al más antiguo. */
+/** Los tramos reservados de los barridos y walk-forward TERMINADOS, del más reciente al más antiguo. */
 async function markedReserves(userId, { versionId, asset, timeframe }) {
   const { rows } = await db.query(
-    `SELECT (e.config_json -> 'reserved' ->> 'from')::bigint AS from_ms, (e.config_json -> 'reserved' ->> 'to')::bigint AS to_ms
+    `SELECT e.id, (e.config_json -> 'reserved' ->> 'from')::bigint AS from_ms, (e.config_json -> 'reserved' ->> 'to')::bigint AS to_ms
        FROM experiments e
-      WHERE e.user_id = $1 AND e.strategy_version_id = $2 AND e.kind IN ('sweep', 'walk_forward')
+      WHERE e.user_id = $1 AND e.strategy_version_id = $2 AND e.kind IN ('sweep', 'walk_forward') AND e.status = 'completed'
         AND e.config_json ->> 'asset' = $3 AND e.config_json ->> 'timeframe' = $4
         AND jsonb_typeof(e.config_json -> 'reserved') = 'object'
       ORDER BY e.id DESC
       LIMIT $5`,
     [userId, versionId, asset, timeframe, MAX_CANDIDATES]
   );
-  return rows.filter((row) => row.from_ms != null && row.to_ms != null).map((row) => ({ from: Number(row.from_ms), to: Number(row.to_ms) }));
+  return rows.filter((row) => row.from_ms != null && row.to_ms != null)
+    .map((row) => ({ experimentId: row.id, from: Number(row.from_ms), to: Number(row.to_ms) }));
 }
 
-/** { trades, reservedNetPnl, reserved } de una prueba, sin el cierre forzado del final, o { flaw }. */
+/** { trades, reservedNetPnl, markedNetPnl, reserved } de una prueba, sin el cierre forzado del final, o { flaw }. */
 async function measureRun(run, { interval, reservedPct, marked }) {
   const { rows: [{ operations }] } = await db.query(
     'SELECT operations_json AS operations FROM experiment_runs WHERE user_id = $1 AND id = $2',
@@ -135,9 +142,15 @@ async function measureRun(run, { interval, reservedPct, marked }) {
     return { flaw: 'short' };
   }
   const closed = operations.filter((operation) => operation?.status === 'closed' && !isForcedClose(operation));
-  const inReserve = closed.filter((operation) => Number(operation.entry?.time) >= reserved.from && Number(operation.entry?.time) < reserved.to);
-  const reservedNetPnl = round(inReserve.reduce((total, operation) => total + Number(operation.pnl || 0), 0), 4);
-  return { trades: closed.length, reservedNetPnl, reserved };
+  const netIn = ({ from, to }) => round(closed
+    .filter((operation) => Number(operation.entry?.time) >= from && Number(operation.entry?.time) < to)
+    .reduce((total, operation) => total + Number(operation.pnl || 0), 0), 4);
+  return {
+    trades: closed.length,
+    reservedNetPnl: netIn(reserved.own),
+    markedNetPnl: reserved.marked ? netIn(reserved.marked) : null,
+    reserved,
+  };
 }
 
 async function backtestGate(userId, { versionId, asset, timeframe }, policy, now) {
@@ -192,20 +205,26 @@ async function backtestGate(userId, { versionId, asset, timeframe }, policy, now
   const valid = rows.filter((run) => !backtestFlaw(run) && isMeasurable(run));
   const validRuns = valid.length;
   const validRunsLast7Days = valid.filter((run) => now - Number(run.created_at) <= 7 * DAY).length;
-  const reserveText = ({ reserved }) => (reserved.marked ? 'en el tramo que reservó el barrido' : `en su último ${required.reservedPct} % reservado`);
+  const ownText = `en su último ${required.reservedPct} % reservado`;
+  const markedText = (run) => `en el tramo que reservó el barrido #${run.reserved.marked.experimentId}`;
   const missing = [];
   if (latest) {
     if (latest.periodMs < required.minPeriodDays * DAY) missing.push(`su periodo dura ${latest.periodDays} días y tiene que durar al menos ${required.minPeriodDays}`);
     if (latest.ageMs > required.maxAgeDays * DAY) missing.push(`acaba hace ${latest.ageDays} días y tiene que acabar en los últimos ${required.maxAgeDays}`);
     if (latest.trades < required.trades) missing.push(`tiene ${latest.trades} de ${required.trades} operaciones`);
-    if (!(latest.reservedNetPnl > 0)) missing.push(`${reserveText(latest)} el neto es ${latest.reservedNetPnl} USD y tiene que ser mayor que 0`);
+    if (!(latest.reservedNetPnl > 0)) missing.push(`${ownText} el neto es ${latest.reservedNetPnl} USD y tiene que ser mayor que 0`);
+    if (latest.reserved.marked && !(latest.markedNetPnl > 0)) {
+      missing.push(`${markedText(latest)} el neto es ${latest.markedNetPnl} USD y también tiene que ser mayor que 0`);
+    }
   }
   const passed = Boolean(latest) && !missing.length;
   const current = {
     trades: latest?.trades ?? 0,
+    // El de su último P %; siempre cuenta.
     reservedNetPnl: latest?.reservedNetPnl ?? null,
-    // El tramo reservado lo marcó un barrido o walk-forward (y no el último P % de la prueba).
-    reservedMarked: latest?.reserved.marked ?? false,
+    // Un barrido terminado marcó al final de la prueba un tramo reservado que también cuenta.
+    reservedMarked: Boolean(latest?.reserved.marked),
+    markedNetPnl: latest?.markedNetPnl ?? null,
     runId: latest?.runId ?? null,
     periodDays: latest?.periodDays ?? null,
     ageDays: latest?.ageDays ?? null,
@@ -215,7 +234,8 @@ async function backtestGate(userId, { versionId, asset, timeframe }, policy, now
   const where = `${asset} ${timeframe}`;
   let detail;
   if (passed) {
-    detail = `La última prueba válida en ${where} (#${latest.runId}) dura ${latest.periodDays} días, tiene ${latest.trades} operaciones y gana ${latest.reservedNetPnl} USD ${reserveText(latest)}.`;
+    const alsoMarked = latest.reserved.marked ? ` y ${latest.markedNetPnl} USD ${markedText(latest)}` : '';
+    detail = `La última prueba válida en ${where} (#${latest.runId}) dura ${latest.periodDays} días, tiene ${latest.trades} operaciones y gana ${latest.reservedNetPnl} USD ${ownText}${alsoMarked}.`;
   } else if (latest) {
     detail = `Cuenta solo la última prueba válida en ${where} (#${latest.runId}), y ${missing.join('; ')}.`;
   } else {

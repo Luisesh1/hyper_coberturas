@@ -37,6 +37,9 @@ export function ShadowCard({ shadow, now = Date.now(), onStop, isBusy = false, c
         {' '}{formatUsd(shadow.sizeUsd)} por operación a {shadow.leverage}x. No usa ninguna cuenta ni envía órdenes.
       </p>
       <p className={status.tone === 'bad' ? ui.error : ui.muted}>{status.text}</p>
+      {shadow.status === 'stopped' && shadow.shadow?.stoppedBy && (
+        <p className={ui.muted}>La detuvo «{shadow.shadow.stoppedBy.app || 'una aplicación conectada'}».</p>
+      )}
       {shadow.shadow?.warning && <Notice tone="warn">{shadow.shadow.warning}</Notice>}
       {evidence && (
         <p>
