@@ -35,12 +35,12 @@ describe('PositionActionModal · redespliegue v3 entre fases', () => {
   it('dice que el LP está retirado y los fondos en la wallet, y ofrece continuar o dejarlos', async () => {
     render(<PositionActionModal action="modify-range" pool={pool} wallet={walletState} pendingRedeploy={REDEPLOY_ROW} onClose={vi.fn()} />);
 
-    expect(screen.getByText(/Tu LP #777 está retirado/)).toBeInTheDocument();
-    expect(screen.getByText(/Los fondos están en tu wallet, sin posición/)).toBeInTheDocument();
-    expect(screen.getByText(/Falta crear la posición nueva/)).toBeInTheDocument();
-    expect(screen.getByText(/24 h/)).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Continuar' })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Dejar los fondos en la wallet' })).toBeInTheDocument();
+    expect(screen.getByText(/Tu LP #777 está retirado/)).toBeTruthy();
+    expect(screen.getByText(/Los fondos están en tu wallet, sin posición/)).toBeTruthy();
+    expect(screen.getByText(/Falta crear la posición nueva/)).toBeTruthy();
+    expect(screen.getByText(/24 h/)).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Continuar' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Dejar los fondos en la wallet' })).toBeTruthy();
   });
 
   it('Continuar prepara el mint y muestra la revisión', async () => {
@@ -54,7 +54,7 @@ describe('PositionActionModal · redespliegue v3 entre fases', () => {
 
     await userEvent.click(screen.getByRole('button', { name: 'Continuar' }));
     expect(uniswapApi.prepareRedeployMint).toHaveBeenCalledWith(5);
-    expect(await screen.findByRole('button', { name: /Firmar 1 transacción/ })).toBeInTheDocument();
+    expect(await screen.findByRole('button', { name: /Firmar 1 transacción/ })).toBeTruthy();
   });
 
   it('dejar los fondos cierra el redespliegue y lo confirma', async () => {
@@ -63,7 +63,7 @@ describe('PositionActionModal · redespliegue v3 entre fases', () => {
 
     await userEvent.click(screen.getByRole('button', { name: 'Dejar los fondos en la wallet' }));
     expect(uniswapApi.abandonRedeploy).toHaveBeenCalledWith(5);
-    await waitFor(() => expect(screen.getByText(/Los fondos siguen en tu wallet, sin posición/)).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByText(/Los fondos siguen en tu wallet, sin posición/)).toBeTruthy());
   });
 
   it('la revisión de la fase 1 avisa que va en dos pasos y que entre ellos no hay LP', () => {
@@ -77,7 +77,7 @@ describe('PositionActionModal · redespliegue v3 entre fases', () => {
     };
     render(<PositionActionModal action="modify-range" pool={pool} wallet={walletState} prefilledPrepareResult={phase1} onClose={vi.fn()} />);
 
-    expect(screen.getByText(/va en dos pasos/)).toBeInTheDocument();
-    expect(screen.getByText(/los fondos quedan en tu wallet, sin posición/)).toBeInTheDocument();
+    expect(screen.getByText(/va en dos pasos/)).toBeTruthy();
+    expect(screen.getByText(/los fondos quedan en tu wallet, sin posición/)).toBeTruthy();
   });
 });

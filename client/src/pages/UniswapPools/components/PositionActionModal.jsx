@@ -60,6 +60,9 @@ export default function PositionActionModal({
   // Dueña del NFT de la posición. Cuando viene, es la única wallet que puede
   // firmar: el resto revierte en el PositionManager con `NotApproved`.
   ownerAddress = null,
+  // Redespliegue v3 entre fases (fila de /uniswap/redeploys): el modal abre
+  // en el paso de "falta crear la posición nueva".
+  pendingRedeploy = null,
   onClose,
   onFinalized,
   onExecuteStarted,
@@ -80,6 +83,10 @@ export default function PositionActionModal({
     handleExecute,
     handlePrepare,
     canResume,
+    redeploy,
+    redeployOutcome,
+    handleContinueRedeploy,
+    handleAbandonRedeploy,
   } = usePositionActionFlow({
     action,
     initialFormState,
@@ -90,7 +97,17 @@ export default function PositionActionModal({
     onExecuteStarted,
     autoPrepare: action === 'collect-fees' && !prefilledPrepareResult,
     prefilledPrepareResult,
+    pendingRedeploy,
   });
+  const [abandoning, setAbandoning] = useState(false);
+  const abandonRedeploy = useCallback(async () => {
+    setAbandoning(true);
+    try { await handleAbandonRedeploy(); } finally { setAbandoning(false); }
+  }, [handleAbandonRedeploy]);
+  const continueRedeploy = useCallback(() => {
+    handleContinueRedeploy().catch(() => {});
+  }, [handleContinueRedeploy]);
+  const isRedeployPhase1 = prepareData?.quoteSummary?.redeploy?.phase === 1;
 
   // Si conocemos la dueña de la posición, el prepare SIEMPRE va contra ella:
   // pisarla con la wallet conectada hacía que "Reintentar" pidiera el LP a una
@@ -182,6 +199,16 @@ export default function PositionActionModal({
           <button type="button" className={ui.btnPrimary} onClick={handleExecute}>
             Firmar {prepareData.txPlan.length} transacción{prepareData.txPlan.length > 1 ? 'es' : ''}
           </button>
+        </>
+      );
+    }
+    if (step === STEP.REDEPLOY_PENDING) {
+      return (
+        <>
+          <button type="button" className={ui.btnSecondary} onClick={abandonRedeploy} disabled={abandoning}>
+            {abandoning ? 'Cerrando…' : 'Dejar los fondos en la wallet'}
+          </button>
+          <button type="button" className={ui.btnPrimary} onClick={continueRedeploy} disabled={abandoning}>Continuar</button>
         </>
       );
     }
@@ -477,13 +504,25 @@ export default function PositionActionModal({
                 </p>
               </div>
             )}
+            {isRedeployPhase1 && (
+              <div className={ui.section}>
+                <div className={ui.notice}>
+                  <strong className={ui.metricLabel}>Este ajuste va en dos pasos</strong>
+                  <p style={{ margin: '4px 0 0', fontSize: '0.82rem', color: "var(--text-secondary)" }}>
+                    Ahora se retira el LP{prepareData.txPlan.some((tx) => String(tx.kind).startsWith('swap')) ? ' y se hace el swap' : ''}.
+                    Cuando se confirme, preparamos la posición nueva con el precio de ese momento y la firmás aparte.
+                    Entre los dos pasos los fondos quedan en tu wallet, sin posición.
+                  </p>
+                </div>
+              </div>
+            )}
             {prepareData.txPlan.length > 1 && (action === 'modify-range' || action === 'rebalance') && (
               <div className={ui.section}>
                 <div className={ui.notice}>
                   <strong className={ui.metricLabel}>Nota sobre firma</strong>
                   <p style={{ margin: '4px 0 0', fontSize: '0.82rem', color: "var(--text-secondary)" }}>
-                    MetaMask puede mostrar "Es probable que esta transacción falle" en el Mint.
-                    Esto es normal — la simulación no ve el resultado de las transacciones previas (decrease, swap).
+                    MetaMask puede mostrar "Es probable que esta transacción falle" en una transacción posterior (swap o mint).
+                    Esto es normal — la simulación no ve el resultado de las transacciones previas.
                     Firmá todas las transacciones en orden para completar la operación.
                   </p>
                 </div>
@@ -530,7 +569,32 @@ export default function PositionActionModal({
           </div>
         )}
 
-        {step === STEP.DONE && (
+        {step === STEP.REDEPLOY_PENDING && redeploy && (
+          <div className={ui.section}>
+            {error && <p className={ui.errorBox}>{error}</p>}
+            <div className={ui.noticeWarn}>
+              <strong>Falta crear la posición nueva.</strong>
+              <p style={{ margin: '4px 0 0' }}>
+                Tu LP #{redeploy.positionIdentifier} está retirado. Los fondos están en tu wallet, sin posición:
+                no generan comisiones hasta que crees la nueva.
+              </p>
+            </div>
+            <p className={ui.sectionHint}>
+              Continuar prepara la posición nueva con el precio de ahora; si no alcanza para todo, lo que sobre
+              se queda en la wallet. Si nadie lo retoma en 24 h, el redespliegue se cierra, la cobertura se
+              apaga y los fondos se quedan en la wallet.
+            </p>
+          </div>
+        )}
+
+        {step === STEP.DONE && redeployOutcome === 'abandoned' && (
+          <div className={ui.section}>
+            <p className={styles.successText}>El redespliegue se cerró.</p>
+            <p className={ui.sectionHint}>Los fondos siguen en tu wallet, sin posición.</p>
+          </div>
+        )}
+
+        {step === STEP.DONE && redeployOutcome !== 'abandoned' && (
           <>
             <div className={ui.section}>
               <p className={styles.successText}>
