@@ -723,19 +723,38 @@ test('un nombre de proceso con paréntesis no engaña a la lectura del estado', 
   await waitFor(() => isProcessStopped(child.pid), 'parado, aunque el nombre diga «) R»');
 });
 
+/**
+ * La estrategia se va por su cuenta con el motor ya parado, y entonces se congela el
+ * trabajo: el caso de la regla. Sin plazos, para que la carga no cambie el orden:
+ * - la estrategia gira sin fin, así que no se va antes de tiempo mientras se espera;
+ * - la prueba para el motor (SIGSTOP), que así no puede ver su salida;
+ * - la termina con SIGTERM: no es el SIGKILL del kernel por memoria, cuenta como suya
+ *   (dentro del sandbox no hay process.kill para que se pare ella misma);
+ * - desde ahí hasta congelar, todo es síncrono: su `close` no se lee hasta después.
+ */
+async function strategyLeavesThenFreeze(runner, governor) {
+  const pids = await running(runner);
+  // Recién lanzada, aún puede ser el `sh` que la arranca: se espera a que sea ella.
+  const isStrategy = (pid) => { try { return fs.readFileSync(`/proc/${pid}/cmdline`, 'utf8').includes('strategy-child.js'); } catch { return false; } };
+  const strategy = await waitFor(() => pids.find(isStrategy), 'la estrategia, lanzada', 60_000);
+  const engine = pids.find((pid) => pid !== strategy);
+  const cpuTicks = () => Number(fs.readFileSync(`/proc/${strategy}/stat`, 'utf8').split(') ')[1].split(' ')[11]);
+  await waitFor(() => cpuTicks() >= 20, 'la estrategia, en su código', 60_000); // 0,2 s de CPU en su bucle
+  process.kill(engine, 'SIGSTOP');
+  await waitFor(() => processState(engine) === 'T', 'el motor, parado', 60_000);
+  process.kill(strategy, 'SIGTERM');
+  while (!['Z', 'muerto'].includes(processState(strategy))); // síncrono: ver arriba
+  governor.set(0);
+}
+
 test('congelado, si el motor aún no está parado al irse la estrategia, se vuelve a mirar un rato', { timeout: 90_000 }, async (t) => {
   const governor = manualGovernor(1);
   const rescued = rescueFrozen(t, governor);
   // El SIGSTOP tarda en surtir efecto bajo carga: las primeras lecturas dicen «en marcha».
   let reads = 0;
   const runner = createRunner({ withoutFilter: true, governor, isStopped: () => { reads += 1; return reads > 3; } });
-  const pending = assert.rejects(runner.run(batch(spin(1_500, `${PROCESS} P.exit(3);`))), { code: 'VALIDATION_ERROR' });
-  await running(runner);
-  const [pid] = runner.batchPids().filter((each) => fs.readFileSync(`/proc/${each}/cmdline`, 'utf8').includes('strategy-child.js'));
-  const cpuTicks = () => { try { return Number(fs.readFileSync(`/proc/${pid}/stat`, 'utf8').split(') ')[1].split(' ')[11]); } catch { return Infinity; } };
-  await waitFor(() => cpuTicks() >= 20, 'el script en marcha', 30_000);
-  for (const end = Date.now() + 10_000; Date.now() < end && !['Z', 'muerto'].includes(processState(pid)););
-  governor.set(0);
+  const pending = assert.rejects(runner.run(batch(FOREVER)), { code: 'VALIDATION_ERROR' });
+  await strategyLeavesThenFreeze(runner, governor);
   await pending; // sin seguir: la regla se aplica en cuanto el motor está parado
   assert.equal(rescued(), false, 'se quedó congelado: no se volvió a mirar');
   assert.ok(reads >= 4, `${reads} lecturas`);
@@ -744,18 +763,15 @@ test('congelado, si el motor aún no está parado al irse la estrategia, se vuel
 test('congelado, si el motor no está parado de verdad, decide el motor y no la regla', { timeout: 90_000 }, async () => {
   const governor = manualGovernor(1);
   // Como si el motor ya hubiera salido con su resultado aún sin leer: la regla no lo juzga.
-  const runner = createRunner({ withoutFilter: true, governor, isStopped: () => false });
+  let reads = 0;
+  const runner = createRunner({ withoutFilter: true, governor, isStopped: () => { reads += 1; return false; } });
   let settled = false;
-  const pending = assert.rejects(runner.run(batch(spin(1_500, `${PROCESS} P.exit(3);`))), { code: 'VALIDATION_ERROR' })
+  const pending = assert.rejects(runner.run(batch(FOREVER)), { code: 'VALIDATION_ERROR' })
     .finally(() => { settled = true; });
-  await running(runner);
-  const [pid] = runner.batchPids().filter((each) => fs.readFileSync(`/proc/${each}/cmdline`, 'utf8').includes('strategy-child.js'));
-  const cpuTicks = () => { try { return Number(fs.readFileSync(`/proc/${pid}/stat`, 'utf8').split(') ')[1].split(' ')[11]); } catch { return Infinity; } };
-  await waitFor(() => cpuTicks() >= 20, 'el script en marcha', 30_000);
-  for (const end = Date.now() + 10_000; Date.now() < end && !['Z', 'muerto'].includes(processState(pid)););
-  governor.set(0);
-  await sleep(500);
-  assert.equal(settled, false); // la regla no se aplicó: el motor sigue congelado
+  await strategyLeavesThenFreeze(runner, governor);
+  // La regla ha mirado y no ha decidido: el motor sigue congelado.
+  await waitFor(() => reads >= 2, 'la regla, mirando', 30_000);
+  assert.equal(settled, false);
   governor.set(1);
   await pending; // al seguir, el motor ve que la estrategia se fue
 });
