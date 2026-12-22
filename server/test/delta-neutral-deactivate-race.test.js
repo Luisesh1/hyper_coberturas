@@ -718,3 +718,47 @@ test('N-4: una fila con solo la marca de LP cerrado tambien va cada 30 s, aunque
   now += 28_000;
   assert.ok(await svc._tickProtection(row));
 });
+
+// --- Redespliegue v3 en dos fases (#70): el LP retirado a medio camino no es un cierre ---
+//
+// La fase 1 (retiro + swap) solo registra lp_redeploys (redeploy.service
+// recordWithdrawn): no pasa por updateProtectionRecords ni toca la proteccion,
+// asi que last_onchain_action se queda como estaba. La fase 2 migra la
+// proteccion con la accion del redespliegue ('modify-range' o 'rebalance').
+// Ninguna de las dos deja una marca de cierre ni una peticion de desactivar.
+
+for (const action of ['modify-range', 'rebalance']) {
+  test(`#70: la migracion de la fase 2 (${action}) no pide desactivar ni desactiva`, async (t) => {
+    const row = { ...pool({ status: 'healthy' }), lastOnchainAction: 'create-position' };
+    const calls = [];
+    t.mock.method(protectedPoolRepo, 'findByPositionIdentifier', async () => [{ ...row }]);
+    t.mock.method(protectedPoolRepo, 'updateOnchainOperation', async (_u, _id, p) => { calls.push(['op', p.lastOnchainAction]); return row.id; });
+    t.mock.method(protectedPoolRepo, 'migratePositionIdentity', async (_u, _id, p) => { calls.push(['migrate', p.lastOnchainAction]); });
+    t.mock.method(protectedPoolRepo, 'requestDeactivation', async () => { calls.push(['request']); return 1; });
+    t.mock.method(protectedPoolRepo, 'deactivate', async () => { calls.push(['deactivate']); });
+    t.mock.method(protectedPoolDeltaNeutralService, 'requestDeactivate', async () => { calls.push(['requestDeactivate']); });
+    t.mock.method(protectedPoolDeltaNeutralService, 'resetForNewSegment', async () => {});
+    t.mock.method(protectedPoolRefreshService, 'refreshUser', async () => {});
+
+    await updateProtectionRecords({
+      userId: 1, network: 'arbitrum', version: 'v3', walletAddress: addr(1), action,
+      oldPositionIdentifier: '999', newPositionIdentifier: '1000', txHashes: ['0x1', '0x2'], refreshedSnapshot: null,
+    });
+
+    assert.deepEqual(calls.filter(([k]) => ['request', 'deactivate', 'requestDeactivate'].includes(k)), [], JSON.stringify(calls));
+    assert.ok(calls.some(([k, a]) => k === 'migrate' && a === action), JSON.stringify(calls));
+  });
+}
+
+test('#70: con el LP a medio redesplegar (marca de la fase 2 o la de antes) la evaluacion no va a desactivar', async (t) => {
+  t.mock.method(timeInRangeService, 'computeIncrementalRangeMetrics', async () => null);
+  for (const lastOnchainAction of ['create-position', 'modify-range', 'rebalance', null]) {
+    const row = { ...pool({ status: 'healthy' }), lastOnchainAction, deactivationRequestedAt: null };
+    const svc = service(row, fakeExchange(0.5));
+    let continued = false;
+    svc._continueDeactivation = async () => { continued = true; return null; };
+    await svc.evaluateProtection(row);
+    assert.equal(continued, false, String(lastOnchainAction));
+    assert.equal(row.status, 'active', String(lastOnchainAction));
+  }
+});
