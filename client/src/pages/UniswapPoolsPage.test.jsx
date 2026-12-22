@@ -15,6 +15,7 @@ const { settingsApi, uniswapApi, tradingApi } = vi.hoisted(() => ({
     scanPools: vi.fn(),
     createProtectedPool: vi.fn(),
     deactivateProtectedPool: vi.fn(),
+    listRedeploys: vi.fn(),
   },
   tradingApi: {
     getAccount: vi.fn(),
@@ -327,6 +328,7 @@ describe('UniswapPoolsPage', () => {
     const protectedPool = buildProtectedPool();
     const inactiveProtectedPool = buildInactiveProtectedPool();
     uniswapApi.listProtectedPools.mockResolvedValue([protectedPool, inactiveProtectedPool]);
+    uniswapApi.listRedeploys.mockResolvedValue([]);
     uniswapApi.createProtectedPool.mockResolvedValue(protectedPool);
     uniswapApi.scanPools.mockResolvedValue({
       wallet: '0x00000000000000000000000000000000000000ff',
@@ -368,6 +370,20 @@ describe('UniswapPoolsPage', () => {
         }),
       ],
     });
+  });
+
+  it('un redespliegue v3 pendiente se ve al cargar y Continuar abre el modal en ese paso', async () => {
+    uniswapApi.listRedeploys.mockResolvedValue([{
+      id: 5, action: 'modify-range', network: 'arbitrum', version: 'v3',
+      walletAddress: '0x00000000000000000000000000000000000000aa', positionIdentifier: '777', phase: 'redeploying',
+    }]);
+    render(<UniswapPoolsPage />);
+
+    expect(await screen.findByText(/Tu LP #777 está retirado/)).toBeTruthy();
+    await userEvent.click(screen.getByRole('button', { name: 'Continuar' }));
+    const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).getByText(/Los fondos están en tu wallet, sin posición/)).toBeTruthy();
+    expect(within(dialog).getByRole('button', { name: 'Dejar los fondos en la wallet' })).toBeTruthy();
   });
 
   it('carga el panel protegido y muestra resultados despues de escanear', async () => {

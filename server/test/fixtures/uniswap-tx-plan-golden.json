@@ -223,6 +223,13 @@
           "amount0": "1.292125493392241829",
           "amount1": "2173.335696"
         },
+        "redeploy": {
+          "phase": 1,
+          "phases": 2,
+          "tickLower": -196950,
+          "tickUpper": -195000,
+          "slippageBps": 100
+        },
         "estimatedCosts": {
           "gasCostEth": 0.0000088,
           "gasCostUsd": 0.0264,
@@ -264,20 +271,6 @@
           "spender": "0x68b3465833fb72A70ecDF485E0e4C7bD8665Fc45",
           "amount": "831712462",
           "formattedAmount": "831.712462"
-        },
-        {
-          "tokenAddress": "0x82aF49447D8a07e3bd95BD0d56f35241523fBab1",
-          "tokenSymbol": "WETH",
-          "spender": "0xC36442b4a4522E871399CD717aBDD847Ab11FE88",
-          "amount": "1292125493392241829",
-          "formattedAmount": "1.292125493392241829"
-        },
-        {
-          "tokenAddress": "0xaf88d065e77c8cC2239327C5EDb3A432268e5831",
-          "tokenSymbol": "USDC",
-          "spender": "0xC36442b4a4522E871399CD717aBDD847Ab11FE88",
-          "amount": "2173335696",
-          "formattedAmount": "2173.335696"
         }
       ],
       "txPlan": [
@@ -315,41 +308,6 @@
           "chainId": 42161,
           "label": "Swap USDC -> WETH",
           "kind": "swap",
-          "sequence": null
-        },
-        {
-          "to": "0x82aF49447D8a07e3bd95BD0d56f35241523fBab1",
-          "data": "0x095ea7b3000000000000000000000000c36442b4a4522e871399cd717abdd847ab11fe88ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
-          "value": "0x0",
-          "chainId": 42161,
-          "label": "Approve WETH",
-          "kind": "approval",
-          "sequence": null,
-          "tokenAddress": "0x82aF49447D8a07e3bd95BD0d56f35241523fBab1",
-          "tokenSymbol": "WETH",
-          "spender": "0xC36442b4a4522E871399CD717aBDD847Ab11FE88",
-          "amount": "115792089237316195423570985008687907853269984665640564039457584007913129639935"
-        },
-        {
-          "to": "0xaf88d065e77c8cC2239327C5EDb3A432268e5831",
-          "data": "0x095ea7b3000000000000000000000000c36442b4a4522e871399cd717abdd847ab11fe88ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
-          "value": "0x0",
-          "chainId": 42161,
-          "label": "Approve USDC",
-          "kind": "approval",
-          "sequence": null,
-          "tokenAddress": "0xaf88d065e77c8cC2239327C5EDb3A432268e5831",
-          "tokenSymbol": "USDC",
-          "spender": "0xC36442b4a4522E871399CD717aBDD847Ab11FE88",
-          "amount": "115792089237316195423570985008687907853269984665640564039457584007913129639935"
-        },
-        {
-          "to": "0xC36442b4a4522E871399CD717aBDD847Ab11FE88",
-          "data": "0x8831645600000000000000000000000082af49447d8a07e3bd95bd0d56f35241523fbab1000000000000000000000000af88d065e77c8cc2239327c5edb3a432268e583100000000000000000000000000000000000000000000000000000000000001f4fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffcfeaafffffffffffffffffffffffffffffffffffffffffffffffffffffffffffd064800000000000000000000000000000000000000000000000011ee8d4a4edef4a500000000000000000000000000000000000000000000000000000000818a78900000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000a11ce000000000000000000000000000000000000000000000000000000000006968ddc8",
-          "value": "0x0",
-          "chainId": 42161,
-          "label": "Mint new position",
-          "kind": "mint_position",
           "sequence": null
         }
       ],
@@ -442,53 +400,6 @@
               "amountIn": "831712462",
               "amountOutMinimum": "274318343392241829",
               "sqrtPriceLimitX96": "0"
-            }
-          }
-        }
-      },
-      {
-        "to": "0x82aF49447D8a07e3bd95BD0d56f35241523fBab1",
-        "value": "0x0",
-        "kind": "approval",
-        "call": {
-          "fn": "approve",
-          "args": {
-            "spender": "0xC36442b4a4522E871399CD717aBDD847Ab11FE88",
-            "amount": "115792089237316195423570985008687907853269984665640564039457584007913129639935"
-          }
-        }
-      },
-      {
-        "to": "0xaf88d065e77c8cC2239327C5EDb3A432268e5831",
-        "value": "0x0",
-        "kind": "approval",
-        "call": {
-          "fn": "approve",
-          "args": {
-            "spender": "0xC36442b4a4522E871399CD717aBDD847Ab11FE88",
-            "amount": "115792089237316195423570985008687907853269984665640564039457584007913129639935"
-          }
-        }
-      },
-      {
-        "to": "0xC36442b4a4522E871399CD717aBDD847Ab11FE88",
-        "value": "0x0",
-        "kind": "mint_position",
-        "call": {
-          "fn": "mint",
-          "args": {
-            "params": {
-              "token0": "0x82aF49447D8a07e3bd95BD0d56f35241523fBab1",
-              "token1": "0xaf88d065e77c8cC2239327C5EDb3A432268e5831",
-              "fee": "500",
-              "tickLower": "-196950",
-              "tickUpper": "-195000",
-              "amount0Desired": "1292125493392241829",
-              "amount1Desired": "2173335696",
-              "amount0Min": "0",
-              "amount1Min": "0",
-              "recipient": "0x00000000000000000000000000000000a11cE000",
-              "deadline": "1768480200"
             }
           }
         }

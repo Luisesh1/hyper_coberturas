@@ -1,0 +1,11 @@
+-- Redespliegues v3: piso de tokenId para reconocer el mint de la fase 2.
+--
+-- mint_token_floor: el mayor tokenId de la wallet al registrar la fase 1. Los
+-- tokenId del PositionManager solo crecen: el mint de la fase 2 (que solo se
+-- prepara después del registro) queda por encima, y un LP que la wallet ya
+-- tenía, aunque sea del mismo pool y rango, por debajo. Texto: es un uint256.
+-- NULL (filas de antes): solo cuenta el hash del mint guardado.
+--
+-- Va aparte del 080 para que una base que ya corrió el 080 la reciba. Solo
+-- toca lp_redeploys (079). Se puede repetir.
+ALTER TABLE lp_redeploys ADD COLUMN IF NOT EXISTS mint_token_floor VARCHAR(80);

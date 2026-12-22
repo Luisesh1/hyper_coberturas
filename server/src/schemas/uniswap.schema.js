@@ -160,6 +160,9 @@ const resumeFundingSchema = z.object({
 
 const modifyRangePrepareSchema = positionActionBaseSchema.extend({
   positionIdentifier: z.union([z.string().min(1), z.number().int().positive()]),
+  // El cliente que sabe hacer el redespliegue v3 en dos fases lo dice; sin esto
+  // la ruta responde 409 (bundle viejo en caché).
+  twoPhase: z.literal(true).optional(),
   rangeLowerPrice: z.number().positive(),
   rangeUpperPrice: z.number().positive(),
   resumeFunding: resumeFundingSchema,
@@ -167,6 +170,9 @@ const modifyRangePrepareSchema = positionActionBaseSchema.extend({
 
 const rebalancePrepareSchema = positionActionBaseSchema.extend({
   positionIdentifier: z.union([z.string().min(1), z.number().int().positive()]),
+  // El cliente que sabe hacer el redespliegue v3 en dos fases lo dice; sin esto
+  // la ruta responde 409 (bundle viejo en caché).
+  twoPhase: z.literal(true).optional(),
   targetWeightToken0Pct: z.number().gt(0).lt(100),
   rangeLowerPrice: z.number().positive().optional(),
   rangeUpperPrice: z.number().positive().optional(),
@@ -205,6 +211,29 @@ const closeToUsdcPrepareSchema = positionActionBaseSchema.extend({
 // ±slippageBps, así que la persona tiene que poder elegirlo.
 const closeKeepAssetsPrepareSchema = positionActionBaseSchema.extend({
   positionIdentifier: z.union([z.string().min(1), z.number().int().positive()]),
+});
+
+// Redespliegue v3 en dos fases: la fase 1 (retiro y swap) ya se minó.
+const redeployWithdrawnSchema = z.object({
+  action: z.enum(['modify-range', 'rebalance']),
+  network: z.string().min(1),
+  version: z.literal('v3'),
+  walletAddress: z.string().min(1),
+  positionIdentifier: z.union([z.string().min(1), z.number().int().positive()]),
+  tickLower: z.number().int(),
+  tickUpper: z.number().int(),
+  slippageBps: z.number().int().min(1).max(5000),
+  txHashes: z.array(z.string().regex(/^0x[0-9a-fA-F]{64}$/)).min(1).max(10),
+});
+
+// Fase 2: el slippage es opcional (por defecto, el de la fase 1).
+const redeployPrepareMintSchema = z.object({
+  slippageBps: z.number().int().min(1).max(5000).optional(),
+});
+
+// Fase 2: el hash del mint se guarda en cuanto se envía, antes de minarse.
+const redeployMintSentSchema = z.object({
+  txHash: z.string().regex(/^0x[0-9a-fA-F]{64}$/),
 });
 
 const positionActionFinalizeSchema = z.object({
@@ -257,6 +286,9 @@ const smartCreateFundingPlanSchema = z.object({
 
 module.exports = {
   slippageBpsField,
+  redeployWithdrawnSchema,
+  redeployPrepareMintSchema,
+  redeployMintSentSchema,
   createProtectedPoolSchema,
   scanPoolsSchema,
   claimFeesPrepareSchema,

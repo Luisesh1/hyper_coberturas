@@ -33,6 +33,13 @@ class NotFoundError extends AppError {
   }
 }
 
+/** El estado actual no permite la operación (409): el texto llega a la persona. */
+class ConflictError extends AppError {
+  constructor(message, { code = 'CONFLICT', details = null } = {}) {
+    super(message, { status: 409, code, details });
+  }
+}
+
 class ExternalServiceError extends AppError {
   constructor(message, details = null) {
     super(message, { status: 502, code: 'EXTERNAL_SERVICE_ERROR', details });
@@ -98,4 +105,5 @@ module.exports = {
   RunnerRequeueError,
   BacktestBusyError,
   JobAbortedError,
+  ConflictError,
 };

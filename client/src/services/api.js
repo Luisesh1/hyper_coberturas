@@ -293,6 +293,23 @@ export const uniswapApi = {
     request('POST', `/uniswap/${action}/prepare`, payload, { timeoutMs: 120_000 }),
   finalizePositionAction: (action, payload) =>
     request('POST', `/uniswap/${action}/finalize`, payload, { timeoutMs: 30_000 }),
+  // Redespliegue v3 en dos fases: la fase 1 minada se registra, la fase 2
+  // (mint) se prepara con el precio de ese momento, o se abandona.
+  recordRedeployWithdrawn: (payload) => request('POST', '/uniswap/redeploys', payload, { timeoutMs: 120_000 }),
+  listRedeploys: ({ walletAddress } = {}) => request(
+    'GET',
+    `/uniswap/redeploys${walletAddress ? `?walletAddress=${encodeURIComponent(walletAddress)}` : ''}`
+  ),
+  prepareRedeployMint: (id, { slippageBps } = {}) => request(
+    'POST',
+    `/uniswap/redeploys/${id}/prepare-mint`,
+    slippageBps ? { slippageBps } : {},
+    { timeoutMs: 120_000 }
+  ),
+  abandonRedeploy: (id) => request('POST', `/uniswap/redeploys/${id}/abandon`, {}),
+  // En cuanto la wallet devuelve el hash del mint: así un reintento nunca
+  // prepara un segundo mint.
+  markRedeployMintSent: (id, txHash) => request('POST', `/uniswap/redeploys/${id}/mint-sent`, { txHash }),
   prepareIncreaseLiquidity: (payload) => request('POST', '/uniswap/increase-liquidity/prepare', payload),
   finalizeIncreaseLiquidity: (payload) => request('POST', '/uniswap/increase-liquidity/finalize', payload, { timeoutMs: 240_000 }),
   prepareDecreaseLiquidity: (payload) => request('POST', '/uniswap/decrease-liquidity/prepare', payload),

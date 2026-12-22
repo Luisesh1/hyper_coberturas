@@ -603,6 +603,8 @@ async function getV3PoolContext({
   return {
     poolExists: true,
     poolAddress: ethers.getAddress(poolAddress),
+    // Centro de la banda de mínimos del mint de crear pool (prepare-v3).
+    sqrtPriceX96: String(slot0.sqrtPriceX96 ?? slot0[0]),
     tickSpacing: Number(tickSpacing),
     hooks: null,
     poolId: null,
@@ -1240,7 +1242,12 @@ async function quoteFeeTier({ provider, quoter, poolAddress, tokenIn, tokenOut, 
       sqrtPriceLimitX96: 0n,
     });
     const expectedOutRaw = BigInt(quoted?.amountOut ?? quoted?.[0] ?? 0n);
-    if (expectedOutRaw > 0n) return { expectedOutRaw, quoteSource: 'quoter' };
+    // Dónde queda el precio del pool tras este swap: el mint que va detrás,
+    // si es en este mismo pool, centra en él la banda de sus mínimos.
+    const after = quoted?.sqrtPriceX96After ?? quoted?.[1] ?? null;
+    if (expectedOutRaw > 0n) {
+      return { expectedOutRaw, quoteSource: 'quoter', sqrtPriceX96After: after != null ? BigInt(after) : null };
+    }
   }
 
   const spot = await readPoolSpotPrice({ provider, poolAddress, tokenIn, tokenOut });
@@ -1251,7 +1258,7 @@ async function quoteFeeTier({ provider, quoter, poolAddress, tokenIn, tokenOut, 
     ? amountIn * spot.poolPrice * feeRate
     : (amountIn / spot.poolPrice) * feeRate;
   if (!Number.isFinite(expectedOutValue) || expectedOutValue <= 0) return null;
-  return { expectedOutRaw: toRawAmount(expectedOutValue, tokenOut.decimals), quoteSource: 'spot' };
+  return { expectedOutRaw: toRawAmount(expectedOutValue, tokenOut.decimals), quoteSource: 'spot', sqrtPriceX96After: null };
 }
 
 /**
@@ -1339,6 +1346,7 @@ async function resolveBestDirectRoute({
     expectedOut: ethers.formatUnits(bestRoute.expectedOutRaw, tokenOut.decimals),
     currentPrice: spot ? Number(spot.poolPrice.toFixed(6)) : null,
     quoteSource: bestRoute.quoteSource,
+    sqrtPriceX96After: bestRoute.sqrtPriceX96After ?? null,
   };
 }
 
@@ -1391,6 +1399,7 @@ async function resolveBestRoute({
         amountOutMinimumRaw,
         currentPrice: direct.currentPrice,
         quoteSource: direct.quoteSource,
+        sqrtPriceX96After: direct.sqrtPriceX96After ?? null,
       }],
       expectedOutRaw: direct.expectedOutRaw,
       expectedOut: direct.expectedOut,
@@ -1445,6 +1454,7 @@ async function resolveBestRoute({
             expectedOut: leg1.expectedOut,
             amountOutMinimumRaw: leg1MinOutRaw,
             currentPrice: leg1.currentPrice,
+            sqrtPriceX96After: leg1.sqrtPriceX96After ?? null,
           },
           {
             tokenIn: pivot,
@@ -1456,6 +1466,7 @@ async function resolveBestRoute({
             expectedOut: leg2.expectedOut,
             amountOutMinimumRaw: leg2MinOutRaw,
             currentPrice: leg2.currentPrice,
+            sqrtPriceX96After: leg2.sqrtPriceX96After ?? null,
           },
         ],
         expectedOutRaw: leg2.expectedOutRaw,
@@ -1596,6 +1607,7 @@ function buildSwapPlanEntries({ route, asset, targetToken, planToken0, wrappedNa
       estimatedSlippageBps: Number(maxSlippageBps),
       direction: isLastHop && targetToken.address.toLowerCase() === planToken0.address.toLowerCase() ? 'to_token0' : isLastHop ? 'to_token1' : 'hop',
       currentPrice: hop.currentPrice,
+      sqrtPriceX96AfterRaw: hop.sqrtPriceX96After != null ? hop.sqrtPriceX96After.toString() : null,
       wrapToken: isFirstHop && asset.isNative && wrappedNative ? wrappedNative : null,
       hopIndex,
       hopCount: route.hops.length,

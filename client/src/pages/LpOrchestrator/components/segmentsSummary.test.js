@@ -8,6 +8,8 @@ describe('closeReasonLabel', () => {
     expect(closeReasonLabel('manual_rerange')).toBe('Ajuste manual');
     expect(closeReasonLabel('capital_change')).toBe('Cambio de capital');
     expect(closeReasonLabel('lp_closed')).toBe('LP cerrado');
+    // Redespliegue v3 que nadie terminó: el LP se retiró y no hubo nuevo.
+    expect(closeReasonLabel('redeploy_abandoned')).toBe('Redespliegue sin LP nuevo');
     expect(closeReasonLabel('policy_change')).toBe('Cambio de cobertura');
     expect(closeReasonLabel('unknown')).toBe('Sin registrar');
   });
