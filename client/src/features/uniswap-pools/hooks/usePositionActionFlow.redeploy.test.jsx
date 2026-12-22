@@ -168,9 +168,12 @@ describe('usePositionActionFlow · redespliegue v3 en dos fases', () => {
     expect(result.current.error).toMatch(/slippage/);
     expect(result.current.canResume).toBe(true);
 
+    // El aviso pide subir el slippage: el reintento lo lleva.
+    act(() => { result.current.setFormState((prev) => ({ ...prev, slippageBps: '300' })); });
     await act(async () => { await result.current.handlePrepare(); });
     expect(uniswapApi.preparePositionAction).not.toHaveBeenCalled();
     expect(uniswapApi.prepareRedeployMint).toHaveBeenCalledTimes(2);
+    expect(uniswapApi.prepareRedeployMint).toHaveBeenLastCalledWith(5, { slippageBps: 300 });
     expect(result.current.step).toBe(POSITION_ACTION_STEP.REVIEW);
   });
 

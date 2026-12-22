@@ -300,7 +300,12 @@ export const uniswapApi = {
     'GET',
     `/uniswap/redeploys${walletAddress ? `?walletAddress=${encodeURIComponent(walletAddress)}` : ''}`
   ),
-  prepareRedeployMint: (id) => request('POST', `/uniswap/redeploys/${id}/prepare-mint`, {}, { timeoutMs: 120_000 }),
+  prepareRedeployMint: (id, { slippageBps } = {}) => request(
+    'POST',
+    `/uniswap/redeploys/${id}/prepare-mint`,
+    slippageBps ? { slippageBps } : {},
+    { timeoutMs: 120_000 }
+  ),
   abandonRedeploy: (id) => request('POST', `/uniswap/redeploys/${id}/abandon`, {}),
   prepareIncreaseLiquidity: (payload) => request('POST', '/uniswap/increase-liquidity/prepare', payload),
   finalizeIncreaseLiquidity: (payload) => request('POST', '/uniswap/increase-liquidity/finalize', payload, { timeoutMs: 240_000 }),

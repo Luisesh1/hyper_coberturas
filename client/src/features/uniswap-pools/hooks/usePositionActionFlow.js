@@ -185,11 +185,13 @@ export function usePositionActionFlow({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [execution.state]);
 
-  const prepareMint = useCallback(async (row) => {
+  const prepareMint = useCallback(async (row, { slippageBps } = {}) => {
     setStep(POSITION_ACTION_STEP.PREPARING);
     setError(null);
     try {
-      const data = await uniswapApi.prepareRedeployMint(row.id);
+      const data = slippageBps
+        ? await uniswapApi.prepareRedeployMint(row.id, { slippageBps })
+        : await uniswapApi.prepareRedeployMint(row.id);
       setPrepareData(data);
       executionResetRef.current?.();
       setStep(POSITION_ACTION_STEP.REVIEW);
@@ -229,7 +231,12 @@ export function usePositionActionFlow({
       setError(null);
       return recordPhase1(pendingRecord);
     }
-    if (redeploy) return prepareMint(redeploy);
+    if (redeploy) {
+      // Reintento tras un mint revertido: con el slippage que haya elegido
+      // la persona en el campo (el aviso del revert pide subirlo).
+      const bps = Number(formState?.slippageBps);
+      return prepareMint(redeploy, Number.isInteger(bps) && bps >= 1 && bps <= 5000 ? { slippageBps: bps } : {});
+    }
     setStep(POSITION_ACTION_STEP.PREPARING);
     setError(null);
     try {
