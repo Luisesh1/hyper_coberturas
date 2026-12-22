@@ -9,7 +9,7 @@
 
 const logger = require('./logger.service');
 const config = require('../config');
-const { getTrackedPositionSize } = require('./hedge.state');
+const { getTrackedPositionSize, midForAsset } = require('./hedge.state');
 
 const cycleMethods = {
   async _resetAfterCycle(hedge, closePrice, closeTime) {
@@ -109,7 +109,7 @@ const cycleMethods = {
     }
 
     const mids = await this.hl.getAllMids().catch((err) => { logger.warn('getAllMids failed', { hedgeId: hedge?.id, asset: hedge?.asset, error: err.message }); return null; });
-    const approxClosePrice = mids ? parseFloat(mids[hedge.asset]) : null;
+    const approxClosePrice = mids ? parseFloat(midForAsset(mids, hedge.asset)) : null;
     const trackedSize = getTrackedPositionSize(hedge);
 
     let approxPnl = null;

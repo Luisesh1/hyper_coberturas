@@ -1002,34 +1002,198 @@ test('4e: una lectura de posicion fallida con short conocido no cierra ni desact
   const result = await svc.requestDeactivate(row);
 
   assert.equal(result.status, 'deactivation_pending');
-  assert.equal(result.positionMissingConsecutiveCount, 1);
-  assert.ok(result.positionMissingSince > 0);
-  assert.equal(result.lastPositionReadSource, 'missing_unconfirmed_after_retry');
-  assert.equal(result.lastError, 'Lectura de posición no confirmada; se reintenta cierre antes de desactivar.');
+  // Bug 1: el fallo no cuenta como lectura sin posicion (antes: contador 1 y
+  // 'missing_unconfirmed_after_retry', y al segundo intento desactivaba).
+  assert.equal(result.positionMissingConsecutiveCount ?? 0, 0);
+  assert.equal(result.lastPositionReadSource, 'position_read_failed');
+  assert.equal(result.lastError, 'No se pudo leer la posición en Hyperliquid; no se desactiva hasta poder comprobar que el short está cerrado.');
   assert.deepEqual(row.strategyState, result);
   assert.deepEqual(ex.orders, []);
   assert.equal(row.status, 'active');
   assert.equal(writes.deactivate.length, 0);
 });
 
-test('4e: con la lectura fallando en dos ticks seguidos, hoy desactiva como si no hubiera short', async (t) => {
+// Bug 1 (4e): un error de lectura nunca cuenta como "no hay posicion". Antes, dos
+// lecturas fallidas seguidas confirmaban la ausencia y la fila quedaba inactiva
+// con el short abierto en Hyperliquid, sin nadie que lo gestionara.
+function unreadable(svc, ex) {
+  // Sin red en las pruebas: la relectura del LP no sale a la cadena.
+  svc._refreshProtectionTruth = async () => null;
+  const real = ex.hl.getPosition;
+  let failing = true;
+  ex.hl.getPosition = async (...args) => {
+    if (failing) throw new Error('ETIMEDOUT');
+    return real(...args);
+  };
+  return { restore: () => { failing = false; } };
+}
+
+for (const lastActualQty of [0.5, 0]) {
+  test(`4e bug 1: con la lectura fallando en cada intento, la desactivacion nunca da el short por cerrado (lastActualQty=${lastActualQty})`, async (t) => {
+    t.mock.method(timeInRangeService, 'computeIncrementalRangeMetrics', async () => null);
+    const row = pool({ status: 'healthy', lastActualQty });
+    const ex = fakeExchange(0.5);
+    const { svc, writes } = recordingService(row, ex);
+    const reads = unreadable(svc, ex);
+
+    await svc.requestDeactivate(row);
+    for (let i = 0; i < 3; i += 1) await svc.evaluateProtection(row);
+
+    assert.equal(row.status, 'active', 'sigue pendiente: el short puede seguir abierto');
+    assert.equal(writes.deactivate.length, 0);
+    assert.deepEqual(ex.orders, []);
+    assert.equal(ex.szi, -0.5);
+    assert.equal(row.strategyState.status, 'deactivation_pending');
+    assert.equal(row.strategyState.lastPositionReadSource, 'position_read_failed');
+    assert.equal(row.strategyState.positionMissingConsecutiveCount ?? 0, 0, 'un fallo de lectura no cuenta como ausencia');
+    assert.ok(row.deactivationRequestedAt > 0, 'la peticion sigue en pie');
+
+    // Con la lectura de vuelta, el siguiente intento cierra el short y desactiva.
+    reads.restore();
+    await svc.evaluateProtection(row);
+    assert.deepEqual(ex.orders.map((o) => o.kind), ['close']);
+    assert.equal(ex.szi, 0);
+    assert.equal(row.status, 'inactive');
+  });
+}
+
+test('4e bug 1: si la observacion de la posicion revienta, la desactivacion queda pendiente', async (t) => {
   t.mock.method(timeInRangeService, 'computeIncrementalRangeMetrics', async () => null);
   const row = pool({ status: 'healthy', lastActualQty: 0.5 });
   const ex = fakeExchange(0.5);
-  const { svc } = recordingService(row, ex);
-  ex.hl.getPosition = async () => { throw new Error('ETIMEDOUT'); };
+  const { svc, writes } = recordingService(row, ex);
+  svc._observeHedgePosition = async () => { throw new Error('boom'); };
 
-  await svc.requestDeactivate(row);
-  await svc.evaluateProtection(row);
+  const result = await svc.requestDeactivate(row);
 
-  // Comportamiento actual: un fallo de lectura cuenta como "sin posicion" y a
-  // las dos lecturas la ausencia se da por confirmada.
-  assert.equal(row.status, 'inactive');
+  assert.equal(result.status, 'deactivation_pending');
+  assert.equal(row.status, 'active');
+  assert.equal(writes.deactivate.length, 0);
   assert.deepEqual(ex.orders, []);
-  assert.equal(ex.szi, -0.5, 'el short queda abierto sobre una fila inactiva');
 });
 
-test.todo('4e: un error al leer la posicion no deberia confirmar la ausencia del short en la desactivacion (deja el short huerfano)');
+test('4e bug 1: la posicion ilegible se avisa una vez por intervalo, no en cada intento', async (t) => {
+  t.mock.method(timeInRangeService, 'computeIncrementalRangeMetrics', async () => null);
+  let now = 1_800_000_000_000;
+  t.mock.method(Date, 'now', () => now);
+  const sent = [];
+  const warned = [];
+  const row = pool({ status: 'healthy', lastActualQty: 0.5 });
+  const ex = fakeExchange(0.5);
+  const { svc } = recordingService(row, ex, {
+    telegramRegistry: { getOrCreate: async () => ({ enabled: true, notifyDeltaNeutralBlock: async (p) => { sent.push(p.blockType); } }) },
+  });
+  svc.logger = { info() {}, error() {}, warn(msg) { warned.push(msg); } };
+  unreadable(svc, ex);
+
+  await svc.requestDeactivate(row);
+  for (let i = 0; i < 3; i += 1) { now += 30_000; await svc.evaluateProtection(row); }
+  await new Promise((resolve) => { setImmediate(resolve); });
+  assert.deepEqual(sent, ['position_unreadable']);
+  assert.equal(warned.filter((m) => m === 'delta_neutral_position_unreadable').length, 1);
+
+  now += 15 * 60_000;
+  await svc.evaluateProtection(row);
+  await new Promise((resolve) => { setImmediate(resolve); });
+  assert.deepEqual(sent, ['position_unreadable', 'position_unreadable'], 'pasado el intervalo, otro aviso');
+  assert.equal(warned.filter((m) => m === 'delta_neutral_position_unreadable').length, 2);
+});
+
+// La duda de la revision: con la ausencia "confirmada" por lecturas fallidas, una
+// evaluacion normal podria abrir un segundo short encima del que hay. No lo abre:
+// _executeRebalance relee la posicion justo antes de la orden y esa lectura, si
+// falla, corta (lanza) sin enviar nada. Pero la fila si se creia plana
+// (lastActualQty 0, status tracking); con la misma regla ahora se queda en espera.
+test('4e bug 1: una evaluacion normal con la lectura fallando no abre nada ni da el short por cerrado', async (t) => {
+  t.mock.method(timeInRangeService, 'computeIncrementalRangeMetrics', async () => null);
+  const row = pool({ status: 'healthy', lastActualQty: 0.5, pendingForceReason: 'segment_opened', executionIntent: 'live', policyVersion: 'net_profit_v2' });
+  const ex = fakeExchange(0.5);
+  const svc = service(row, ex);
+  unreadable(svc, ex);
+
+  for (let i = 0; i < 3; i += 1) await svc.evaluateProtection(row).catch(() => null);
+
+  assert.deepEqual(ex.orders, []);
+  assert.equal(row.strategyState.lastActualQty, 0.5, 'no se da por plana');
+  assert.equal(row.strategyState.status, 'reconciling');
+  assert.equal(row.strategyState.positionMissingConsecutiveCount ?? 0, 0);
+});
+
+// Revision money-path m-2: primera lectura vacia y limpia, la relectura falla.
+// Sin la rama `second.error` esa relectura fallida contaba como segunda
+// ausencia y, con una ya acumulada, confirmaba "no hay short".
+test('money-path m-2: primera lectura vacia y la relectura falla: posicion desconocida, el contador no avanza', async () => {
+  const row = pool({ status: 'healthy', lastActualQty: 0.5, positionMissingConsecutiveCount: 1, positionMissingSince: 123 });
+  const ex = fakeExchange(0);
+  const svc = service(row, ex);
+  let reads = 0;
+  const hl = {
+    ...ex.hl,
+    getPosition: async () => {
+      reads += 1;
+      if (reads === 1) return null;
+      throw new Error('ETIMEDOUT');
+    },
+  };
+
+  const obs = await svc._observeHedgePosition({ protection: row, hl, strategyState: row.strategyState });
+
+  assert.equal(reads, 2);
+  assert.equal(obs.positionUnknown, true);
+  assert.equal(obs.positionMissingConfirmed, false);
+  assert.equal(obs.positionMissingConsecutiveCount, 1, 'la relectura fallida no suma una ausencia');
+  assert.equal(obs.positionMissingSince, 123);
+  assert.equal(obs.effectiveActualQty, 0.5, 'se mantiene la ultima cantidad conocida');
+  assert.equal(obs.lastPositionReadSource, 'position_read_failed');
+});
+
+// Revision I-1: la posicion ilegible no pone la fila en el lazo rapido. Solo la
+// posicion esta en duda, no el LP: sin `truthPending` la fila sigue en la
+// cadencia normal (fullEvalMs) y no pide una relectura urgente del LP en cada
+// vuelta mientras dure la caida de Hyperliquid.
+test('I-1: con la posicion ilegible la evaluacion espera sin marcar truthPending (cadencia normal)', async (t) => {
+  t.mock.method(timeInRangeService, 'computeIncrementalRangeMetrics', async () => null);
+  const row = pool({ status: 'healthy', lastActualQty: 0.5, pendingForceReason: 'segment_opened', executionIntent: 'live', policyVersion: 'net_profit_v2' });
+  const ex = fakeExchange(0.5);
+  const svc = service(row, ex);
+  unreadable(svc, ex);
+  const truthReasons = [];
+  svc._refreshProtectionTruth = async (_p, opts = {}) => { truthReasons.push(opts.reason); return null; };
+
+  for (let i = 0; i < 3; i += 1) await svc.evaluateProtection(row).catch(() => null);
+
+  assert.deepEqual(ex.orders, []);
+  assert.equal(row.strategyState.status, 'reconciling');
+  assert.equal(row.strategyState.lastDecisionReason, 'position_unconfirmed');
+  assert.notEqual(row.strategyState.truthPending, true, 'la posicion ilegible no es una duda del LP');
+  assert.ok(!truthReasons.some((r) => String(r).startsWith('truth_pending')), `sin relectura urgente por truthPending: ${truthReasons.join(',')}`);
+
+  // El gate del tick: recien evaluada, la fila no vuelve a tocar hasta fullEvalMs.
+  // (Sin la senal forzada del tramo, que tiene su propio motivo para ir rapido.)
+  svc.lastEvalAt.set(row.id, Date.now());
+  svc._getHybridMarketContext = async () => null;
+  const settled = { ...row, strategyState: { ...row.strategyState, pendingForceReason: null } };
+  assert.equal(await svc._tickProtection(settled), null, 'no entra en el lazo de 2 s');
+});
+
+test('I-1: una ausencia limpia sin confirmar si sigue pidiendo la relectura rapida', async (t) => {
+  t.mock.method(timeInRangeService, 'computeIncrementalRangeMetrics', async () => null);
+  const row = pool({ status: 'healthy', lastActualQty: 0.5, pendingForceReason: 'segment_opened', executionIntent: 'live', policyVersion: 'net_profit_v2' });
+  const ex = fakeExchange(0);
+  const svc = service(row, ex);
+  svc._refreshProtectionTruth = async () => null;
+  const real = ex.hl.getPosition;
+  let reads = 0;
+  // Primera lectura vacia y limpia; la relectura del mismo tick, tambien. La
+  // confirmacion necesita dos evaluaciones: en la primera queda sin confirmar.
+  ex.hl.getPosition = async (...args) => { reads += 1; return real(...args); };
+
+  await svc.evaluateProtection(row).catch(() => null);
+
+  assert.ok(reads > 0);
+  assert.equal(row.strategyState.positionMissingConsecutiveCount, 1);
+  assert.equal(row.strategyState.truthPending, true, 'el camino de siempre no cambia');
+});
 
 test('4e: con la cantidad ya leida (contexto de la evaluacion) cierra esa cantidad sin releer antes', async (t) => {
   t.mock.method(timeInRangeService, 'computeIncrementalRangeMetrics', async () => null);
@@ -1050,7 +1214,9 @@ test('4e: con la cantidad ya leida (contexto de la evaluacion) cierra esa cantid
   assert.equal(result.status, 'inactive');
 });
 
-test('4e: con los fills cacheados de hace menos de 30 s, el PnL del cierre no se reconcilia', async (t) => {
+// Bug 2 (4e): la cache de fills (30 s) se invalida justo tras cerrar el short,
+// como tras un rebalanceo. Antes el fill del cierre no entraba en la contabilidad.
+test('4e bug 2: con los fills cacheados de hace menos de 30 s, el PnL del cierre si se reconcilia', async (t) => {
   t.mock.method(timeInRangeService, 'computeIncrementalRangeMetrics', async () => null);
   const row = pool({ status: 'healthy', lastActualQty: 0.5 });
   const ex = fakeExchange(0.5);
@@ -1062,11 +1228,46 @@ test('4e: con los fills cacheados de hace menos de 30 s, el PnL del cierre no se
   await svc.requestDeactivate(row);
 
   assert.equal(row.status, 'inactive');
-  assert.equal(row.strategyState.hedgeRealizedPnlUsd, 0, 'comportamiento actual: el fill del cierre (-12,5) no entra');
-  assert.equal(row.strategyState.lastReconciledFillsAt ?? null, null);
+  assert.equal(row.strategyState.hedgeRealizedPnlUsd, -12.5, 'el fill del cierre entra');
+  assert.equal(row.strategyState.executionFeesUsd, 0.8);
+  assert.ok(row.strategyState.lastReconciledFillsAt > 0);
 });
 
-test.todo('4e: la desactivacion deberia invalidar la cache de fills tras cerrar el short, como hace la ejecucion de rebalanceos');
+test('4e bug 2: forceCloseHedge tambien reconcilia el fill del cierre con la cache llena', async (t) => {
+  t.mock.method(timeInRangeService, 'computeIncrementalRangeMetrics', async () => null);
+  const row = pool({ status: 'healthy', lastActualQty: 0.5 });
+  const ex = fakeExchange(0.5);
+  const { svc } = recordingService(row, ex);
+  ex.hl.getUserFills = async () => (ex.szi === 0 ? [closeFill(Date.now())] : []);
+  await svc._getUserFillsCached(ex.hl, row);
+
+  const result = await svc.forceCloseHedge(row);
+
+  assert.equal(result.closed, true);
+  assert.equal(row.strategyState.hedgeRealizedPnlUsd, -12.5);
+  assert.equal(row.strategyState.executionFeesUsd, 0.8);
+});
+
+// Revision money-path m-1: sin poder leer la posicion, force-close no responde
+// "no hay posicion" (la persona creeria que esta plano con el short abierto).
+for (const status of ['inactive', 'active']) {
+  test(`money-path m-1: forceCloseHedge con la lectura fallando responde que no se pudo leer, no "sin posicion" (${status})`, async (t) => {
+    t.mock.method(timeInRangeService, 'computeIncrementalRangeMetrics', async () => null);
+    const row = { ...pool({ status: 'healthy', lastActualQty: 0.5 }), status };
+    const ex = fakeExchange(0.5);
+    const { svc, writes } = recordingService(row, ex);
+    ex.hl.getPosition = async () => { throw new Error('ETIMEDOUT'); };
+
+    const result = await svc.forceCloseHedge(row).catch((err) => err);
+
+    assert.ok(result instanceof Error, `no debe resolver: ${JSON.stringify(result)}`);
+    assert.equal(result.status, 409);
+    assert.equal(result.code, 'POSITION_UNREADABLE');
+    assert.match(result.message, /No se pudo leer la posición/);
+    assert.deepEqual(ex.orders, []);
+    assert.equal(writes.deactivate.length, 0, 'no se desactiva sin saber si hay short');
+  });
+}
 
 // _tickProtection: que evalua el lazo de produccion y con que motivo.
 

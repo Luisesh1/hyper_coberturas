@@ -437,3 +437,80 @@ test('dynamic service: si la cobertura se abre mientras espera el retarget, la r
   assert.notEqual(savedStates.at(-1)?.payload?.dynamicState?.phase, 'paused');
   assert.equal(JSON.stringify(savedStates).includes('paused'), false);
 });
+
+// Revision I-3: si reanclar una cobertura abierta falla (p. ej. no se pudo
+// cancelar el SL viejo), el motor reintenta en pasadas posteriores con espera
+// creciente y solo pausa (reconciliation_failed) tras agotar los intentos.
+function failingReanchorSetup(t) {
+  let now = 1_800_000_000_000;
+  t.mock.method(Date, 'now', () => now);
+  const savedStates = [];
+  const calls = [];
+  const protection = buildProtection({
+    liveHedges: { downside: { status: 'open_protected', slOid: 77, exitPrice: 90.03 } },
+  });
+  const service = buildService(protection, calls, savedStates);
+  const control = { fail: true };
+  const base = service.hedgeRegistry;
+  service.hedgeRegistry = {
+    getOrCreate: async () => {
+      const svc = await base.getOrCreate();
+      const reanchor = svc.updateOpenHedgeDynamicAnchor;
+      svc.updateOpenHedgeDynamicAnchor = async (id, payload) => {
+        if (control.fail) {
+          calls.push({ type: 'reanchor_failed', id });
+          throw new Error('No se pudo cancelar el stop actual: rate limited');
+        }
+        return reanchor(id, payload);
+      };
+      return svc;
+    },
+  };
+  const pass = async (advanceMs = 0) => {
+    now += advanceMs;
+    await service.evaluateProtection(protection, { BTC: 100 });
+    const last = savedStates.at(-1)?.payload?.dynamicState;
+    if (last) protection.dynamicState = last;
+    return protection.dynamicState;
+  };
+  const attempts = () => calls.filter((c) => c.type === 'reanchor_failed' || c.type === 'reanchor').length;
+  return { protection, calls, control, pass, attempts };
+}
+
+test('I-3: un reanclaje fallido no pausa para siempre: espera y reintenta en una pasada posterior', async (t) => {
+  const { protection, control, pass, attempts } = failingReanchorSetup(t);
+
+  let state = await pass();
+  assert.equal(attempts(), 1);
+  assert.notEqual(state.phase, 'paused', 'un fallo suelto no pausa');
+  assert.equal(state.recoveryStatus, 'reconciliation_retry');
+  assert.equal(state.reconcileFailures, 1);
+
+  state = await pass(1_000);
+  assert.equal(attempts(), 1, 'dentro de la espera no reintenta (sin bucle apretado)');
+
+  control.fail = false;
+  state = await pass(10 * 60_000);
+  assert.equal(attempts(), 2, 'pasada la espera reintenta');
+  assert.equal(protection._liveHedges.downside.exitPrice, 90.045);
+  assert.equal(state.phase, 'neutral');
+  assert.equal(state.recoveryStatus, null);
+  assert.equal(state.reconcileFailures ?? null, null, 'el exito limpia el contador');
+  assert.equal(state.reconcileRetryAt ?? null, null);
+});
+
+test('I-3: tras agotar los reintentos pausa con reconciliation_failed', async (t) => {
+  const { pass, attempts } = failingReanchorSetup(t);
+
+  let state;
+  for (let i = 0; i < 20 && state?.phase !== 'paused'; i += 1) {
+    state = await pass(60 * 60_000);
+  }
+
+  assert.equal(state.phase, 'paused');
+  assert.equal(state.recoveryStatus, 'reconciliation_failed');
+  const tries = attempts();
+  assert.ok(tries >= 2 && tries <= 6, `reintentos acotados: ${tries}`);
+  await pass(60 * 60_000);
+  assert.equal(attempts(), tries, 'en pausa ya no reintenta el regimen');
+});

@@ -1382,23 +1382,76 @@ test('SL pendiente: una posicion mayor a la esperada detiene la cobertura sin po
   assert.deepEqual(log.sls, []);
 });
 
-test('SL pendiente: de las entradas que sigan vivas conserva la primera y cancela el resto', async () => {
-  const entry = (oid) => ({ oid, coin: 'BTC', side: 'A', sz: '0.00771', reduceOnly: false });
+const leftoverEntry = (oid, overrides = {}) => ({ oid, coin: 'BTC', side: 'A', sz: '0.00771', reduceOnly: false, ...overrides });
+const ordersArgs = (orders) => ({ openOrders: orders, openOidSet: new Set(orders.map((o) => Number(o.oid))), openOrdersAvailable: true });
+
+test('4e bug 4: SL pendiente con la posicion abierta cancela toda entrada sobrante, tambien la primera', async () => {
   const { service, log } = pendingSlService({ getAllMids: async () => ({ BTC: '70000' }) });
   service._ensureStopLoss = async () => ({ placed: true, transitioned: true });
   const hedge = pendingSlHedge();
-  const args = (orders) => ({ openOrders: orders, openOidSet: new Set(orders.map((o) => o.oid)), openOrdersAvailable: true });
 
-  await service._monitorPendingSl(hedge, args([entry(444)]));
-  // Comportamiento actual: con la posicion ya abierta, una entrada sobrante del
-  // mismo tamano no se cancela (`keepFirstWhenNoKeepOid`).
-  assert.deepEqual(log.cancels, []);
+  await service._monitorPendingSl(hedge, ordersArgs([leftoverEntry(444)]));
+  assert.deepEqual(log.cancels, [444]);
 
-  await service._monitorPendingSl(hedge, args([entry(444), entry(445)]));
-  assert.deepEqual(log.cancels, [445]);
+  log.cancels.length = 0;
+  await service._monitorPendingSl(hedge, ordersArgs([leftoverEntry(444), leftoverEntry(445)]));
+  assert.deepEqual(log.cancels, [444, 445]);
 });
 
-test.todo('SL pendiente / open_protected: con la posicion ya abierta deberia cancelar toda entrada sobrante, no conservar la primera');
+test('4e bug 4: open_protected con la posicion abierta cancela toda entrada sobrante', async () => {
+  const { service, log } = pendingSlService({ getAllMids: async () => ({ BTC: '70000' }) });
+  const hedge = pendingSlHedge({ status: 'open_protected', slOid: 333 });
+  const sl = { oid: 333, coin: 'BTC', side: 'B', sz: '0.00771', reduceOnly: true };
+
+  await service._monitorOpenProtected(hedge, ordersArgs([leftoverEntry(444), sl]));
+
+  assert.deepEqual(log.cancels, [444], 'cancela la entrada y deja el SL');
+});
+
+test('4e bug 4: con la posicion abierta no cancela la entrada que es de otro hedge seguido', async () => {
+  const { service, log } = pendingSlService({ getAllMids: async () => ({ BTC: '70000' }) });
+  service._ensureStopLoss = async () => ({ placed: true, transitioned: true });
+  const hedge = pendingSlHedge();
+  const other = buildHedge({ id: 2, status: 'entry_pending', entryOid: 445 });
+  service.hedges.set(hedge.id, hedge);
+  service.hedges.set(other.id, other);
+
+  await service._monitorPendingSl(hedge, ordersArgs([leftoverEntry(444), leftoverEntry(445)]));
+
+  assert.deepEqual(log.cancels, [444]);
+});
+
+test('4e bug 4: la regla de coincidencia no cambia: otro tamano, otro lado, otro activo o reduce-only no se cancelan', async () => {
+  const { service, log } = pendingSlService({ getAllMids: async () => ({ BTC: '70000' }) });
+  service._ensureStopLoss = async () => ({ placed: true, transitioned: true });
+  const hedge = pendingSlHedge();
+
+  await service._monitorPendingSl(hedge, ordersArgs([
+    leftoverEntry(501, { sz: '0.01' }),
+    leftoverEntry(502, { side: 'B' }),
+    leftoverEntry(503, { coin: 'ETH' }),
+    leftoverEntry(504, { reduceOnly: true }),
+  ]));
+
+  assert.deepEqual(log.cancels, []);
+});
+
+test('4e bug 4: _placeEntryOrder con la posicion ya abierta cancela toda entrada sobrante salvo la de otro hedge', async () => {
+  const { service, log } = pendingSlService({ getAllMids: async () => ({ BTC: '70000' }) });
+  const hedge = buildHedge({ status: 'entry_pending', entryOid: null, openedAt: Date.now() - 60_000 });
+  const other = buildHedge({ id: 2, status: 'entry_pending', entryOid: 446 });
+  bindRealPlaceEntryOrder(service);
+  service._ensureEntryConfig = async () => {};
+  service.hedges.set(hedge.id, hedge);
+  service.hedges.set(other.id, other);
+  const sl = { oid: 333, coin: 'BTC', side: 'B', sz: '0.00771', reduceOnly: true };
+
+  const result = await service._placeEntryOrder(hedge, { openOrders: [leftoverEntry(444), leftoverEntry(445), leftoverEntry(446), sl], openOrdersAvailable: true });
+
+  assert.equal(result.reason, 'position_open');
+  assert.deepEqual(log.cancels, [444, 445]);
+  assert.deepEqual(log.orders, [], 'no coloca ninguna entrada nueva');
+});
 
 test('SL pendiente: si el SL ya aparece entre las ordenes abiertas, pasa a open_protected', async () => {
   const { service, calls, log } = pendingSlService();
@@ -1560,20 +1613,38 @@ test('onPriceUpdate ignora otro activo, estados en transicion y entradas sin ord
   assert.equal(exits, 0);
 });
 
-test('onPriceUpdate compara el activo tal cual llega: kPEPE no llega a un hedge KPEPE', async () => {
+// Bug 3 (4e): Hyperliquid manda `kPEPE` (allMids y WebSocket) y el hedge guarda
+// `KPEPE`. La comparacion y las busquedas en mids no dependen de mayusculas.
+test('onPriceUpdate compara el activo sin distinguir mayusculas: kPEPE llega a un hedge KPEPE', async () => {
   const { service } = createService();
   let rescues = 0;
   service._reconcileTriggeredEntry = async () => { rescues += 1; };
   service.hedges.set(1, buildHedge({ asset: 'KPEPE', entryPrice: 0.01, exitPrice: 0.011 }));
+  service.hedges.set(2, buildHedge({ id: 2, asset: 'PEPE', entryPrice: 0.01, exitPrice: 0.011 }));
 
   service.onPriceUpdate('kPEPE', 0.009);
   await settle();
 
-  assert.equal(rescues, 0, 'comportamiento actual: el WebSocket no rescata activos con minusculas');
-  assert.equal(service._lastPrices.get('KPEPE').price, 0.009, 'el precio si se guarda');
+  assert.equal(rescues, 1, 'solo el hedge de KPEPE, no el de PEPE');
+  assert.equal(service._lastPrices.get('KPEPE').price, 0.009);
 });
 
-test.todo('onPriceUpdate deberia comparar el activo sin distinguir mayusculas (kPEPE, kSHIB, kBONK) como ya hace _lastPrices');
+test('SL pendiente: el precio de mids se encuentra aunque Hyperliquid lo mande en minusculas (kPEPE)', async () => {
+  const { service } = pendingSlService({ getAllMids: async () => ({ kPEPE: '0.012' }) });
+  const hedge = pendingSlHedge({ asset: 'KPEPE', entryPrice: 0.01, exitPrice: 0.011, openPrice: 0.01 });
+
+  await service._monitorPendingSl(hedge, { openOrders: [], openOidSet: new Set(), openOrdersAvailable: true });
+
+  assert.equal(hedge.status, 'closing', 'con el precio ya pasado la salida cierra a mercado');
+});
+
+test('midForAsset: la clave exacta primero y, si no, sin distinguir mayusculas', () => {
+  const { midForAsset } = require('../src/services/hedge.state');
+  assert.equal(midForAsset({ kPEPE: '0.012', BTC: '1' }, 'KPEPE'), '0.012');
+  assert.equal(midForAsset({ BTC: '1' }, 'BTC'), '1');
+  assert.equal(midForAsset({ BTC: '1' }, 'ETH'), undefined);
+  assert.equal(midForAsset(null, 'BTC'), undefined);
+});
 
 test('onPriceUpdate: con la salida cruzada cancela el SL, pasa a closing y cierra reduceOnly', async () => {
   const { log, hl } = recordingHl({
@@ -1705,7 +1776,7 @@ test('onPriceUpdate: varios ticks seguidos con la entrada cruzada mandan una sol
 const updateLevels = {
   updateOpenHedgeExit: (service, id, exitPrice) => service.updateOpenHedgeExit(id, exitPrice),
   updateOpenHedgeDynamicAnchor: (service, id, exitPrice) => service.updateOpenHedgeDynamicAnchor(id, {
-    dynamicAnchorPrice: 70000, exitPrice, label: 'nuevo',
+    dynamicAnchorPrice: 70200, exitPrice, label: 'nuevo',
   }),
 };
 
@@ -1750,21 +1821,51 @@ for (const [name, update] of Object.entries(updateLevels)) {
     assert.deepEqual(statusesSeen, ['entry_filled_pending_sl', 'open_protected']);
   });
 
-  test(`${name}: si no puede cancelar el SL viejo falla sin poner otro`, async () => {
+  test(`4e bug 5: ${name}: si no puede cancelar el SL viejo falla sin poner otro y deja el nivel del SL vivo`, async () => {
     const { log, hl } = recordingHl({ cancelOrder: async () => { throw new Error('rate limited'); } });
-    const { service } = createService({ hlOverrides: hl });
+    const { service, events } = createService({ hlOverrides: hl });
     service._ensureEntryConfig = async () => {};
-    const hedge = buildHedge({ status: 'open_protected', entryOid: null, slOid: 333 });
+    const hedge = buildHedge({ status: 'open_protected', entryOid: null, slOid: 333, slPlacedAt: 1, error: 'viejo' });
     service.hedges.set(hedge.id, hedge);
 
     await assert.rejects(update(service, hedge.id, 71500), /No se pudo cancelar el stop actual: rate limited/);
 
     assert.equal(hedge.slOid, 333);
+    assert.equal(hedge.slPlacedAt, 1);
     assert.equal(hedge.status, 'open_protected');
     assert.deepEqual(log.sls, []);
-    // Comportamiento actual: el nivel en memoria ya es el nuevo aunque el SL del
-    // exchange siga en el viejo (y no se guarda).
+    // Memoria (y lo que el monitor guardara) = el SL que sigue en el exchange.
+    assert.equal(hedge.exitPrice, 71000);
+    assert.equal(hedge.dynamicAnchorPrice, 70000);
+    assert.equal(hedge.label, 'BTC Hedge');
+    assert.equal(hedge.error, 'viejo');
+    assert.equal(events.updated, 0);
+  });
+
+  test(`4e bug 5: ${name}: reintentar tras un cancel fallido termina igual que si hubiera ido bien a la primera`, async () => {
+    let failCancel = true;
+    const { log, hl } = recordingHl({ getPosition: async () => OPEN_SHORT, getOpenOrders: async () => [] });
+    const recordCancel = hl.cancelOrder;
+    hl.cancelOrder = async (assetIndex, oid) => {
+      if (failCancel) throw new Error('rate limited');
+      return recordCancel(assetIndex, oid);
+    };
+    const { service } = createService({ hlOverrides: hl });
+    service._ensureEntryConfig = async () => {};
+    const hedge = buildHedge({ status: 'open_protected', entryOid: null, slOid: 333, slPlacedAt: 1, positionSize: 0.00771 });
+    service.hedges.set(hedge.id, hedge);
+    service.hl.placeSL = async (order) => { log.sls.push(order); return 444; };
+
+    await assert.rejects(update(service, hedge.id, 71500));
+    failCancel = false;
+    await update(service, hedge.id, 71500);
+
+    assert.deepEqual(log.cancels, [333]);
+    assert.equal(log.sls.length, 1);
+    assert.equal(log.sls[0].triggerPx, '71500');
     assert.equal(hedge.exitPrice, 71500);
+    assert.equal(hedge.slOid, 444);
+    assert.equal(hedge.status, 'open_protected');
   });
 
   test(`${name}: un nivel invalido se rechaza antes de tocar nada`, async () => {
@@ -1780,4 +1881,30 @@ for (const [name, update] of Object.entries(updateLevels)) {
   });
 }
 
-test.todo('updateOpenHedgeExit/DynamicAnchor: si cancelar el SL viejo falla, el nivel en memoria deberia seguir siendo el del SL vivo');
+test('4e bug 5: si cancelar el SL falla, el motor dinamico ve la diferencia y vuelve a reanclar', async () => {
+  const { ProtectedPoolDynamicService } = require('../src/services/protected-pool-dynamic.service');
+  const engine = new ProtectedPoolDynamicService();
+  let failCancel = true;
+  const { log, hl } = recordingHl({ getPosition: async () => OPEN_SHORT, getOpenOrders: async () => [] });
+  const recordCancel = hl.cancelOrder;
+  hl.cancelOrder = async (assetIndex, oid) => {
+    if (failCancel) throw new Error('rate limited');
+    return recordCancel(assetIndex, oid);
+  };
+  const { service } = createService({ hlOverrides: hl });
+  service._ensureEntryConfig = async () => {};
+  const hedge = buildHedge({ status: 'open_protected', entryOid: null, slOid: 333, slPlacedAt: 1, positionSize: 0.00771 });
+  service.hedges.set(hedge.id, hedge);
+  service.hl.placeSL = async (order) => { log.sls.push(order); return 444; };
+
+  await assert.rejects(engine._reanchorOpenHedge(service, hedge, 70200, 71500, 'nuevo'));
+  failCancel = false;
+  const retried = await engine._reanchorOpenHedge(service, hedge, 70200, 71500, 'nuevo');
+
+  assert.equal(retried, true, 'no lo da por hecho tras el fallo');
+  assert.equal(hedge.dynamicAnchorPrice, 70200);
+  assert.equal(hedge.exitPrice, 71500);
+  assert.equal(hedge.slOid, 444);
+  assert.equal(log.sls[0].triggerPx, '71500');
+  assert.equal(await engine._reanchorOpenHedge(service, hedge, 70200, 71500, 'nuevo'), false, 'ya alineado: no repite');
+});

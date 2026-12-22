@@ -909,7 +909,15 @@ class HyperliquidService {
    */
   async getPosition(assetName) {
     const state = await this.getClearinghouseState(this.address);
-    const positions = state?.assetPositions || [];
+    // Un 200 sin la lista de posiciones no dice que no haya posicion: tomarlo
+    // como "plano" deja un short abierto por cerrado. Se lanza como cualquier
+    // lectura fallida y quien llama aplica su regla de posicion desconocida.
+    if (!Array.isArray(state?.assetPositions)) {
+      const err = new Error('Respuesta de Hyperliquid sin assetPositions: posicion ilegible');
+      err.code = 'POSITION_STATE_MALFORMED';
+      throw err;
+    }
+    const positions = state.assetPositions;
     const entry = positions.find(
       (p) => p.position?.coin?.toUpperCase() === assetName.toUpperCase()
     );
