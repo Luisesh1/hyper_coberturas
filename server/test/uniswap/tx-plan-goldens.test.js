@@ -228,41 +228,62 @@ if (UPDATE_GOLDEN) {
   }
 }
 
-// --- Mínimos según el slippage: comportamiento correcto, aún NO implementado --
+// --- Mínimos según el slippage ---------------------------------------------
 //
 // La auditoría encontró que el decrease v3, el mint del modify-range v3 y todo
-// decrease v4 se construyen con mínimos CERO: la tx se firma aunque el pool se
-// mueva en contra y la persona reciba mucho menos, ignorando el slippage que
-// eligió. Los goldens de arriba fijan ese comportamiento de hoy (amount*Min
-// "0"). Estos tests describen lo correcto -- cada mínimo es lo esperado menos
-// el slippage -- y fallan hoy; van como `todo` para no romper la suite hasta
-// que se corrijan los builders. Al corregirlos: quitar el `todo` y regenerar
-// los goldens a conciencia.
+// decrease v4 se firmaban con mínimos CERO, ignorando el slippage elegido.
+// Regla correcta (la del SDK de Uniswap): la tx revierte si y solo si el precio
+// del pool sale de ±s alrededor del precio con el que se construyó. Cada mínimo
+// es lo que llegaría de ese token en el borde de la banda que menos le da:
+// token0 en P·(1+s), token1 en P·(1−s). No es "lo esperado menos s": en
+// liquidez concentrada el reparto entre tokens se mueve mucho más que el precio.
+//
+// Aquí se recalcula en coma flotante, aparte de la aritmética exacta del
+// builder (src/services/uniswap/liquidity-amounts.js), y se compara con margen.
+// Solo cuenta el principal: el escenario tiene fees pendientes (tokensOwed en
+// v3, fees sin cobrar en v4) y no deben entrar en los mínimos.
 
 const TODO = 'mínimos en cero: ignora el slippage elegido (auditoría); pendiente de corregir los builders';
-const SLIPPAGE_TOLERANCE_BPS = 5; // redondeo de la estimación en coma flotante
+const FLOAT_TOLERANCE = 1e-9; // relativo; la aritmética exacta y la float coinciden mucho más
 
-/** Importes brutos que devuelve retirar `liquidity` al precio actual. */
-function expectedAmounts(liquidity) {
-  const sqrt = (tick) => Math.sqrt(1.0001 ** tick);
-  const current = Number(SQRT_PRICE_X96) / 2 ** 96;
-  const lower = sqrt(TICK_LOWER);
-  const upper = sqrt(TICK_UPPER);
-  const l = Number(liquidity);
-  return {
-    amount0: BigInt(Math.floor(l * ((upper - current) / (current * upper)))),
-    amount1: BigInt(Math.floor(l * (current - lower))),
-  };
+const sqrtAtTick = (tick) => Math.sqrt(1.0001 ** tick);
+const CURRENT_SQRT = Number(SQRT_PRICE_X96) / 2 ** 96;
+const s = SLIPPAGE_BPS / 10_000;
+const BAND = { lower: CURRENT_SQRT * Math.sqrt(1 - s), upper: CURRENT_SQRT * Math.sqrt(1 + s) };
+
+/** Importes de `liquidity` en [tickLower, tickUpper] al sqrtPrice `sqrtP` (float, unidades brutas). */
+function amountsAt(sqrtP, liquidity, tickLower = TICK_LOWER, tickUpper = TICK_UPPER) {
+  const lower = sqrtAtTick(tickLower);
+  const upper = sqrtAtTick(tickUpper);
+  const p = Math.min(Math.max(sqrtP, lower), upper);
+  return { amount0: liquidity * (1 / p - 1 / upper), amount1: liquidity * (p - lower) };
 }
 
-function assertSlippageFloor(label, min, expected) {
+/** Lo que cada mínimo debe valer al retirar `liquidity`: token0 en el borde alto, token1 en el bajo. */
+function decreaseBand(liquidity) {
+  const l = Number(liquidity);
+  return { amount0: amountsAt(BAND.upper, l).amount0, amount1: amountsAt(BAND.lower, l).amount1, expected: amountsAt(CURRENT_SQRT, l) };
+}
+
+/** Mint con los deseados fijos: en cada borde, la liquidez que dan y lo que esa liquidez usa. */
+function mintBand(desired0, desired1, tickLower, tickUpper) {
+  const lower = sqrtAtTick(tickLower);
+  const upper = sqrtAtTick(tickUpper);
+  const usedAt = (p) => {
+    const liquidity = Math.min(desired0 * (p * upper) / (upper - p), desired1 / (p - lower));
+    return amountsAt(p, liquidity, tickLower, tickUpper);
+  };
+  return { amount0: usedAt(BAND.upper).amount0, amount1: usedAt(BAND.lower).amount1 };
+}
+
+function assertBandMinimum(label, min, band, ceiling) {
   const minimum = BigInt(min);
-  assert.ok(expected > 0n, `${label}: el escenario debe esperar importe`);
-  assert.ok(minimum > 0n, `${label}: el mínimo es 0; con ${SLIPPAGE_BPS} bps debería rondar ${expected * BigInt(10_000 - SLIPPAGE_BPS) / 10_000n}`);
-  assert.ok(minimum <= expected, `${label}: el mínimo ${minimum} supera lo esperado ${expected}`);
+  assert.ok(band > 0, `${label}: el escenario debe esperar importe`);
+  assert.ok(minimum > 0n, `${label}: el mínimo es 0; con ${SLIPPAGE_BPS} bps debería ser ~${Math.floor(band)}`);
+  assert.ok(minimum <= BigInt(Math.ceil(ceiling)), `${label}: el mínimo ${minimum} supera lo esperado ${ceiling}`);
   assert.ok(
-    minimum * 10_000n >= expected * BigInt(10_000 - SLIPPAGE_BPS - SLIPPAGE_TOLERANCE_BPS),
-    `${label}: el mínimo ${minimum} queda por debajo de lo esperado ${expected} menos ${SLIPPAGE_BPS} bps`,
+    Math.abs(Number(minimum) - band) <= Math.max(2, band * FLOAT_TOLERANCE),
+    `${label}: el mínimo ${minimum} no es el importe en el borde de la banda (${band})`,
   );
 }
 
@@ -270,39 +291,34 @@ function signedOf(plan) {
   return snapshot(plan).signed;
 }
 
-test('v3 decrease: los mínimos salen del slippage', { todo: TODO }, async () => {
+function assertDecreaseMinimums(label, params, liquidity) {
+  const band = decreaseBand(liquidity);
+  assertBandMinimum(`${label} amount0Min`, params.amount0Min, band.amount0, band.expected.amount0);
+  assertBandMinimum(`${label} amount1Min`, params.amount1Min, band.amount1, band.expected.amount1);
+}
+
+test('v3 decrease: los mínimos son los importes en los bordes de la banda ±slippage', async () => {
   const [tx] = signedOf(await run('v3 decrease-liquidity 50%'));
-  const decrease = tx.call.calls.find((c) => c.fn === 'decreaseLiquidity').args.params;
-  const expected = expectedAmounts(V3_LIQUIDITY / 2n);
-  assertSlippageFloor('amount0Min', decrease.amount0Min, expected.amount0);
-  assertSlippageFloor('amount1Min', decrease.amount1Min, expected.amount1);
+  assertDecreaseMinimums('decrease', tx.call.calls.find((c) => c.fn === 'decreaseLiquidity').args.params, V3_LIQUIDITY / 2n);
 });
 
-test('v3 close-keep-assets: los mínimos del decrease salen del slippage', { todo: TODO }, async () => {
+test('v3 close-keep-assets: los mínimos del decrease salen de la banda y no cuentan las fees', async () => {
   const [tx] = signedOf(await run('v3 close-keep-assets'));
-  const decrease = tx.call.calls.find((c) => c.fn === 'decreaseLiquidity').args.params;
-  const expected = expectedAmounts(V3_LIQUIDITY);
-  assertSlippageFloor('amount0Min', decrease.amount0Min, expected.amount0);
-  assertSlippageFloor('amount1Min', decrease.amount1Min, expected.amount1);
+  assertDecreaseMinimums('decrease', tx.call.calls.find((c) => c.fn === 'decreaseLiquidity').args.params, V3_LIQUIDITY);
 });
 
-test('v3 modify-range: el decrease y el mint respetan el slippage', { todo: TODO }, async () => {
+test('v3 modify-range: el decrease y el mint respetan la banda ±slippage', { todo: TODO }, async () => {
   const signed = signedOf(await run('v3 modify-range 2800-3400'));
-  const decrease = signed[0].call.calls.find((c) => c.fn === 'decreaseLiquidity').args.params;
-  const expected = expectedAmounts(V3_LIQUIDITY);
-  assertSlippageFloor('decrease amount0Min', decrease.amount0Min, expected.amount0);
-  assertSlippageFloor('decrease amount1Min', decrease.amount1Min, expected.amount1);
-  const mint = signed.find((s) => s.call.fn === 'mint').call.args.params;
-  assertSlippageFloor('mint amount0Min', mint.amount0Min, BigInt(mint.amount0Desired));
-  assertSlippageFloor('mint amount1Min', mint.amount1Min, BigInt(mint.amount1Desired));
+  assertDecreaseMinimums('decrease', signed[0].call.calls.find((c) => c.fn === 'decreaseLiquidity').args.params, V3_LIQUIDITY);
+  const mint = signed.find((tx) => tx.call.fn === 'mint').call.args.params;
+  const band = mintBand(Number(mint.amount0Desired), Number(mint.amount1Desired), Number(mint.tickLower), Number(mint.tickUpper));
+  assertBandMinimum('mint amount0Min', mint.amount0Min, band.amount0, Number(mint.amount0Desired));
+  assertBandMinimum('mint amount1Min', mint.amount1Min, band.amount1, Number(mint.amount1Desired));
 });
 
 for (const [name, liquidity] of [['v4 decrease-liquidity 50%', V4_LIQUIDITY / 2n], ['v4 close-keep-assets', V4_LIQUIDITY]]) {
-  test(`${name}: los mínimos del DECREASE_LIQUIDITY salen del slippage`, { todo: TODO }, async () => {
+  test(`${name}: los mínimos del DECREASE_LIQUIDITY salen de la banda y no cuentan las fees`, { todo: TODO }, async () => {
     const [tx] = signedOf(await run(name));
-    const { params } = tx.call.actions.find((a) => a.action === 'DECREASE_LIQUIDITY');
-    const expected = expectedAmounts(liquidity);
-    assertSlippageFloor('amount0Min', params.amount0Min, expected.amount0);
-    assertSlippageFloor('amount1Min', params.amount1Min, expected.amount1);
+    assertDecreaseMinimums('DECREASE_LIQUIDITY', tx.call.actions.find((a) => a.action === 'DECREASE_LIQUIDITY').params, liquidity);
   });
 }
