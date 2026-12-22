@@ -22,6 +22,7 @@ const shadowRuntime = require('../services/lab/shadow-runtime');
 const versionsService = require('../services/lab/strategy-versions.service');
 const { publicMessage } = require('../middleware/errorHandler');
 const { chargeNewExperiment } = require('../middleware/new-experiments-limit');
+const { chargeGateCheck } = require('../middleware/lab-gates-limit');
 const { readInTurn } = require('../services/lab/result-reads');
 const { presentComparedRun, presentExperiment } = require('../services/lab/run-view');
 const { createExperimentSchema, parse } = require('../schemas/lab.schema');
@@ -459,8 +460,9 @@ async function startShadow({ userId, grantId }, { idempotencyKey, ...input }) {
 
 /** Las sombras de la persona, o una con shadowId (ajena o inexistente, NOT_FOUND). */
 async function getShadows({ userId }, { shadowId, cursor: from }) {
-  const shadows = shadowId ? [await shadowRuntime.getShadow(userId, shadowId)] : await shadowRuntime.listShadows(userId);
-  return pageItems(shadows, from, presentShadowFor);
+  if (shadowId) return pageItems([await shadowRuntime.getShadow(userId, shadowId)], 0, presentShadowFor);
+  // Por páginas en la base, de la más nueva a la más antigua: `nextCursor` es un id.
+  return pageById(await shadowRuntime.listShadows(userId, { cursor: from || null, limit: 50 }), presentShadowFor);
 }
 
 async function stopShadow({ userId, grantId }, { shadowId }) {
@@ -468,6 +470,8 @@ async function stopShadow({ userId, grantId }, { shadowId }) {
 }
 
 async function proposeLive({ userId, grantId }, { shadowId, sizeUsd, leverage, maxDailyLossUsd, note }) {
+  // Devuelve los requisitos: gasta del cupo de comprobaciones de la persona.
+  await chargeGateCheck(userId);
   const config = { ...(sizeUsd !== undefined && { sizeUsd }), ...(leverage !== undefined && { leverage }), ...(maxDailyLossUsd !== undefined && { maxDailyLossUsd }) };
   const { request, existing, ready, gates } = await liveRequests.proposeLive(userId, { shadowId, config, note }, { agent: { grantId } });
   return {

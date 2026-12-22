@@ -140,7 +140,7 @@ export function saveAsExperiment({ versionId, timeframe, from, to }, asset) {
 
 /** Los bots que se pueden pintar: los reales y las sombras, `[{ origin, botId, … }]`. */
 export async function loadBots() {
-  const [live, shadows] = await Promise.all([botsApi.list(), labApi.listShadows()]);
+  const [live, { items: shadows = [] } = {}] = await Promise.all([botsApi.list(), labApi.listShadows({ limit: 100 })]);
   const toSpec = (origin) => (bot) => ({
     origin, botId: bot.id, strategyId: bot.strategyId, versionId: bot.version?.id ?? null, number: bot.version?.number ?? null,
     name: bot.strategyName ?? bot.strategy?.name ?? null, asset: bot.asset, datasource: 'hyperliquid', timeframe: bot.timeframe, botStatus: bot.status,

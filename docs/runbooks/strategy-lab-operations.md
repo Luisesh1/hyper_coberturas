@@ -37,7 +37,18 @@ ninguna migración para un bot que esté en marcha.
   detiene las que inició ella (`created_by_grant_id`); las de la persona o de otra
   aplicación dan `SHADOW_NOT_STARTED_BY_APP` (403). Si la detuvo una aplicación,
   queda `stoppedBy` con su nombre y la tarjeta dice «La detuvo «App»».
-- Ver cómo van: la pestaña Despliegue, o `get_shadows` (MCP, permiso `read`).
+- Ver cómo van: la pestaña Despliegue, o `get_shadows` (MCP, permiso `read`). Las
+  dos van por páginas en la base (`GET /api/lab/shadows?strategyId&cursor&limit`, de
+  la más nueva a la más antigua) y **sin leer** las operaciones cerradas ni el `state`
+  de la estrategia: lo que cerró y lo que cuenta como evidencia sale de
+  `shadow_state_json.tradesSummary`, que se actualiza al cerrar una operación o al
+  cambiar los huecos. El requisito de sombra lee solo las de esa versión, activo y
+  temporalidad.
+- Detenidas a la vista: como mucho 30 por persona y 10 por aplicación. Al detener
+  otra, las más antiguas se archivan solas (`archived_at`; no se borra nada), menos
+  las que tienen una solicitud pendiente. La persona también puede archivar una
+  detenida desde Despliegue (`POST /api/lab/shadows/:id/archive`, solo con la sesión
+  web). Una archivada ya no cuenta para pasar a real.
 
 Consultas útiles (solo lectura):
 
@@ -87,6 +98,12 @@ queda en `lab_policy_changes`, que solo admite añadir.
 - Rechazar pide un motivo. Una aplicación no puede volver a pedir la misma versión,
   activo y temporalidad durante 24 h después de un rechazo: recibe 409
   `LIVE_REQUEST_RECENTLY_REJECTED` con el motivo. La persona sí puede.
+- Topes: 10 pendientes vigentes por persona y 3 por aplicación (409
+  `LIVE_REQUESTS_FULL`); una aplicación espera 1 min entre una solicitud nueva y la
+  siguiente (429 `LIVE_REQUEST_COOLDOWN`, con `retryAt`). Repetir una pendiente
+  devuelve la que hay y los requisitos de hace menos de 1 min.
+- Comprobar requisitos (`GET /api/lab/gates` y `propose_live`) tiene un cupo de 30 por
+  minuto y persona, común a la web y sus aplicaciones (429 `RATE_LIMITED`).
 
 ## 4. Excepciones (waivers)
 

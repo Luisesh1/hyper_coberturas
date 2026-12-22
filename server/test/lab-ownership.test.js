@@ -114,6 +114,7 @@ const CASES = {
   },
   'GET /lab/shadows/:id': { path: ({ shadow }) => `/lab/shadows/${shadow}` },
   'POST /lab/shadows/:id/stop': { path: ({ shadow }) => `/lab/shadows/${shadow}/stop` },
+  'POST /lab/shadows/:id/archive': { path: ({ shadow }) => `/lab/shadows/${shadow}/archive` },
   'GET /lab/live-requests/:id': { path: ({ liveRequest }) => `/lab/live-requests/${liveRequest}` },
   'POST /lab/live-requests/:id/approve': {
     path: ({ liveRequest }) => `/lab/live-requests/${liveRequest}/approve`,

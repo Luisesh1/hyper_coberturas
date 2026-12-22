@@ -96,7 +96,7 @@ async function mockDeploy(page, state) {
       const number = (key) => (url.searchParams.get(key) ? Number(url.searchParams.get(key)) : undefined);
       return send(gatesFor(state, { versionId: number('versionId'), asset: url.searchParams.get('asset'), accountId: number('accountId') }));
     }
-    if (at === '/lab/shadows' && method === 'GET') return send(state.shadows);
+    if (at === '/lab/shadows' && method === 'GET') return send({ items: state.shadows, nextCursor: null, activeCount: state.shadows.filter(({ status }) => status === 'active').length });
     if (at === '/lab/policy') return send(state.policy);
     if (at === '/lab/shadows' && method === 'POST') {
       const version = state.versions.find(({ id }) => id === body.versionId);

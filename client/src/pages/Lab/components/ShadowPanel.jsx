@@ -18,7 +18,7 @@ const DAY = 86_400_000;
  * Dice en qué está (al día, esperando velas, reintentando, parada), lo que cuenta
  * como evidencia y por qué algo no cuenta. `children`: más botones.
  */
-export function ShadowCard({ shadow, now = Date.now(), onStop, isBusy = false, children }) {
+export function ShadowCard({ shadow, now = Date.now(), onStop, onArchive, isBusy = false, children }) {
   const status = shadowStatus(shadow, now);
   const gaps = gapsSummary(shadow.shadow?.gaps);
   const evidence = shadow.evidence;
@@ -63,6 +63,9 @@ export function ShadowCard({ shadow, now = Date.now(), onStop, isBusy = false, c
         {children}
         {shadow.status !== 'stopped' && onStop && (
           <button type="button" className="btn btn-secondary" disabled={isBusy} onClick={() => onStop(shadow)} aria-label={`Detener la sombra #${shadow.id}`}>Detener</button>
+        )}
+        {shadow.status === 'stopped' && onArchive && (
+          <button type="button" className="btn btn-ghost" disabled={isBusy} onClick={() => onArchive(shadow)} aria-label={`Archivar la sombra #${shadow.id}`}>Archivar</button>
         )}
       </div>
     </article>

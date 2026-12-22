@@ -668,3 +668,51 @@ test('la nota, el motivo de rechazo y el de la excepción se guardan sin caracte
   assert.ok(decision.reason.includes(WAIVER));
   assert.doesNotMatch(decision.reason, /[\u202e\u200b]/);
 });
+
+test('pendientes con tope: de la persona y de cada aplicación, que además espera entre una y otra', { skip }, async (t) => {
+  const { pool, service } = await setup(t, { evidence: false });
+  service._forgetGates();
+  await pool.query("INSERT INTO oauth_clients VALUES ('c1','Agente','{http://localhost/callback}',1)");
+  await pool.query(`INSERT INTO agent_grants(id,user_id,client_id,client_name,redirect_uri,scopes,resource,created_at)
+    VALUES (7,1,'c1','Agente','http://localhost/callback','{propose}','http://localhost/mcp',1),
+           (8,1,'c1','Agente','http://localhost/callback','{propose}','http://localhost/mcp',1)`);
+  const shadows = [];
+  for (let i = 0; i < service.MAX_PENDING + 1; i += 1) shadows.push(await shadow(pool, { closed: 0 }));
+  const app = (grantId) => ({ agent: { grantId } });
+  let now = NOW;
+  for (let i = 0; i < service.MAX_PENDING_PER_APP; i += 1) {
+    await service.proposeLive(1, { shadowId: shadows[i] }, { now, ...app(7) });
+    now += service.PROPOSE_COOLDOWN_MS;
+  }
+  await assert.rejects(service.proposeLive(1, { shadowId: shadows[3] }, { now, ...app(7) }), { status: 409, code: 'LIVE_REQUESTS_FULL' });
+  // Otra aplicación: la primera vale; la segunda enseguida, no.
+  await service.proposeLive(1, { shadowId: shadows[3] }, { now, ...app(8) });
+  await assert.rejects(service.proposeLive(1, { shadowId: shadows[4] }, { now: now + 1_000, ...app(8) }), (error) => {
+    assert.equal(error.status, 429);
+    assert.equal(error.code, 'LIVE_REQUEST_COOLDOWN');
+    assert.equal(error.details.retryAt, now + service.PROPOSE_COOLDOWN_MS);
+    return true;
+  });
+  // La misma otra vez no es nueva: devuelve la que hay, sin espera.
+  assert.equal((await service.proposeLive(1, { shadowId: shadows[3] }, { now: now + 1_000, ...app(8) })).existing, true);
+  // La persona, hasta MAX_PENDING en total.
+  for (let i = 4; i < service.MAX_PENDING; i += 1) await service.proposeLive(1, { shadowId: shadows[i] }, { now });
+  await assert.rejects(service.proposeLive(1, { shadowId: shadows[service.MAX_PENDING] }, { now }), { status: 409, code: 'LIVE_REQUESTS_FULL' });
+  const { rows: [{ count }] } = await pool.query("SELECT count(*)::int AS count FROM live_requests WHERE status = 'pending'");
+  assert.equal(count, service.MAX_PENDING);
+});
+
+test('repetir una petición pendiente no vuelve a comprobar los requisitos enseguida', { skip }, async (t) => {
+  const { service, shadowId } = await setup(t);
+  service._forgetGates();
+  const gates = require('../src/services/lab/gates.service');
+  const first = await service.proposeLive(1, { shadowId }, { now: NOW });
+  const spy = t.mock.method(gates, 'evaluateGates');
+  const again = await service.proposeLive(1, { shadowId }, { now: NOW + 1_000 });
+  assert.equal(again.existing, true);
+  assert.deepEqual(again.gates, first.gates);
+  assert.equal(spy.mock.callCount(), 0);
+  // Pasado un rato, sí.
+  await service.proposeLive(1, { shadowId }, { now: NOW + 120_000 });
+  assert.equal(spy.mock.callCount(), 1);
+});

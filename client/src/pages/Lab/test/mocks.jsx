@@ -65,7 +65,7 @@ export function answerDefaults({ strategiesApi, botsApi, indicatorsApi, labApi, 
   labApi.getRun.mockImplementation(async (id) => fullRun(id));
   labApi.listDecisions.mockResolvedValue(page([]));
   labApi.getGates?.mockResolvedValue({ ready: false, gates: [] });
-  labApi.listShadows?.mockResolvedValue([]);
+  labApi.listShadows?.mockResolvedValue({ items: [], nextCursor: null, activeCount: 0 });
   labApi.getPolicy?.mockResolvedValue({ maxActiveShadows: 5 });
   labApi.listLiveRequests?.mockResolvedValue(page([]));
 }

@@ -356,13 +356,46 @@ test('rutas: cualquiera lee los requisitos y los suyos; cambiarlos exige superus
   assert.equal(started.body.data.shadowState, undefined);
   assert.deepEqual(Object.keys(started.body.data.evidence).sort(), ['activeMs', 'closedOperations', 'fundingComplete', 'gapMs']);
   const listed = await api(1, 'GET', '/shadows');
-  assert.deepEqual(listed.body.data.map(({ id }) => id), [shadowId]);
-  assert.deepEqual((await api(2, 'GET', '/shadows')).body.data, []);
+  assert.deepEqual(listed.body.data.items.map(({ id }) => id), [shadowId]);
+  assert.deepEqual([listed.body.data.nextCursor, listed.body.data.activeCount], [null, 1]);
+  assert.deepEqual((await api(2, 'GET', '/shadows')).body.data, { items: [], nextCursor: null, activeCount: 0 });
+  assert.equal((await api(1, 'GET', '/shadows?limit=0')).status, 400);
+  assert.equal((await api(1, 'GET', '/shadows?strategyId=x')).status, 400);
   assert.equal((await api(2, 'GET', `/shadows/${shadowId}`)).status, 404);
   assert.equal((await api(2, 'POST', `/shadows/${shadowId}/stop`)).status, 404);
   assert.equal((await api(1, 'GET', `/shadows/${shadowId}`)).body.data.status, 'active');
+  // Archivar: solo detenida; con una clave de aplicación, no (requireWebSession).
+  assert.equal((await api(1, 'POST', `/shadows/${shadowId}/archive`)).body.code, 'SHADOW_NOT_STOPPED');
   const stopped = await api(1, 'POST', `/shadows/${shadowId}/stop`);
   assert.equal(stopped.body.data.status, 'stopped');
+  assert.equal((await api(2, 'POST', `/shadows/${shadowId}/archive`)).status, 404);
+  assert.deepEqual((await api(1, 'POST', `/shadows/${shadowId}/archive`)).body.data, { id: shadowId, archived: true });
+  assert.deepEqual((await api(1, 'GET', '/shadows')).body.data.items, []);
+  assert.equal((await api(1, 'GET', `/shadows/${shadowId}`)).status, 404);
+});
+
+test('rutas: comprobar los requisitos tiene cupo por persona', { skip }, async (t) => {
+  await setup(t);
+  const authService = require('../src/services/auth.service');
+  const { errorHandler } = require('../src/middleware/errorHandler');
+  const labRoutes = require('../src/routes/lab.routes');
+  const { GATE_CHECKS_PER_MINUTE, _store } = require('../src/middleware/lab-gates-limit');
+  for (const user of [1, 2]) _store.resetKey(`gates:${user}`);
+  t.after(() => { for (const user of [1, 2]) _store.resetKey(`gates:${user}`); });
+  t.mock.method(authService, 'validateSessionToken', async (token) => ({ userId: Number(token), role: 'user', active: true }));
+  const app = express();
+  app.use(express.json());
+  app.use('/api/lab', labRoutes);
+  app.use(errorHandler);
+  const server = http.createServer(app);
+  await new Promise((resolve) => { server.listen(0, '127.0.0.1', resolve); });
+  t.after(() => server.close());
+  const gate = async (user) => (await fetch(`http://127.0.0.1:${server.address().port}/api/lab/gates?versionId=1&asset=BTC&timeframe=1h`, {
+    headers: { authorization: `Bearer ${user}` },
+  })).status;
+  for (let i = 0; i < GATE_CHECKS_PER_MINUTE; i += 1) assert.equal(await gate(1), 200);
+  assert.equal(await gate(1), 429);
+  assert.equal(await gate(2), 404, 'el cupo es de cada persona');
 });
 
 test('la sombra toma los costes del laboratorio si no se indican, y el límite de la política', { skip }, async (t) => {

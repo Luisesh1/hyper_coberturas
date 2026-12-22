@@ -53,7 +53,8 @@ export function DeployView({ strategy, versions, bots, allBots, experiments, dec
   const setParam = (name, value) => setParams((prev) => { const next = new URLSearchParams(prev); next.set(name, value); return next; }, { replace: true });
 
   const gates = useRequest(useMemo(() => (version ? () => labApi.getGates({ versionId: version.id, asset, timeframe }) : null), [version, asset, timeframe]));
-  const shadows = useRequest(useCallback(() => labApi.listShadows(), []));
+  // Las de esta estrategia; cuántas hay activas, de todas (el máximo es de la persona).
+  const shadows = useRequest(useCallback(() => labApi.listShadows({ strategyId: strategy.id, limit: 100 }), [strategy.id]));
   const requests = useRequest(useCallback(() => labApi.listLiveRequests(), []));
   // El máximo de sombras a la vez lo pone el servidor; sin saberlo no se bloquea aquí (lo comprueba él).
   const policy = useRequest(useCallback(() => labApi.getPolicy(), []));
@@ -62,8 +63,8 @@ export function DeployView({ strategy, versions, bots, allBots, experiments, dec
   const parityOff = botConfig.data?.parityEnabled === false;
   const maxShadows = policy.data?.maxActiveShadows ?? null;
   const hasBotsAccount = accounts.some(({ purpose }) => purpose === 'bots');
-  const mine = (shadows.data || []).filter(({ strategyId }) => Number(strategyId) === Number(strategy.id));
-  const activeShadows = activeShadowCount(shadows.data);
+  const mine = (shadows.data?.items || []).filter(({ strategyId }) => Number(strategyId) === Number(strategy.id));
+  const activeShadows = shadows.data?.activeCount ?? activeShadowCount(mine);
   // La sombra de la que sale el paso a real: la más reciente de esta versión, activo y temporalidad.
   const source = version ? mine.filter((item) => item.version?.id === version.id && item.asset === asset && item.timeframe === timeframe).sort((a, b) => b.id - a.id)[0] || null : null;
   const pending = (requests.data?.items || []).filter((item) => Number(item.strategyId) === Number(strategy.id) && item.status === 'pending');
@@ -143,6 +144,24 @@ export function DeployView({ strategy, versions, bots, allBots, experiments, dec
       gates.retry();
     } catch (error) {
       addNotification('error', `No se ha podido detener la sombra #${shadow.id}: ${describeLabError(error)}`);
+    } finally {
+      setStoppingId(null);
+    }
+  };
+  const archiveShadow = async (shadow) => {
+    const ok = await confirm({
+      title: `Archivar la sombra #${shadow.id}`,
+      message: 'Deja de verse aquí y ya no cuenta para pasar a real. No se borra nada.',
+      confirmLabel: 'Archivar', variant: 'info',
+    });
+    if (!ok) return;
+    setStoppingId(shadow.id);
+    try {
+      await labApi.archiveShadow(shadow.id);
+      shadows.retry();
+      gates.retry();
+    } catch (error) {
+      addNotification('error', `No se ha podido archivar la sombra #${shadow.id}: ${describeLabError(error)}`);
     } finally {
       setStoppingId(null);
     }
@@ -261,7 +280,7 @@ export function DeployView({ strategy, versions, bots, allBots, experiments, dec
             {shadows.error && <LoadError what="No se han podido cargar las sombras" error={shadows.error} onRetry={shadows.retry} />}
             {shadows.data && !mine.length && <p className={ui.muted}>Ninguna sombra de esta estrategia. Una sombra sigue los precios en vivo con dinero simulado: así se ve cómo opera antes de arriesgar nada.</p>}
             {mine.map((shadow) => (
-              <ShadowCard key={shadow.id} shadow={shadow} onStop={stopShadow} isBusy={stoppingId === shadow.id} />
+              <ShadowCard key={shadow.id} shadow={shadow} onStop={stopShadow} onArchive={archiveShadow} isBusy={stoppingId === shadow.id} />
             ))}
           </div>
         </section>

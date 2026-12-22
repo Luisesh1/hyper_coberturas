@@ -57,12 +57,121 @@ async function getTrades(userId, botId) {
   return { trades: value?.trades ?? [], dropped: value?.dropped ?? 0 };
 }
 
-async function listByUser(userId) {
+// Para las listas: sin las operaciones cerradas ni lo que solo usa una vela (el `state`
+// de la estrategia, las velas planas, la simulación entera). Del simulador, solo el
+// resultado y la posición. Cuántas cerró y cuántas son evidencia, de `tradesSummary`
+// (shadow-runtime.js); solo una sombra anterior a él cuenta la columna de operaciones.
+const SELECT_LIST = `
+  SELECT b.id, b.user_id, b.strategy_id, b.strategy_version_id, b.mode, b.execution_profile, b.asset,
+         b.timeframe, b.params_json, b.leverage, b.margin_mode, b.size, b.sizing_mode, b.pct_equity,
+         b.stop_loss_pct, b.take_profit_pct, b.status, b.runtime_state, b.system_pause_reason,
+         b.consecutive_failures, b.next_retry_at, b.last_error, b.last_candle_at, b.last_evaluated_at,
+         b.shadow_equity_usd, b.source_shadow_id, b.created_by_grant_id, b.created_at, b.updated_at,
+         (b.shadow_state_json - 'strategy' - 'filled' - 'simulator' - 'failures')
+           || jsonb_build_object('simulator', jsonb_build_object(
+                'realizedPnl', b.shadow_state_json -> 'simulator' -> 'realizedPnl',
+                'position', b.shadow_state_json -> 'simulator' -> 'position')) AS shadow_state_json,
+         CASE WHEN jsonb_typeof(b.shadow_state_json -> 'tradesSummary') = 'object'
+              THEN (b.shadow_state_json -> 'tradesSummary' ->> 'stored')::int
+              WHEN jsonb_typeof(b.shadow_trades_json -> 'trades') = 'array'
+              THEN jsonb_array_length(b.shadow_trades_json -> 'trades') ELSE 0 END AS closed_trade_count,
+         v.number AS strategy_version_number, s.name AS strategy_name, s.timeframe AS strategy_timeframe,
+         s.archived_at AS strategy_archived_at
+    FROM bot_instances b
+    JOIN strategies s ON s.id = b.strategy_id
+    LEFT JOIN strategy_versions v ON v.id = b.strategy_version_id
+`;
+
+const MAX_PAGE = 100;
+
+/**
+ * Las de la persona, de la más nueva a la más antigua, por páginas (`cursor`: el id de
+ * la última ya leída). Filtros: `strategyId`, `versionId`, `asset`, `timeframe`.
+ * Devuelve { items, nextCursor }, sin operaciones (SELECT_LIST).
+ */
+async function listByUser(userId, { strategyId = null, versionId = null, asset = null, timeframe = null, cursor = null, limit = 50 } = {}) {
+  const size = Math.max(1, Math.min(MAX_PAGE, Number(limit) || 50));
   const { rows } = await db.query(
-    `${SELECT_BASE} WHERE b.user_id = $1 AND ${SHADOW} ORDER BY b.updated_at DESC, b.id DESC`,
-    [userId]
+    `${SELECT_LIST}
+      WHERE b.user_id = $1 AND ${SHADOW}
+        AND ($2::int IS NULL OR b.strategy_id = $2) AND ($3::int IS NULL OR b.strategy_version_id = $3)
+        AND ($4::text IS NULL OR b.asset = $4) AND ($5::text IS NULL OR b.timeframe = $5)
+        AND ($6::int IS NULL OR b.id < $6)
+      ORDER BY b.id DESC
+      LIMIT $7`,
+    [userId, strategyId, versionId, asset, timeframe, cursor, size + 1]
+  );
+  const items = rows.slice(0, size);
+  return { items, nextCursor: rows.length > size ? items.at(-1).id : null };
+}
+
+/** Todas las de esa versión, activo y temporalidad, sin operaciones: para el requisito de sombra. */
+async function listForGate(userId, { versionId, asset, timeframe }) {
+  const { rows } = await db.query(
+    `${SELECT_LIST}
+      WHERE b.user_id = $1 AND ${SHADOW} AND b.strategy_version_id = $2 AND b.asset = $3 AND b.timeframe = $4
+      ORDER BY b.id DESC`,
+    [userId, versionId, asset, timeframe]
   );
   return rows;
+}
+
+/** Cuántas tiene activas: las que cuentan para el máximo de la política. */
+async function countActive(userId) {
+  const { rows: [{ count }] } = await db.query(
+    `SELECT COUNT(*)::int AS count FROM bot_instances b WHERE b.user_id = $1 AND ${SHADOW} AND b.status = 'active'`,
+    [userId]
+  );
+  return count;
+}
+
+// Detenidas que se conservan a la vista: de la persona en total y de cada aplicación.
+// Las más antiguas, si no tienen una solicitud pendiente, se archivan solas.
+const MAX_STOPPED = 30;
+const MAX_STOPPED_PER_APP = 10;
+
+/**
+ * Archiva las detenidas que pasan de MAX_STOPPED (y de MAX_STOPPED_PER_APP las de
+ * `grantId`), de la más antigua a la más nueva. Nunca una con solicitud pendiente: la
+ * persona aún tiene que decidir. Archivar solo la oculta; no borra nada.
+ */
+async function archiveOverflow(client, userId, { grantId = null, now }) {
+  const overflow = async (extra, params, keep) => client.query(
+    `UPDATE bot_instances b SET archived_at = $2, updated_at = GREATEST($2::bigint, b.updated_at + 1)
+      WHERE b.id IN (
+        SELECT b.id FROM bot_instances b
+         WHERE b.user_id = $1 AND ${SHADOW} AND b.status = 'stopped' ${extra}
+           AND NOT EXISTS (SELECT 1 FROM live_requests r WHERE r.user_id = b.user_id AND r.shadow_id = b.id AND r.status = 'pending')
+         ORDER BY b.id DESC
+         OFFSET ${keep})`,
+    [userId, now, ...params]
+  );
+  if (grantId != null) await overflow('AND b.created_by_grant_id = $3', [grantId], MAX_STOPPED_PER_APP);
+  await overflow('', [], MAX_STOPPED);
+}
+
+/**
+ * La persona archiva una detenida: deja de verse y de contar. 404 si no es suya o no
+ * existe; 409 si no está detenida o tiene una solicitud pendiente.
+ */
+async function archive(userId, botId, now) {
+  return db.transaction(async (client) => {
+    const { rows: [row] } = await client.query(
+      `SELECT b.id, b.status,
+              EXISTS (SELECT 1 FROM live_requests r WHERE r.user_id = b.user_id AND r.shadow_id = b.id AND r.status = 'pending') AS pending
+         FROM bot_instances b WHERE b.user_id = $1 AND b.id = $2 AND ${SHADOW} FOR UPDATE OF b`,
+      [userId, botId]
+    );
+    if (!row) return null;
+    if (row.status !== 'stopped') {
+      throw new AppError('Solo se archiva una sombra detenida: detenla antes', { status: 409, code: 'SHADOW_NOT_STOPPED' });
+    }
+    if (row.pending) {
+      throw new AppError('Tiene una solicitud de paso a real pendiente: apruébala o recházala antes de archivarla', { status: 409, code: 'SHADOW_HAS_PENDING_REQUEST' });
+    }
+    await client.query('UPDATE bot_instances SET archived_at = $3, updated_at = GREATEST($3::bigint, updated_at + 1) WHERE user_id = $1 AND id = $2', [userId, botId, now]);
+    return { id: row.id };
+  });
 }
 
 /**
@@ -258,14 +367,16 @@ async function stop(userId, botId, now, { grantId = null } = {}) {
                 jsonb_set(COALESCE(b.shadow_state_json, '{}'::jsonb), '{stoppedAt}', to_jsonb($3::bigint)),
                 '{stoppedBy}', $4::jsonb)
         WHERE b.user_id = $1 AND b.id = $2 AND ${SHADOW} AND b.status IN ('active', 'error')
-        RETURNING b.id`,
+        RETURNING b.id, b.created_by_grant_id`,
       [userId, botId, now, JSON.stringify(stoppedBy)]
     );
+    if (rows[0]) await archiveOverflow(client, userId, { grantId: rows[0].created_by_grant_id, now });
     return rows[0] ?? null;
   });
   return stopped ?? getById(userId, botId);
 }
 
 module.exports = {
-  create, getById, getForStep, getTrades, halt, listActive, listByUser, recordFailure, recordRetry, saveStep, stop,
+  MAX_STOPPED, MAX_STOPPED_PER_APP, archive, countActive, create, getById, getForStep, getTrades, halt, listActive, listByUser,
+  listForGate, recordFailure, recordRetry, saveStep, stop,
 };

@@ -546,11 +546,14 @@ export const labApi = {
   getGates: ({ versionId, asset, timeframe, accountId }) =>
     request('GET', `/lab/gates${buildQueryString({ versionId, asset, timeframe, accountId })}`),
   // Sombras: precios en vivo y dinero simulado, sin cuenta.
-  listShadows: () => request('GET', '/lab/shadows'),
+  // { items, nextCursor, activeCount }: de la más nueva a la más antigua, por páginas.
+  listShadows: ({ strategyId, cursor, limit } = {}) => request('GET', `/lab/shadows${buildQueryString({ strategyId, cursor, limit })}`),
   // Los requisitos para pasar a real y el máximo de sombras a la vez: los lee cualquiera.
   getPolicy: () => request('GET', '/lab/policy'),
   startShadow: ({ versionId, config, equityUsd }) => request('POST', '/lab/shadows', { versionId, config, equityUsd }),
   stopShadow: (id) => request('POST', `/lab/shadows/${id}/stop`, {}),
+  // Solo una detenida y sin solicitud pendiente: deja de verse; no se borra.
+  archiveShadow: (id) => request('POST', `/lab/shadows/${id}/archive`, {}),
   // Paso a real: pedirlo (de una sombra) y que la persona lo apruebe o lo rechace.
   listLiveRequests: () => request('GET', '/lab/live-requests'),
   proposeLive: ({ shadowId, config, note }) => request('POST', '/lab/live-requests', { shadowId, ...(config && { config }), ...(note && { note }) }),

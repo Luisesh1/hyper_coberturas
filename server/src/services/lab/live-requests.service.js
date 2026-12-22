@@ -23,7 +23,7 @@ const runInputs = require('./run-inputs.service');
 const liveGates = require('./live-gates');
 const riskLimits = require('./risk-limits');
 const marketDataService = require('../market-data.service');
-const { evaluateGates } = require('./gates.service');
+const gatesService = require('./gates.service');
 const { isWebPerson } = require('../session-actor');
 const { getActivationBlock } = require('../bot-activation');
 const { approveLiveSchema, pageSchema, parse, proposeLiveSchema, rejectLiveSchema } = require('../../schemas/lab.schema');
@@ -32,6 +32,15 @@ const { AppError, AuthError, NotFoundError, ValidationError } = require('../../e
 const DAY = 86_400_000;
 const VALID_MS = 7 * DAY;
 const REJECTED_COOLDOWN_MS = DAY;
+// Pendientes vigentes a la vez: de la persona en total y de cada aplicación. Y lo que
+// espera una aplicación entre una petición nueva y la siguiente.
+const MAX_PENDING = 10;
+const MAX_PENDING_PER_APP = 3;
+const PROPOSE_COOLDOWN_MS = 60_000;
+// Los requisitos de una pendiente que se vuelve a pedir: los mismos durante un rato.
+const EXISTING_GATES_TTL_MS = 60_000;
+const MAX_CACHED_GATES = 500;
+const existingGates = new Map(); // `${userId}:${requestId}` -> { at, value }
 const NOT_FOUND = 'Solicitud no encontrada';
 const WEB_ONLY = 'Aprobar que una estrategia opere con dinero real solo se puede hacer con tu sesión en la web';
 
@@ -81,6 +90,7 @@ async function proposeLive(userId, input, { now = Date.now(), agent = null } = {
     if (pending && !isExpired(pending, now)) return { row: pending, existing: true };
     if (pending) await repository.decide(client, userId, pending.id, { status: 'expired', now });
     if (agent) await assertNotRecentlyRejected(client, userId, shadow, now);
+    await assertRoomForRequest(client, userId, { grantId: agent?.grantId ?? null, now });
     const row = await repository.insert(client, userId, {
       shadowId: shadow.id, strategyId: shadow.strategy_id, versionId: shadow.strategy_version_id,
       asset: shadow.asset, timeframe: shadow.timeframe, config, note, grantId: agent?.grantId ?? null,
@@ -96,10 +106,46 @@ async function proposeLive(userId, input, { now = Date.now(), agent = null } = {
     if (error.code !== '23505') throw error;
     result = await create();
   }
-  const { gates, ready } = await evaluateGates(userId, {
+  const { gates, ready } = await gatesFor(userId, result, {
     versionId: shadow.strategy_version_id, asset: shadow.asset, timeframe: shadow.timeframe, accountId: config.accountId ?? null,
   }, { now });
   return { request: mapRequest(result.row, now), existing: result.existing, ready, gates };
+}
+
+/**
+ * Los requisitos de ahora, orientativos. Los de una pendiente que ya existía, los de
+ * hace menos de EXISTING_GATES_TTL_MS si los hay: repetir la petición no vuelve a leer
+ * pruebas y sombras.
+ */
+async function gatesFor(userId, { row, existing }, input, { now }) {
+  const key = `${userId}:${row.id}`;
+  const known = existing ? existingGates.get(key) : null;
+  if (known && now - known.at < EXISTING_GATES_TTL_MS) return known.value;
+  const { gates, ready } = await gatesService.evaluateGates(userId, input, { now });
+  if (existingGates.size >= MAX_CACHED_GATES) existingGates.delete(existingGates.keys().next().value);
+  existingGates.set(key, { at: now, value: { gates, ready } });
+  return { gates, ready };
+}
+
+/**
+ * Como mucho MAX_PENDING pendientes vigentes de la persona y MAX_PENDING_PER_APP de
+ * cada aplicación, que además espera PROPOSE_COOLDOWN_MS entre una nueva y la siguiente.
+ */
+async function assertRoomForRequest(client, userId, { grantId, now }) {
+  const { pending, byApp, lastByApp } = await repository.countPending(client, userId, { grantId, now });
+  if (pending >= MAX_PENDING) {
+    throw new AppError(`Ya hay ${MAX_PENDING} solicitudes de paso a real pendientes: apruébalas o recházalas antes de pedir otra`, { status: 409, code: 'LIVE_REQUESTS_FULL' });
+  }
+  if (grantId == null) return;
+  if (byApp >= MAX_PENDING_PER_APP) {
+    throw new AppError(`Esta aplicación ya tiene ${MAX_PENDING_PER_APP} solicitudes pendientes: espera a que la persona las decida`, { status: 409, code: 'LIVE_REQUESTS_FULL' });
+  }
+  if (lastByApp != null && now - lastByApp < PROPOSE_COOLDOWN_MS) {
+    const retryAt = lastByApp + PROPOSE_COOLDOWN_MS;
+    throw new AppError(`Esta aplicación acaba de pedir un paso a real: espera hasta ${new Date(retryAt).toISOString()} para pedir otro`, {
+      status: 429, code: 'LIVE_REQUEST_COOLDOWN', details: { retryAt },
+    });
+  }
 }
 
 /**
@@ -275,4 +321,7 @@ async function rejectLive(userId, requestId, reason, { now = Date.now() } = {}) 
   return mapRequest(outcome.row, now);
 }
 
-module.exports = { VALID_MS, approveLive, getRequest, listRequests, proposeLive, rejectLive };
+module.exports = {
+  MAX_PENDING, MAX_PENDING_PER_APP, PROPOSE_COOLDOWN_MS, VALID_MS, approveLive, getRequest, listRequests, proposeLive, rejectLive,
+  _forgetGates: () => existingGates.clear(),
+};

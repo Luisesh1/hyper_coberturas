@@ -1,5 +1,6 @@
 const { Router } = require('express');
 const { createLimiter } = require('../middleware/new-experiments-limit');
+const { gatesLimiter } = require('../middleware/lab-gates-limit');
 const abortable = require('../middleware/abortable');
 const asyncHandler = require('../middleware/async-handler');
 const { authenticate, requireSuperuser, requireWebSession } = require('../middleware/auth.middleware');
@@ -108,7 +109,7 @@ router.put('/policy', requireSuperuser, asyncHandler(async (req, res) => {
 }));
 
 /** ?versionId&asset&timeframe&accountId: qué requisitos cumple esa versión para operar en real. */
-router.get('/gates', asyncHandler(async (req, res) => {
+router.get('/gates', gatesLimiter, asyncHandler(async (req, res) => {
   const { versionId, asset, timeframe, accountId } = req.query;
   const data = await gatesService.evaluateGates(req.user.userId, { versionId, asset, timeframe, accountId });
   res.json({ success: true, data });
@@ -117,8 +118,10 @@ router.get('/gates', asyncHandler(async (req, res) => {
 // Sombras: precios en vivo y dinero simulado, sin cuenta (shadow-runtime presentShadow).
 const { presentShadow } = shadowRuntime;
 
+/** ?strategyId&cursor&limit: { items, nextCursor, activeCount }, de la más nueva a la más antigua. */
 router.get('/shadows', asyncHandler(async (req, res) => {
-  res.json({ success: true, data: (await shadowRuntime.listShadows(req.user.userId)).map(presentShadow) });
+  const { items, nextCursor, activeCount } = await shadowRuntime.listShadows(req.user.userId, req.query);
+  res.json({ success: true, data: { items: items.map(presentShadow), nextCursor, activeCount } });
 }));
 
 router.post('/shadows', asyncHandler(async (req, res) => {
@@ -132,6 +135,11 @@ router.get('/shadows/:id', asyncHandler(async (req, res) => {
 
 router.post('/shadows/:id/stop', asyncHandler(async (req, res) => {
   res.json({ success: true, data: presentShadow(await shadowRuntime.stopShadow(req.user.userId, req.params.id)) });
+}));
+
+// Archivar una detenida: solo la persona; una aplicación no oculta evidencia.
+router.post('/shadows/:id/archive', requireWebSession, asyncHandler(async (req, res) => {
+  res.json({ success: true, data: await shadowRuntime.archiveShadow(req.user.userId, req.params.id) });
 }));
 
 // Paso a real: pedirlo, verlo y rechazarlo; aprobarlo, solo con la sesión web.

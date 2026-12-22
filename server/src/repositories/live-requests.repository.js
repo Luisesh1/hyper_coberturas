@@ -52,6 +52,21 @@ async function getLastRejected(client, userId, { versionId, asset, timeframe, si
   return rows[0] || null;
 }
 
+/**
+ * Cuántas pendientes vigentes tiene la persona y cuántas son de `grantId`, y cuándo
+ * pidió esa aplicación la última (para su pausa entre peticiones).
+ */
+async function countPending(client, userId, { grantId = null, now }) {
+  const { rows: [row] } = await client.query(
+    `SELECT COUNT(*) FILTER (WHERE status = 'pending' AND expires_at > $3)::int AS pending,
+            COUNT(*) FILTER (WHERE status = 'pending' AND expires_at > $3 AND created_by_grant_id = $2)::int AS by_app,
+            MAX(created_at) FILTER (WHERE created_by_grant_id = $2) AS last_by_app
+       FROM live_requests WHERE user_id = $1`,
+    [userId, grantId, now]
+  );
+  return { pending: row.pending, byApp: row.by_app, lastByApp: row.last_by_app == null ? null : Number(row.last_by_app) };
+}
+
 async function insert(client, userId, payload) {
   const { rows } = await client.query(
     `INSERT INTO live_requests (
@@ -92,4 +107,4 @@ async function listByUser(userId, { cursor = null, limit = 50 } = {}) {
   return { rows: rows.slice(0, limit), nextCursor: rows.length > limit ? rows[limit - 1].id : null };
 }
 
-module.exports = { decide, getById, getLastRejected, getPendingForShadow, getShadow, insert, listByUser };
+module.exports = { countPending, decide, getById, getLastRejected, getPendingForShadow, getShadow, insert, listByUser };

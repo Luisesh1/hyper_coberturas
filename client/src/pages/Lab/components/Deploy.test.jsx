@@ -157,6 +157,17 @@ describe('sombra y real se distinguen por el texto', () => {
     expect(unmarkedAccountText(bot, null)).toBeNull();
   });
 
+  it('una sombra detenida se puede archivar; una activa, no (se detiene antes)', async () => {
+    const onArchive = vi.fn();
+    const { unmount } = inRouter(<ShadowCard shadow={shadow({ status: 'stopped' })} now={NOW} onStop={() => {}} onArchive={onArchive} />);
+    await userEvent.click(screen.getByRole('button', { name: 'Archivar la sombra #5' }));
+    expect(onArchive).toHaveBeenCalledWith(expect.objectContaining({ id: 5 }));
+    expect(screen.queryByRole('button', { name: 'Detener la sombra #5' })).toBeNull();
+    unmount();
+    inRouter(<ShadowCard shadow={shadow()} now={NOW} onStop={() => {}} onArchive={onArchive} />);
+    expect(screen.queryByRole('button', { name: 'Archivar la sombra #5' })).toBeNull();
+  });
+
   it('un bot real parado también dice «Real», sin el borde de dinero en juego', () => {
     inRouter(<BotCard bot={{ id: 16, status: 'paused', asset: 'BTC', timeframe: '1h', sizeUsd: 100, leverage: 2, account: { alias: 'Robots' }, version: { id: 42, number: 2 }, gateExemptReason: null }} />);
     expect(screen.getByText('Real')).toBeTruthy();

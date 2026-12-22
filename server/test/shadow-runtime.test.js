@@ -808,3 +808,86 @@ test('las cerradas que ya no caben siguen contando: cuántas, cuáles eran evide
   // Se van la 0 (en el hueco) y la 1; las tres de antes no se sabe si eran evidencia.
   assert.deepEqual(next.dropped, { count: 5, evidence: 1, pnl: 2, evidencePnl: 1 });
 });
+
+test('las listas no leen las operaciones ni el estado de la estrategia, y cuentan la evidencia igual', { skip }, async (t) => {
+  const { pool, world, shadows, pass } = await setup(t);
+  world.plan = { 2: [{ kind: 'open', side: 'long', reason: 'a' }], 3: [{ kind: 'close', reason: 'b' }], 4: [{ kind: 'open', side: 'long', reason: 'c' }], 5: [{ kind: 'close', reason: 'd' }] };
+  world.bigState = { blob: 'x'.repeat(10_000) };
+  const bot = await startOne(shadows);
+  const other = await startOne(shadows, { versionId: 3 });
+  world.now = BASE + (8 * HOUR) + MINUTE;
+  await pass();
+  const full = await shadows.getShadow(1, bot.id);
+  // Lo que se pide a la base para la lista, sin las operaciones ni el `state` de la estrategia.
+  const queries = [];
+  const db = require('../src/db');
+  const original = db.query.bind(db);
+  t.mock.method(db, 'query', async (text, params) => {
+    queries.push(String(text));
+    const result = await original(text, params);
+    return result;
+  });
+  const page = await shadows.listShadows(1, { strategyId: 1 });
+  t.mock.restoreAll();
+  assert.ok(queries.length > 0);
+  assert.ok(queries.every((text) => !/shadow_trades_json\s*(,|AS|FROM|$)/.test(text) && !/SELECT b\.\*/.test(text)), queries.join('\n'));
+  assert.deepEqual(page.items.map(({ id }) => id), [other.id, bot.id]);
+  assert.equal(page.activeCount, 2);
+  const listed = page.items.find(({ id }) => id === bot.id);
+  assert.equal(listed.shadowState.strategy, undefined, 'sin el state de la estrategia');
+  assert.deepEqual(listed.shadowState.trades, []);
+  assert.deepEqual(shadows.shadowEvidence(listed, { now: world.now }), shadows.shadowEvidence(full, { now: world.now }));
+  assert.equal(listed.shadow.closedTrades, full.shadow.closedTrades);
+  assert.equal(listed.shadow.closedTrades, 2);
+  assert.deepEqual(shadows.presentShadow(listed).evidence, shadows.presentShadow(full).evidence);
+  // Por páginas: de la más nueva a la más antigua, y la siguiente desde el cursor.
+  const first = await shadows.listShadows(1, { limit: 1 });
+  assert.deepEqual([first.items.map(({ id }) => id), first.nextCursor], [[other.id], other.id]);
+  const second = await shadows.listShadows(1, { limit: 1, cursor: first.nextCursor });
+  assert.deepEqual([second.items.map(({ id }) => id), second.nextCursor], [[bot.id], null]);
+  // Una de antes del resumen de operaciones se lee entera y cuenta lo mismo.
+  await pool.query("UPDATE bot_instances SET shadow_state_json = shadow_state_json - 'tradesSummary' WHERE id = $1", [bot.id]);
+  const old = (await shadows.listShadows(1, {})).items.find(({ id }) => id === bot.id);
+  assert.equal(shadows.shadowEvidence(old, { now: world.now }).closedOperations, shadows.shadowEvidence(full, { now: world.now }).closedOperations);
+});
+
+test('las detenidas pasan del máximo: las más antiguas se archivan solas, nunca una con solicitud pendiente', { skip }, async (t) => {
+  const { pool, shadows } = await setup(t);
+  const repository = require('../src/repositories/shadow-bots.repository');
+  const policy = require('../src/services/lab/lab-policy.service');
+  t.mock.method(policy, 'getPolicy', async () => ({ maxActiveShadows: 50 }));
+  const ids = [];
+  for (let i = 0; i < repository.MAX_STOPPED + 2; i += 1) {
+    const bot = await startOne(shadows);
+    ids.push(bot.id);
+    if (i === 0) {
+      await pool.query(`INSERT INTO live_requests(user_id,shadow_id,strategy_id,strategy_version_id,asset,timeframe,config_json,status,created_at,expires_at)
+        VALUES (1,$1,1,1,'BTC','1h','{}','pending',1,$2)`, [bot.id, Date.now() + 86_400_000]);
+    }
+    await shadows.stopShadow(1, bot.id);
+  }
+  const { rows } = await pool.query("SELECT id FROM bot_instances WHERE mode = 'shadow' AND archived_at IS NOT NULL ORDER BY id");
+  // Se conservan las MAX_STOPPED más nuevas y, aparte, la de la solicitud pendiente, que no se toca.
+  assert.deepEqual(rows.map(({ id }) => id), [ids[1]]);
+  const visible = await shadows.listShadows(1, { limit: 100 });
+  assert.equal(visible.items.length, repository.MAX_STOPPED + 1);
+  assert.ok(visible.items.some(({ id }) => id === ids[0]));
+  // La persona no archiva una con solicitud pendiente; una aplicación, tampoco las de otra.
+  await assert.rejects(shadows.archiveShadow(1, ids[0]), { code: 'SHADOW_HAS_PENDING_REQUEST' });
+  await assert.rejects(shadows.archiveShadow(2, ids[3]), { status: 404 });
+});
+
+test('las detenidas de una aplicación tienen su propio máximo', { skip }, async (t) => {
+  const { pool, shadows } = await setup(t);
+  const repository = require('../src/repositories/shadow-bots.repository');
+  const ids = [];
+  for (let i = 0; i < repository.MAX_STOPPED_PER_APP + 1; i += 1) {
+    const bot = await shadows.startShadow(1, { versionId: 1, config: CONFIG, equityUsd: 1_000 }, { agent: { grantId: 7, idempotencyKey: `app-${i}` } });
+    ids.push(bot.id);
+    await shadows.stopShadow(1, bot.id, { agent: { grantId: 7 } });
+  }
+  const own = await startOne(shadows);
+  await shadows.stopShadow(1, own.id);
+  const { rows } = await pool.query("SELECT id FROM bot_instances WHERE mode = 'shadow' AND archived_at IS NOT NULL ORDER BY id");
+  assert.deepEqual(rows.map(({ id }) => id), [ids[0]]);
+});

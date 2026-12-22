@@ -103,7 +103,7 @@ describe('StrategyPicker', () => {
   it('en el móvil, las sombras detenidas van plegadas', async () => {
     const bot = (id, status) => ({ id, strategyId: 1, strategyName: 'Cruce', version: { id: 7, number: 3 }, asset: 'ETH', timeframe: '1h', status });
     botsApi.list.mockResolvedValue([bot(12, 'paused')]);
-    labApi.listShadows.mockResolvedValue([bot(5, 'active'), bot(6, 'stopped'), bot(8, 'stopped')]);
+    labApi.listShadows.mockResolvedValue({ items: [bot(5, 'active'), bot(6, 'stopped'), bot(8, 'stopped')], nextCursor: null, activeCount: 1 });
     open({ mobile: true, onAddBot: vi.fn() });
     fireEvent.click(await screen.findByRole('button', { name: 'Bots' }));
     expect(await screen.findByRole('button', { name: 'Añadir Real #12 de Cruce v3' })).toBeTruthy();

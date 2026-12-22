@@ -28,13 +28,14 @@ const db = require('../../db');
 const marketDataService = require('../market-data.service');
 const versionsService = require('./strategy-versions.service');
 const policyService = require('./lab-policy.service');
-const shadowRepository = require('../../repositories/shadow-bots.repository');
 const botsRepository = require('../../repositories/bots.repository');
 const walletPurposes = require('../../repositories/wallet-purposes.repository');
 const { loadWalletUsage } = require('../wallet-purpose/usage');
-const { DEFAULT_FEE_BPS, DEFAULT_SLIPPAGE_BPS, mapShadow, shadowEvidence } = require('./shadow-runtime');
+const shadowRuntime = require('./shadow-runtime');
 const { reservePeriod } = require('./sweeps');
 const { ValidationError } = require('../../errors/app-error');
+
+const { DEFAULT_FEE_BPS, DEFAULT_SLIPPAGE_BPS, shadowEvidence } = shadowRuntime;
 
 const HOUR = 3_600_000;
 const DAY = 24 * HOUR;
@@ -274,9 +275,8 @@ function isBetterShadow(a, b) {
 
 async function shadowGate(userId, { versionId, asset, timeframe }, policy, now) {
   const required = { days: policy.shadowMinDays, closedOperations: policy.shadowMinClosedOperations };
-  const shadows = (await shadowRepository.listByUser(userId))
-    .filter((row) => row.strategy_version_id === versionId && row.asset === asset && row.timeframe === timeframe)
-    .map(mapShadow);
+  // Solo las de esa versión, activo y temporalidad, y sin leer sus operaciones.
+  const shadows = await shadowRuntime.listForGate(userId, { versionId, asset, timeframe });
   const flaws = { costs: 0, funding: 0 };
   let best = null;
   for (const bot of shadows) {

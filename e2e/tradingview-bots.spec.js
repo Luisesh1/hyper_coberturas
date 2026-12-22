@@ -77,7 +77,7 @@ async function mockApi(page, state, theme) {
     if (pathname === '/api/settings/chart-indicators') return json({ indicators: [] });
     if (pathname === '/api/settings/chart-alert-markers') return json({ items: [] });
     if (pathname === '/api/bots') return json([listed(LIVE, 'live', 'active')]);
-    if (pathname === '/api/lab/shadows') return json([listed(SHADOW, 'shadow', 'active')]);
+    if (pathname === '/api/lab/shadows') return json({ items: [listed(SHADOW, 'shadow', 'active')], nextCursor: null, activeCount: 1 });
     const m = pathname.match(/^\/api\/bots\/(\d+)\/operations$/);
     if (m) {
       const id = Number(m[1]);

@@ -83,7 +83,7 @@ const { parse, startShadowSchema } = require('../../schemas/lab.schema');
 const { createSimulator, round } = require('../../strategy-runner/simulator');
 const { normalizeSizing } = require('../../strategy-runner/contract/reducer');
 const { legacyToIntents } = require('../../strategy-runner/contract/legacy-adapter');
-const { BacktestBusyError, JobAbortedError, NotFoundError } = require('../../errors/app-error');
+const { BacktestBusyError, JobAbortedError, NotFoundError, ValidationError } = require('../../errors/app-error');
 
 const STATE_VERSION = 1;
 const HOUR = 3_600_000;
@@ -208,7 +208,8 @@ function mapShadow(row) {
   const state = parseState(row.shadow_state_json) ?? {};
   const closed = parseJson(row.shadow_trades_json, null);
   const trades = closed?.trades ?? state.trades ?? [];
-  const dropped = droppedOf(closed?.dropped ?? state.droppedTrades);
+  // De una lista (SELECT_LIST) no llegan las operaciones: lo que ya no cabe, del resumen.
+  const dropped = droppedOf(closed?.dropped ?? state.tradesSummary?.dropped ?? state.droppedTrades);
   const droppedTrades = dropped.count;
   const sizeUsd = Number(row.size);
   return {
@@ -341,8 +342,55 @@ async function getShadow(userId, botId) {
   return mapShadow(row);
 }
 
-async function listShadows(userId) {
-  return (await shadowRepository.listByUser(userId)).map(mapShadow);
+/**
+ * Las de la persona, de la más nueva a la más antigua, por páginas y sin operaciones:
+ * { items, nextCursor, activeCount }. `query`: { strategyId, cursor, limit }. Una de antes
+ * del resumen de operaciones se lee entera, para contar bien su evidencia.
+ */
+async function listShadows(userId, query = {}) {
+  const page = await shadowRepository.listByUser(userId, readListQuery(query));
+  const items = [];
+  for (const row of page.items) {
+    const state = parseState(row.shadow_state_json) ?? {};
+    items.push(mapShadow(state.tradesSummary ? row : await shadowRepository.getById(userId, row.id) ?? row));
+  }
+  return { items, nextCursor: page.nextCursor, activeCount: await shadowRepository.countActive(userId) };
+}
+
+/** { strategyId, cursor, limit } como enteros positivos, o null; lo demás, 400. */
+function readListQuery({ strategyId = null, cursor = null, limit = null } = {}) {
+  const read = (value, field, max = Number.MAX_SAFE_INTEGER) => {
+    if (value == null || value === '') return null;
+    const number = Number(value);
+    if (!Number.isSafeInteger(number) || number < 1 || number > max) {
+      throw new ValidationError(`${field}: no es un número válido`, { fields: [{ field, message: 'no es un número válido' }] });
+    }
+    return number;
+  };
+  return { strategyId: read(strategyId, 'strategyId', 2_147_483_647), cursor: read(cursor, 'cursor', 2_147_483_647), limit: read(limit, 'limit', 100) ?? 50 };
+}
+
+/** Las de esa versión, activo y temporalidad, sin operaciones: para el requisito de sombra. */
+async function listForGate(userId, { versionId, asset, timeframe }) {
+  const rows = await shadowRepository.listForGate(userId, { versionId, asset, timeframe });
+  const items = [];
+  for (const row of rows) {
+    const state = parseState(row.shadow_state_json) ?? {};
+    items.push(mapShadow(state.tradesSummary ? row : await shadowRepository.getById(userId, row.id) ?? row));
+  }
+  return items;
+}
+
+/**
+ * La persona archiva una detenida: deja de verse y de contar para pasar a real; no se
+ * borra. 404 si no es suya; 409 si no está detenida o tiene una solicitud pendiente.
+ */
+async function archiveShadow(userId, botId) {
+  const id = Number(botId);
+  const archived = Number.isSafeInteger(id) && id > 0 ? await shadowRepository.archive(userId, id, Date.now()) : null;
+  if (!archived) throw new NotFoundError('Sombra no encontrada');
+  windows.delete(id);
+  return { id, archived: true };
 }
 
 /**
@@ -434,14 +482,19 @@ function shadowEvidence(bot, { now = Date.now() } = {}) {
   const end = Math.max(startedAt, Math.min(state.stoppedAt ?? now, covered));
   const gaps = state.gaps ?? [];
   const gapMs = gaps.reduce((total, gap) => total + Math.max(0, Math.min(gap.to, end) - Math.max(gap.from, startedAt)), 0);
-  const operations = operationsFromShadow(bot.shadowState ? bot : { shadowState: state, shadow_trades_json: bot.shadow_trades_json });
+  // Con el resumen, sin leer las operaciones (las listas no las traen).
+  const summary = state.tradesSummary;
+  const stored = summary
+    ? summary.evidence
+    : operationsFromShadow(bot.shadowState ? bot : { shadowState: state, shadow_trades_json: bot.shadow_trades_json })
+      .filter(({ status, evidence }) => status === 'closed' && evidence).length;
+  const dropped = summary ? droppedOf(summary.dropped) : droppedOf(state.dropped ?? parseJson(bot.shadow_trades_json, null)?.dropped);
   return {
     activeMs: Math.max(0, end - startedAt - gapMs),
     gapMs,
     hasGaps: gaps.length > 0,
     gaps,
-    closedOperations: operations.filter(({ status, evidence }) => status === 'closed' && evidence).length
-      + droppedOf(state.dropped ?? parseJson(bot.shadow_trades_json, null)?.dropped).evidence,
+    closedOperations: stored + dropped.evidence,
     fundingComplete: state.funding?.complete !== false,
   };
 }
@@ -780,6 +833,24 @@ function withTrades(closed, trades, gaps) {
   return { trades: all, dropped };
 }
 
+/**
+ * { stored, evidence, dropped } de las operaciones cerradas guardadas ({ trades,
+ * dropped }): cuántas hay, cuántas son evidencia (sin tocar un hueco) y las que ya no
+ * caben (droppedOf). Lo que lee una lista en vez de las operaciones (shadowEvidence).
+ */
+function summarizeTrades(closed, gaps = []) {
+  const operations = operationsFromBacktest({ trades: closed.trades ?? [] });
+  return {
+    stored: (closed.trades ?? []).length,
+    evidence: operations.filter((operation) => operation.status === 'closed' && !overlapsGap(operation, gaps ?? [])).length,
+    dropped: droppedOf(closed.dropped),
+    // Con qué huecos se contó: si cambian, se vuelve a contar.
+    gaps: gapsKey(gaps),
+  };
+}
+
+const gapsKey = (gaps) => createHash('sha256').update(JSON.stringify(gaps ?? [])).digest('base64url').slice(0, 16);
+
 /** Esperar turno: ni cuenta como fallo ni se enseña. */
 const isWaiting = (error) => error instanceof BacktestBusyError
   || error instanceof JobAbortedError
@@ -921,7 +992,17 @@ async function advance({ userId, id }, { catchUp, maxCandles, signal }) {
 
   let counted = 0;
   let closed = null; // operaciones cerradas, leídas solo si cierra alguna
-  const save = async (next, lastCandleAt, trades = null) => {
+  const save = async (step, lastCandleAt, trades = null) => {
+    // Cuántas cerró y cuántas son evidencia, para las listas, que no leen las operaciones.
+    // Con cada operación cerrada y cuando cambian los huecos (uno puede tocar alguna ya
+    // cerrada: una vela plana que no coincidió); también la primera vez, en una de antes.
+    let next = step;
+    if (trades) {
+      next = { ...step, tradesSummary: summarizeTrades(trades, step.gaps) };
+    } else if (!step.tradesSummary || (step.tradesSummary.stored > 0 && step.tradesSummary.gaps !== gapsKey(step.gaps))) {
+      closed ??= await shadowRepository.getTrades(userId, id);
+      next = { ...step, tradesSummary: summarizeTrades(closed, step.gaps) };
+    }
     if (bytesOf(next) > MAX_STATE_BYTES) {
       throw new ShadowHaltError(`El estado de la sombra ocupa ${Math.ceil(bytesOf(next) / 1024)} KB y el máximo es ${MAX_STATE_BYTES / 1024} KB: la estrategia guarda demasiado en \`state\`. Redúcelo y vuelve a iniciarla.`);
     }
@@ -1160,8 +1241,10 @@ module.exports = {
   _forget: forget,
   _publishForTests: publish,
   _withTradesForTests: withTrades,
+  archiveShadow,
   getShadow,
   idle,
+  listForGate,
   listShadows,
   mapShadow,
   operationsFromShadow,

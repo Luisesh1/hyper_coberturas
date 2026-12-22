@@ -552,7 +552,7 @@ describe('despliegue', () => {
 
   it('con la ejecución nueva apagada lo dice antes y no deja pedir ni aprobar el paso a real', async () => {
     botsApi.getConfig.mockResolvedValue({ parityEnabled: false });
-    labApi.listShadows.mockResolvedValue([{ id: 5, strategyId: 7, version: { id: 42, number: 2 }, asset: 'BTC', timeframe: '1h', status: 'active', sizeUsd: 100, leverage: 2, shadow: {}, evidence: {} }]);
+    labApi.listShadows.mockResolvedValue({ items: [{ id: 5, strategyId: 7, version: { id: 42, number: 2 }, asset: 'BTC', timeframe: '1h', status: 'active', sizeUsd: 100, leverage: 2, shadow: {}, evidence: {} }], nextCursor: null, activeCount: 1 });
     labApi.listLiveRequests.mockResolvedValue(page([{ id: 70, strategyId: 7, shadowId: 5, versionId: 42, asset: 'BTC', timeframe: '1h', status: 'pending', createdByGrantId: 3, config: {} }]));
     renderLab('/laboratorio/7/despliegue?version=42');
     const deploy = await screen.findByRole('region', { name: 'Pasar a real' });
@@ -583,7 +583,7 @@ describe('despliegue', () => {
 
   it('separa los bots reales de las sombras, y sin sombra de la versión no deja pasar a real', async () => {
     botsApi.list.mockResolvedValue([{ id: 12, strategyId: 7, status: 'paused', version: { id: 42, number: 2 }, account: { alias: 'Bots' }, asset: 'BTC', timeframe: '1h', leverage: 3, sizeUsd: 10, gateExemptReason: 'pre_lab' }]);
-    labApi.listShadows.mockResolvedValue([liveShadow(), liveShadow({ id: 6, strategyId: 99 })]);
+    labApi.listShadows.mockResolvedValue({ items: [liveShadow(), liveShadow({ id: 6, strategyId: 99 })], nextCursor: null, activeCount: 2 });
     labApi.getGates.mockResolvedValue({ ready: false, gates: [
       { id: 'backtest', passed: false, waivable: true, current: { trades: 3 }, required: { trades: 30 }, detail: 'Faltan operaciones.' },
       { id: 'shadow', passed: false, waivable: true, current: { days: 1, closedOperations: 2 }, required: { days: 14, closedOperations: 10 }, detail: 'Lleva 1 día.' },
@@ -596,6 +596,7 @@ describe('despliegue', () => {
     expect(await within(shadows).findByRole('article', { name: 'Sombra #5' })).toBeTruthy();
     expect(within(shadows).queryByRole('article', { name: 'Sombra #6' })).toBeNull();
     expect(within(shadows).getByText(/2 de 5 en uso · dinero simulado/)).toBeTruthy();
+    expect(labApi.listShadows).toHaveBeenCalledWith({ strategyId: 7, limit: 100 });
     // Los requisitos de la v1: la cuenta se elige al aprobar.
     expect(await screen.findByText('Faltan operaciones.')).toBeTruthy();
     expect(screen.queryByText('Elige la cuenta.')).toBeNull();
@@ -607,7 +608,7 @@ describe('despliegue', () => {
 
   it('el máximo de sombras lo da el servidor, y sin cuenta para bots lo dice antes de empezar', async () => {
     labApi.getPolicy.mockResolvedValue({ maxActiveShadows: 1 });
-    labApi.listShadows.mockResolvedValue([liveShadow()]);
+    labApi.listShadows.mockResolvedValue({ items: [liveShadow()], nextCursor: null, activeCount: 1 });
     labApi.getGates.mockResolvedValue({ ready: false, gates: [] });
     renderLab('/laboratorio/7/despliegue?version=42');
     const shadows = await screen.findByRole('region', { name: 'Sombras de esta estrategia' });
@@ -626,7 +627,7 @@ describe('despliegue', () => {
   });
 
   it('lo que pide una aplicación queda pendiente: solo se aprueba revisándolo y confirmándolo', async () => {
-    labApi.listShadows.mockResolvedValue([liveShadow()]);
+    labApi.listShadows.mockResolvedValue({ items: [liveShadow()], nextCursor: null, activeCount: 1 });
     labApi.getGates.mockResolvedValue({ ready: true, gates: [] });
     labApi.listLiveRequests.mockResolvedValue(page([{ id: 70, strategyId: 7, versionId: 42, shadowId: 5, asset: 'BTC', timeframe: '1h', status: 'pending', createdByGrantId: 9, config: {} }]));
     renderLab('/laboratorio/7/despliegue?version=42');
