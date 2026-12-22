@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { initialBotForm } from './botView';
+import { initialBotForm, validateBotForm } from './botView';
 import {
   EDITOR_MODES, PRESETS, applyPreset, botSummary, errorMode, expiryOf, exitOf, maxHoldHelp, maxHoldOf, presetOf, presetTags, strikeOf,
   withExit, withExpiry, withMaxHold, withRisk, withStrike, RISK_QUANTITY_CAP,
@@ -69,6 +69,40 @@ describe('editorModes', () => {
     ]);
   });
 
+  it('Dejar correr 1h ×10: banda de 1 h ×10 con tope +2000 %, sin tiempo máximo, no gira y admite 300 USDT de pérdida diaria', () => {
+    const run = applyPreset({ ...base(), onOpposite: 'reverse', atrBandInterval: '15m', minTpPct: 60, maxHoldMinutes: 240 }, 'letrun');
+    expect(run).toMatchObject({
+      targetDelta: 0.95, expiryDays: 2, expiryMinDays: 1, expiryMaxDays: 3, takeProfitMode: 'atr_band',
+      atrBandInterval: '1h', atrBandMultiplier: 10, tpMaxGainPct: 2000, maxHoldMinutes: null, minTpPct: null,
+      onOpposite: 'ignore', maxDailyLossUsdt: 300,
+    });
+    expect(presetOf(run)).toBe('letrun');
+    expect(validateBotForm({ ...run, quantity: 1, capitalUsdt: 100 })).toEqual({});
+    // Cada ajuste propio forma parte del preset: tocarlo lo vuelve personalizado.
+    expect(presetOf({ ...run, atrBandMultiplier: 6 })).toBeNull();
+    expect(presetOf({ ...run, atrBandInterval: '15m' })).toBeNull();
+    expect(presetOf({ ...run, maxDailyLossUsdt: 100 })).toBeNull();
+    expect(presetOf({ ...run, onOpposite: 'reverse' })).toBeNull();
+    expect(presetOf({ ...run, maxHoldMinutes: 240 })).toBeNull();
+    expect(presetTags(PRESETS.find((p) => p.value === 'letrun'), base())).toEqual([
+      'Strike cercano', '1–3 días', 'Banda ATR 1 h ×10 · tope +2000 %', 'Sin tiempo máximo', 'Mantiene ante señal contraria', 'Pérdida diaria máx. 300 USDT',
+    ]);
+    expect(botSummary(run)).toMatch(/Vende al tocar la banda ATR\.$/);
+  });
+
+  it('al salir de Dejar correr, la banda y la pérdida diaria vuelven a su valor por defecto; un ajuste del usuario se respeta', () => {
+    const run = applyPreset(base(), 'letrun');
+    const fast = applyPreset(run, 'fast');
+    expect(fast).toMatchObject({ atrBandInterval: '1h', atrBandMultiplier: 2, maxDailyLossUsdt: 100, tpMaxGainPct: 200, maxHoldMinutes: 240 });
+    expect(presetOf(fast)).toBe('fast');
+    // Aunque el bot ya no coincida con el preset, lo que heredó de él se limpia.
+    expect(applyPreset({ ...run, maxHoldMinutes: 60 }, 'botx')).toMatchObject({ atrBandMultiplier: 2, maxDailyLossUsdt: 100 });
+    // Lo que el usuario puso a mano no se toca.
+    const own = applyPreset({ ...base(), atrBandInterval: '15m', atrBandMultiplier: 3, maxDailyLossUsdt: 250 }, 'fast');
+    expect(own).toMatchObject({ atrBandInterval: '15m', atrBandMultiplier: 3, maxDailyLossUsdt: 250 });
+    expect(presetOf(own)).toBe('fast');
+  });
+
   it('vender en contra: los presets salen con TP/SL fijo y los valores de venta', () => {
     const sell = { ...base(), structure: 'sell_against' };
     const fast = applyPreset(sell, 'fast');
@@ -104,7 +138,7 @@ describe('editorModes', () => {
   });
 
   it('cada preset fija su tiempo máximo y cambiarlo rompe la coincidencia', () => {
-    expect(PRESETS.map((p) => [p.value, p.maxHoldMinutes])).toEqual([['fast', 240], ['swing', 4320], ['lottery', null], ['botx', 360]]);
+    expect(PRESETS.map((p) => [p.value, p.maxHoldMinutes])).toEqual([['fast', 240], ['swing', 4320], ['lottery', null], ['botx', 360], ['letrun', null]]);
     const fast = applyPreset({ ...base(), maxHoldMinutes: 60 }, 'fast');
     expect(fast.maxHoldMinutes).toBe(240);
     expect(presetOf(fast)).toBe('fast');

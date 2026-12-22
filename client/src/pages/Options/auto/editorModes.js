@@ -1,7 +1,7 @@
 // Modos del editor de bots: Simple (lo esencial), Avanzado (todos los campos)
 // y Presets (estilos que rellenan strike, vencimiento, salida y tiempo máximo). Todos
 // escriben los mismos parámetros del bot: no hay nada nuevo en el servidor.
-import { STRUCTURE_DEFAULTS, maxHoldText, perSignalBudget, withTakeProfitMode } from './botView';
+import { COMMON_DEFAULTS, STRUCTURE_DEFAULTS, maxHoldText, perSignalBudget, withTakeProfitMode } from './botView';
 import { formatNumber } from '../strategies/common/format';
 
 export const EDITOR_MODES = [
@@ -50,7 +50,17 @@ export const PRESETS = [
   // con la señal contraria perdió 11 de 12 veces.
   { value: 'botx', label: 'Bot X', desc: 'Lo aprendido en sombra: cerca del precio, TP realista, corta a las 6 h y no gira con la señal contraria.',
     strike: 'near', expiry: 'short', exit: 'atr', tpMaxGainPct: 100, maxHoldMinutes: 360, minTpPct: 20, onOpposite: 'ignore' },
+  // Lo aprendido en sombra (oct–dic 2026): cortar por tiempo y girar con la
+  // señal contraria perdían siempre; lo único que no perdió fue dejar la
+  // posición hasta el vencimiento. Con la banda en 1 h ×10 el TP casi nunca se
+  // toca, y la pérdida diaria de 100 USDT bloqueaba señales tras una sola prima.
+  { value: 'letrun', label: 'Dejar correr 1h ×10', desc: 'Lo aprendido en sombra: no corta por tiempo ni gira; deja la opción hasta el vencimiento salvo un movimiento muy grande. Pocas ganan, pero pagan varias primas.',
+    strike: 'near', expiry: 'short', exit: 'atr', tpMaxGainPct: 2000, maxHoldMinutes: null, onOpposite: 'ignore',
+    own: { atrBandInterval: '1h', atrBandMultiplier: 10, maxDailyLossUsdt: 300 } },
 ];
+
+// Ajustes que solo fija algún preset (`own`): banda ATR y pérdida diaria.
+const OWN_KEYS = [...new Set(PRESETS.flatMap((p) => Object.keys(p.own || {})))];
 
 // Con «Riesgo por operación» manda el capital: la cantidad máxima sube hasta
 // aquí para no recortarlo (sigue siendo un tope de seguridad).
@@ -104,6 +114,19 @@ export function withMaxHold(form, value) {
 const presetExit = (preset, form) => (isBuy(form) ? preset.exit : 'fixed');
 
 const sameOrEmpty = (a, b) => (b === null ? num(a) === null : same(a, b));
+const sameValue = (a, b) => (typeof b === 'string' ? a === b : same(a, b));
+
+// Al pasar a un preset que no fija un ajuste propio de otro, ese ajuste vuelve
+// a su valor por defecto si seguía con el valor del otro preset (si no, «Rápido»
+// heredaría la banda ×10 de «Dejar correr» sin que nada lo muestre).
+function ownValues(preset, form) {
+  const out = { ...(preset.own || {}) };
+  for (const key of OWN_KEYS) {
+    if (key in out) continue;
+    if (PRESETS.some((p) => p.own && key in p.own && sameValue(form[key], p.own[key]))) out[key] = COMMON_DEFAULTS[key];
+  }
+  return out;
+}
 
 function presetExtras(preset, form) {
   if (presetExit(preset, form) === 'atr') return { tpMaxGainPct: preset.tpMaxGainPct };
@@ -118,7 +141,7 @@ export function applyPreset(form, value) {
   // El TP mínimo es de cada preset (vacío si no lo fija); la señal contraria
   // solo la cambia el preset que la fija.
   return {
-    ...next, ...presetExtras(preset, next), maxHoldMinutes: preset.maxHoldMinutes,
+    ...next, ...presetExtras(preset, next), ...ownValues(preset, next), maxHoldMinutes: preset.maxHoldMinutes,
     minTpPct: preset.minTpPct ?? null,
     ...(preset.onOpposite ? { onOpposite: preset.onOpposite } : {}),
   };
@@ -130,6 +153,7 @@ export function presetOf(form) {
     && holdMinutes(form) === p.maxHoldMinutes
     && (exitOf(form) !== 'atr' || sameOrEmpty(form.minTpPct, p.minTpPct ?? null))
     && (!p.onOpposite || form.onOpposite === p.onOpposite)
+    && Object.entries(p.own || {}).every(([k, v]) => sameValue(form[k], v))
     && Object.entries(presetExtras(p, form)).every(([k, v]) => same(form[k], v)))?.value ?? null;
 }
 
@@ -164,11 +188,14 @@ function exitText(form) {
 export function presetTags(preset, form) {
   const strike = STRIKE_OPTIONS.find((o) => o.value === preset.strike);
   const expiry = EXPIRY_OPTIONS.find((o) => o.value === preset.expiry);
-  const exit = presetExit(preset, form) === 'atr' ? `Banda ATR · tope +${preset.tpMaxGainPct} %` : 'TP / SL fijo';
+  const own = preset.own || {};
+  const band = own.atrBandInterval ? ` ${own.atrBandInterval.replace(/(\d+)/, '$1 ')} ×${own.atrBandMultiplier}` : '';
+  const exit = presetExit(preset, form) === 'atr' ? `Banda ATR${band} · tope +${preset.tpMaxGainPct} %` : 'TP / SL fijo';
   const hold = preset.maxHoldMinutes ? `Máx. ${maxHoldText(preset.maxHoldMinutes)} en posición` : 'Sin tiempo máximo';
   const extra = [
     ...(presetExit(preset, form) === 'atr' && preset.minTpPct ? [`TP mín. +${preset.minTpPct} %`] : []),
     ...(preset.onOpposite === 'ignore' ? ['Mantiene ante señal contraria'] : []),
+    ...(own.maxDailyLossUsdt ? [`Pérdida diaria máx. ${own.maxDailyLossUsdt} USDT`] : []),
   ];
   return [`Strike ${strike.label.toLowerCase()}`, expiry.label, exit, hold, ...extra];
 }

@@ -51,6 +51,23 @@ describe('BotForm · modos Simple, Avanzado y Presets', () => {
     expect(screen.getByText('Preset: Personalizado')).toBeTruthy();
   });
 
+  it('el preset Dejar correr 1h ×10 guarda la banda, la señal contraria y la pérdida diaria', async () => {
+    const onSubmit = vi.fn(() => Promise.resolve());
+    renderEdit({ ...bot('atr_band', []), alertIds: [7], alerts: [{ id: 7, name: 'A', direction: 'bullish', assetList: ['ETHUSDT'], coveredUnderlyings: ['ETH'] }] }, { onSubmit });
+    toMode('Presets');
+    fireEvent.click(screen.getByRole('radio', { name: /Dejar correr 1h ×10/ }));
+    expect(screen.getByRole('radio', { name: /Dejar correr 1h ×10/ }).getAttribute('aria-checked')).toBe('true');
+    expect(screen.getByText('Banda ATR 1 h ×10 · tope +2000 %')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Guardar cambios' }));
+    await waitFor(() => expect(onSubmit).toHaveBeenCalled());
+    const sent = onSubmit.mock.calls[0][0];
+    expect(sent.params).toMatchObject({
+      targetDelta: 0.95, expiryDays: 2, expiryMinDays: 1, expiryMaxDays: 3, takeProfitMode: 'atr_band', atrBandInterval: '1h',
+      atrBandLength: 14, atrBandMultiplier: 10, tpMaxGainPct: 2000, maxHoldMinutes: null, minTpPct: null, onOpposite: 'ignore',
+    });
+    expect(sent.limits.maxDailyLossUsdt).toBe(300);
+  });
+
   it('Riesgo por operación envía capitalUsdt y sube la cantidad máxima al tope', async () => {
     const onSubmit = vi.fn(() => Promise.resolve());
     renderEdit({ ...bot('fixed', []), alertIds: [7], alerts: [{ id: 7, name: 'A', direction: 'bullish', assetList: ['ETHUSDT'], coveredUnderlyings: ['ETH'] }] }, { onSubmit });
