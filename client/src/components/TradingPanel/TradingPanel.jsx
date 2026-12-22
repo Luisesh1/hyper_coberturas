@@ -11,6 +11,7 @@ import { AccountAutocomplete } from '../shared/AccountAutocomplete';
 import { ConfirmDialog } from '../shared/ConfirmDialog';
 import { formatAccountIdentity } from '../../utils/hyperliquidAccounts';
 import { TradeForm } from './TradeForm';
+import { tradeSizing } from './tradeFormModel';
 import { PositionsList } from './PositionsList';
 import { SLTPModal } from './SLTPModal';
 import { OrdersSection } from './OrdersSection';
@@ -56,13 +57,9 @@ export function TradingPanel({ selectedAsset }) {
   const priceUnavailable = !isConnected || isPriceStale;
   const selectedAccount = accounts.find((item) => Number(item.id) === Number(selectedAccountId)) || null;
 
-  const sizeInAsset = size && currentPrice
-    ? denomination === 'USDC' ? parseFloat(size) / currentPrice : parseFloat(size)
-    : null;
-  const notional            = sizeInAsset && currentPrice ? sizeInAsset * currentPrice : null;
-  const requiredMargin      = notional ? notional / leverage : null;
-  const availableMargin     = parseFloat(account?.withdrawable || 0);
-  const hasInsufficientMargin = requiredMargin !== null && requiredMargin > availableMargin;
+  const { sizeInAsset, notional, requiredMargin, availableMargin, hasInsufficientMargin } = tradeSizing({
+    size, denomination, currentPrice, leverage, withdrawable: account?.withdrawable,
+  });
 
   // --- Data fetching ---
 
