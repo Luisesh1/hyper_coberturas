@@ -1,3 +1,5 @@
+const { tickToRawSqrtRatio, sqrtPriceX96ToFloat } = require('./uniswap/pool-math');
+
 // La lista de estables del servidor: precios de Uniswap y tiempo en rango la
 // importan de aqui. El cliente tiene una copia en
 // client/src/pages/LpOrchestrator/components/usdQuotedPool.js.
@@ -42,16 +44,6 @@ function getTokenDecimals(token, fallback = 18) {
   return Number.isFinite(parsed) ? parsed : fallback;
 }
 
-function tickToRawSqrtRatio(tick) {
-  return Math.pow(1.0001, Number(tick) / 2);
-}
-
-function sqrtPriceX96ToFloat(sqrtPriceX96) {
-  const numeric = Number(sqrtPriceX96);
-  if (!Number.isFinite(numeric) || numeric <= 0) return null;
-  return numeric / (2 ** 96);
-}
-
 function compactNumber(value, digits = 8) {
   const numeric = Number(value);
   if (!Number.isFinite(numeric)) return null;
@@ -59,6 +51,11 @@ function compactNumber(value, digits = 8) {
   return Math.round(numeric * factor) / factor;
 }
 
+// Misma formula que uniswap/pool-math.liquidityToTokenAmounts, pero con el
+// compactNumber de este archivo (Math.round), que no siempre coincide en el
+// ultimo decimal con el de pool-math (toFixed). Dimensiona coberturas: no se
+// unifica sin decidir antes una sola politica de redondeo. Ver
+// test/liquidity-math.characterization.test.js.
 function liquidityToTokenAmounts({
   liquidity,
   sqrtPriceX96,
