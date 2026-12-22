@@ -4,7 +4,7 @@ const { ONE, applyFill, openedBy, sideOf, sortFills, toNumber, toUnits } = requi
 
 /**
  * Operaciones normalizadas: el formato comun de las listas y del grafico de
- * precios. El backtest y el trading real se convierten a el; el shadow lo hara.
+ * precios. El backtest, el trading real y la sombra se convierten a el.
  *
  * Operation = {
  *   id, side,
@@ -241,4 +241,57 @@ function operationsFromFills(fills) {
   return positions.sort((a, b) => a.time - b.time).map(finishOperation);
 }
 
-module.exports = { operationsFromBacktest, operationsFromFills };
+// ── Sombra ───────────────────────────────────────────────────────────────────
+
+const sumOf = (items, key) => items.reduce((total, item) => total + finite(item[key]), 0);
+
+/** La posición abierta del simulador (strategy-runner/simulator.js snapshot) como operación. */
+function openOperation(simulator) {
+  const position = simulator?.position;
+  if (!position) return null;
+  const fills = Array.isArray(simulator.fills) ? simulator.fills : [];
+  const exits = fills.map(({ time, price, qty, reason, pnl }) => ({
+    time, price, qty: finite(qty), reason: reason ?? null, pnl: finite(pnl),
+  }));
+  return {
+    // El mismo id que tendrá al cerrarse (buildTrade).
+    id: `pos-${simulator.positionCount}`,
+    side: position.side,
+    entry: { time: position.entryTime, price: position.entryPrice, reason: null },
+    exits,
+    qty: roundTo(finite(position.qty) + sumOf(exits, 'qty'), 8),
+    stop: levelSegments(simulator.riskLog, 'stopPrice'),
+    takeProfit: levelSegments(simulator.riskLog, 'takeProfitPrice'),
+    fees: roundTo(finite(position.entryFee) + sumOf(fills, 'fees'), 6),
+    funding: roundTo(sumOf(fills, 'funding') + finite(simulator.positionFunding), 6),
+    pnl: roundTo(sumOf(exits, 'pnl'), 4),
+    status: 'open',
+  };
+}
+
+/** Si la operación estuvo viva durante algún hueco [from, to) de velas que faltan. */
+function overlapsGap(operation, gaps) {
+  const start = operation.entry.time;
+  const end = operation.status === 'closed' ? operation.exits.at(-1)?.time ?? start : Infinity;
+  return gaps.some(({ from, to }) => start < to && end >= from);
+}
+
+/**
+ * Operaciones de un bot en sombra: las cerradas y la abierta, si la hay. Recibe el
+ * bot (shadow-runtime.js mapShadow) o su fila. `evidence: false` si estuvo abierta
+ * durante un hueco que no se pudo recuperar: ese periodo no cuenta para pasar a real.
+ */
+function operationsFromShadow(bot) {
+  const parse = (raw) => (typeof raw === 'string' ? JSON.parse(raw) : raw);
+  const state = parse(bot?.shadowState ?? bot?.shadow_state_json ?? null);
+  if (!state) return [];
+  const gaps = Array.isArray(state.gaps) ? state.gaps : [];
+  // De la fila, las cerradas van en su propia columna.
+  const trades = state.trades ?? parse(bot?.shadow_trades_json ?? null)?.trades ?? [];
+  const operations = operationsFromBacktest({ trades });
+  const open = openOperation(state.simulator);
+  if (open) operations.push(open);
+  return operations.map((operation) => ({ ...operation, evidence: !overlapsGap(operation, gaps) }));
+}
+
+module.exports = { operationsFromBacktest, operationsFromFills, operationsFromShadow, overlapsGap };

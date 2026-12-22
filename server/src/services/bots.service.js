@@ -9,13 +9,17 @@ const strategyEngine = require('./strategy-engine.service');
 const marketDataService = require('./market-data.service');
 const versionsService = require('./lab/strategy-versions.service');
 const botFills = require('./lab/bot-fills.service');
+const botOperations = require('./lab/bot-operations.service');
 const config = require('../config');
 const { getActivationBlock } = require('./bot-activation');
 const botRegistry = require('./bot.registry');
 const { readPendingChanges } = require('./lab/pending-changes');
+const liveGates = require('./lab/live-gates');
+const riskLimits = require('./lab/risk-limits');
 const { matchManagedPosition, publicManagedPosition, readPosition } = require('./bot-managed-position');
 const { KNOWN_EXECUTION_PROFILES } = require('./bot-parity.mixin');
-const { AppError, ValidationError, NotFoundError } = require('../errors/app-error');
+const { AppError, AuthError, ValidationError, NotFoundError } = require('../errors/app-error');
+const { isWebPerson } = require('./session-actor');
 
 const ANY_ASSET = '*';
 
@@ -59,8 +63,10 @@ function mapBot(row, hasPendingChanges = null) {
     userId: row.user_id,
     strategyId: row.strategy_id,
     strategyName: row.strategy_name,
+    // 'shadow': sin cuenta, con capital simulado (lab/shadow-runtime.js).
+    mode: row.mode ?? 'live',
     accountId: row.hyperliquid_account_id,
-    account: {
+    account: row.hyperliquid_account_id == null ? null : {
       id: row.hyperliquid_account_id,
       alias: row.account_alias,
       address: row.account_address,
@@ -78,6 +84,13 @@ function mapBot(row, hasPendingChanges = null) {
     sizingMode: row.sizing_mode === 'pct_equity' ? 'pct_equity' : 'usd',
     pctEquity: row.pct_equity != null ? Number(row.pct_equity) : null,
     executionProfile: row.execution_profile ?? 'legacy',
+    sourceShadowId: row.source_shadow_id ?? null,
+    // Por qué puede operar sin cumplir los requisitos con su versión de ahora: 'pre_lab'
+    // (existía antes del Laboratorio) o 'excepcion' (con motivo). null: los cumple o no opera.
+    gateExemptReason: row.gate_exemption ?? null,
+    maxDailyLossUsd: row.max_daily_loss_usd != null ? Number(row.max_daily_loss_usd) : null,
+    maxSizeUsd: row.max_size_usd != null ? Number(row.max_size_usd) : null,
+    maxLeverage: row.max_leverage != null ? Number(row.max_leverage) : null,
     stopLossPct: row.stop_loss_pct != null ? Number(row.stop_loss_pct) : null,
     takeProfitPct: row.take_profit_pct != null ? Number(row.take_profit_pct) : null,
     status: row.status,
@@ -98,7 +111,10 @@ function mapBot(row, hasPendingChanges = null) {
       systemPauseReason: row.system_pause_reason || null,
       context: parseJson(row.runtime_context_json, {}),
     },
-    version: row.strategy_version_id == null ? null : { id: row.strategy_version_id, number: row.strategy_version_number },
+    // `contract`: 'v2' o 'legacy'. El tope de tamaño solo vale con v2 (reducer capSize).
+    version: row.strategy_version_id == null ? null : {
+      id: row.strategy_version_id, number: row.strategy_version_number, contract: row.strategy_version_contract ?? null,
+    },
     hasPendingChanges,
     managedPosition: publicManagedPosition(parseJson(row.managed_position_json, null)),
     createdAt: Number(row.created_at),
@@ -289,17 +305,18 @@ async function assertNoPosition(userId, row, action) {
 }
 
 /**
- * Con qué ejecución queda el bot. Solo una persona lo pasa a `parity` (`actor:
- * 'person'`, desde la web); un agente no lo cambia y nunca vuelve a `legacy`.
+ * Con qué ejecución queda el bot. Solo una persona lo pasa a `parity` (`person`: con
+ * su sesión web, ver session-actor.js), y solo con BOTS_PARITY_ENABLED; un agente no lo
+ * cambia y nunca vuelve a `legacy`.
  * Lanza si una persona va a cambiar un bot `legacy` sin haber aceptado los cambios.
  */
-function resolveProfile(current, bot, { actor, acceptParity }) {
+function resolveProfile(current, bot, { person, acceptParity }) {
   const profile = current?.executionProfile ?? 'legacy';
   // De una versión posterior del servidor: aquí no se sabe qué cambiaría.
   if (!KNOWN_EXECUTION_PROFILES.includes(profile)) {
     throw new AppError(`Este bot usa una ejecución que esta versión del servidor no conoce (${profile}): no se puede cambiar aquí`, { status: 409, code: 'EXECUTION_PROFILE_UNKNOWN' });
   }
-  if (actor !== 'person' || !config.bots.parityEnabled) {
+  if (!person || !config.bots.parityEnabled) {
     if (bot.sizingMode === 'pct_equity' && profile !== 'parity') {
       throw new ValidationError(config.bots.parityEnabled
         ? 'El tamaño en % del capital solo funciona con la ejecución nueva'
@@ -314,6 +331,15 @@ function resolveProfile(current, bot, { actor, acceptParity }) {
   return 'parity';
 }
 
+/**
+ * Con pérdida diaria máxima aprobada, una temporalidad de más de un día no se puede medir
+ * y dejaría al bot sin abrir nunca: se rechaza al crearlo, cambiarlo o duplicarlo.
+ */
+function assertDailyLossFits(maxDailyLossUsd, timeframe) {
+  const problem = maxDailyLossUsd != null && riskLimits.dailyLossTimeframeProblem(marketDataService.TIMEFRAME_TO_MS[timeframe]);
+  if (problem) throw new ValidationError(problem, { fields: [{ field: 'timeframe', message: problem }] });
+}
+
 const toRow = (bot, extra) => ({
   ...bot, paramsJson: JSON.stringify(bot.params || {}), now: Date.now(), ...extra,
 });
@@ -324,6 +350,31 @@ const checkWallet = (userId, accountId) => walletPurpose.prepareClaim({ userId, 
 /** El runtime cargado, si lo hay, debe conocer lo que se acaba de guardar. */
 async function reloadRuntime(userId, botId, { withoutPosition }) {
   await botRegistry.get(userId, botId)?.reloadAfterEdit({ withoutPosition });
+}
+
+/** Un bot en marcha vuelve a leer lo guardado (p. ej. sus máximos nuevos, live-requests.service.js). */
+async function reloadBot(userId, botId) {
+  await reloadRuntime(userId, botId, { withoutPosition: false });
+}
+
+/**
+ * Un bot con máximos aprobados (pasó a real desde el Laboratorio) no se cambia por
+ * encima de ellos: no abriría nunca (risk-limits.js) y su confirmación diría otra
+ * cosa. Tampoco a tamaño en % del capital. Subirlos es «Pedir más», otra aprobación.
+ */
+function assertWithinApproved(limits, bot) {
+  const fields = [];
+  if (limits.maxSizeUsd != null && bot.sizingMode === 'pct_equity') {
+    fields.push({ field: 'sizingMode', message: 'Con máximos aprobados el tamaño va en USD, no en % del capital' });
+  } else if (limits.maxSizeUsd != null && Number(bot.sizeUsd) > Number(limits.maxSizeUsd)) {
+    fields.push({ field: 'sizeUsd', message: `El tamaño máximo aprobado es ${limits.maxSizeUsd} USD` });
+  }
+  if (limits.maxLeverage != null && Number(bot.leverage) > Number(limits.maxLeverage)) {
+    fields.push({ field: 'leverage', message: `El apalancamiento máximo aprobado es x${limits.maxLeverage}` });
+  }
+  if (fields.length) {
+    throw new ValidationError(`${fields.map(({ message }) => message).join('. ')}. Para subirlo, usa «Pedir más»: es otra aprobación.`, { fields });
+  }
 }
 
 async function listBots(userId) {
@@ -339,21 +390,41 @@ async function getBot(userId, botId) {
 
 /**
  * Con `strategyVersionId`, el bot queda en esa versión; sin ella, en una del borrador actual.
- * `actor: 'person'`: lo crea una persona en la web, y queda con la ejecución nueva.
+ * `actor`: la persona con sesión web (la ruta de Bots, ver session-actor.js); queda con la
+ * ejecución nueva. Esa ruta exige los requisitos para operar en real (live-gates.js),
+ * como aprobar una solicitud; sin cumplirlos, `input.waiverReason` los exceptúa y
+ * queda la decisión. Creado sin persona, el bot no se puede activar sin cumplirlos.
  */
 async function createBot(userId, input, { actor = null } = {}) {
+  const person = isWebPerson(actor, userId);
   const { strategy, ...bot } = await normalizeInput(userId, input);
-  const executionProfile = resolveProfile(null, bot, { actor });
+  const executionProfile = resolveProfile(null, bot, { person });
+  // El motivo de una excepción solo lo escribe una persona.
+  if (!person && input.waiverReason != null && input.waiverReason !== '') {
+    throw new AuthError('El motivo de una excepción solo lo puede escribir una persona con su sesión en la web');
+  }
+  if (person) liveGates.readWaiver(input.waiverReason);
+  assertDailyLossFits(bot.maxDailyLossUsd, bot.timeframe);
   const chosen = input.strategyVersionId == null ? null : await getChosenVersion(userId, strategy.id, input.strategyVersionId);
   const emptyWallet = await checkWallet(userId, bot.accountId);
   // Si algo falla después, queda una versión sin bot, nunca un bot a medias.
   const version = chosen ? await pinVersion(userId, bot, chosen) : await pinDraft(userId, strategy, bot);
+  const checked = person
+    ? await liveGates.checkLiveGates(userId, {
+      versionId: version.id, asset: bot.asset, timeframe: bot.timeframe, accountId: bot.accountId, waiverReason: input.waiverReason,
+    })
+    : null;
   const row = await botsRepository.create(userId, toRow(bot, {
     strategyVersionId: version.id,
     emptyWallet,
     executionProfile,
     status: 'draft', // nace siempre sin activar, pida lo que pida
   }));
+  if (checked?.decision === 'excepcion') {
+    await liveGates.recordWaiver({
+      userId, botId: row.id, versionId: version.id, asset: bot.asset, timeframe: bot.timeframe, waiverReason: checked.waiverReason, gates: checked.gates,
+    });
+  }
   return getBot(userId, row.id);
 }
 
@@ -361,8 +432,10 @@ async function createBot(userId, input, { actor = null } = {}) {
  * Cambiar de estrategia fija su borrador; cambiar los ajustes mantiene el código
  * ya fijado. El código nuevo solo entra con updateBotVersion, o al guardar un bot
  * que aún no tiene versión. `expectedUpdatedAt`: el `updatedAt` que se leyó; si ya es otro, 409.
- * `actor: 'person'`: lo guarda una persona en la web; un bot `legacy` pasa a
- * `parity` solo si `input.acceptParity` (ver resolveProfile).
+ * `actor`: la persona con sesión web; un bot `legacy` pasa a `parity` solo si
+ * `input.acceptParity` (ver resolveProfile). Al fijarle la primera versión, un bot
+ * anterior al Laboratorio conserva su excepción si no cambia de estrategia, activo ni
+ * temporalidad (live-gates.js, carryPreLab).
  */
 async function updateBot(userId, botId, { expectedUpdatedAt = null, ...input }, { actor = null } = {}) {
   if (expectedUpdatedAt !== null && !Number.isSafeInteger(expectedUpdatedAt)) throw new ValidationError('expectedUpdatedAt debe ser un entero');
@@ -373,7 +446,9 @@ async function updateBot(userId, botId, { expectedUpdatedAt = null, ...input }, 
     throw new ValidationError('No se puede editar un bot activo. Paúsalo primero.');
   }
   const { strategy, ...bot } = await normalizeInput(userId, input, current);
-  const executionProfile = resolveProfile(current, bot, { actor, acceptParity: input.acceptParity });
+  assertWithinApproved(current, bot);
+  assertDailyLossFits(current.maxDailyLossUsd, bot.timeframe);
+  const executionProfile = resolveProfile(current, bot, { person: isWebPerson(actor, userId), acceptParity: input.acceptParity });
   const usesDraft = !current.version || bot.strategyId !== current.strategyId;
   const changesParams = !isDeepStrictEqual(bot.params, current.params);
   // Las órdenes de SL/TP de una posición abierta ya están puestas: cambiarlo aquí no las tocaría.
@@ -402,7 +477,13 @@ async function updateBot(userId, botId, { expectedUpdatedAt = null, ...input }, 
     strategyVersionId, withoutPosition, emptyWallet, expectedUpdatedAt: row.updated_at, executionProfile,
   }));
   if (!saved) throw new NotFoundError('Bot no encontrado');
+  // Solo con su misma estrategia: es el código que ya ejecutaba. Con otra, no.
+  if (bot.strategyId === current.strategyId) {
+    await liveGates.carryPreLab({ botId: row.id, hadVersion: current.version != null, versionId: strategyVersionId, asset: bot.asset, timeframe: bot.timeframe });
+  }
   await reloadRuntime(userId, row.id, { withoutPosition });
+  // La gráfica vuelve a pedir sus operaciones: su nombre, activo o versión pueden ser otros.
+  botOperations.notifyChanged(userId, row.id);
   return getBot(userId, row.id);
 }
 
@@ -416,7 +497,7 @@ async function updateBotVersion(userId, botId, { actor = null, acceptParity = fa
   if (bot.status === 'active') {
     throw new ValidationError('No se puede actualizar un bot activo. Paúsalo primero.');
   }
-  const executionProfile = resolveProfile(bot, bot, { actor, acceptParity });
+  const executionProfile = resolveProfile(bot, bot, { person: isWebPerson(actor, userId), acceptParity });
   const strategy = await ensureStrategy(userId, bot.strategyId);
   const chosen = strategyVersionId == null ? null : await getChosenVersion(userId, strategy.id, strategyVersionId);
   await assertNoPosition(userId, row, 'actualizar el bot');
@@ -425,7 +506,9 @@ async function updateBotVersion(userId, botId, { actor = null, acceptParity = fa
     strategyVersionId: version.id, withoutPosition: true, expectedUpdatedAt: row.updated_at, executionProfile,
   }));
   if (!saved) throw new NotFoundError('Bot no encontrado');
+  await liveGates.carryPreLab({ botId: row.id, hadVersion: bot.version != null, versionId: version.id, asset: bot.asset, timeframe: bot.timeframe });
   await reloadRuntime(userId, row.id, { withoutPosition: true });
+  botOperations.notifyChanged(userId, row.id);
   return getBot(userId, row.id);
 }
 
@@ -444,6 +527,9 @@ async function deleteBot(userId, botId) {
 /** La copia ejecuta lo mismo que el original: su misma versión. */
 async function duplicateBot(userId, botId) {
   const current = mapBot(await getBotRow(userId, botId));
+  // Copia los máximos aprobados: con ellos, la misma regla que al cambiarlo.
+  assertWithinApproved(current, current);
+  assertDailyLossFits(current.maxDailyLossUsd, current.timeframe);
   const strategy = await ensureStrategy(userId, current.strategyId);
   const emptyWallet = await checkWallet(userId, current.accountId);
   const strategyVersionId = current.version?.id ?? (await pinDraft(userId, strategy, current)).id;
@@ -467,6 +553,7 @@ module.exports = {
   listBots,
   mapBot,
   mapRun,
+  reloadBot,
   updateBot,
   resolveProfile,
   updateBotVersion,

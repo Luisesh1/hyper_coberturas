@@ -17,6 +17,8 @@ export function BotActionBar({ bot, account, isDirty = false, isActing = false, 
           {START_LABEL[bot.status]}
         </ReasonedAction>
       )}
+      {/* Con máximos aprobados (pasó a real desde el Laboratorio): subirlos es otra aprobación. */}
+      {bot.maxSizeUsd != null && <ReasonedAction className="btn-secondary" disabled={isActing} onClick={() => onAction('raise')}>Pedir más</ReasonedAction>}
       <ReasonedAction className="btn-secondary" disabled={isActing} onClick={() => onAction('duplicate')}>Duplicar</ReasonedAction>
       <ReasonedAction className="btn-secondary" reason={archiveBlock(bot)} disabled={isActing} onClick={() => onAction('archive')}>Archivar</ReasonedAction>
     </div>

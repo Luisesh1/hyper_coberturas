@@ -166,7 +166,7 @@ test('metadatos: dónde está todo, sin anunciar lo que no se ofrece', { skip },
     const { status, body } = await call(url);
     assert.equal(status, 200);
     assert.deepEqual([body.resource, body.authorization_servers, body.scopes_supported, body.bearer_methods_supported],
-      [resource, [origin], ['read', 'research'], ['header']]);
+      [resource, [origin], ['read', 'research', 'propose'], ['header']]);
   }
   const { status, body } = await call('/.well-known/oauth-authorization-server');
   assert.equal(status, 200);
@@ -183,7 +183,7 @@ test('metadatos: dónde está todo, sin anunciar lo que no se ofrece', { skip },
     revocation_endpoint_auth_methods_supported: ['none'],
     code_challenge_methods_supported: ['S256'],
     // offline_access: ChatGPT y Claude solo renuevan sin volver a pedir permiso si se anuncia.
-    scopes_supported: ['read', 'research', 'offline_access'],
+    scopes_supported: ['read', 'research', 'propose', 'offline_access'],
     authorization_response_iss_parameter_supported: true,
   });
 });
@@ -402,7 +402,7 @@ test('los demás fallos vuelven a la aplicación con su error, state e iss exact
     [{ code_challenge: undefined }, 'invalid_request'], [{ code_challenge_method: 'plain' }, 'invalid_request'], [{ code_challenge_method: undefined }, 'invalid_request'],
     [{ code_challenge: 'corto' }, 'invalid_request'], [{ response_type: 'token' }, 'unsupported_response_type'], [{ response_type: undefined }, 'invalid_request'],
     [{ resource: undefined }, 'invalid_target'], [{ resource: `${ctx.origin}/otro` }, 'invalid_target'], [{ resource: `${ctx.resource}#x` }, 'invalid_target'],
-    [{ scope: 'read propose' }, 'invalid_scope'], [{ scope: 'admin' }, 'invalid_scope'],
+    [{ scope: 'read approve' }, 'invalid_scope'], [{ scope: 'admin' }, 'invalid_scope'],
   ];
   for (const [extra, error] of cases) {
     const { status, location } = await ctx.authorize(ctx.request(id, challenge, extra));
@@ -414,12 +414,14 @@ test('los demás fallos vuelven a la aplicación con su error, state e iss exact
   assert.equal(new URL(repeated.location).searchParams.get('error'), 'invalid_request');
 });
 
-test('permisos: sin pedir ninguno se ofrece leer; investigar incluye leer', { skip }, async (t) => {
+test('permisos: sin pedir ninguno se ofrece leer; investigar y proponer incluyen leer', { skip }, async (t) => {
   const ctx = await start(t);
   const { body: { client_id: id } } = await ctx.register();
   const { challenge } = pkce();
   for (const [scope, expected] of [[undefined, 'read'], ['', 'read'], ['research', 'read research'], ['research read read', 'read research'],
-    ['offline_access', 'read'], ['research offline_access', 'read research']]) {
+    ['offline_access', 'read'], ['research offline_access', 'read research'],
+    // Proponer pasar a real no exige investigar: puede proponer una sombra de la persona.
+    ['propose', 'read propose'], ['propose research', 'read research propose']]) {
     const { location } = await ctx.authorize(ctx.request(id, challenge, { scope }));
     assert.equal(ctx.consentRequest(location).scope, expected);
   }
@@ -439,7 +441,7 @@ test('consentir exige sesión web, también frente a un token de agente', { skip
 test('una petición incompleta o alterada se explica en español', { skip }, async (t) => {
   const ctx = await start(t);
   const { body: { client_id: id } } = await ctx.register();
-  for (const request of [{}, ctx.request('otra', pkce().challenge), ctx.request(id, 'corto'), ctx.request(id, pkce().challenge, { scope: 'propose' })]) {
+  for (const request of [{}, ctx.request('otra', pkce().challenge), ctx.request(id, 'corto'), ctx.request(id, pkce().challenge, { scope: 'live' })]) {
     const { status, body } = await ctx.preview(request);
     assert.deepEqual([status, body.error], [400, 'La petición de acceso no es válida. Vuelve a la aplicación y conéctala otra vez.']);
   }

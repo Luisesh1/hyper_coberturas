@@ -93,6 +93,27 @@ test('GET /api/bots requiere autenticacion', async () => {
   }
 });
 
+test('GET /api/bots/config dice, a quien tiene sesión, si la ejecución nueva está encendida', async (t) => {
+  const originalValidateSessionToken = authService.validateSessionToken;
+  const originalParity = config.bots.parityEnabled;
+  authService.validateSessionToken = async () => buildSessionUser();
+  const server = http.createServer(app);
+  const baseUrl = await listen(server);
+  t.after(() => {
+    authService.validateSessionToken = originalValidateSessionToken;
+    config.bots.parityEnabled = originalParity;
+    server.close();
+  });
+
+  assert.equal((await fetch(`${baseUrl}/api/bots/config`)).status, 401);
+  for (const parityEnabled of [false, true]) {
+    config.bots.parityEnabled = parityEnabled;
+    const res = await fetch(`${baseUrl}/api/bots/config`, { headers: { Authorization: `Bearer ${buildToken()}` } });
+    assert.equal(res.status, 200);
+    assert.deepEqual((await res.json()).data, { parityEnabled }, 'solo el interruptor, nada más');
+  }
+});
+
 test('GET /api/bots devuelve runtime persistido en lista y detalle', async () => {
   const originalValidateSessionToken = authService.validateSessionToken;
   const originalListBots = botsService.listBots;
@@ -176,12 +197,14 @@ test('GET /api/bots/:id/runs devuelve historial con fecha y detalles estructurad
 
 test('POST /api/bots/:id/activate usa el registry y devuelve el bot actualizado', async () => {
   const originalValidateSessionToken = authService.validateSessionToken;
+  const originalConfirmPassword = authService.confirmPassword;
   const originalActivate = botRegistry.activate;
   const originalGetBot = botsService.getBot;
   let activatedBotId = null;
   let options = null;
 
   authService.validateSessionToken = async () => buildSessionUser();
+  authService.confirmPassword = async (userId, password) => userId === 1 && password === 'pw';
   botRegistry.activate = async (_userId, botId, given) => {
     activatedBotId = botId;
     options = given;
@@ -195,17 +218,31 @@ test('POST /api/bots/:id/activate usa el registry y devuelve el bot actualizado'
     const res = await fetch(`${baseUrl}/api/bots/21/activate`, {
       method: 'POST',
       headers: { Authorization: `Bearer ${buildToken()}`, 'content-type': 'application/json' },
-      body: JSON.stringify({ updatedAt: 1710000600000 }),
+      body: JSON.stringify({ updatedAt: 1710000600000, waiverReason: 'Motivo de la excepción, bien explicado', password: 'pw' }),
     });
     const json = await res.json();
 
     assert.equal(res.status, 200);
     assert.equal(activatedBotId, 21);
-    assert.deepEqual(options, { updatedAt: 1710000600000 });
+    const { actor, ...rest } = options;
+    assert.deepEqual(rest, { updatedAt: 1710000600000, waiverReason: 'Motivo de la excepción, bien explicado' });
+    // La persona de la sesión web: la única que puede escribir el motivo.
+    assert.ok(require('../src/services/session-actor').isWebPerson(actor, 1));
     assert.equal(json.data.status, 'active');
     assert.equal(json.data.runtime.state, 'healthy');
+
+    // Sin contraseña, 400; mal, 403 (no 401). Ninguna llega a activar.
+    activatedBotId = null;
+    const send = (body) => fetch(`${baseUrl}/api/bots/21/activate`, {
+      method: 'POST', headers: { Authorization: `Bearer ${buildToken()}`, 'content-type': 'application/json' }, body: JSON.stringify(body),
+    }).then(async (response) => [response.status, (await response.json()).code]);
+    assert.deepEqual(await send({ updatedAt: 1710000600000 }), [400, 'PASSWORD_REQUIRED']);
+    assert.deepEqual(await send({ updatedAt: 1710000600000, password: 'mala' }), [403, 'PASSWORD_WRONG']);
+    assert.equal(activatedBotId, null);
   } finally {
     authService.validateSessionToken = originalValidateSessionToken;
+    authService.confirmPassword = originalConfirmPassword;
+    require('../src/middleware/confirm-password')._forgetFailures();
     botRegistry.activate = originalActivate;
     botsService.getBot = originalGetBot;
     server.close();

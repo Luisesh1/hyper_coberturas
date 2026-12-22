@@ -3,7 +3,7 @@ import { Link } from 'react-router-dom';
 import { formatSignedUsd, formatTradeTime } from '../../../features/strategy-trades/tradeFormat';
 import { NO_CUTOFF } from '../../../features/strategy-trades/tradeModel';
 import {
-  hyperliquidAsset, labPath, layerMismatch, layerName, layerNotices, MAX_EXPERIMENT_CANDLES, MAX_SIMULATED_CANDLES, plural, rangeOptions, sourceLabel,
+  hyperliquidAsset, isBotLayer, labPath, layerMismatch, layerName, layerNotices, MAX_EXPERIMENT_CANDLES, MAX_SIMULATED_CANDLES, plural, rangeOptions, sourceLabel,
   summarize,
 } from './layerModel';
 import { OriginTag } from './StrategyChips';
@@ -17,11 +17,13 @@ function Result({ layer, cutoffMs, shownCount }) {
     const start = layer.actualFrom ?? layer.from;
     return <p>{start > cutoffMs ? `Este momento del replay es anterior a las operaciones calculadas, que empiezan el ${formatTradeTime(start)}.` : 'Todavía no hay operaciones en este momento del replay.'}</p>;
   }
+  // Si faltan las más antiguas, el resultado es solo el de las que hay: no el del bot.
+  const isPartial = (layer.omitted ?? 0) + (layer.dropped ?? 0) + (layer.otherAssets?.count ?? 0) > 0 || layer.isCapped;
   return (
     <>
       <p>
         {isReplay && 'Hasta este momento del replay: '}{plural(total, 'operación', 'operaciones')}, {plural(closed, 'cerrada', 'cerradas')}.
-        {closed > 0 && <> Resultado de las cerradas: <b className={net > 0 ? styles.win : net < 0 ? styles.loss : undefined}>{formatSignedUsd(net)}</b>.</>}
+        {closed > 0 && <> Resultado de las cerradas{isPartial && ' que se ven aquí'}: <b className={net > 0 ? styles.win : net < 0 ? styles.loss : undefined}>{formatSignedUsd(net)}</b>.</>}
       </p>
       {shownCount < total && <p className={styles.muted}>En las velas cargadas se {shownCount === 1 ? 've 1' : `ven ${shownCount}`}. Desplaza la gráfica para cargar más.</p>}
     </>
@@ -60,6 +62,11 @@ export function RangeDialog({ layer, start, mobile, onExtend, onClose }) {
   );
 }
 
+const BOT_NOTES = {
+  live: 'Dinero real: cada operación al precio y la hora en que se ejecutó en Hyperliquid.',
+  shadow: 'Dinero simulado, con precios en vivo. No usa ninguna cuenta ni envía órdenes.',
+};
+
 /** Ajustes de una capa. `shownCount`: cuántas de sus operaciones caen en las velas cargadas. */
 export default function LayerSettings({
   layer, asset, cutoffMs, shownCount, mobile, onShowTrades, onToggle, onOption, onRetry, onExtend, onSave, onOpenAsset, onRemove, onClose,
@@ -79,7 +86,8 @@ export default function LayerSettings({
   };
   return (
     <LayerDialog title={layerName(layer)} mobile={mobile} onClose={onClose}>
-      <p className={styles.muted}><OriginTag origin={origin} /> {origin === 'experiment' && layer.experimentId && `Prueba ${layer.experimentId} · `}{what}</p>
+      <p className={styles.muted}><OriginTag origin={origin} /> {origin === 'experiment' && layer.experimentId && `Prueba ${layer.experimentId} · `}{isBotLayer(layer) && `#${layer.botId} · `}{what}</p>
+      {isBotLayer(layer) && <p className={styles.muted}>{BOT_NOTES[origin]} Se actualiza sola con cada operación nueva, sin mover la gráfica.</p>}
 
       {status === 'loading' && (
         <p role="status">{layer.isWaiting ? 'El servidor está con otro cálculo. Se vuelve a intentar solo.' : isSimulation ? 'Calculando…' : 'Cargando las operaciones…'}</p>
@@ -124,6 +132,7 @@ export default function LayerSettings({
       </div>
       <div className={styles.actions}>
         <button type="button" className={styles.button} onClick={() => onToggle(layer.id)}>{layer.visible ? 'Ocultar capa' : 'Mostrar capa'}</button>
+        {origin === 'live' && <Link className={styles.button} to={`/laboratorio/bots?bot=${layer.botId}`}>Abrir el bot</Link>}
         {lab && <Link className={styles.button} to={lab}>Abrir en el Laboratorio</Link>}
         <button type="button" className={styles.danger} onClick={() => { onRemove(layer.id); onClose(); }}>Quitar</button>
       </div>

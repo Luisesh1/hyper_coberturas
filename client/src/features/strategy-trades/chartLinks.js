@@ -1,7 +1,8 @@
 /**
  * «Ver en gráfica»: direcciones que abren TradingView con estrategias pintadas.
  *
- * - `layer`: `experiment:<id de la ejecución>` o `simulation:<id de la versión>`. Se puede repetir, hasta 3 veces.
+ * - `layer`: `experiment:<id de la ejecución>`, `simulation:<id de la versión>`, `shadow:<id de la sombra>` o
+ *   `live:<id del bot real>`. Se puede repetir, hasta 3 veces. Un bot, como una ejecución, abre su activo.
  * - `symbol`, `datasource`, `tf`: los de siempre en /trading-view. Una ejecución no los necesita: abre
  *   su activo en Hyperliquid y su temporalidad. Una simulación usa esos o, si faltan, los de la gráfica.
  * - `from`, `to`: periodo (ms) de las simulaciones. Sin ellos, desde la primera vela cargada.
@@ -15,11 +16,18 @@ const LAYER = /^(simulation|experiment|shadow|live):([1-9]\d{0,14})$/;
 const INSTANT = /^\d{1,15}$/;
 const MAX_TRADE_ID = 200;
 
-/** `layers`: `[{ origin: 'experiment', runId }]` o `[{ origin: 'simulation', versionId }]`. */
+/** `layers`: `[{ origin: 'experiment', runId }]`, `[{ origin: 'simulation', versionId }]` o `[{ origin: 'shadow' | 'live', botId }]`. */
+/** El valor de `layer` de una capa. */
+export function layerParam(layer) {
+  if (layer.origin === 'experiment') return `experiment:${layer.runId}`;
+  if (layer.origin === 'shadow' || layer.origin === 'live') return `${layer.origin}:${layer.botId}`;
+  return `simulation:${layer.versionId}`;
+}
+
 export function chartLink(layers, { symbol, datasource, timeframe, from, to, trade } = {}) {
   const params = new URLSearchParams();
   for (const layer of [layers].flat()) {
-    params.append('layer', `${layer.origin}:${layer.origin === 'experiment' ? layer.runId : layer.versionId}`);
+    params.append('layer', layerParam(layer));
   }
   for (const [name, value] of Object.entries({ symbol, datasource, tf: timeframe, from, to, trade })) {
     if (value != null) params.set(name, String(value));
@@ -38,7 +46,6 @@ export function parseChartLink(searchParams) {
   for (const value of values) {
     const [, origin, id] = LAYER.exec(value) ?? [];
     if (!origin) problems.add('El enlace a la estrategia no es válido.');
-    else if (origin === 'shadow' || origin === 'live') problems.add('Todavía no se pueden pintar bots en la gráfica.');
     else if (layers.length === MAX_LINKED_LAYERS) problems.add(`El enlace trae más de ${MAX_LINKED_LAYERS} estrategias. Se abren las ${MAX_LINKED_LAYERS} primeras.`);
     else layers.push({ value, origin, id: Number(id) });
   }

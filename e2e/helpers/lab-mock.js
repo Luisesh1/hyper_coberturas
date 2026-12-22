@@ -201,7 +201,7 @@ async function expectFits(page, { touch, scope = 'main' }) {
     return {
       overflow: document.documentElement.scrollWidth - width,
       outside: els.filter((el) => el.getBoundingClientRect().right > width + 1 && !scrolls(el)).map(name).slice(0, 5),
-      small: isTouch ? els.filter((el) => el.matches('button, select, a.btn, summary, nav a, li div > p > a') && el.getBoundingClientRect().height < 43.5).map(name).slice(0, 10) : [],
+      small: isTouch ? els.filter((el) => el.matches('button, select, a.btn, summary, nav a, li div > p > a, label:has(input:not([type="hidden"])), textarea') && el.getBoundingClientRect().height < 43.5).map(name).slice(0, 10) : [],
     };
   }, [scope, touch]);
   expect(report).toEqual({ overflow: 0, outside: [], small: [] });

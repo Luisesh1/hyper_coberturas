@@ -16,12 +16,14 @@ const hedgeRegistry = require('../services/hedge.registry');
 const hlRegistry    = require('../services/hyperliquid.registry');
 const botRegistry   = require('../services/bot.registry');
 const botFills      = require('../services/lab/bot-fills.service');
+const botOperations = require('../services/lab/bot-operations.service');
 const accountsService = require('../services/hyperliquid-accounts.service');
 const authService   = require('../services/auth.service');
 const db            = require('../db');
 const config        = require('../config');
 const logger        = require('../services/logger.service');
 const labEvents     = require('../services/lab/lab-events');
+const shadowRuntime = require('../services/lab/shadow-runtime');
 const devLogSink    = require('../services/dev-log-sink.service');
 const optionsAccountStream = require('../services/options/options-account-stream.service');
 
@@ -306,6 +308,15 @@ function createWsServer(httpServer) {
 
   const stopLabEvents = labEvents.subscribe((userId, payload) => broadcastToUser(wss, userId, payload));
   wss.on('close', stopLabEvents);
+  // Las sombras, como las pruebas del laboratorio: solo a su dueño.
+  const stopShadowEvents = shadowRuntime.subscribe((userId, payload) => broadcastToUser(wss, userId, payload));
+  wss.on('close', stopShadowEvents);
+  // Fills nuevos de un bot: solo el aviso, a su dueño. Quien tenga el bot en la gráfica pide sus operaciones.
+  const stopFillEvents = botFills.onStored(({ userId, botId }) => broadcastToUser(wss, userId, { type: 'bot_operations', botId }));
+  wss.on('close', stopFillEvents);
+  // Un bot editado (activo, versión): lo mismo, para que la gráfica no siga con lo de antes.
+  const stopBotChanges = botOperations.onChanged(({ userId, botId }) => broadcastToUser(wss, userId, { type: 'bot_operations', botId }));
+  wss.on('close', stopBotChanges);
 
   // Suscribir feed global de precios
   hlWsClient.subscribe({ type: 'allMids' });

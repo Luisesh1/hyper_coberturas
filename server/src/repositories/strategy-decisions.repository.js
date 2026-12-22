@@ -25,7 +25,7 @@ function mapRow(row) {
 /**
  * La versión ha de ser del usuario, y los experimentos suyos y de la misma
  * estrategia; si no, NotFoundError, igual que si no existieran. `grantId`: la concesión
- * del agente que la registra, si no es la persona.
+ * del agente que la registra, si no es la persona. `client`: el de una transacción abierta.
  */
 async function create({ userId, versionId, decision, reason, experimentIds = [], grantId = null, now = Date.now() }, client = db) {
   const ids = [...new Set(experimentIds)];

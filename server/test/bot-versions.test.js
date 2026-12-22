@@ -21,6 +21,7 @@ const { assertOwnPosition, matchManagedPosition } = require('../src/services/bot
 const { loadWalletUsage } = require('../src/services/wallet-purpose/usage');
 const { RunnerUnavailableError } = require('../src/errors/app-error');
 const { COMPUTE, SOURCE, evaluate, position, setupLab } = require('./helpers/bot-lab');
+const { mintWebPerson } = require('../src/services/session-actor');
 
 const DATABASE_URL = process.env.BOTS_TEST_DATABASE_URL;
 const skip = !DATABASE_URL && 'BOTS_TEST_DATABASE_URL no definido';
@@ -164,7 +165,7 @@ test('crear con una versión elegida fija esa, aunque otra pestaña cambie el bo
     await pool.query("UPDATE strategy_indicators SET script_source = 'roto('");
   };
   const bot = await botsService.createBot(1, { ...INPUT, params: {}, strategyVersionId: v1.id });
-  assert.deepEqual([bot.version, bot.status, bot.hasPendingChanges], [{ id: v1.id, number: 1 }, 'draft', true]);
+  assert.deepEqual([bot.version, bot.status, bot.hasPendingChanges], [{ id: v1.id, number: 1, contract: 'legacy' }, 'draft', true]);
   assert.deepEqual(await draft(), before);
   assert.equal((await versions.listVersions(1, 1)).length, 1, 'el borrador no se guarda como versión');
 
@@ -227,7 +228,7 @@ test('cambiar un bot a una versión elegida no usa el borrador y exige estar par
   await rejects(change(), 400, /posición/);
   ex.positions = [];
   const changed = await change();
-  assert.deepEqual([changed.version, changed.status], [{ id: v1.id, number: 1 }, 'paused']);
+  assert.deepEqual([changed.version, changed.status], [{ id: v1.id, number: 1, contract: 'legacy' }, 'paused']);
   assert.equal((await pool.query('SELECT script_source FROM strategies WHERE id = 1')).rows[0].script_source, EDITED);
   assert.equal((await versions.listVersions(1, 1)).length, 2);
 });
@@ -781,6 +782,7 @@ test('eliminar un bot lo archiva, conserva su historial y deja libres la estrate
 
 test('solo una persona pasa un bot a la ejecución nueva, y tras aceptar los cambios', { skip }, async (t) => {
   await setupLab(t, DATABASE_URL);
+  const person = require('../src/services/session-actor').mintWebPerson(1);
   // Un agente (sin `actor`) crea y guarda bots como siempre.
   const old = await botsService.createBot(1, INPUT);
   assert.equal(old.executionProfile, 'legacy');
@@ -791,19 +793,19 @@ test('solo una persona pasa un bot a la ejecución nueva, y tras aceptar los cam
   assert.equal((await botsService.getBot(1, old.id)).executionProfile, 'legacy', 'un agente no lo cambia aunque lo pida');
 
   // Una persona: sin aceptar, nada cambia; aceptando, pasa a parity.
-  await rejects(botsService.updateBot(1, old.id, { ...INPUT, sizeUsd: 90 }, { actor: 'person' }), 409, /ejecución anterior/);
+  await rejects(botsService.updateBot(1, old.id, { ...INPUT, sizeUsd: 90 }, { actor: person }), 409, /ejecución anterior/);
   assert.equal((await botsService.getBot(1, old.id)).sizeUsd, 80);
   const moved = await botsService.updateBot(1, old.id, {
     ...INPUT, sizingMode: 'pct_equity', pctEquity: 5, acceptParity: true,
-  }, { actor: 'person' });
+  }, { actor: person });
   assert.deepEqual([moved.executionProfile, moved.sizingMode, moved.pctEquity], ['parity', 'pct_equity', 5]);
   // Un agente que lo guarde después no lo devuelve a legacy.
   const after = await botsService.updateBot(1, old.id, { ...INPUT, sizingMode: 'usd' });
   assert.equal(after.executionProfile, 'parity');
 
-  const created = await botsService.createBot(1, { ...INPUT, asset: 'ETH' }, { actor: 'person' });
+  const created = await botsService.createBot(1, { ...INPUT, asset: 'ETH' }, { actor: person });
   assert.equal(created.executionProfile, 'parity');
-  await rejects(botsService.createBot(1, { ...INPUT, sizingMode: 'pct_equity', pctEquity: 101 }, { actor: 'person' }), 400, /pctEquity/);
+  await rejects(botsService.createBot(1, { ...INPUT, sizingMode: 'pct_equity', pctEquity: 101 }, { actor: person }), 400, /pctEquity/);
 });
 
 test('con posición no se pasa a la ejecución nueva ni cambia el modo de tamaño', { skip }, async (t) => {
@@ -812,17 +814,17 @@ test('con posición no se pasa a la ejecución nueva ni cambia el modo de tamañ
   assert.equal(bot.executionProfile, 'legacy');
   ex.positions = [position('long', 1)];
   // Una persona que solo cambia el importe y acepta la ejecución nueva: con posición, no.
-  await rejects(botsService.updateBot(1, bot.id, { ...INPUT, sizeUsd: 90, acceptParity: true }, { actor: 'person' }), 400, /posición abierta/);
+  await rejects(botsService.updateBot(1, bot.id, { ...INPUT, sizeUsd: 90, acceptParity: true }, { actor: mintWebPerson(1) }), 400, /posición abierta/);
   const kept = await botsService.getBot(1, bot.id);
   assert.deepEqual([kept.executionProfile, kept.sizeUsd], ['legacy', 100]);
   // Sin aceptar ni cambiar de ejecución, el importe sí se puede cambiar con posición.
   assert.equal((await botsService.updateBot(1, bot.id, { ...INPUT, sizeUsd: 90 })).sizeUsd, 90);
 
   ex.positions = [];
-  const moved = await botsService.updateBot(1, bot.id, { ...INPUT, sizeUsd: 90, acceptParity: true }, { actor: 'person' });
+  const moved = await botsService.updateBot(1, bot.id, { ...INPUT, sizeUsd: 90, acceptParity: true }, { actor: mintWebPerson(1) });
   assert.equal(moved.executionProfile, 'parity');
   ex.positions = [position('long', 1)];
-  await rejects(botsService.updateBot(1, bot.id, { ...INPUT, sizingMode: 'pct_equity', pctEquity: 5 }, { actor: 'person' }), 400, /posición abierta/);
+  await rejects(botsService.updateBot(1, bot.id, { ...INPUT, sizingMode: 'pct_equity', pctEquity: 5 }, { actor: mintWebPerson(1) }), 400, /posición abierta/);
   assert.equal((await botsService.getBot(1, bot.id)).sizingMode, 'usd');
-  assert.equal((await botsService.updateBot(1, bot.id, { ...INPUT, sizeUsd: 70 }, { actor: 'person' })).sizeUsd, 70, 'en parity, el importe sí');
+  assert.equal((await botsService.updateBot(1, bot.id, { ...INPUT, sizeUsd: 70 }, { actor: mintWebPerson(1) })).sizeUsd, 70, 'en parity, el importe sí');
 });

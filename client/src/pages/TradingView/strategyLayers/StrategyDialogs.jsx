@@ -22,7 +22,8 @@ export default function StrategyDialogs({
         mobile={mobile} layers={strategies.layers} asset={asset} timeframes={timeframes} rangeOf={rangeOf}
         onSimulate={(spec) => added(strategies.addSimulation(spec))}
         onAddExperiment={(spec) => added(strategies.addExperiment(spec))}
-        onOpenAsset={(next, spec) => { onOpenAsset(next); added(strategies.addExperiment(spec)); }}
+        onAddBot={(spec) => added(strategies.addBot(spec))}
+        onOpenAsset={(next, spec) => { onOpenAsset(next); added(spec.origin ? strategies.addBot(spec) : strategies.addExperiment(spec)); }}
         onRemove={onRemove} onClose={close}
       />
     );

@@ -35,7 +35,7 @@
  *  - protected_uniswap_pools.hyperliquid_account_id: NOT NULL, ON DELETE CASCADE.
  *  - lp_orchestrators.hyperliquid_account_id: NULLABLE, ON DELETE SET NULL; la
  *    cuenta de la proteccion tambien va en protection_config_json.accountId.
- *  - bot_instances.hyperliquid_account_id: NOT NULL, ON DELETE CASCADE.
+ *  - bot_instances.hyperliquid_account_id: NOT NULL salvo en las sombras (070), que no cuentan.
  *  - creacion en curso: plan_json.protection.accountId.
  * Los dos JSON (protection_config_json y plan_json) se leen como TEXTO y se
  * interpretan en JS con try/catch: un cast a jsonb en SQL falla con textos
@@ -78,7 +78,8 @@ WITH refs AS (
     FROM bot_instances b
     LEFT JOIN strategies s ON s.id = b.strategy_id
    -- Via to_jsonb: el informe tambien corre antes de la migracion 052, sin esa columna.
-   WHERE to_jsonb(b) ->> 'archived_at' IS NULL
+   -- Sin cuenta (las sombras, migracion 070) no usan ninguna wallet.
+   WHERE to_jsonb(b) ->> 'archived_at' IS NULL AND b.hyperliquid_account_id IS NOT NULL
 )
 SELECT a.id::int AS account_id, a.user_id::int AS account_user_id, a.alias,
        lower(btrim(a.address)) AS address, a.id::int AS account_ref,
