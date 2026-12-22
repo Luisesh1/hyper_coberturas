@@ -87,7 +87,7 @@ function fakeRepo({ otherOwner = false, abandonEffect = 'closes_hedge' } = {}) {
       if (existing) return existing;
       const row = {
         ...record, id: nextId++, phase: 'redeploying', createdAt: record.now, updatedAt: record.now,
-        abandonReason: null, newPositionIdentifier: null, mintTxHash: null,
+        abandonReason: null, newPositionIdentifier: null, mintTxHash: null, lastRemindedAt: null,
       };
       rows.push(row);
       return row;
@@ -107,6 +107,12 @@ function fakeRepo({ otherOwner = false, abandonEffect = 'closes_hedge' } = {}) {
       const row = rows.find((r) => r.id === id && r.phase === 'redeploying');
       if (!row) return null;
       Object.assign(row, { mintTxHash: String(txHash).toLowerCase(), updatedAt: now });
+      return row;
+    },
+    async claimReminder(id, { now, minIntervalMs }) {
+      const row = rows.find((r) => r.id === id && r.phase === 'redeploying');
+      if (!row || (row.lastRemindedAt != null && now - row.lastRemindedAt < minIntervalMs)) return null;
+      row.lastRemindedAt = now;
       return row;
     },
     async hasOtherOwner() { return otherOwner; },
@@ -268,7 +274,7 @@ test('el finalize de la fase 2 lo cierra con la posición nueva', async (t) => {
 });
 
 test(`si nadie vuelve en ${REDEPLOY_ABANDON_MS / 3_600_000} h, se da por abandonado (los fondos siguen en la wallet)`, async (t) => {
-  const { service, events, uninstall, advance } = setup();
+  const { service, events, uninstall, advance } = setup({ timeoutAbandons: true });
   t.after(uninstall);
   await service.recordWithdrawn(WITHDRAWN);
   advance(REDEPLOY_ABANDON_MS - 1);
@@ -357,7 +363,7 @@ test('si no se puede comprobar la cadena, no se abandona', async (t) => {
 
 test('el vencimiento comprueba la cadena por fila y cuenta desde la última actividad', async (t) => {
   const outcomes = new Map();
-  const { service, repo, events, uninstall, advance } = setup({
+  const { service, repo, events, uninstall, advance } = setup({ timeoutAbandons: true, 
     findMint: async (row) => {
       const outcome = outcomes.get(row.id);
       if (outcome instanceof Error) throw outcome;
@@ -391,22 +397,23 @@ test('sin liquidez posible al precio de ahora, la fase 2 no arma un mint que rev
   await assert.rejects(service.prepareMint({ userId: 1, id }), { name: 'ValidationError', message: /no alcanza/ });
 });
 
-test('el vencimiento que cierra la cobertura es un único interruptor', async (t) => {
+test('decisión de la persona: pasadas 24 h no se abandona nada, solo se recuerda', async (t) => {
   const { REDEPLOY_TIMEOUT_ABANDONS } = require('../../src/services/uniswap/redeploy.service');
-  // Hoy: pasado el plazo se abandona y el orquestador cierra el hedge.
-  assert.equal(REDEPLOY_TIMEOUT_ABANDONS, true);
+  assert.equal(REDEPLOY_TIMEOUT_ABANDONS, false);
 
-  const { service, repo, events, uninstall, advance } = setup({ timeoutAbandons: false });
+  const { service, repo, events, uninstall, advance } = setup();
   t.after(uninstall);
-  await service.recordWithdrawn(WITHDRAWN);
+  const row = await service.recordWithdrawn(WITHDRAWN);
+  assert.equal(row.abandonsAt, null, 'sin plazo');
   advance(REDEPLOY_ABANDON_MS * 3);
-  assert.deepEqual(await service.abandonExpired(), []);
-  assert.equal(repo.rows[0].phase, 'redeploying', 'sin vencimiento, espera a la persona');
-  assert.deepEqual(events.map((e) => e.type), ['withdrawn']);
+  await service.sweepIdle();
+  assert.equal(repo.rows[0].phase, 'redeploying', 'sigue vivo: el orquestador sigue esperando');
+  assert.ok(!events.some((e) => e.type === 'abandoned'), 'nunca abandoned: la cobertura no se cierra');
+  assert.deepEqual(events.map((e) => e.type), ['withdrawn', 'reminder']);
 });
 
 test('cada redespliegue vivo dice cuándo se da por abandonado (y nada si no hay plazo)', async (t) => {
-  const { service, uninstall, advance } = setup();
+  const { service, uninstall, advance } = setup({ timeoutAbandons: true });
   t.after(uninstall);
   const row = await service.recordWithdrawn(WITHDRAWN);
   assert.equal(row.abandonsAt, row.updatedAt + REDEPLOY_ABANDON_MS);
@@ -470,7 +477,7 @@ test('si el LP nuevo aparece sin hash, el servidor migra la protección al LP nu
 });
 
 test('el vencimiento que encuentra el LP nuevo también migra la protección', async (t) => {
-  const { service, migrations, uninstall, advance } = setup({
+  const { service, migrations, uninstall, advance } = setup({ timeoutAbandons: true, 
     findMint: async () => ({ status: 'minted', tokenId: '999', txHash: `0x${'c3'.repeat(32)}` }),
   });
   t.after(uninstall);
@@ -522,7 +529,7 @@ test('con el NFT nuevo quemado, el redespliegue se cierra sin migrar la protecci
   assert.deepEqual(events.map((e) => e.type), ['withdrawn', 'done']);
 
   // El vencimiento tampoco queda atascado.
-  const other = setup({ findMint: async () => ({ status: 'minted', tokenId: '999', txHash: MINT, burned: true }) });
+  const other = setup({ timeoutAbandons: true, findMint: async () => ({ status: 'minted', tokenId: '999', txHash: MINT, burned: true }) });
   t.after(other.uninstall);
   await other.service.recordWithdrawn(WITHDRAWN);
   other.advance(REDEPLOY_ABANDON_MS + 1);
@@ -538,4 +545,82 @@ test('con el NFT quemado y sin cobertura, no se habla de protección', async (t)
   t.after(uninstall);
   const { id } = await service.recordWithdrawn(WITHDRAWN);
   assert.equal((await service.prepareMint({ userId: 1, id })).protectionOnOldLp, false);
+});
+
+// ---- Recordatorio (decisión de la persona: el hedge sigue abierto) ----
+// Regla: se recuerda cuando el redespliegue lleva 24 h sin actividad y el
+// último recordatorio fue hace 24 h o más (o nunca). Se reserva en la base
+// antes de avisar, así que un reinicio no repite el aviso.
+
+test('el recordatorio sale a las 24 h sin actividad y como mucho una vez cada 24 h', async (t) => {
+  const { service, repo, events, uninstall, advance } = setup();
+  t.after(uninstall);
+  await service.recordWithdrawn(WITHDRAWN);
+  const reminders = () => events.filter((e) => e.type === 'reminder').length;
+
+  advance(REDEPLOY_ABANDON_MS - 1);
+  await service.sweepIdle();
+  assert.equal(reminders(), 0, 'antes de las 24 h, nada');
+  advance(1);
+  await service.sweepIdle();
+  assert.equal(reminders(), 1);
+  assert.equal(typeof repo.rows[0].lastRemindedAt, 'number');
+  await service.sweepIdle();
+  advance(REDEPLOY_ABANDON_MS - 1);
+  await service.sweepIdle();
+  assert.equal(reminders(), 1, 'no más de uno cada 24 h');
+  advance(1);
+  await service.sweepIdle();
+  assert.equal(reminders(), 2);
+  assert.equal(repo.rows[0].phase, 'redeploying');
+});
+
+test('tras un reinicio (otra instancia, misma base) no se repite el recordatorio', async (t) => {
+  const first = setup();
+  t.after(first.uninstall);
+  await first.service.recordWithdrawn(WITHDRAWN);
+  first.advance(REDEPLOY_ABANDON_MS);
+  await first.service.sweepIdle();
+  assert.equal(first.events.filter((e) => e.type === 'reminder').length, 1);
+
+  const events = [];
+  const restarted = createRedeployService({
+    repo: first.repo,
+    loadReceipts: async () => [],
+    now: () => first.repo.rows[0].lastRemindedAt + 60_000,
+    onEvent: (event) => events.push(event),
+    findMint: async () => ({ status: 'none' }),
+  });
+  await restarted.sweepIdle();
+  assert.deepEqual(events, []);
+});
+
+test('la actividad (preparar el mint) reinicia la espera del recordatorio', async (t) => {
+  const { service, events, uninstall, advance } = setup();
+  t.after(uninstall);
+  const { id } = await service.recordWithdrawn(WITHDRAWN);
+  advance(REDEPLOY_ABANDON_MS - 1000);
+  await service.prepareMint({ userId: 1, id });
+  advance(1000);
+  await service.sweepIdle();
+  assert.equal(events.filter((e) => e.type === 'reminder').length, 0);
+});
+
+test('antes de recordar se mira la cadena: con el LP nuevo minado se cierra; en vuelo o sin red, no se recuerda', async (t) => {
+  for (const [found, phase] of [
+    [{ status: 'minted', tokenId: '999', txHash: `0x${'c3'.repeat(32)}` }, 'done'],
+    [{ status: 'pending', txHash: `0x${'c3'.repeat(32)}` }, 'redeploying'],
+    [new Error('rpc caído'), 'redeploying'],
+  ]) {
+    const { service, repo, events, uninstall, advance } = setup({
+      findMint: async () => { if (found instanceof Error) throw found; return found; },
+    });
+    t.after(uninstall);
+    await service.recordWithdrawn(WITHDRAWN);
+    advance(REDEPLOY_ABANDON_MS);
+    await service.sweepIdle();
+    assert.equal(repo.rows[0].phase, phase);
+    assert.equal(events.filter((e) => e.type === 'reminder').length, 0);
+    assert.equal(repo.rows[0].lastRemindedAt, null, 'no se reserva un recordatorio que no salió');
+  }
 });

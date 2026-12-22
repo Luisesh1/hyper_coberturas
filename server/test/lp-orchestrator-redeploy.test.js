@@ -116,6 +116,7 @@ function makeNotifier() {
     verificationFailed: record('verificationFailed'),
     lpKilled: record('lpKilled'),
     positionMissing: record('positionMissing'),
+    redeployReminder: record('redeployReminder'),
     protectionMissing: record('protectionMissing'),
     redeployPending: record('redeployPending'),
     redeployAbandoned: record('redeployAbandoned'),
@@ -216,7 +217,7 @@ async function setup({ live = null, liveError = null, withProtection = true, aba
       },
     },
     redeployService: {
-      async abandonExpired() {
+      async sweepIdle() {
         expiredCalls.push(Date.now());
         if (abandonExpired) return abandonExpired();
         return [];
@@ -376,7 +377,7 @@ test('un redespliegue de otra posición, red o persona no toca el orquestador', 
   assert.equal(ctx.orch().activePositionIdentifier, '777');
 });
 
-test('evaluateAll cierra los redespliegues vencidos y un fallo ahí no frena la evaluación', async () => {
+test('evaluateAll recorre los redespliegues sin actividad y un fallo ahí no frena la evaluación', async () => {
   const ctx = await setup({ abandonExpired: async () => { throw new Error('db caída'); } });
   const res = await ctx.service.evaluateAll();
   assert.equal(ctx.expiredCalls.length, 1);
@@ -402,11 +403,12 @@ test('los avisos dicen sin rodeos que los fondos están en la wallet sin LP', as
   assert.match(sent[0], /#3 · RD/);
   assert.match(sent[0], /LP #777 están en tu wallet, sin posición/);
   assert.match(sent[0], /Continuá el redespliegue/);
-  // Dónde seguir, el plazo y qué pasa con la cobertura cuando vence.
+  // Dónde seguir y qué pasa con la cobertura: sin plazo, el hedge sigue
+  // abierto (decisión de la persona) hasta que continúe o deje los fondos.
   assert.match(sent[0], /Pools de Uniswap/);
-  assert.match(sent[0], /24 h/);
-  assert.match(sent[0], /se cierra el hedge/);
-  assert.match(sent[0], /fondos siguen en la wallet/);
+  assert.doesNotMatch(sent[0], /24 h|se cierra el hedge|se da por abandonado/);
+  assert.match(sent[0], /el hedge sigue abierto/);
+  assert.match(sent[0], /paga funding y no se reajusta/);
 
   await notifier.redeployAbandoned(orch, redeployRow({ phase: 'abandoned', abandonReason: 'timeout' }));
   assert.match(sent[1], /Nadie lo retomó a tiempo/);
@@ -416,8 +418,37 @@ test('los avisos dicen sin rodeos que los fondos están en la wallet sin LP', as
   await notifier.redeployAbandoned(orch, redeployRow({ phase: 'abandoned', abandonReason: 'user' }));
   assert.match(sent[2], /Elegiste dejar los fondos en la wallet/);
 
-  // Sin protección ligada no hay hedge que cerrar: el aviso no lo promete.
+  // Sin protección ligada no hay hedge del que hablar.
   await notifier.redeployPending({ ...orch, activeProtectedPoolId: null }, redeployRow());
+  assert.doesNotMatch(sent[sent.length - 1], /hedge|24 h/);
+
+  // Recordatorio a las 24 h sin actividad.
+  await notifier.redeployReminder(orch, redeployRow());
+  const reminder = sent[sent.length - 1];
+  assert.match(reminder, /LP #777/);
+  assert.match(reminder, /retirado/);
+  assert.match(reminder, /fondos están en tu wallet/);
+  assert.match(reminder, /hedge sigue abierto: paga funding y no se reajusta/);
+  assert.match(reminder, /Pools de Uniswap/);
+  assert.match(reminder, /continuar|Continuá/i);
+  assert.match(reminder, /dejar los fondos en la wallet|dejá los fondos en la wallet/i);
+  await notifier.redeployReminder({ ...orch, activeProtectedPoolId: null }, redeployRow());
   assert.doesNotMatch(sent[sent.length - 1], /hedge/);
-  assert.match(sent[sent.length - 1], /24 h/);
+});
+
+test('reminder: avisa por Telegram y lo registra, sin tocar cobertura, tramo ni orquestador', async () => {
+  const ctx = await setup();
+  await ctx.startPhase1();
+  const before = JSON.parse(JSON.stringify(ctx.orch()));
+  const segmentsBefore = ctx.ordered().map((seg) => ({ id: seg.id, status: seg.status }));
+
+  const out = await ctx.service.handleRedeployEvent({ type: 'reminder', redeploy: redeployRow() });
+  assert.deepEqual(out, { orchestratorIds: [ctx.id] });
+  assert.equal(ctx.notifier.calls.filter((c) => c.kind === 'redeployReminder').length, 1);
+  assert.ok(ctx.repo.log.find((e) => e.reason === 'redeploy_reminder'));
+  assert.equal(ctx.deactivated.length, 0);
+  assert.equal(ctx.hedge.calls.length, 0);
+  assert.equal(ctx.orch().phase, before.phase);
+  assert.equal(ctx.orch().activeProtectedPoolId, 42);
+  assert.deepEqual(ctx.ordered().map((seg) => ({ id: seg.id, status: seg.status })), segmentsBefore);
 });

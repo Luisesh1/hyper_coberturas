@@ -143,6 +143,14 @@ test('redespliegues por usuario: aislados, con conflicto claro, hash del mint y 
   const idle = await repoModule.listLiveIdleBefore(4500, scoped);
   assert.deepEqual(idle.map((r) => r.id), [foreign.id]);
 
+  // Recordatorio: se reserva en la base antes de avisar; uno cada 24 h aunque
+  // el servidor se reinicie (la reserva es atómica sobre la fila viva).
+  const DAY = 24 * 60 * 60 * 1000;
+  const claimed = await repoModule.claimReminder(mine.id, { now: 10 * DAY, minIntervalMs: DAY }, scoped);
+  assert.equal(claimed.lastRemindedAt, 10 * DAY);
+  assert.equal(await repoModule.claimReminder(mine.id, { now: 11 * DAY - 1, minIntervalMs: DAY }, scoped), null);
+  assert.equal((await repoModule.claimReminder(mine.id, { now: 11 * DAY, minIntervalMs: DAY }, scoped)).lastRemindedAt, 11 * DAY);
+
   // Revisión 2 (n3/n4): qué hace dejar los fondos según quién gestiona el LP, y
   // la comprobación de otra cuenta con filas reales (no solo con un stub).
   const where = { network: 'arbitrum', walletAddress: '0xwallet', positionIdentifier: '77' };

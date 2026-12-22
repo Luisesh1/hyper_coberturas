@@ -20,7 +20,7 @@ class LpOrchestratorService extends RealLpOrchestratorService {
       db: { transaction: async (fn) => fn(undefined) },
       // Sin redespliegues en curso: que la consulta nunca llegue a pg.
       redeployRepository: { findLiveForPosition: async () => null },
-      redeployService: { abandonExpired: async () => [] },
+      redeployService: { sweepIdle: async () => [] },
       ...deps,
     });
   }
