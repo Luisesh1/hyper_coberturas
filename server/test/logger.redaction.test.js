@@ -92,3 +92,14 @@ test('si la redaccion falla, no sale el meta original sino un aviso', (t) => {
   assert.equal(entry.message, 'meta raro');
   assert.equal(entry.redactionFailed, true);
 });
+
+test('un BigInt (ethers v6) sale como texto y una fecha como ISO, sin perder la linea', (t) => {
+  const at = new Date('2026-12-22T10:00:00.000Z');
+  const [entry] = capture(t, () => logger.warn('gas', { gasLimit: 21000n, amount: { raw: 10n ** 20n }, at, network: 'base', apiKey: SECRET }));
+  assert.equal(entry.redactionFailed, undefined);
+  assert.equal(entry.gasLimit, '21000');
+  assert.equal(entry.amount.raw, '100000000000000000000');
+  assert.equal(entry.at, '2026-12-22T10:00:00.000Z');
+  assert.equal(entry.network, 'base');
+  assert.equal(entry.apiKey, '[REDACTED]');
+});

@@ -77,7 +77,10 @@ function redact(input, depth = 0, ancestors = new WeakSet()) {
   if (input == null) return input;
   const type = typeof input;
   if (type === 'string') return redactString(input);
+  // JSON no sabe escribir un BigInt (ethers v6 los da para cantidades y gas).
+  if (type === 'bigint') return input.toString();
   if (type !== 'object') return input;
+  if (input instanceof Date) return Number.isNaN(input.getTime()) ? 'Invalid Date' : input.toISOString();
   if (depth > MAX_DEPTH) return TRUNCATED;
   if (ancestors.has(input)) return CIRCULAR;
   ancestors.add(input);
