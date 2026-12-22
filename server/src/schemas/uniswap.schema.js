@@ -160,6 +160,9 @@ const resumeFundingSchema = z.object({
 
 const modifyRangePrepareSchema = positionActionBaseSchema.extend({
   positionIdentifier: z.union([z.string().min(1), z.number().int().positive()]),
+  // El cliente que sabe hacer el redespliegue v3 en dos fases lo dice; sin esto
+  // la ruta responde 409 (bundle viejo en caché).
+  twoPhase: z.literal(true).optional(),
   rangeLowerPrice: z.number().positive(),
   rangeUpperPrice: z.number().positive(),
   resumeFunding: resumeFundingSchema,
@@ -167,6 +170,9 @@ const modifyRangePrepareSchema = positionActionBaseSchema.extend({
 
 const rebalancePrepareSchema = positionActionBaseSchema.extend({
   positionIdentifier: z.union([z.string().min(1), z.number().int().positive()]),
+  // El cliente que sabe hacer el redespliegue v3 en dos fases lo dice; sin esto
+  // la ruta responde 409 (bundle viejo en caché).
+  twoPhase: z.literal(true).optional(),
   targetWeightToken0Pct: z.number().gt(0).lt(100),
   rangeLowerPrice: z.number().positive().optional(),
   rangeUpperPrice: z.number().positive().optional(),

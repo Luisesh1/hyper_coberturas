@@ -35,7 +35,7 @@ const {
 const claimFeesService = require('../services/uniswap-claim-fees.service');
 const positionActionsService = require('../services/uniswap-position-actions.service');
 const smartContractRegistryRepository = require('../repositories/smart-contract-registry.repository');
-const { ValidationError } = require('../errors/app-error');
+const { ValidationError, ConflictError } = require('../errors/app-error');
 const { assertExistingDynamicPool } = require('../services/uniswap/existing-dynamic-pool');
 const redeployService = require('../services/uniswap/redeploy.service');
 
@@ -280,11 +280,24 @@ router.get('/operations/:id', asyncHandler(async (req, res) => {
   res.json({ success: true, data });
 }));
 
+// El redespliegue v3 (modify-range / rebalance) es en dos fases: el bundle
+// anterior (una PWA en caché) haría solo el retiro y diría "hecho" sin dejar
+// registrado el redespliegue. Ese cliente no manda twoPhase y recibe un 409
+// que muestra tal cual (httpClient usa errorInfo.message).
+const TWO_PHASE_ACTIONS = new Set(['modify-range', 'rebalance']);
+function assertClientKnowsTwoPhase(action, body) {
+  if (!TWO_PHASE_ACTIONS.has(action) || body?.version !== 'v3' || body?.twoPhase === true) return;
+  throw new ConflictError('La app se actualizó: recargá la página para cambiar el rango de este LP. No se firmó nada.', {
+    code: 'CLIENT_OUTDATED',
+  });
+}
+
 Object.entries(ACTION_SCHEMAS).forEach(([action, schema]) => {
   router.post(`/${action}/prepare`, validate(schema), asyncHandler(async (req, res) => {
     if (action === 'create-position') {
       await assertVerifiedDynamicFeeHook(req.user.userId, req.body);
     }
+    assertClientKnowsTwoPhase(action, req.body);
     const data = await positionActionsService.preparePositionAction({
       action,
       payload: req.body,
