@@ -9,7 +9,8 @@
  * - Sin ella, 400 PASSWORD_REQUIRED. Mal, 403 PASSWORD_WRONG (no 401: la web cerraría
  *   la sesión).
  * - MAX_FAILURES fallos en WINDOW_MS bloquean la comprobación de esa persona hasta que
- *   pase la ventana: 429 PASSWORD_LOCKED, con `retryAt`. Acertar borra los fallos.
+ *   pase la ventana: 429 PASSWORD_LOCKED, con `retryAt`. Cada intento se apunta antes
+ *   de comprobarlo, así que los que llegan a la vez cuentan todos. Acertar borra los fallos.
  *   En memoria, por proceso: al reiniciar empieza de cero.
  *
  * `when(req)`: solo pedirla si devuelve true (p. ej. crear un bot solo con excepción).
@@ -50,8 +51,10 @@ function requirePassword({ when = () => true, now = Date.now } = {}) {
       if (typeof password !== 'string' || !password) {
         throw new AppError(REQUIRED, { status: 400, code: 'PASSWORD_REQUIRED', details: { fields: [{ field: 'password', message: REQUIRED }] } });
       }
+      // El intento cuenta como fallo ANTES de comprobarlo (sin await entre leer y apuntar):
+      // N peticiones a la vez cuentan N y la que pasa del límite ya no llega a comprobar.
+      failures.set(userId, [...seen, at]);
       if (!(await authService.confirmPassword(userId, password))) {
-        failures.set(userId, [...seen, at]);
         throw new AppError(WRONG, { status: 403, code: 'PASSWORD_WRONG', details: { fields: [{ field: 'password', message: WRONG }] } });
       }
       failures.delete(userId);

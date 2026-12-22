@@ -85,3 +85,22 @@ test('confirmPassword compara con el hash de la persona activa', async (t) => {
   assert.equal(await authService.confirmPassword(1, ''), false);
   assert.equal(await authService.confirmPassword(1, null), false);
 });
+
+test('intentos mal a la vez cuentan todos: el siguiente, aunque sea bueno, da 429; bueno antes del límite borra la cuenta', async (t) => {
+  // La comprobación tarda: todas las peticiones están dentro a la vez.
+  t.mock.method(authService, 'confirmPassword', async (_userId, password) => {
+    await new Promise((resolve) => { setTimeout(resolve, 20); });
+    return password === 'buena';
+  });
+  const middleware = requirePassword();
+  const results = await Promise.all(Array.from({ length: 20 }, () => run(middleware, asPerson(1, { password: 'mala' }))));
+  const codes = results.map(({ code }) => code);
+  assert.equal(codes.filter((code) => code === 'PASSWORD_WRONG').length, MAX_FAILURES);
+  assert.equal(codes.filter((code) => code === 'PASSWORD_LOCKED').length, 20 - MAX_FAILURES);
+  assert.equal((await run(middleware, asPerson(1, { password: 'buena' }))).code, 'PASSWORD_LOCKED');
+  // Otra persona: por debajo del límite, la buena borra los fallos.
+  await Promise.all(Array.from({ length: MAX_FAILURES - 1 }, () => run(middleware, asPerson(2, { password: 'mala' }))));
+  assert.equal(await run(middleware, asPerson(2, { password: 'buena' })), null);
+  for (let i = 0; i < MAX_FAILURES; i += 1) assert.equal((await run(middleware, asPerson(2, { password: 'mala' }))).code, 'PASSWORD_WRONG');
+  assert.equal((await run(middleware, asPerson(2, { password: 'mala' }))).code, 'PASSWORD_LOCKED');
+});
