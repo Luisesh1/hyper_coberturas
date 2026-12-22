@@ -111,6 +111,8 @@ test('redespliegues por usuario: aislados, con conflicto claro, hash del mint y 
   const record = {
     userId: victim, action: 'modify-range', network: 'arbitrum', walletAddress: '0xWallet',
     positionIdentifier: '77', tickLower: -200, tickUpper: 200, slippageBps: 100, withdrawBlock: 123,
+    // Mayor tokenId de la wallet al registrar: enteros de 256 bits, como texto.
+    mintTokenFloor: '115792089237316195423570985008687907853269984665640564039457584007913129639935',
     withdrawTxHashes: ['0xAA'], released: { amount0Raw: 1n, amount1Raw: 2n }, now: 1000,
   };
 
@@ -120,6 +122,7 @@ test('redespliegues por usuario: aislados, con conflicto claro, hash del mint y 
   assert.notEqual(mine.id, foreign.id);
   assert.equal(mine.userId, victim);
   assert.equal(mine.withdrawBlock, 123);
+  assert.equal(mine.mintTokenFloor, '115792089237316195423570985008687907853269984665640564039457584007913129639935');
   assert.equal((await repoModule.findByWithdrawTxHash(victim, '0xaa', scoped)).id, mine.id);
   // La búsqueda del orquestador es de la persona: la fila ajena no cuenta.
   const lookup = { network: 'arbitrum', walletAddress: '0xwallet', positionIdentifier: '77' };

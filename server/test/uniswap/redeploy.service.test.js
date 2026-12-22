@@ -124,6 +124,7 @@ function setup({
   findMint = async () => ({ status: 'none' }),
   otherOwner = false,
   timeoutAbandons,
+  readFloor = async () => '424250',
 } = {}) {
   const chain = buildChain({ balances });
   const uninstall = chain.install();
@@ -138,6 +139,7 @@ function setup({
     onEvent: (event) => events.push(event),
     findMint: async (row) => { mintChecks.push(row.id); return findMint(row); },
     ...(timeoutAbandons === undefined ? {} : { timeoutAbandons }),
+    readFloor,
   });
   return { service, repo, events, uninstall, mintChecks, advance: (ms) => { now += ms; } };
 }
@@ -423,4 +425,19 @@ test('un rango que no cae en el tick spacing del pool o fuera de los límites no
     await assert.rejects(service.recordWithdrawn({ ...WITHDRAWN, ...bad }), { name: 'ValidationError', message: /rango/i }, JSON.stringify(bad));
   }
   assert.equal(repo.rows.length, 0);
+});
+
+test('al registrar la fase 1 se guarda el mayor tokenId de la wallet (piso del mint)', async (t) => {
+  const { service, repo, uninstall } = setup();
+  t.after(uninstall);
+  await service.recordWithdrawn(WITHDRAWN);
+  assert.equal(repo.rows[0].mintTokenFloor, '424250');
+});
+
+test('si no se puede leer la wallet para el piso, no se registra a medias (409, reintentable)', async (t) => {
+  const { service, repo, events, uninstall } = setup({ readFloor: async () => { throw new Error('rpc caído'); } });
+  t.after(uninstall);
+  await assert.rejects(service.recordWithdrawn(WITHDRAWN), (err) => err.status === 409 && err.code === 'REDEPLOY_WALLET_UNREAD');
+  assert.equal(repo.rows.length, 0);
+  assert.equal(events.length, 0);
 });
