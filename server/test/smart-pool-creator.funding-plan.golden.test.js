@@ -9,6 +9,7 @@ const { ethers } = require('ethers');
 const app = require('../src/app');
 const config = require('../src/config');
 const authService = require('../src/services/auth.service');
+const logger = require('../src/services/logger.service');
 const abis = require('../src/services/uniswap/abis');
 const { createFakeChain } = require('./helpers/uniswap-fake-chain');
 
@@ -240,11 +241,17 @@ async function run(name) {
   const { balances, body } = CASES[name];
   const chain = buildChain(balances);
   const uninstall = chain.install();
+  // El aviso que deja cada rechazo (código y diagnóstico): lo leen las alertas.
+  const rejections = [];
+  const warn = test.mock.method(logger, 'warn', (message, meta) => {
+    if (message === 'smart_pool_creator_funding_plan_rejected') rejections.push(meta);
+  });
   try {
     const response = await postFundingPlan(body);
     // Lecturas sin declarar que el planner se tragó: forman parte del escenario.
-    return { ...response, undeclaredReads: [...new Set(chain.misses)].sort() };
+    return { ...response, undeclaredReads: [...new Set(chain.misses)].sort(), rejectionLog: rejections };
   } finally {
+    warn.mock.restore();
     uninstall();
   }
 }

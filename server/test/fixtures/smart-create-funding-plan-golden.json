@@ -147,7 +147,8 @@
         "warnings": []
       }
     },
-    "undeclaredReads": []
+    "undeclaredReads": [],
+    "rejectionLog": []
   },
   "v3 70/30 solo con USDC: swap a WETH": {
     "status": 200,
@@ -348,7 +349,8 @@
         "warnings": []
       }
     },
-    "undeclaredReads": []
+    "undeclaredReads": [],
+    "rejectionLog": []
   },
   "v3 con ETH nativo: wrap y swap": {
     "status": 200,
@@ -575,7 +577,8 @@
         "warnings": []
       }
     },
-    "undeclaredReads": []
+    "undeclaredReads": [],
+    "rejectionLog": []
   },
   "v3 ARB por WETH: ruta de dos saltos": {
     "status": 200,
@@ -904,7 +907,8 @@
         "warnings": []
       }
     },
-    "undeclaredReads": []
+    "undeclaredReads": [],
+    "rejectionLog": []
   },
   "v3 selección explícita: solo WETH, con importe": {
     "status": 200,
@@ -1125,7 +1129,8 @@
         "warnings": []
       }
     },
-    "undeclaredReads": []
+    "undeclaredReads": [],
+    "rejectionLog": []
   },
   "v3 slippage máximo explícito": {
     "status": 200,
@@ -1326,7 +1331,8 @@
         "warnings": []
       }
     },
-    "undeclaredReads": []
+    "undeclaredReads": [],
+    "rejectionLog": []
   },
   "v3 un token importado sin precio no se puede usar": {
     "status": 400,
@@ -1556,7 +1562,18 @@
       },
       "stack": "<stack>"
     },
-    "undeclaredReads": []
+    "undeclaredReads": [],
+    "rejectionLog": [
+      {
+        "code": "INSUFFICIENT_SELECTED_FUNDING",
+        "network": "arbitrum",
+        "walletAddress": "0x00000000000000000000000000000000a11cE000",
+        "totalUsdTarget": 2000,
+        "deployableUsd": 1200,
+        "selectedUsd": 1200,
+        "usableFundingUsd": 6300
+      }
+    ]
   },
   "v3 fondos insuficientes": {
     "status": 400,
@@ -1700,7 +1717,18 @@
       },
       "stack": "<stack>"
     },
-    "undeclaredReads": []
+    "undeclaredReads": [],
+    "rejectionLog": [
+      {
+        "code": "INSUFFICIENT_DIRECT_OR_SWAP_OUTPUT",
+        "network": "arbitrum",
+        "walletAddress": "0x00000000000000000000000000000000a11cE000",
+        "totalUsdTarget": 5000,
+        "deployableUsd": 399.45,
+        "selectedUsd": 400,
+        "missingRouteCount": 0
+      }
+    ]
   },
   "v3 wallet vacía": {
     "status": 400,
@@ -1778,7 +1806,16 @@
       },
       "stack": "<stack>"
     },
-    "undeclaredReads": []
+    "undeclaredReads": [],
+    "rejectionLog": [
+      {
+        "code": "INSUFFICIENT_SAME_NETWORK_BALANCE",
+        "network": "arbitrum",
+        "walletAddress": "0x00000000000000000000000000000000a11cE000",
+        "totalUsdTarget": 1000,
+        "deployableUsd": 0
+      }
+    ]
   },
   "v3 USDT sin ruta a ninguno de los lados": {
     "status": 400,
@@ -1894,7 +1931,17 @@
       },
       "stack": "<stack>"
     },
-    "undeclaredReads": []
+    "undeclaredReads": [],
+    "rejectionLog": [
+      {
+        "code": "NO_SUPPORTED_SWAP_ROUTE",
+        "network": "arbitrum",
+        "walletAddress": "0x00000000000000000000000000000000a11cE000",
+        "totalUsdTarget": 1000,
+        "deployableUsd": 0,
+        "missingRouteCount": 1
+      }
+    ]
   },
   "v4 ETH nativo/USDC con USDC y ETH": {
     "status": 200,
@@ -2035,6 +2082,7 @@
         "warnings": []
       }
     },
-    "undeclaredReads": []
+    "undeclaredReads": [],
+    "rejectionLog": []
   }
 }
