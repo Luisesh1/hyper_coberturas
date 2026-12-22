@@ -19,11 +19,12 @@ const { botsApi, strategiesApi, labApi, addNotification, trading } = vi.hoisted(
     stop: vi.fn(),
     updateVersion: vi.fn(),
     getRuns: vi.fn(),
+    getConfig: vi.fn(),
   },
   strategiesApi: {
     list: vi.fn(),
   },
-  labApi: { listExperiments: vi.fn() },
+  labApi: { listExperiments: vi.fn(), proposeRaise: vi.fn(), approveRaise: vi.fn() },
   addNotification: vi.fn(),
 }));
 
@@ -64,6 +65,7 @@ describe('BotsPage', () => {
     trading.accounts = [account(1, 'Cuenta Alpha', 'bots', true)];
     trading.accountsError = '';
     botsApi.getById.mockImplementation(async (id) => (await botsApi.list()).find((bot) => bot.id === id));
+    botsApi.getConfig.mockResolvedValue({ parityEnabled: true });
     strategiesApi.list.mockResolvedValue([{
       id: 11,
       name: 'Trend Rider',
@@ -104,8 +106,13 @@ describe('BotsPage', () => {
     await userEvent.click(screen.getByRole('button', { name: /#21 · BTC/i }));
 
     await userEvent.click(screen.getByRole('button', { name: 'Activar' }));
-    await userEvent.click(await screen.findByRole('button', { name: 'Operar con dinero real' }));
-    await waitFor(() => expect(botsApi.activate).toHaveBeenCalledWith(21, 1710000000000));
+    // Sin la contraseña no se puede confirmar; no se guarda en ningún sitio.
+    const go = await screen.findByRole('button', { name: 'Operar con dinero real' });
+    expect(go.disabled).toBe(true);
+    await userEvent.type(screen.getByLabelText('Tu contraseña'), 'secreta');
+    await userEvent.click(go);
+    await waitFor(() => expect(botsApi.activate).toHaveBeenCalledWith(21, 1710000000000, { password: 'secreta' }));
+    expect(JSON.stringify({ ...sessionStorage, ...localStorage })).not.toContain('secreta');
     expect(await screen.findByRole('button', { name: 'Pausar' })).toBeTruthy();
   });
 
@@ -220,6 +227,44 @@ describe('BotsPage', () => {
     await userEvent.click(within(dialog).getByRole('button', { name: /pasar a la nueva/ }));
     await waitFor(() => expect(botsApi.update).toHaveBeenCalled());
     expect(botsApi.update.mock.calls[0][1]).toMatchObject({ acceptParity: true, sizingMode: 'pct_equity', pctEquity: 5 });
+  });
+
+  it('con la ejecución nueva apagada en el servidor no ofrece «% del capital» ni dice que los bots nuevos la usan', async () => {
+    botsApi.getConfig.mockResolvedValue({ parityEnabled: false });
+    botsApi.list.mockResolvedValue([buildBot({ status: 'paused', executionProfile: 'legacy' })]);
+    renderPage('/laboratorio/bots?bot=nuevo');
+    await screen.findByLabelText('Tamaño');
+    await waitFor(() => expect(botsApi.getConfig).toHaveBeenCalled());
+    const options = () => [...screen.getByLabelText('Tamaño').querySelectorAll('option')].map(({ value }) => value);
+    expect(options()).toEqual(['usd']);
+    expect(screen.queryByText(/Los bots nuevos usan la ejecución nueva/)).toBeNull();
+  });
+
+  it('si no se sabe si está encendida (falla la consulta), tampoco lo ofrece', async () => {
+    botsApi.getConfig.mockRejectedValue(new Error('sin red'));
+    botsApi.list.mockResolvedValue([]);
+    renderPage('/laboratorio/bots?bot=nuevo');
+    await screen.findByLabelText('Tamaño');
+    await waitFor(() => expect(botsApi.getConfig).toHaveBeenCalled());
+    expect([...screen.getByLabelText('Tamaño').querySelectorAll('option')].map(({ value }) => value)).toEqual(['usd']);
+    expect(screen.queryByText(/Los bots nuevos usan la ejecución nueva/)).toBeNull();
+  });
+
+  it('encendida, sí: el bot nuevo puede usar «% del capital» y lo dice', async () => {
+    botsApi.list.mockResolvedValue([]);
+    renderPage('/laboratorio/bots?bot=nuevo');
+    await screen.findByText(/Los bots nuevos usan la ejecución nueva/);
+    expect([...screen.getByLabelText('Tamaño').querySelectorAll('option')].map(({ value }) => value)).toEqual(['usd', 'pct_equity']);
+  });
+
+  it('apagada, un bot que ya usa «% del capital» lo sigue enseñando tal cual', async () => {
+    botsApi.getConfig.mockResolvedValue({ parityEnabled: false });
+    botsApi.list.mockResolvedValue([buildBot({ status: 'paused', executionProfile: 'parity', sizingMode: 'pct_equity', pctEquity: 5 })]);
+    renderPage();
+    await openBot();
+    await waitFor(() => expect(botsApi.getConfig).toHaveBeenCalled());
+    expect(screen.getByLabelText('Tamaño').value).toBe('pct_equity');
+    expect(screen.getByLabelText(/% del capital \*/).value).toBe('5');
   });
 
   it('un bot de la ejecución nueva se guarda sin preguntar', async () => {
@@ -384,14 +429,29 @@ describe('BotsPage', () => {
     });
   });
 
-  it('con la ejecución nueva, el diálogo dice que el importe es el tope de la estrategia', async () => {
-    botsApi.list.mockResolvedValue([paused({ executionProfile: 'parity' })]);
-    botsApi.getById.mockResolvedValue(paused({ executionProfile: 'parity', sizeUsd: 1200 }));
+  it('con la ejecución nueva y una estrategia v2, el diálogo dice que el importe es el tope de la estrategia', async () => {
+    const v2 = { id: 9, number: 2, contract: 'v2' };
+    botsApi.list.mockResolvedValue([paused({ executionProfile: 'parity', version: v2 })]);
+    botsApi.getById.mockResolvedValue(paused({ executionProfile: 'parity', sizeUsd: 1200, version: v2 }));
     renderPage();
     await openBot();
     await userEvent.click(screen.getByRole('button', { name: 'Reanudar' }));
     const dialog = await screen.findByRole('dialog', { name: /Reanudar bot #21/ });
     expect(dialog.textContent).toContain('La estrategia puede operar hasta $1,200.00 por operación, nunca más.');
+  });
+
+  it('con una estrategia del formato anterior no promete el tope: su multiplicador puede pasarlo', async () => {
+    for (const version of [{ id: 9, number: 2, contract: 'legacy' }, { id: 9, number: 2 }]) {
+      botsApi.list.mockResolvedValue([paused({ executionProfile: 'parity', version })]);
+      botsApi.getById.mockResolvedValue(paused({ executionProfile: 'parity', sizeUsd: 1200, version }));
+      renderPage();
+      await openBot();
+      await userEvent.click(screen.getByRole('button', { name: 'Reanudar' }));
+      const dialog = await screen.findByRole('dialog', { name: /Reanudar bot #21/ });
+      expect(dialog.textContent).toContain('$1,200.00 por operación');
+      expect(dialog.textContent).not.toContain('nunca más');
+      cleanup();
+    }
   });
 
   it('reanudar confirma con lo que hay guardado ahora en el servidor', async () => {
@@ -404,8 +464,9 @@ describe('BotsPage', () => {
     const dialog = await screen.findByRole('dialog', { name: /Reanudar bot #21/ });
     for (const part of ['ETH', '$1,200', '5x', 'Cuenta Alpha', 'v2', 'dinero real']) expect(dialog.textContent).toContain(part);
     expect(botsApi.activate).not.toHaveBeenCalled();
+    await userEvent.type(within(dialog).getByLabelText('Tu contraseña'), 'secreta');
     await userEvent.click(within(dialog).getByRole('button', { name: 'Operar con dinero real' }));
-    await waitFor(() => expect(botsApi.activate).toHaveBeenCalledWith(21, 1710000000999));
+    await waitFor(() => expect(botsApi.activate).toHaveBeenCalledWith(21, 1710000000999, { password: 'secreta' }));
   });
 
   it('si al ir a activarlo ya estaba activo, no lo ofrece: recarga y lo dice', async () => {
@@ -542,5 +603,166 @@ describe('BotsPage', () => {
     expect(screen.queryByText(/No tienes ninguna cuenta/)).toBeNull();
     await userEvent.click(screen.getByRole('button', { name: 'Reintentar' }));
     expect(trading.refreshAccounts).toHaveBeenCalled();
+  });
+
+  describe('requisitos para operar con dinero real', () => {
+    const missing = (extra = []) => Object.assign(new Error('No cumple los requisitos para operar en real: …'), {
+      status: 400,
+      details: {
+        gates: [
+          { id: 'backtest', passed: false, waivable: true, detail: 'La última prueba válida tiene 12 operaciones y necesita 30.' },
+          { id: 'shadow', passed: false, waivable: true, detail: 'No hay ninguna sombra de esta versión en BTC 15m.' },
+          { id: 'account', passed: true, waivable: false, detail: 'Cuenta de bots, sin coberturas y sin otro bot activo en BTC.' },
+          ...extra,
+        ],
+      },
+    });
+
+    it('al activar sin cumplirlos dice qué falta, y con un motivo de 20 caracteres o más lo reintenta', async () => {
+      localStorage.setItem('hl_user', JSON.stringify({ id: 1 })); // con sesión: lo escrito se guarda
+      const active = buildBot({ status: 'active' });
+      botsApi.activate.mockRejectedValueOnce(missing()).mockResolvedValue(active);
+      botsApi.list.mockResolvedValue([buildBot()]);
+      renderPage();
+      await openBot();
+      await userEvent.click(screen.getByRole('button', { name: 'Activar' }));
+      await userEvent.type(await screen.findByLabelText('Tu contraseña'), 'secreta');
+      await userEvent.click(await screen.findByRole('button', { name: 'Operar con dinero real' }));
+      const sheet = await screen.findByRole('dialog', { name: 'Activar sin cumplir los requisitos' });
+      expect(within(sheet).getByText(/tiene 12 operaciones y necesita 30/)).toBeTruthy();
+      expect(within(sheet).getByText(/No hay ninguna sombra/)).toBeTruthy();
+      expect(within(sheet).getAllByText('Falta')).toHaveLength(2);
+      expect(within(sheet).getByText('Cumplido')).toBeTruthy();
+      // Avisa de que desde aquí no se fijan máximos.
+      expect(within(sheet).getByText(/Desde aquí no se fijan máximos/)).toBeTruthy();
+      expect(within(sheet).getByText(/pásalo a real desde el Laboratorio/)).toBeTruthy();
+      // Sin motivo, o corto, no se envía.
+      await userEvent.click(within(sheet).getByRole('button', { name: 'Activar con excepción' }));
+      expect(within(sheet).getByText(/Explica por qué, en 20 caracteres/)).toBeTruthy();
+      await userEvent.type(within(sheet).getByLabelText(/Motivo/), 'Muy corto');
+      await userEvent.click(within(sheet).getByRole('button', { name: 'Activar con excepción' }));
+      expect(within(sheet).getByText(/Faltan 12 caracteres/)).toBeTruthy();
+      // Lo escrito se guarda para este bot, no para cualquiera del mismo activo.
+      expect(Object.keys(sessionStorage).filter((key) => /waiver:/.test(key))).toEqual([expect.stringMatching(/waiver:\w+:21:/)]);
+      expect(botsApi.activate).toHaveBeenCalledTimes(1);
+      await userEvent.type(within(sheet).getByLabelText(/Motivo/), ' pero ya lo he visto bien');
+      // La contraseña, otra vez: la del diálogo no se guarda.
+      await userEvent.click(within(sheet).getByRole('button', { name: 'Activar con excepción' }));
+      expect(within(sheet).getByText('Escribe tu contraseña para confirmarlo')).toBeTruthy();
+      expect(botsApi.activate).toHaveBeenCalledTimes(1);
+      // Mal: lo dice en la hoja y deja volver a escribirla.
+      botsApi.activate.mockRejectedValueOnce(Object.assign(new Error('La contraseña no es correcta'), { status: 403, code: 'PASSWORD_WRONG' }));
+      await userEvent.type(within(sheet).getByLabelText('Tu contraseña'), 'mala');
+      await userEvent.click(within(sheet).getByRole('button', { name: 'Activar con excepción' }));
+      expect(await within(sheet).findByText(/La contraseña no es correcta/)).toBeTruthy();
+      expect(within(sheet).getByLabelText('Tu contraseña').value).toBe('');
+      await userEvent.type(within(sheet).getByLabelText('Tu contraseña'), 'secreta');
+      await userEvent.click(within(sheet).getByRole('button', { name: 'Activar con excepción' }));
+      await waitFor(() => expect(botsApi.activate).toHaveBeenLastCalledWith(21, 1710000000000, { waiverReason: 'Muy corto pero ya lo he visto bien', password: 'secreta' }));
+      expect(JSON.stringify({ ...sessionStorage })).not.toContain('secreta');
+      await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Activar sin cumplir los requisitos' })).toBeNull());
+      localStorage.removeItem('hl_user');
+      sessionStorage.clear();
+    });
+
+    it('si falla el de cuenta no ofrece excepción: dice cómo marcarla para bots', async () => {
+      const refused = missing();
+      refused.details.gates[2] = { id: 'account', passed: false, waivable: false, detail: 'Esta cuenta no está asignada a bots. Asígnale el uso «Bots» en Cuentas, sin posiciones ni órdenes abiertas.' };
+      botsApi.activate.mockRejectedValueOnce(refused);
+      renderPage();
+      await openBot();
+      await userEvent.click(screen.getByRole('button', { name: 'Activar' }));
+      await userEvent.type(await screen.findByLabelText('Tu contraseña'), 'secreta');
+      await userEvent.click(await screen.findByRole('button', { name: 'Operar con dinero real' }));
+      const sheet = await screen.findByRole('dialog', { name: 'Activar sin cumplir los requisitos' });
+      expect(within(sheet).getAllByText(/no admite excepción/).length).toBeGreaterThan(0);
+      expect(within(sheet).queryByLabelText('Tu contraseña')).toBeNull();
+      expect(within(sheet).queryByLabelText(/Motivo/)).toBeNull();
+      expect(within(sheet).queryByRole('button', { name: 'Activar con excepción' })).toBeNull();
+      expect(within(sheet).getAllByRole('link', { name: 'Cuentas' })[0].getAttribute('href')).toBe('/config?section=accounts');
+    });
+
+    it('al crear un bot real sin cumplirlos se puede crear con el motivo', async () => {
+      botsApi.create.mockRejectedValueOnce(missing()).mockResolvedValue(buildBot({ id: 30, status: 'draft' }));
+      renderPage('/laboratorio/bots?bot=nuevo');
+      await userEvent.selectOptions(await screen.findByLabelText(/^Estrategia/), '11');
+      await userEvent.click(screen.getByRole('button', { name: 'Crear bot' }));
+      const sheet = await screen.findByRole('dialog', { name: 'Crear sin cumplir los requisitos' });
+      await userEvent.type(within(sheet).getByLabelText(/Motivo/), 'La he seguido a mano dos semanas');
+      await userEvent.type(within(sheet).getByLabelText('Tu contraseña'), 'secreta');
+      await userEvent.click(within(sheet).getByRole('button', { name: 'Crear con excepción' }));
+      await waitFor(() => expect(botsApi.create).toHaveBeenLastCalledWith(expect.objectContaining({ strategyId: 11, waiverReason: 'La he seguido a mano dos semanas', password: 'secreta' })));
+      expect(botsApi.create.mock.calls[0][0].waiverReason).toBeUndefined();
+      expect(botsApi.create.mock.calls[0][0].password).toBeUndefined();
+    });
+
+    it('un bot anterior al Laboratorio sin versión no se presenta como listo para activar', async () => {
+      botsApi.list.mockResolvedValue([buildBot({ version: null, gateExemptReason: 'pre_lab' })]);
+      renderPage();
+      await openBot();
+      expect(await screen.findByText(/no tiene versión: no se puede activar así/)).toBeTruthy();
+    });
+  });
+
+  describe('máximos aprobados', () => {
+    const limited = (extra = {}) => buildBot({ status: 'paused', sizeUsd: 100, leverage: 2, maxSizeUsd: 100, maxLeverage: 2, maxDailyLossUsd: 20, ...extra });
+
+    it('el formulario enseña los máximos y no deja guardar por encima', async () => {
+      botsApi.list.mockResolvedValue([limited()]);
+      renderPage();
+      await openBot();
+      expect(screen.getByText(/Máximo aprobado: \$100\.00\. Para más, «Pedir más»/)).toBeTruthy();
+      expect(screen.getByText('Máximo aprobado: x2.')).toBeTruthy();
+      const size = screen.getByLabelText(/Monto en USD/);
+      await userEvent.clear(size);
+      await userEvent.type(size, '150');
+      await userEvent.click(screen.getByRole('button', { name: /Guardar/ }));
+      expect(await screen.findByText(/Máximo aprobado: \$100\.00\. Para más/)).toBeTruthy();
+      expect(botsApi.update).not.toHaveBeenCalled();
+    });
+
+    it('«Pedir más» pide los máximos nuevos, enseña antes y después, y aprueba con la contraseña', async () => {
+      botsApi.list.mockResolvedValue([limited()]);
+      labApi.proposeRaise.mockResolvedValue({ id: 80, kind: 'raise' });
+      labApi.approveRaise
+        .mockRejectedValueOnce(Object.assign(new Error('La contraseña no es correcta'), { status: 403, code: 'PASSWORD_WRONG' }))
+        .mockResolvedValue(limited({ maxSizeUsd: 250, maxLeverage: 5, maxDailyLossUsd: 40 }));
+      renderPage();
+      await openBot();
+      // Un bot sin máximos no lo ofrece; este sí.
+      await userEvent.click(screen.getByRole('button', { name: 'Pedir más' }));
+      const sheet = await screen.findByRole('dialog', { name: 'Pedir más para el bot #21' });
+      const field = (name) => within(sheet).getByLabelText(name);
+      expect(field(/^Tamaño máximo por operación/).value).toBe('100');
+      await userEvent.clear(field(/^Tamaño máximo por operación/));
+      await userEvent.type(field(/^Tamaño máximo por operación/), '250');
+      await userEvent.clear(field(/^Apalancamiento máximo/));
+      await userEvent.type(field(/^Apalancamiento máximo/), '5');
+      await userEvent.clear(field(/^Pérdida máxima al día/));
+      await userEvent.type(field(/^Pérdida máxima al día/), '400');
+      await userEvent.click(within(sheet).getByRole('button', { name: 'Revisar' }));
+      expect(within(sheet).getByText('No puede ser mayor que el tamaño')).toBeTruthy();
+      await userEvent.clear(field(/^Pérdida máxima al día/));
+      await userEvent.type(field(/^Pérdida máxima al día/), '40');
+      await userEvent.click(within(sheet).getByRole('button', { name: 'Revisar' }));
+      const confirm = await screen.findByRole('dialog', { name: 'Confirmar los máximos nuevos' });
+      const row = (label) => within(confirm).getByText(label).closest('div');
+      expect(within(row('Tamaño por operación')).getByText('$250.00')).toBeTruthy();
+      expect(within(row('Tamaño por operación')).getByText('Antes: $100.00')).toBeTruthy();
+      expect(within(row('Apalancamiento')).getByText('x5')).toBeTruthy();
+      const go = within(confirm).getByRole('button', { name: 'Aprobar los máximos' });
+      expect(go.disabled).toBe(true);
+      await userEvent.click(within(confirm).getByLabelText('Entiendo que es dinero real'));
+      expect(go.disabled).toBe(true);
+      await userEvent.type(within(confirm).getByLabelText('Tu contraseña'), 'mala');
+      await userEvent.click(go);
+      expect(await within(confirm).findByText('La contraseña no es correcta')).toBeTruthy();
+      await userEvent.type(within(confirm).getByLabelText('Tu contraseña'), 'secreta');
+      await userEvent.click(within(confirm).getByRole('button', { name: 'Aprobar los máximos' }));
+      await waitFor(() => expect(addNotification).toHaveBeenCalledWith('success', 'Máximos del bot #21 aprobados'));
+      expect(labApi.proposeRaise).toHaveBeenLastCalledWith(21, { sizeUsd: 250, leverage: 5, maxDailyLossUsd: 40 });
+      expect(labApi.approveRaise).toHaveBeenLastCalledWith(80, 'secreta');
+      expect(screen.queryByRole('dialog', { name: /máximos nuevos/ })).toBeNull();
+    });
   });
 });

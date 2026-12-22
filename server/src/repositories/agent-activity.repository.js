@@ -47,6 +47,23 @@ async function linkExperiment(client, { experimentId, userId, grantId, idempoten
   );
 }
 
+/** { botId, requestHash } de la sombra que inició esa concesión con esa clave (start_shadow), o null. */
+async function findShadow(grantId, idempotencyKey, client = db) {
+  const { rows: [row] } = await client.query(
+    'SELECT bot_id, request_hash FROM agent_shadows WHERE grant_id = $1 AND idempotency_key = $2',
+    [grantId, idempotencyKey]
+  );
+  return row ? { botId: row.bot_id, requestHash: row.request_hash } : null;
+}
+
+async function linkShadow(client, { botId, userId, grantId, idempotencyKey, requestHash }) {
+  await client.query(
+    `INSERT INTO agent_shadows (bot_id, user_id, grant_id, idempotency_key, request_hash)
+     VALUES ($1, $2, $3, $4, $5)`,
+    [botId, userId, grantId, idempotencyKey, requestHash]
+  );
+}
+
 /** Experimentos en cola del usuario que lanzaron sus agentes, entre todos. */
 async function countPending(userId, client = db) {
   const { rows } = await client.query(
@@ -58,4 +75,6 @@ async function countPending(userId, client = db) {
   return rows[0].pending;
 }
 
-module.exports = { countPending, findExperiment, finishAudit, linkExperiment, lockLiveGrant, startAudit };
+module.exports = {
+  countPending, findExperiment, findShadow, finishAudit, linkExperiment, linkShadow, lockLiveGrant, startAudit,
+};

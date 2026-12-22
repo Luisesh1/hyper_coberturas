@@ -6,7 +6,9 @@
 const logger = require('../logger.service');
 const { MIXED_ACCOUNT } = require('../wallet-purpose/messages');
 
-const NO_VERSION_REASON = 'Este bot no tiene una versión de estrategia asignada y no puede operar. Pulsa «Actualizar bot» para guardar la versión actual y asignársela, y después actívalo. Si tiene una posición abierta, antes tienes que cerrarla: el bot no la gestiona.';
+const NO_VERSION_REASON = 'Este bot no tiene una versión de estrategia asignada y no puede operar. Pulsa «Actualizar bot» para guardar la versión actual y asignársela, y después actívalo. Si antes no cambias su activo ni su temporalidad, no le harán falta pruebas ni sombra para operar en real; si los cambias, o después le asignas otra versión, sí (o un motivo para la excepción). Si tiene una posición abierta, antes tienes que cerrarla: el bot no la gestiona.';
+// El texto de antes de la fase 5: los bots que ya lo tienen no se vuelven a pausar para cambiarlo.
+const PREVIOUS_NO_VERSION_REASON = 'Este bot no tiene una versión de estrategia asignada y no puede operar. Pulsa «Actualizar bot» para guardar la versión actual y asignársela, y después actívalo. Si tiene una posición abierta, antes tienes que cerrarla: el bot no la gestiona.';
 const LOCK_KEY = 5_209_001;
 
 function unprotectedNote(contextJson) {
@@ -32,9 +34,9 @@ async function pinLegacyBots(client) {
   const { rows } = await client.query(
     `SELECT id, user_id, runtime_context_json FROM bot_instances
       WHERE strategy_version_id IS NULL AND archived_at IS NULL
-        AND (status <> 'paused' OR system_pause_reason IS NULL OR system_pause_reason NOT IN ($1, $2))
+        AND (status <> 'paused' OR system_pause_reason IS NULL OR system_pause_reason NOT IN ($1, $2, $3))
       ORDER BY id`,
-    [NO_VERSION_REASON, MIXED_ACCOUNT] // el aviso de cuenta compartida no se tapa
+    [NO_VERSION_REASON, MIXED_ACCOUNT, PREVIOUS_NO_VERSION_REASON] // el aviso de cuenta compartida no se tapa
   );
   let paused = 0;
   for (const bot of rows) {

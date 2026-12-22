@@ -2,6 +2,7 @@ const backtestsRepository = require('../repositories/strategy-backtests.reposito
 const strategyEngine = require('./strategy-engine.service');
 const strategiesService = require('./strategies.service');
 const marketDataService = require('./market-data.service');
+const runInputs = require('./lab/run-inputs.service');
 const { withBacktestBudget } = require('./backtest-budget');
 const {
   normalizeNumber, normalizeOverlayRequests, parseJsonObject, resolveExecution,
@@ -103,12 +104,17 @@ async function buildBenchmarks({
   lane,
   lease,
   signal,
+  v2 = null,
 }) {
+  // Comprar y mantener es del contrato anterior: en una v2 ve las mismas velas como tal.
+  const { market, params } = validationContext.context;
+  const legacyContext = v2 ? { market, account: { position: null }, params } : validationContext.context;
   const benchmarkInputs = [
     {
       key: 'buyHold',
       label: 'Buy & Hold',
       source: BUY_AND_HOLD_SOURCE,
+      baseContext: legacyContext,
       feeBps,
       slippageBps,
     },
@@ -116,6 +122,8 @@ async function buildBenchmarks({
       key: 'noCosts',
       label: 'Misma estrategia sin costos',
       source: strategy.scriptSource,
+      baseContext: validationContext.context,
+      ...v2,
       feeBps: 0,
       slippageBps: 0,
     },
@@ -124,9 +132,9 @@ async function buildBenchmarks({
   // De una en una: juntas, la segunda ocuparía un hueco y memoria sin acabar antes.
   const benchmarks = {};
   for (const benchmark of benchmarkInputs) {
+    const { key: _key, label: _label, ...run } = benchmark;
     const result = await strategyEngine.simulateBacktest({
-      source: benchmark.source,
-      baseContext: validationContext.context,
+      ...run,
       customIndicators: validationContext.customIndicators,
       sizingMode,
       sizeUsd,
@@ -135,8 +143,6 @@ async function buildBenchmarks({
       marginMode,
       stopLossPct,
       takeProfitPct,
-      feeBps: benchmark.feeBps,
-      slippageBps: benchmark.slippageBps,
       // Las comparativas no muestran indicadores: pedirlos solo gasta memoria.
       overlayRequests: [],
       lane,
@@ -215,6 +221,8 @@ async function simulateBacktest(userId, input = {}, { timeoutMs, waitMs, onLease
     datasource, limit, startTime: from || undefined, endTime: to || undefined,
   });
   return withBacktestBudget(expectedCandles, { waitMs, onLease, onScreen, userId, signal }, async (lease) => {
+    // También los de la cola: quien los pidió los está esperando.
+    const turn = { lane: 'interactive', userId, deadline: Date.now() + Math.min(waitMs ?? LOAD_WAIT_MS, MAX_LOAD_WAIT_MS), signal };
     const validationContext = await strategiesService.buildValidationContext(userId, strategy, {
       asset,
       datasource,
@@ -223,19 +231,29 @@ async function simulateBacktest(userId, input = {}, { timeoutMs, waitMs, onLease
       limit,
       from,
       to,
-      // También los de la cola: quien los pidió los está esperando.
-      turn: { lane: 'interactive', userId, deadline: Date.now() + Math.min(waitMs ?? LOAD_WAIT_MS, MAX_LOAD_WAIT_MS), signal },
+      turn,
     });
     if (signal?.aborted) throw new JobAbortedError();
     const { candles } = validationContext.context.market;
     lease.fit(candles.length);
+    // Una v2 se ensaya con onBar, como en el Laboratorio: con los límites del mercado y
+    // sus series de `data.extra`. Sus parámetros son solo de la estrategia: ninguno es
+    // el tamaño ni un coste.
+    const isV2 = validationContext.contract === 'v2';
+    const v2 = isV2 ? {
+      contract: 'v2',
+      market: await runInputs.loadMarketLimits({ asset, datasource }, turn),
+      extraSeries: validationContext.context.extraSeries ?? [],
+    } : null;
+    if (signal?.aborted) throw new JobAbortedError();
     const {
       sizingMode, sizeUsd, pctEquity, leverage, marginMode, stopLossPct, takeProfitPct, feeBps, slippageBps,
-    } = resolveExecution(input, validationContext.context.params);
+    } = resolveExecution(input, isV2 ? {} : validationContext.context.params);
     const result = await strategyEngine.simulateBacktest({
       source: strategy.scriptSource,
       baseContext: validationContext.context,
       customIndicators: validationContext.customIndicators,
+      ...v2,
       sizingMode,
       sizeUsd,
       pctEquity,
@@ -284,6 +302,7 @@ async function simulateBacktest(userId, input = {}, { timeoutMs, waitMs, onLease
       lane,
       lease,
       signal,
+      v2,
     });
 
     return {

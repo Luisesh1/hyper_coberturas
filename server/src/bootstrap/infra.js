@@ -17,6 +17,7 @@ const telegramCommandService = require('../services/telegram-command.service');
 const etherscanQueueService = require('../services/etherscan-queue.service');
 const experimentWorker = require('../services/lab/experiment-worker.service');
 const labRetentionService = require('../services/lab/lab-retention.service');
+const shadowRuntime = require('../services/lab/shadow-runtime');
 const alertsSchedulerService = require('../services/alerts/alerts-scheduler.service');
 const hedgeRegistry = require('../services/hedge.registry');
 const botRegistry = require('../services/bot.registry');
@@ -108,6 +109,12 @@ async function bootstrapInfra(httpServer) {
   } catch (err) {
     logger.error('lab_worker_start_failed', { error: err.message });
   }
+  // Aparte: que no arranque uno no deja sin el otro.
+  try {
+    shadowRuntime.start();
+  } catch (err) {
+    logger.error('shadow_runtime_start_failed', { error: err.message });
+  }
 
   let experimentsReturned = null;
   /** Para el trabajador y devuelve sus pruebas a la cola. Acotado (experiment-worker) y no lanza. */
@@ -139,6 +146,9 @@ async function bootstrapInfra(httpServer) {
       telegramCommandService.stop();
       etherscanQueueService.shutdown();
       labRetentionService.stop();
+      const shadowsStopped = shadowRuntime.stop().catch((err) =>
+        logger.warn('shadow_runtime_stop_failed', { error: err.message })
+      );
       alertsSchedulerService.stop();
       optionsStrategyRunner.stop();
       optionsIvRecorder.stop();
@@ -152,6 +162,7 @@ async function bootstrapInfra(httpServer) {
       await botRegistry.destroyAll().catch((err) =>
         logger.warn('bot_registry_shutdown_error', { error: err.message })
       );
+      await shadowsStopped;
       await returnExperiments();
     },
   };

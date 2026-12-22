@@ -70,7 +70,8 @@ test('055 se puede repetir, solo añade tablas y no usa CASCADE', { skip }, asyn
   const { rows: inbound } = await pool.query(
     `SELECT conrelid::regclass::text AS t FROM pg_constraint
       WHERE contype = 'f' AND confrelid::regclass::text = ANY($1) AND NOT conrelid::regclass::text = ANY($1)`, [NEW_TABLES]);
-  assert.deepEqual(inbound, [{ t: 'agent_experiments' }], 'solo una tabla también nueva, de 057');
+  assert.deepEqual(inbound.map(({ t }) => t).sort(), ['agent_experiments', 'bot_gate_exemptions', 'live_requests'],
+    'solo tablas también nuevas: agent_experiments (057), live_requests y bot_gate_exemptions (072)');
 });
 
 /** Nodos del plan que leen experiment_runs: [tipo, índice]. */
@@ -693,7 +694,8 @@ test('las decisiones se añaden y se leen, pero no se editan ni borran', { skip 
   const second = await decide({ decision: 'descartar' });
   await decide({ versionId: 4 });
   assert.deepEqual((await decisions.listByStrategy(1, 1)).items.map((d) => d.id), [second.id, first.id]);
-  for (const sql of ["UPDATE strategy_decisions SET reason = 'otro'", 'DELETE FROM strategy_decisions', 'TRUNCATE strategy_decisions']) {
+  // Con CASCADE: sin él, ya lo impide la clave foránea de live_requests (072) antes del trigger.
+  for (const sql of ["UPDATE strategy_decisions SET reason = 'otro'", 'DELETE FROM strategy_decisions', 'TRUNCATE strategy_decisions CASCADE']) {
     await assert.rejects(pool.query(sql), /solo se añaden/);
   }
   await assert.rejects(decide({ decision: 'quizas' }), { code: '23514' });

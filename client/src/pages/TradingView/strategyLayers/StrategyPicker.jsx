@@ -1,14 +1,16 @@
 import { useCallback, useEffect, useId, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { formatTradeTime } from '../../../features/strategy-trades/tradeFormat';
-import { describeError, loadFinishedRuns, loadStrategies, loadVersions } from './layerApi';
+import { describeError, loadBots, loadFinishedRuns, loadStrategies, loadVersions } from './layerApi';
 import {
-  FULL_REASON, layerKey, layerMismatch, layerName, MAX_EXPERIMENT_CANDLES, MAX_LAYERS, MAX_SIMULATED_CANDLES, plural, sourceLabel,
+  FULL_REASON, layerKey, layerMismatch, layerName, MAX_EXPERIMENT_CANDLES, MAX_LAYERS, MAX_SIMULATED_CANDLES, ORIGIN_LABELS, plural, sourceLabel,
 } from './layerModel';
+import { OriginTag } from './StrategyChips';
 import LayerDialog from './LayerDialog';
 import styles from './strategyLayers.module.css';
 
-const TABS = [{ id: 'simulation', label: 'Simulación' }, { id: 'experiment', label: 'Experimento' }];
+const TABS = [{ id: 'simulation', label: 'Simulación' }, { id: 'experiment', label: 'Experimento' }, { id: 'bot', label: 'Bots' }];
+const BOT_STATUS = { active: 'activo', paused: 'pausado', stopped: 'detenido', draft: 'borrador', error: 'con error' };
 
 /** Lo último que dio `load`: `{ data, error, reload }`. Con `load` null no pide nada. */
 function useLoaded(load) {
@@ -186,15 +188,67 @@ function ExperimentList({ strategies, asset, layers, isFull, onAdd, onOpenAsset,
   );
 }
 
+/** Los bots reales y las sombras: lo que hacen o han hecho, sin calcular nada. */
+/** Una sombra parada: ya no opera, pero su historia se puede seguir viendo. */
+const isStoppedShadow = (bot) => bot.origin === 'shadow' && (bot.botStatus === 'stopped' || bot.botStatus === 'error');
+
+function BotList({ asset, layers, isFull, mobile, onAdd, onOpenAsset, onRemove }) {
+  const bots = useLoaded(loadBots);
+  const [showStopped, setShowStopped] = useState(false);
+  if (bots.error) return <Failure text={`No se pudieron cargar tus bots. ${bots.error}`} onRetry={bots.reload} />;
+  if (!bots.data) return <p className={styles.muted} role="status">Cargando tus bots…</p>;
+  const isHere = (bot) => !layerMismatch(bot, asset);
+  // En el móvil, las sombras paradas que no están en la gráfica van plegadas: la lista se haría larga.
+  const isFolded = (bot) => mobile && !showStopped && isStoppedShadow(bot) && !layers.some((item) => layerKey(item) === layerKey(bot));
+  const folded = bots.data.filter(isFolded).length;
+  return (
+    <>
+      <p className={styles.muted}>
+        Pinta lo que ha hecho un bot y se actualiza solo. Real: sus operaciones con dinero real, al precio y la hora de cada ejecución.
+        Sombra: dinero simulado, con precios en vivo.
+      </p>
+      {!bots.data.length && <p className={styles.muted}>Todavía no tienes bots ni sombras. <Link to="/laboratorio">Ponlos en marcha desde el Laboratorio</Link>.</p>}
+      <ul className={styles.list}>
+        {[...bots.data].filter((bot) => !isFolded(bot)).sort((a, b) => isHere(b) - isHere(a) || (a.origin === 'live' ? -1 : 1)).map((bot) => {
+          const shown = layers.find((item) => layerKey(item) === layerKey(bot));
+          const mismatch = layerMismatch(bot, asset);
+          const about = `${ORIGIN_LABELS[bot.origin]} #${bot.botId} de ${layerName(bot)}`;
+          return (
+            <li key={`${bot.origin}:${bot.botId}`} className={styles.option}>
+              <div className={styles.optionText}>
+                <b><OriginTag origin={bot.origin} /> {layerName(bot)}</b>
+                <span>#{bot.botId} · {bot.asset} · {bot.timeframe}{BOT_STATUS[bot.botStatus] && ` · ${BOT_STATUS[bot.botStatus]}`}</span>
+                {mismatch && !shown && <span>Se pinta sobre {bot.asset} en Hyperliquid.</span>}
+              </div>
+              {shown && <button type="button" className={styles.button} onClick={() => onRemove(shown.id)} aria-label={`Quitar ${about}`}>Quitar</button>}
+              {!shown && mismatch && (
+                <button type="button" className={styles.button} disabled={isFull} onClick={() => onOpenAsset(mismatch.asset, bot)} aria-label={`Abrir ${bot.asset} y pintar ${about}`}>Abrir {bot.asset}</button>
+              )}
+              {!shown && !mismatch && (
+                <button type="button" className={styles.primary} disabled={isFull} onClick={() => onAdd(bot)} aria-label={`Añadir ${about}`}>Añadir</button>
+              )}
+            </li>
+          );
+        })}
+      </ul>
+      {folded > 0 && (
+        <button type="button" className={styles.button} onClick={() => setShowStopped(true)}>
+          Ver {folded === 1 ? 'la sombra detenida' : `las ${folded} sombras detenidas`}
+        </button>
+      )}
+    </>
+  );
+}
+
 /**
  * Elegir qué estrategia se pinta.
  *
  * - `timeframes`: las de la gráfica; con varias (Multi‑TF) se elige con cuál simular.
  * - `rangeOf(timeframe)`: periodo de una simulación nueva, el de `simulationRange`, o null si aún no hay velas.
- * - `onOpenAsset(asset, spec)`: abrir el activo de una prueba y pintarla en él.
+ * - `onOpenAsset(asset, spec)`: abrir el activo de una prueba o un bot y pintarlo en él.
  */
 export default function StrategyPicker({
-  mobile = false, layers, asset, timeframes, rangeOf, onSimulate, onAddExperiment, onOpenAsset, onRemove, onClose,
+  mobile = false, layers, asset, timeframes, rangeOf, onSimulate, onAddExperiment, onAddBot, onOpenAsset, onRemove, onClose,
 }) {
   const [tab, setTab] = useState('simulation');
   const strategies = useLoaded(loadStrategies);
@@ -207,9 +261,10 @@ export default function StrategyPicker({
           <button key={id} type="button" aria-pressed={tab === id} onClick={() => setTab(id)}>{label}</button>
         ))}
       </div>
-      {strategies.error && <Failure text={`No se pudieron cargar tus estrategias. ${strategies.error}`} onRetry={strategies.reload} />}
-      {!strategies.data && !strategies.error && <p className={styles.muted} role="status">Cargando tus estrategias…</p>}
-      {strategies.data && (tab === 'simulation'
+      {tab !== 'bot' && strategies.error && <Failure text={`No se pudieron cargar tus estrategias. ${strategies.error}`} onRetry={strategies.reload} />}
+      {tab !== 'bot' && !strategies.data && !strategies.error && <p className={styles.muted} role="status">Cargando tus estrategias…</p>}
+      {tab === 'bot' && <BotList asset={asset} layers={layers} isFull={isFull} mobile={mobile} onAdd={onAddBot} onOpenAsset={onOpenAsset} onRemove={onRemove} />}
+      {tab !== 'bot' && strategies.data && (tab === 'simulation'
         ? <SimulationForm strategies={strategies.data} asset={asset} layers={layers} timeframes={timeframes} rangeOf={rangeOf} isFull={isFull} onSimulate={onSimulate} />
         : <ExperimentList strategies={strategies.data} asset={asset} layers={layers} isFull={isFull} onAdd={onAddExperiment} onOpenAsset={onOpenAsset} onRemove={onRemove} />)}
     </LayerDialog>
