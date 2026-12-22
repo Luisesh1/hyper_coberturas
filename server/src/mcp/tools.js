@@ -54,12 +54,17 @@ const idempotencyKey = z.string().regex(/^[\w.:-]{1,100}$/, 'debe tener de 1 a 1
   .describe('Una distinta por prueba. Repetir la misma petición con la misma clave devuelve el experimento ya creado.');
 /** El periodo y el tamaño de una prueba, de run_experiment y run_sweep. */
 const experimentConfig = z.strictObject({
-  asset: z.string().max(40).describe('Como en Hyperliquid, por ejemplo BTC.'),
+  asset: z.string().max(40).optional().describe('Como en Hyperliquid, por ejemplo BTC. En una cartera, usa assets.'),
+  assets: z.array(z.string().max(40)).max(12).optional()
+    .describe('Cartera: de 2 a 12 activos que opera la misma estrategia con UNA cuenta cross compartida (una posición por activo a la vez). get_experiment da el resultado combinado en portfolio.'),
+  accountUsd: z.number().optional().describe('Cartera con sizingMode usd: capital inicial de la cuenta (sizeUsd es entonces el valor fijo de cada entrada).'),
+  maxOpenTrades: z.int().optional().describe('Cartera: máximo de operaciones abiertas a la vez. Sin él, solo limita el margen.'),
+  maxRiskTrades: z.int().optional().describe('Cartera: máximo de operaciones en riesgo a la vez (su stop aún no pasó la entrada, o sin stop). ≤ maxOpenTrades.'),
   timeframe: z.string().max(10).describe('Por ejemplo 15m, 1h o 4h.'),
   from: instant.describe('Inicio, por ejemplo 2025-01-01.'),
   to: instant.describe('Fin.'),
-  sizingMode: z.enum(['usd', 'pct_equity']).optional(),
-  sizeUsd: z.number().optional(),
+  sizingMode: z.enum(['usd', 'pct_equity']).optional().describe('usd: valor fijo por entrada. pct_equity: % de la cuenta; en una cartera, del valor realizado (capital + lo ya cerrado).'),
+  sizeUsd: z.number().optional().describe('Con usd, el valor de cada entrada; con pct_equity, el capital inicial.'),
   pctEquity: z.number().optional(),
   leverage: z.number().optional(),
   marginMode: z.enum(['cross', 'isolated']).optional(),
@@ -140,7 +145,26 @@ const presentExperimentData = ({ runs: _runs, ...experiment }) => ({
   config: presentConfig(experiment.config),
   createdAt: iso(experiment.createdAt),
   finishedAt: iso(experiment.finishedAt),
+  // El combinado de una cartera: la cuenta compartida, cada activo y los avisos. Sin curva.
+  ...(experiment.kind === 'portfolio' && { portfolio: presentPortfolio(experiment.portfolio) }),
 });
+
+function presentPortfolio(portfolio) {
+  if (!portfolio) return null;
+  if (portfolio.error) return { error: { code: portfolio.error.code, message: clip(portfolio.error.message, 500) } };
+  const { metrics, account, period, coverage, assets, simpleSum, approximate, extremes, notices } = portfolio;
+  return {
+    metrics: fit(metrics, 4 * KB),
+    account: { ...account, liquidation: account.liquidation && { time: iso(account.liquidation.time) }, maxDrawdownAt: iso(account.maxDrawdownAt) },
+    period: { from: iso(period.from), to: iso(period.to) },
+    coverage: coverage.map(({ asset, from, to }) => ({ asset, from: iso(from), to: iso(to) })),
+    assets: fit(assets, 6 * KB),
+    simpleSum,
+    approximate,
+    extremes: fit(extremes, 3 * KB),
+    notices: notices.map(({ code, message }) => ({ code, message: clip(message, 500) })),
+  };
+}
 
 const presentDecision = (decision) => ({
   id: decision.id,
@@ -418,7 +442,9 @@ async function validateStrategy({ userId }, { strategyId, code: scriptSource, pa
 
 async function runExperiment({ userId, grantId }, { idempotencyKey, config: { from, to, ...runConfig }, ...input }) {
   const toMs = (value) => (typeof value === 'number' ? value : Date.parse(value));
-  const request = parse(createExperimentSchema, { ...input, config: { ...runConfig, from: toMs(from), to: toMs(to) } });
+  // Con `assets` es una cartera (run_sweep manda su propio kind, y ahí assets no vale).
+  const kind = input.kind ?? (runConfig.assets ? 'portfolio' : undefined);
+  const request = parse(createExperimentSchema, { ...input, ...(kind && { kind }), config: { ...runConfig, from: toMs(from), to: toMs(to) } });
   // Un reintento con la misma clave no es una prueba nueva: no gasta cupo.
   if (!await agentActivity.findExperiment(grantId, idempotencyKey)) await chargeNewExperiment(userId);
   const { id: experimentId } = await experimentsService.enqueueExperiment(userId, request, { agent: { grantId, idempotencyKey } });
@@ -600,7 +626,7 @@ const TOOLS = {
   },
   run_experiment: {
     title: 'Probar una versión', scope: 'research', hints: { ...WRITE, idempotentHint: true }, audited: true,
-    description: 'Pone en cola una prueba de una versión con velas históricas de Hyperliquid. Devuelve enlaces para que la persona la vea en el Laboratorio y en la gráfica.',
+    description: 'Pone en cola una prueba de una versión con velas históricas de Hyperliquid. Con config.assets (2 a 12) es una cartera: la misma estrategia en varios activos con una sola cuenta cross; cuenta como una prueba. Devuelve enlaces para que la persona la vea en el Laboratorio y en la gráfica.',
     input: z.strictObject({
       versionId: id('La versión que se prueba.'),
       idempotencyKey,
