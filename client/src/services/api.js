@@ -490,6 +490,8 @@ export const indicatorsApi = {
 export const botsApi = {
   list: () => request('GET', '/bots'),
   getById: (id) => request('GET', `/bots/${id}`),
+  // { parityEnabled }: si el servidor tiene encendida la ejecución nueva (BOTS_PARITY_ENABLED).
+  getConfig: () => request('GET', '/bots/config'),
   create: (payload) => request('POST', '/bots', payload),
   update: (id, payload) => request('PUT', `/bots/${id}`, payload),
   remove: (id) => request('DELETE', `/bots/${id}`),

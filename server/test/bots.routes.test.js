@@ -93,6 +93,27 @@ test('GET /api/bots requiere autenticacion', async () => {
   }
 });
 
+test('GET /api/bots/config dice, a quien tiene sesión, si la ejecución nueva está encendida', async (t) => {
+  const originalValidateSessionToken = authService.validateSessionToken;
+  const originalParity = config.bots.parityEnabled;
+  authService.validateSessionToken = async () => buildSessionUser();
+  const server = http.createServer(app);
+  const baseUrl = await listen(server);
+  t.after(() => {
+    authService.validateSessionToken = originalValidateSessionToken;
+    config.bots.parityEnabled = originalParity;
+    server.close();
+  });
+
+  assert.equal((await fetch(`${baseUrl}/api/bots/config`)).status, 401);
+  for (const parityEnabled of [false, true]) {
+    config.bots.parityEnabled = parityEnabled;
+    const res = await fetch(`${baseUrl}/api/bots/config`, { headers: { Authorization: `Bearer ${buildToken()}` } });
+    assert.equal(res.status, 200);
+    assert.deepEqual((await res.json()).data, { parityEnabled }, 'solo el interruptor, nada más');
+  }
+});
+
 test('GET /api/bots devuelve runtime persistido en lista y detalle', async () => {
   const originalValidateSessionToken = authService.validateSessionToken;
   const originalListBots = botsService.listBots;

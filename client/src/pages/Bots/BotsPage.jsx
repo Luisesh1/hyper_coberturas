@@ -124,6 +124,17 @@ function BotsPage({ selectedAsset }) {
 
   useEffect(() => { loadData(); }, [loadData]);
 
+  // Si el servidor tiene encendida la ejecución nueva. Mientras no se sepa, o si falla
+  // la consulta, como apagada: no se ofrece lo que el servidor rechazaría.
+  const [parityEnabled, setParityEnabled] = useState(false);
+  useEffect(() => {
+    let isCurrent = true;
+    botsApi.getConfig()
+      .then((serverConfig) => { if (isCurrent) setParityEnabled(serverConfig?.parityEnabled === true); })
+      .catch(() => { if (isCurrent) setParityEnabled(false); });
+    return () => { isCurrent = false; };
+  }, []);
+
   const botAccounts = useMemo(() => accounts.filter(isUsableByBots), [accounts]);
   const canUseAccount = useCallback((id) => botAccounts.some((a) => Number(a.id) === Number(id)), [botAccounts]);
   // Al terminar un archivado lento puede haber ya otra ficha abierta: esa no se cierra.
@@ -355,7 +366,8 @@ function BotsPage({ selectedAsset }) {
                 <span>Tamaño</span>
                 <select value={form.sizingMode} onChange={(e) => update('sizingMode', e.target.value)}>
                   <option value="usd">Monto fijo en USD</option>
-                  <option value="pct_equity">% del capital de la cuenta</option>
+                  {/* Solo con la ejecución nueva; un bot que ya lo usa lo sigue enseñando. */}
+                  {(parityEnabled || form.sizingMode === 'pct_equity') && <option value="pct_equity">% del capital de la cuenta</option>}
                 </select>
               </label>
               <label className={styles.field}>
@@ -442,7 +454,7 @@ function BotsPage({ selectedAsset }) {
                 <ParityChanges />
               </Notice>
             )}
-            {!selected && (
+            {!selected && parityEnabled && (
               <p className={styles.hint}>Los bots nuevos usan la ejecución nueva: hacen lo mismo que el backtest, con salidas parciales reales y el SL/TP desde el precio de entrada.</p>
             )}
             {botForm.isConflict && <SaveConflict title="La configuración de este bot se guardó desde otro sitio" disabled={botForm.isSaving} onLoadSaved={botForm.loadSaved} onKeepMine={() => save({ overwrite: true })} />}

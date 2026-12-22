@@ -7,6 +7,7 @@ const botRegistry = require('../services/bot.registry');
 const botOperations = require('../services/lab/bot-operations.service');
 const { parseId } = require('../services/strategies.service');
 const { ValidationError } = require('../errors/app-error');
+const config = require('../config');
 
 const router = Router();
 router.use(authenticate);
@@ -29,6 +30,12 @@ router.get('/', asyncHandler(async (req, res) => {
   const data = await botsService.listBots(req.user.userId);
   res.json({ success: true, data });
 }));
+
+// Lo que la pantalla de Bots necesita saber del servidor: si la ejecución nueva
+// (BOTS_PARITY_ENABLED) está encendida. Sin ella no se ofrece «% del capital».
+router.get('/config', (req, res) => {
+  res.json({ success: true, data: { parityEnabled: config.bots.parityEnabled === true } });
+});
 
 router.get('/:id', asyncHandler(async (req, res) => {
   const data = await botsService.getBot(req.user.userId, Number(req.params.id));

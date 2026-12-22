@@ -58,6 +58,7 @@ export function answerDefaults({ strategiesApi, botsApi, indicatorsApi, labApi, 
   strategiesApi.diffVersions.mockResolvedValue({ source: [], params: [], indicators: [] });
   strategiesApi.update.mockImplementation(async (id, payload) => strategy({ id, ...payload }));
   botsApi.list.mockResolvedValue([]);
+  botsApi.getConfig?.mockResolvedValue({ parityEnabled: true });
   indicatorsApi.list.mockResolvedValue([]);
   labApi.listExperiments.mockResolvedValue(page([]));
   labApi.getExperiment.mockImplementation(async (id) => experiment(id));

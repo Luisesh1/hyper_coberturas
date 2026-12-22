@@ -19,6 +19,7 @@ const { botsApi, strategiesApi, labApi, addNotification, trading } = vi.hoisted(
     stop: vi.fn(),
     updateVersion: vi.fn(),
     getRuns: vi.fn(),
+    getConfig: vi.fn(),
   },
   strategiesApi: {
     list: vi.fn(),
@@ -64,6 +65,7 @@ describe('BotsPage', () => {
     trading.accounts = [account(1, 'Cuenta Alpha', 'bots', true)];
     trading.accountsError = '';
     botsApi.getById.mockImplementation(async (id) => (await botsApi.list()).find((bot) => bot.id === id));
+    botsApi.getConfig.mockResolvedValue({ parityEnabled: true });
     strategiesApi.list.mockResolvedValue([{
       id: 11,
       name: 'Trend Rider',
@@ -220,6 +222,44 @@ describe('BotsPage', () => {
     await userEvent.click(within(dialog).getByRole('button', { name: /pasar a la nueva/ }));
     await waitFor(() => expect(botsApi.update).toHaveBeenCalled());
     expect(botsApi.update.mock.calls[0][1]).toMatchObject({ acceptParity: true, sizingMode: 'pct_equity', pctEquity: 5 });
+  });
+
+  it('con la ejecución nueva apagada en el servidor no ofrece «% del capital» ni dice que los bots nuevos la usan', async () => {
+    botsApi.getConfig.mockResolvedValue({ parityEnabled: false });
+    botsApi.list.mockResolvedValue([buildBot({ status: 'paused', executionProfile: 'legacy' })]);
+    renderPage('/laboratorio/bots?bot=nuevo');
+    await screen.findByLabelText('Tamaño');
+    await waitFor(() => expect(botsApi.getConfig).toHaveBeenCalled());
+    const options = () => [...screen.getByLabelText('Tamaño').querySelectorAll('option')].map(({ value }) => value);
+    expect(options()).toEqual(['usd']);
+    expect(screen.queryByText(/Los bots nuevos usan la ejecución nueva/)).toBeNull();
+  });
+
+  it('si no se sabe si está encendida (falla la consulta), tampoco lo ofrece', async () => {
+    botsApi.getConfig.mockRejectedValue(new Error('sin red'));
+    botsApi.list.mockResolvedValue([]);
+    renderPage('/laboratorio/bots?bot=nuevo');
+    await screen.findByLabelText('Tamaño');
+    await waitFor(() => expect(botsApi.getConfig).toHaveBeenCalled());
+    expect([...screen.getByLabelText('Tamaño').querySelectorAll('option')].map(({ value }) => value)).toEqual(['usd']);
+    expect(screen.queryByText(/Los bots nuevos usan la ejecución nueva/)).toBeNull();
+  });
+
+  it('encendida, sí: el bot nuevo puede usar «% del capital» y lo dice', async () => {
+    botsApi.list.mockResolvedValue([]);
+    renderPage('/laboratorio/bots?bot=nuevo');
+    await screen.findByText(/Los bots nuevos usan la ejecución nueva/);
+    expect([...screen.getByLabelText('Tamaño').querySelectorAll('option')].map(({ value }) => value)).toEqual(['usd', 'pct_equity']);
+  });
+
+  it('apagada, un bot que ya usa «% del capital» lo sigue enseñando tal cual', async () => {
+    botsApi.getConfig.mockResolvedValue({ parityEnabled: false });
+    botsApi.list.mockResolvedValue([buildBot({ status: 'paused', executionProfile: 'parity', sizingMode: 'pct_equity', pctEquity: 5 })]);
+    renderPage();
+    await openBot();
+    await waitFor(() => expect(botsApi.getConfig).toHaveBeenCalled());
+    expect(screen.getByLabelText('Tamaño').value).toBe('pct_equity');
+    expect(screen.getByLabelText(/% del capital \*/).value).toBe('5');
   });
 
   it('un bot de la ejecución nueva se guarda sin preguntar', async () => {
