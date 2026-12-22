@@ -26,6 +26,14 @@ describe('toUsdQuotedPool', () => {
     expect(toUsdQuotedPool(pool)).toBe(pool);
   });
 
+  it('invierte tambien con las estables que faltaban (USDS, PYUSD, GHO)', () => {
+    for (const stable of ['USDS', 'PYUSD', 'GHO']) {
+      const out = toUsdQuotedPool({ priceBaseSymbol: stable, priceQuoteSymbol: 'WETH', rangeLowerPrice: 1 / 3500, rangeUpperPrice: 1 / 3000 });
+      expect(out.priceBaseSymbol).toBe('WETH');
+      expect(out.rangeLowerPrice).toBeCloseTo(3000, 6);
+    }
+  });
+
   it('no inventa una apertura desconocida al invertir', () => {
     const out = toUsdQuotedPool({
       priceBaseSymbol: 'USDC', priceQuoteSymbol: 'VVV',

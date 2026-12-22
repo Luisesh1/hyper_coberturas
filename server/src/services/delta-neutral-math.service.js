@@ -1,3 +1,6 @@
+// La lista de estables del servidor: precios de Uniswap y tiempo en rango la
+// importan de aqui. El cliente tiene una copia en
+// client/src/pages/LpOrchestrator/components/usdQuotedPool.js.
 const STABLE_SYMBOLS = new Set([
   'USDC',
   'USDC.E',
@@ -10,6 +13,9 @@ const STABLE_SYMBOLS = new Set([
   'FDUSD',
   'USDE',
   'USDG',
+  'USDS',
+  'PYUSD',
+  'GHO',
 ]);
 
 const WRAPPED_TOKEN_EQUIVALENTS = new Map([
@@ -389,6 +395,7 @@ function networkSentinelIntervalMs(network) {
 }
 
 module.exports = {
+  STABLE_SYMBOLS,
   asFiniteNumber,
   buildSyntheticLpState,
   calculatePoolValueAtPrice,
