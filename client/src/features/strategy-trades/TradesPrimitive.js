@@ -5,6 +5,8 @@
 const OUTCOME_COLORS = { win: '#4ade80', loss: '#f87171', flat: '#cbd5e1', open: '#cbd5e1' };
 const TEXT_COLORS = { win: '#86efac', loss: '#fda4af' };
 const NEUTRAL_TEXT = '#e2e8f0';
+// Las entradas se leen por su sentido, no por su capa: largo verde, corto rojo.
+const SIDE_COLORS = { long: '#4ade80', short: '#f87171' };
 // El borde de las flechas reales: claro sobre cualquier fondo y color de capa.
 const RING_COLOR = '#ffffff';
 const LEVELS = {
@@ -189,11 +191,12 @@ export function layoutTrades({ layers, selected = null, reserved = [], xOf, yOf,
     hits.push({ ...ownerOf(layer, marker.operationId), x1: x, y1: y, x2: x, y2: y });
     busy.add({ x: x - size / 2, y: y - size / 2, w: size, h: size });
     const state = stateOf(layer, marker.operationId);
-    arrows.push({ ...state, x, y, size, direction, color: layer.color, mark: layer.mark ?? 'solid' });
+    const sideColor = direction === 1 ? SIDE_COLORS.long : SIDE_COLORS.short;
+    arrows.push({ ...state, x, y, size, direction, color: sideColor, mark: layer.mark ?? 'solid' });
     want({
       ...state,
       text: labelOf(layer, marker.operationId) ? `${labelOf(layer, marker.operationId)} ${marker.text}` : marker.text,
-      color: layer.color, x, y: stackEnd, direction, offset: size / 2 + 10, rank: RANK.entry,
+      color: sideColor, x, y: stackEnd, direction, offset: size / 2 + 10, rank: RANK.entry,
     });
   }
 
