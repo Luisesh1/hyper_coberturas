@@ -49,7 +49,8 @@ async function setup(t) {
     return { status: res.status, json: await res.json() };
   };
   const passwordIs = (id, password) => bcrypt.compare(password, users[id].password_hash);
-  return { put, updates, passwordIs };
+  const usernameOf = (id) => users[id].username;
+  return { put, updates, passwordIs, usernameOf };
 }
 
 test('sin la contraseña actual no se cambia la propia (400) y no se toca nada', async (t) => {
@@ -95,4 +96,45 @@ test('cambiar solo el nombre no pide la contraseña', async (t) => {
   const res = await put(1, 1, { name: 'Ana María' });
   assert.equal(res.status, 200, JSON.stringify(res.json));
   assert.equal(res.json.data.name, 'Ana María');
+});
+
+// Se entra con el usuario: cambiarlo con una sesion robada tambien deja fuera al dueño.
+test('cambiar el propio usuario sin la contraseña actual, o con una mala, no cambia nada', async (t) => {
+  const { put, updates, usernameOf } = await setup(t);
+  const missing = await put(1, 1, { username: 'zz9' });
+  assert.equal(missing.status, 400, JSON.stringify(missing.json));
+  assert.equal(missing.json.code ?? missing.json.error?.code, 'PASSWORD_REQUIRED');
+  const wrong = await put(1, 1, { username: 'zz9', currentPassword: 'otra' });
+  assert.equal(wrong.status, 403, JSON.stringify(wrong.json));
+  assert.equal(wrong.json.code ?? wrong.json.error?.code, 'PASSWORD_WRONG');
+  assert.equal((await put(2, 2, { username: 'zz9' })).status, 400, 'tambien un superusuario con la suya');
+  assert.deepEqual(updates, []);
+  assert.equal(usernameOf(1), 'ana');
+});
+
+test('con la contraseña actual bien, el propio usuario cambia', async (t) => {
+  const { put, usernameOf } = await setup(t);
+  const res = await put(1, 1, { username: 'ana2', currentPassword: 'vieja-de-ana' });
+  assert.equal(res.status, 200, JSON.stringify(res.json));
+  assert.equal(res.json.data.username, 'ana2');
+  assert.equal(usernameOf(1), 'ana2');
+});
+
+test('un superusuario cambia el usuario de otra persona sin dar su contraseña, como antes', async (t) => {
+  const { put, usernameOf } = await setup(t);
+  const res = await put(2, 1, { username: 'ana-renombrada' });
+  assert.equal(res.status, 200, JSON.stringify(res.json));
+  assert.equal(usernameOf(1), 'ana-renombrada');
+});
+
+test('tras 5 intentos con la actual mal, el sexto da 429 aunque sea buena y no se cambia', async (t) => {
+  const { put, updates, passwordIs } = await setup(t);
+  for (let i = 0; i < 5; i += 1) {
+    assert.equal((await put(1, 1, { password: 'nueva-1234', currentPassword: `mala-${i}` })).status, 403);
+  }
+  const locked = await put(1, 1, { password: 'nueva-1234', currentPassword: 'vieja-de-ana' });
+  assert.equal(locked.status, 429, JSON.stringify(locked.json));
+  assert.equal(locked.json.code ?? locked.json.error?.code, 'PASSWORD_LOCKED');
+  assert.deepEqual(updates, []);
+  assert.equal(await passwordIs(1, 'vieja-de-ana'), true);
 });
