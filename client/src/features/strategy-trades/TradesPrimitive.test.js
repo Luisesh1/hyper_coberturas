@@ -69,6 +69,14 @@ describe('layoutTrades', () => {
     for (const l of entries) expect(l.y).toBeGreaterThan(arrows[1].y);
   });
 
+  it('los largos van en verde y los cortos en rojo, flecha y rótulo, sea cual sea el color de la capa', () => {
+    const short = entry('y', 20, { position: 'aboveBar', shape: 'arrowDown', text: 'Corto', barPrice: 52 });
+    const { arrows, labels } = layoutTrades({ layers: [layer('v7', { color: '#3b82f6', markers: [entry('x', 10), short], links: [], riskLines: [] })], ...view });
+    expect(arrows.map(({ direction, color }) => [direction, color])).toEqual([[1, '#4ade80'], [-1, '#f87171']]);
+    expect(labels.find((l) => l.text === 'Largo').color).toBe('#4ade80');
+    expect(labels.find((l) => l.text === 'Corto').color).toBe('#f87171');
+  });
+
   it('las de un bot dicen siempre si son «Real» o «Sombra», y sus flechas tienen otra forma', () => {
     const { labels, arrows } = layoutTrades({ layers: [layer('Real', { mark: 'ringed', isLabelled: true })], ...view });
     expect(labels.map((l) => l.text).sort()).toEqual(['Real Ganó +$10.00', 'Real Largo']);
