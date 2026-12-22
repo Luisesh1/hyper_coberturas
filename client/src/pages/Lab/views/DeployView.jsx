@@ -151,7 +151,7 @@ export function DeployView({ strategy, versions, bots, allBots, experiments, dec
   const archiveShadow = async (shadow) => {
     const ok = await confirm({
       title: `Archivar la sombra #${shadow.id}`,
-      message: 'Deja de verse aquí y ya no cuenta para pasar a real. No se borra nada.',
+      message: 'Deja de verse aquí. Lo que probó sigue contando para pasar a real y no se borra nada.',
       confirmLabel: 'Archivar', variant: 'info',
     });
     if (!ok) return;

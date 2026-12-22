@@ -48,7 +48,8 @@ ninguna migración para un bot que esté en marcha.
   otra, las más antiguas se archivan solas (`archived_at`; no se borra nada), menos
   las que tienen una solicitud pendiente. La persona también puede archivar una
   detenida desde Despliegue (`POST /api/lab/shadows/:id/archive`, solo con la sesión
-  web). Una archivada ya no cuenta para pasar a real.
+  web). Archivar solo la oculta: sigue contando para el requisito de sombra
+  (`listForGate` incluye las archivadas), así que pasar de 30 no quita la prueba.
 
 Consultas útiles (solo lectura):
 

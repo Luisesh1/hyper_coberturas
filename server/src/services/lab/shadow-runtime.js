@@ -352,7 +352,7 @@ async function listShadows(userId, query = {}) {
   const items = [];
   for (const row of page.items) {
     const state = parseState(row.shadow_state_json) ?? {};
-    items.push(mapShadow(state.tradesSummary ? row : await shadowRepository.getById(userId, row.id) ?? row));
+    items.push(mapShadow(state.tradesSummary ? row : await shadowRepository.getById(userId, row.id, { archived: true }) ?? row));
   }
   return { items, nextCursor: page.nextCursor, activeCount: await shadowRepository.countActive(userId) };
 }
@@ -370,19 +370,19 @@ function readListQuery({ strategyId = null, cursor = null, limit = null } = {}) 
   return { strategyId: read(strategyId, 'strategyId', 2_147_483_647), cursor: read(cursor, 'cursor', 2_147_483_647), limit: read(limit, 'limit', 100) ?? 50 };
 }
 
-/** Las de esa versión, activo y temporalidad, sin operaciones: para el requisito de sombra. */
+/** Las de esa versión, activo y temporalidad (archivadas incluidas), sin operaciones: para el requisito de sombra. */
 async function listForGate(userId, { versionId, asset, timeframe }) {
   const rows = await shadowRepository.listForGate(userId, { versionId, asset, timeframe });
   const items = [];
   for (const row of rows) {
     const state = parseState(row.shadow_state_json) ?? {};
-    items.push(mapShadow(state.tradesSummary ? row : await shadowRepository.getById(userId, row.id) ?? row));
+    items.push(mapShadow(state.tradesSummary ? row : await shadowRepository.getById(userId, row.id, { archived: true }) ?? row));
   }
   return items;
 }
 
 /**
- * La persona archiva una detenida: deja de verse y de contar para pasar a real; no se
+ * La persona archiva una detenida: deja de verse, pero sigue contando para pasar a real; no se
  * borra. 404 si no es suya; 409 si no está detenida o tiene una solicitud pendiente.
  */
 async function archiveShadow(userId, botId) {

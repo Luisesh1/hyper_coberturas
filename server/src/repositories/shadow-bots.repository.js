@@ -35,8 +35,10 @@ const SELECT_STEP = `
     LEFT JOIN strategy_versions v ON v.id = b.strategy_version_id
 `;
 
-async function getById(userId, botId) {
-  const { rows } = await db.query(`${SELECT_BASE} WHERE b.user_id = $1 AND b.id = $2 AND ${SHADOW}`, [userId, botId]);
+/** `archived`: también si está archivada (solo para el requisito de sombra). */
+async function getById(userId, botId, { archived = false } = {}) {
+  const where = archived ? "b.mode = 'shadow'" : SHADOW;
+  const { rows } = await db.query(`${SELECT_BASE} WHERE b.user_id = $1 AND b.id = $2 AND ${where}`, [userId, botId]);
   return rows[0] || null;
 }
 
@@ -105,11 +107,15 @@ async function listByUser(userId, { strategyId = null, versionId = null, asset =
   return { items, nextCursor: rows.length > size ? items.at(-1).id : null };
 }
 
-/** Todas las de esa versión, activo y temporalidad, sin operaciones: para el requisito de sombra. */
+/**
+ * Todas las de esa versión, activo y temporalidad, sin operaciones: para el requisito
+ * de sombra. También las archivadas: archivar (a mano o solo, archiveOverflow) solo las
+ * oculta de las listas; lo que probaron sigue contando.
+ */
 async function listForGate(userId, { versionId, asset, timeframe }) {
   const { rows } = await db.query(
     `${SELECT_LIST}
-      WHERE b.user_id = $1 AND ${SHADOW} AND b.strategy_version_id = $2 AND b.asset = $3 AND b.timeframe = $4
+      WHERE b.user_id = $1 AND b.mode = 'shadow' AND b.strategy_version_id = $2 AND b.asset = $3 AND b.timeframe = $4
       ORDER BY b.id DESC`,
     [userId, versionId, asset, timeframe]
   );
@@ -133,7 +139,8 @@ const MAX_STOPPED_PER_APP = 10;
 /**
  * Archiva las detenidas que pasan de MAX_STOPPED (y de MAX_STOPPED_PER_APP las de
  * `grantId`), de la más antigua a la más nueva. Nunca una con solicitud pendiente: la
- * persona aún tiene que decidir. Archivar solo la oculta; no borra nada.
+ * persona aún tiene que decidir. Archivar solo la oculta (sigue contando para el requisito
+ * de sombra, listForGate); no borra nada.
  */
 async function archiveOverflow(client, userId, { grantId = null, now }) {
   const overflow = async (extra, params, keep) => client.query(
@@ -151,7 +158,7 @@ async function archiveOverflow(client, userId, { grantId = null, now }) {
 }
 
 /**
- * La persona archiva una detenida: deja de verse y de contar. 404 si no es suya o no
+ * La persona archiva una detenida: deja de verse (sigue contando para pasar a real). 404 si no es suya o no
  * existe; 409 si no está detenida o tiene una solicitud pendiente.
  */
 async function archive(userId, botId, now) {

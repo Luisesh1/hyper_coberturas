@@ -613,3 +613,24 @@ test('backtest: una versión creada desde un barrido hereda el tramo que reserv�
   assert.deepEqual([(await backtestOf(6)).passed, (await backtestOf(6)).current.reservedMarked], [true, false]);
   assert.deepEqual([(await backtestOf(7)).passed, (await backtestOf(7)).current.reservedMarked], [true, false]);
 });
+
+test('sombra: archivar (a mano o solo, por pasar de 30 detenidas) solo la oculta; sigue contando para pasar a real', { skip }, async (t) => {
+  const { pool, gates } = await setup(t);
+  const repository = require('../src/repositories/shadow-bots.repository');
+  // La que cumple es la más antigua; luego más de 30 detenidas sin operaciones.
+  const evidence = await shadow(pool, { ageMs: 14 * DAY, closed: 10, status: 'stopped', stoppedAt: NOW });
+  for (let i = 0; i < 31; i += 1) await shadow(pool, { closed: 0, status: 'stopped', stoppedAt: NOW });
+  const last = await shadow(pool, { closed: 0 });
+  await repository.stop(1, last, NOW);
+  const { rows: [row] } = await pool.query('SELECT archived_at FROM bot_instances WHERE id = $1', [evidence]);
+  assert.notEqual(row.archived_at, null, 'la más antigua se archivó sola');
+  let gate = gateOf(await evaluate(gates), 'shadow');
+  assert.equal(gate.passed, true);
+  assert.equal(gate.current.shadowId, evidence);
+  assert.deepEqual([gate.current.days, gate.current.closedOperations], [14, 10]);
+  // Y archivada a mano, igual.
+  await pool.query('UPDATE bot_instances SET archived_at = NULL WHERE id = $1', [evidence]);
+  await repository.archive(1, evidence, NOW);
+  gate = gateOf(await evaluate(gates), 'shadow');
+  assert.equal(gate.passed, true);
+});
