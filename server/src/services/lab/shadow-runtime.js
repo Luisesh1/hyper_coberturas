@@ -272,7 +272,7 @@ function mapShadow(row) {
       closedTrades: row.closed_trade_count != null
         ? Number(row.closed_trade_count) + Number(row.dropped_trade_count ?? 0)
         : trades.length + droppedTrades,
-      warning: state.warning ?? null,
+      warning: state.warning ?? (state.oversized ? oversizedWarning(state.oversized) : null),
       lastStep: state.lastStep ?? null,
     },
     shadowState: { ...state, trades, droppedTrades, dropped },
@@ -594,6 +594,29 @@ function simulatorFor(row, state, contract) {
   if (state.simulator) simulator.restore(state.simulator);
   return simulator;
 }
+
+/**
+ * Una legacy que pide abrir con más del tamaño configurado (sizeMultiplier > 1): en real,
+ * el bot que sale de la sombra no puede pasar del tamaño máximo aprobado (risk-limits.js)
+ * y no abriría. La sombra hace lo mismo: no abre; si era darse la vuelta, solo cierra.
+ * Devuelve { intents, multiplier } con el mayor multiplicador frenado, o null.
+ */
+function holdOversized(intents) {
+  let multiplier = null;
+  const kept = [];
+  for (const intent of intents) {
+    const wanted = Number(intent?.size?.multiplier);
+    if (!['open', 'reverse'].includes(intent?.kind) || !(wanted > 1)) {
+      kept.push(intent);
+      continue;
+    }
+    multiplier = Math.max(multiplier ?? 0, wanted);
+    if (intent.kind === 'reverse') kept.push({ kind: 'close', reason: intent.reason });
+  }
+  return { intents: kept, multiplier };
+}
+
+const oversizedWarning = ({ multiplier, at }) => `La estrategia pidió abrir con ${round(multiplier, 2)}× el tamaño (sizeMultiplier) en la vela de ${new Date(at).toISOString()}. En real no pasaría del tamaño máximo aprobado y no abriría: la sombra tampoco abre, para operar igual.`;
 
 /** Lo que decide la estrategia con la posición simulada: intenciones y, en v2, su `state`. */
 async function evaluate({ row, version, definition, simulator, visible, candle, state, extra, lane, signal }) {
@@ -958,7 +981,8 @@ async function advance({ userId, id }, { catchUp, maxCandles, signal }) {
       logger.warn('shadow_strategy_failed', { botId: id, failures, error: error.message });
       break;
     }
-    const { actions, rejected } = simulator.reduce(decision.intents, candle);
+    const held = version.contract === 'v2' ? { intents: decision.intents, multiplier: null } : holdOversized(decision.intents);
+    const { actions, rejected } = simulator.reduce(held.intents, candle);
     const { failed, trades } = simulator.apply(actions, candle);
     let snapshot;
     try {
@@ -976,11 +1000,13 @@ async function advance({ userId, id }, { catchUp, maxCandles, signal }) {
       funding: !withoutFunding || state.funding?.complete === false ? state.funding : { complete: false, incompleteFrom: candle.time },
       filled: step.filled ? toRanges([...filledTimes(state.filled, interval), { time: candle.time, price: candle.close }], interval) : state.filled ?? [],
       warning: step.filled ? state.warning ?? null : null,
+      // El último tamaño frenado: se sigue avisando.
+      oversized: held.multiplier ? { multiplier: held.multiplier, at: candle.closeTime } : state.oversized ?? null,
       failures: null,
       lastStep: {
         candleTime: candle.closeTime,
         actions: actions.map(({ type, side }) => ({ type, ...(side && { side }) })),
-        rejected: rejected.map(({ code }) => code),
+        rejected: [...(held.multiplier ? ['size_limit'] : []), ...rejected.map(({ code }) => code)],
         failed: failed.map(({ code }) => code),
       },
     };

@@ -29,6 +29,10 @@ ninguna migración para un bot que esté en marcha.
     luego no coincidió, o no llegó a publicarse.
 - Si falta el funding de alguna hora con la posición abierta,
   `funding.complete = false` y esa sombra **no cuenta** para pasar a real.
+- Una estrategia legacy que pide abrir con `sizeMultiplier` > 1 no abre en sombra (si
+  era darse la vuelta, solo cierra), igual que el bot real, que no pasa del tamaño
+  máximo aprobado. La sombra lo avisa (`warning`) con el multiplicador y la vela.
+  Los bots legacy de antes, sin límites, siguen abriendo con el multiplicador.
 - Detenerla (web o `stop_shadow`) conserva todo como evidencia. Una aplicación solo
   detiene las que inició ella (`created_by_grant_id`); las de la persona o de otra
   aplicación dan `SHADOW_NOT_STARTED_BY_APP` (403). Si la detuvo una aplicación,

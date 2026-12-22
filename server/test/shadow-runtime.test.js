@@ -650,6 +650,28 @@ test('una versión con el contrato anterior también corre en sombra', { skip },
   assert.equal(operation.exits.at(-1).time, world.candles[5].closeTime);
 });
 
+test('una legacy que pide más tamaño (sizeMultiplier > 1) no abre en sombra, como en real con el máximo aprobado, y lo avisa', { skip }, async (t) => {
+  const { world, shadows, pass } = await setup(t);
+  // Abre con x2 (no abre); luego x1 (abre); se da la vuelta con x3: cierra y no abre el corto.
+  world.plan = { 2: { type: 'long', sizeMultiplier: 2 }, 3: { type: 'long' }, 5: { type: 'short', sizeMultiplier: 3 } };
+  const bot = await startOne(shadows, { versionId: 4 });
+  world.now = BASE + (7 * HOUR) + MINUTE;
+  await pass();
+  assert.equal(world.evaluated[1].position, null, 'con x2 no abrió');
+  assert.equal(world.evaluated[2].position.side, 'long');
+  assert.equal(world.evaluated[4].position, null, 'la vuelta con x3 solo cerró');
+  const shown = await shadows.getShadow(1, bot.id);
+  const operations = shadows.operationsFromShadow(shown);
+  assert.deepEqual(operations.map(({ side, status }) => [side, status]), [['long', 'closed']]);
+  assert.match(shown.shadow.warning, /3× el tamaño/);
+  assert.match(shown.shadow.warning, /En real .*no abriría/);
+  // Con un multiplicador menor que 1 abre, más pequeño: en real tampoco pasa del máximo.
+  world.plan = { 7: { type: 'long', sizeMultiplier: 0.5 } };
+  world.now = BASE + (9 * HOUR) + MINUTE;
+  await pass();
+  assert.equal(world.evaluated.at(-1).position.side, 'long');
+});
+
 test('un fallo que no es de la estrategia se enseña al dueño y se reintenta cada vez más tarde', { skip }, async (t) => {
   const { world, shadows, pass } = await setup(t);
   const runInputs = require('../src/services/lab/run-inputs.service');
