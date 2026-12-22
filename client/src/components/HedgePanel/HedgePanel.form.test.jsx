@@ -120,6 +120,27 @@ describe('/coberturas: formulario de abrir cobertura', () => {
     expect(exitInput().value).toBe('101000.00');
   });
 
+  it('un porcentaje de 0 o de más de 100 no se guarda; una entrada short bajo el precio dice cuánto baja', async () => {
+    const user = userEvent.setup();
+    render(<HedgePanel selectedAsset="BTC" />);
+
+    for (const bad of ['0', '101']) {
+      await user.click(screen.getByRole('button', { name: 'Editar porcentaje de auto-exit' }));
+      const pct = screen.getByRole('dialog', { name: 'Editar diferencial automatico' }).querySelector('input');
+      await user.clear(pct);
+      await user.type(pct, bad);
+      await user.click(screen.getByRole('button', { name: 'Guardar' }));
+      expect(screen.getByRole('dialog', { name: 'Editar diferencial automatico' })).toBeTruthy();
+      expect(localStorage.getItem('hedge_autoexit_pct_ana')).toBeNull();
+      await user.click(screen.getByRole('button', { name: 'Cancelar' }));
+    }
+    expect(text('Auto 0.05%')).toBeTruthy();
+
+    await user.type(entryInput(), '90250');
+    expect(text('-5.00% del precio actual')).toBeTruthy();
+    expect(exitInput().value).toBe('90295.13');
+  });
+
   it('sin cuenta no deja crear la cobertura', async () => {
     const user = userEvent.setup();
     ctx = makeContext({ defaultAccountId: null });
