@@ -83,6 +83,20 @@ function createRedeployService({
   timeoutAbandons = REDEPLOY_TIMEOUT_ABANDONS,
 } = {}) {
   const toDto = (row) => serialize(row, { timeoutAbandons });
+  // Para los textos de la app: qué hace dejar los fondos con la cobertura de
+  // este LP. Si no se puede saber, se avisa de lo peor (que cierra el hedge).
+  const withAbandonEffect = async (row) => {
+    if (!row) return row;
+    let effect = 'closes_hedge';
+    try {
+      effect = await repo.abandonEffect({
+        userId: row.userId, network: row.network, walletAddress: row.walletAddress, positionIdentifier: row.positionIdentifier,
+      });
+    } catch (err) {
+      logger.warn('uniswap_redeploy_abandon_effect_failed', { redeployId: row.id, error: err.message });
+    }
+    return { ...row, abandonEffect: effect };
+  };
   const listeners = [onEvent];
   const emit = (type, row) => {
     for (const listener of listeners) {
@@ -160,7 +174,7 @@ function createRedeployService({
       now: now(),
     });
     if (!before) emit('withdrawn', row);
-    return toDto(row);
+    return withAbandonEffect(toDto(row));
   }
 
   async function loadLive(userId, id) {
@@ -384,7 +398,8 @@ function createRedeployService({
 
   async function listLive({ userId, walletAddress = null }) {
     const wallet = walletAddress ? normalizeAddress(walletAddress, 'walletAddress') : null;
-    return (await repo.listLiveForUser(userId, { walletAddress: wallet })).map(serialize);
+    const rows = (await repo.listLiveForUser(userId, { walletAddress: wallet })).map(toDto);
+    return Promise.all(rows.map(withAbandonEffect));
   }
 
   async function abandonExpired() {

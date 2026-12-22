@@ -174,6 +174,31 @@ async function hasOtherOwner({ userId, network, walletAddress, positionIdentifie
   return rows.length > 0;
 }
 
+/**
+ * Qué pasa con la cobertura si la persona deja los fondos en la wallet:
+ *  - 'closes_hedge': un orquestador suyo gestiona el LP con una protección
+ *    ligada; al abandonar la apaga y cierra el hedge.
+ *  - 'protection_stays': hay una protección activa sin orquestador; abandonar
+ *    no la toca (el hedge sigue abierto y la persona decide).
+ *  - 'none': nada cubre este LP.
+ */
+async function abandonEffect({ userId, network, walletAddress, positionIdentifier }, executor) {
+  const { rows: [row] } = await exec(executor).query(
+    `SELECT
+       EXISTS (SELECT 1 FROM lp_orchestrators
+                WHERE user_id = $1 AND status = 'active' AND network = $2
+                  AND lower(wallet_address) = lower($3) AND active_position_identifier = $4
+                  AND active_protected_pool_id IS NOT NULL) AS orchestrated,
+       EXISTS (SELECT 1 FROM protected_uniswap_pools
+                WHERE user_id = $1 AND status = 'active' AND network = $2
+                  AND lower(wallet_address) = lower($3) AND position_identifier = $4) AS protected`,
+    [userId, network, walletAddress, String(positionIdentifier)]
+  );
+  if (row?.orchestrated) return 'closes_hedge';
+  if (row?.protected) return 'protection_stays';
+  return 'none';
+}
+
 /** Pasa una fila viva a done o abandoned. Devuelve null si ya no estaba viva. */
 async function finish(id, { phase, abandonReason = null, newPositionIdentifier = null, now = Date.now() }, executor) {
   const { rows } = await exec(executor).query(
@@ -198,5 +223,6 @@ module.exports = {
   touch,
   setMintTxHash,
   hasOtherOwner,
+  abandonEffect,
   finish,
 };
