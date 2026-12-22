@@ -33,6 +33,11 @@ async function withMigratedDatabase(t) {
   const url = new URL(DATABASE_URL);
   url.pathname = `/${name}`;
   const db = new Pool({ connectionString: url.toString(), max: 1 });
+  // pg-pool resuelve end() en cuanto pide cerrar, sin esperar al socket: el
+  // DROP ... WITH (FORCE) puede llegar antes y el cliente que cerraba recibe
+  // "terminating connection due to administrator command". Es lo esperado al
+  // borrar la base; sin oyente, era un fallo suelto del test (revision 2, m-17).
+  db.on('error', () => {});
   t.after(async () => {
     await db.end().catch(() => {});
     await admin.query(`DROP DATABASE IF EXISTS ${name} WITH (FORCE)`);
