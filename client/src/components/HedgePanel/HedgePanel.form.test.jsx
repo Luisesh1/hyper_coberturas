@@ -120,6 +120,20 @@ describe('/coberturas: formulario de abrir cobertura', () => {
     expect(exitInput().value).toBe('101000.00');
   });
 
+  it('lo tecleado en el porcentaje no se pierde aunque se escriba despacio', async () => {
+    const user = userEvent.setup();
+    render(<HedgePanel selectedAsset="BTC" />);
+
+    await user.click(screen.getByRole('button', { name: 'Editar porcentaje de auto-exit' }));
+    const pct = screen.getByRole('dialog', { name: 'Editar diferencial automatico' }).querySelector('input');
+    await user.clear(pct);
+    await user.type(pct, '10');
+    await new Promise((resolve) => setTimeout(resolve, 120));
+    await user.type(pct, '1');
+
+    expect(pct.value).toBe('101');
+  });
+
   it('un porcentaje de 0 o de más de 100 no se guarda; una entrada short bajo el precio dice cuánto baja', async () => {
     const user = userEvent.setup();
     render(<HedgePanel selectedAsset="BTC" />);
