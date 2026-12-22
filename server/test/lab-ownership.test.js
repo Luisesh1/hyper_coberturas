@@ -55,6 +55,8 @@ const CASES = {
   ],
   'GET /strategies/:id/versions': { path: ({ strategy }) => `/strategies/${strategy}/versions` },
   'GET /bots/': { kind: 'list' },
+  // Solo el interruptor de la ejecución nueva: no es de nadie.
+  'GET /bots/config': { kind: 'list' },
   'GET /bots/:id': { path: ({ bot }) => `/bots/${bot}` },
   'GET /bots/:id/runs': { path: ({ bot }) => `/bots/${bot}/runs` },
   'GET /bots/:id/operations': [
