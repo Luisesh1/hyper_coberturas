@@ -67,13 +67,13 @@ test('repositorio de redespliegues contra Postgres', { skip }, async (t) => {
   // Otra fase 1 para la misma posición mientras la primera sigue viva: no.
   await assert.rejects(
     repoModule.createRedeploying({ ...record, withdrawTxHashes: ['0xcc'] }, scoped),
-    /lp_redeploys_one_live/
+    (err) => err.status === 409 && err.code === 'REDEPLOY_ALREADY_LIVE',
   );
 
   assert.equal((await repoModule.listLiveForUser(record.userId, { walletAddress: '0xwallet' }, scoped)).length, 1);
-  assert.equal((await repoModule.findLiveForPosition({ network: 'arbitrum', walletAddress: '0xWALLET', positionIdentifier: '77' }, scoped)).id, created.id);
-  assert.equal((await repoModule.listLiveCreatedBefore(999, scoped)).length, 0);
-  assert.equal((await repoModule.listLiveCreatedBefore(1000, scoped)).length, 1);
+  assert.equal((await repoModule.findLiveForPosition({ userId: record.userId, network: 'arbitrum', walletAddress: '0xWALLET', positionIdentifier: '77' }, scoped)).id, created.id);
+  assert.equal((await repoModule.listLiveIdleBefore(999, scoped)).length, 0);
+  assert.equal((await repoModule.listLiveIdleBefore(1000, scoped)).length, 1);
   assert.equal((await repoModule.getForUser(record.userId + 1, created.id, scoped)), null);
 
   const done = await repoModule.finish(created.id, { phase: 'done', newPositionIdentifier: '78', now: 3000 }, scoped);
@@ -82,4 +82,61 @@ test('repositorio de redespliegues contra Postgres', { skip }, async (t) => {
   // Ya no está viva: un segundo cierre no hace nada.
   assert.equal(await repoModule.finish(created.id, { phase: 'abandoned', abandonReason: 'timeout' }, scoped), null);
   assert.equal((await repoModule.listLiveForUser(record.userId, {}, scoped)).length, 0);
+});
+
+test('redespliegues por usuario: aislados, con conflicto claro, hash del mint y plazo por actividad', { skip }, async (t) => {
+  const { Pool } = require('pg');
+  const schema = `redeploy_test2_${process.pid}_${Date.now()}`;
+  const admin = new Pool({ connectionString: DATABASE_URL });
+  await admin.query(`CREATE SCHEMA ${schema}`);
+  await admin.end();
+  const scoped = new Pool({ connectionString: DATABASE_URL, options: `-c search_path=${schema}` });
+  t.after(async () => {
+    await scoped.query(`DROP SCHEMA ${schema} CASCADE`);
+    await scoped.end();
+  });
+  const dir = path.join(__dirname, '../src/db/migrations');
+  for (const f of fs.readdirSync(dir).filter((name) => /^\d+_.*\.sql$/.test(name)).sort()) {
+    await scoped.query(fs.readFileSync(path.join(dir, f), 'utf8'));
+  }
+  const users = [];
+  for (const name of ['victima', 'otro']) {
+    const { rows: [u] } = await scoped.query(
+      `INSERT INTO users (username, password_hash, name, created_at, updated_at) VALUES ($1, 'x', 'r', 1, 1) RETURNING id`,
+      [name]
+    );
+    users.push(Number(u.id));
+  }
+  const [victim, other] = users;
+  const record = {
+    userId: victim, action: 'modify-range', network: 'arbitrum', walletAddress: '0xWallet',
+    positionIdentifier: '77', tickLower: -200, tickUpper: 200, slippageBps: 100, withdrawBlock: 123,
+    withdrawTxHashes: ['0xAA'], released: { amount0Raw: 1n, amount1Raw: 2n }, now: 1000,
+  };
+
+  // Otra cuenta registra primero el hash público de la víctima: queda en SU cuenta.
+  const foreign = await repoModule.createRedeploying({ ...record, userId: other }, scoped);
+  const mine = await repoModule.createRedeploying(record, scoped);
+  assert.notEqual(mine.id, foreign.id);
+  assert.equal(mine.userId, victim);
+  assert.equal(mine.withdrawBlock, 123);
+  assert.equal((await repoModule.findByWithdrawTxHash(victim, '0xaa', scoped)).id, mine.id);
+  // La búsqueda del orquestador es de la persona: la fila ajena no cuenta.
+  const lookup = { network: 'arbitrum', walletAddress: '0xwallet', positionIdentifier: '77' };
+  assert.equal((await repoModule.findLiveForPosition({ ...lookup, userId: victim }, scoped)).id, mine.id);
+  assert.equal((await repoModule.findLiveForPosition({ ...lookup, userId: other }, scoped)).id, foreign.id);
+
+  // Una segunda fase 1 de la misma persona para la misma posición: error con nombre, no un 23505 suelto.
+  await assert.rejects(
+    repoModule.createRedeploying({ ...record, withdrawTxHashes: ['0xcc'] }, scoped),
+    (err) => err.status === 409 && err.code === 'REDEPLOY_ALREADY_LIVE' && err.details?.redeployId === mine.id,
+  );
+
+  // El hash del mint se guarda y cuenta como actividad (el plazo corre desde ahí).
+  const withMint = await repoModule.setMintTxHash(mine.id, '0xMINT', { now: 5000 }, scoped);
+  assert.equal(withMint.mintTxHash, '0xmint');
+  assert.equal(withMint.updatedAt, 5000);
+  await repoModule.touch(foreign.id, { now: 4000 }, scoped);
+  const idle = await repoModule.listLiveIdleBefore(4500, scoped);
+  assert.deepEqual(idle.map((r) => r.id), [foreign.id]);
 });
