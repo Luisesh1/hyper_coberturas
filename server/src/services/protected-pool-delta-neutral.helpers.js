@@ -2,6 +2,7 @@ const {
   asFiniteNumber,
   buildBandPreset,
 } = require('./delta-neutral-math.service');
+const { CLOSE_ACTIONS } = require('./uniswap/constants');
 
 const DEFAULT_BAND_MODE = 'adaptive';
 const DEFAULT_BASE_REBALANCE_PRICE_MOVE_PCT = 3;
@@ -953,7 +954,19 @@ function computeVolatilityStats(candles = []) {
   };
 }
 
+/**
+ * Hay que cerrar el short y desactivar: peticion guardada o LP cerrado (cerrar
+ * el LP siempre desactiva; reactivar o migrar borra la marca). Lo usan la
+ * evaluacion, para ir a desactivar, y el bucle, para reintentarlo con la
+ * cadencia normal y no en cada tick.
+ */
+function hasPendingDeactivation(protection) {
+  return protection?.deactivationRequestedAt != null
+    || CLOSE_ACTIONS.has(protection?.lastOnchainAction);
+}
+
 module.exports = {
+  hasPendingDeactivation,
   DEFAULT_BAND_MODE,
   DEFAULT_BASE_REBALANCE_PRICE_MOVE_PCT,
   DEFAULT_REBALANCE_INTERVAL_SEC,

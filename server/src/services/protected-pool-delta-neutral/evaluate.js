@@ -32,6 +32,7 @@ const {
   resolveRebalanceDecision,
   resolveUrgentMinRebalanceNotionalUsd,
   safeJsonClone,
+  hasPendingDeactivation,
 } = require('../protected-pool-delta-neutral.helpers');
 const {
   NET_PROFIT_V1,
@@ -97,7 +98,11 @@ const evaluateMethods = {
     // Una desactivacion en curso no necesita la foto del LP (solo cerrar el
     // short): si el LP ya no existe, el snapshot invalido devolvia antes de
     // llegar a _continueDeactivation y la proteccion no se cerraba nunca.
-    if (strategyState.status === 'deactivating' || strategyState.status === 'deactivation_pending') {
+    // `deactivationRequestedAt` se guarda antes de esperar al candado: sobrevive
+    // a un reinicio y a que una evaluacion reescriba el estado.
+    // El LP cerrado tambien cuenta como peticion (si su escritura se perdio).
+    if (hasPendingDeactivation(current)
+      || strategyState.status === 'deactivating' || strategyState.status === 'deactivation_pending') {
       return this._continueDeactivation({ ...current, strategyState });
     }
 

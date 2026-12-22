@@ -1,6 +1,7 @@
 // Mismo listado que `STABLE_SYMBOLS` en server/src/services/delta-neutral-math.service.js.
 const STABLE_SYMBOLS = new Set([
   'USDC', 'USDC.E', 'USDBC', 'USDT', 'USDT0', 'USD₮0', 'DAI', 'LUSD', 'FDUSD', 'USDE', 'USDG',
+  'USDS', 'PYUSD', 'GHO',
 ]);
 
 function isStable(symbol) {

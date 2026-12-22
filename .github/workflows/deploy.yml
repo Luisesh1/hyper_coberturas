@@ -112,6 +112,10 @@ jobs:
             # arquitectura, seccomp y la prueba en seco de la imagen nueva con los ajustes de compose.
             sh scripts/deploy/strategy-runner-preflight.sh before \
               || stop 'El ejecutor nuevo no pasa sus comprobaciones (motivo arriba). Despliegue abortado: los ejecutores y el servidor anteriores no se han tocado y siguen en marcha.'
+            # Coberturas que revisar tras el cambio (fix/hedge-audit), contra la base en marcha
+            # y antes de sustituir nada. Solo cuentas por categoria: este log es publico.
+            # Solo informa: nunca para el despliegue.
+            sh scripts/deploy/hedge-deploy-risks.sh || true
             # Puerta de base de datos: con un pg_dump o una transaccion larga, la
             # migracion (lock_timeout 10 s) fallaria con el servidor viejo ya parado.
             # Espera un rato y, si sigue ocupada o no se puede comprobar, aborta aqui.

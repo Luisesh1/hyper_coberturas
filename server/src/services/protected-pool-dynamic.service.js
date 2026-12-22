@@ -4,6 +4,7 @@ const marketService = require('./market.service');
 const hedgeRegistry = require('./hedge.registry');
 const protectedPoolRepository = require('../repositories/protected-uniswap-pool.repository');
 const { formatPrice } = require('../utils/format');
+const { resolveHedgePriceRange } = require('./delta-neutral-math.service');
 
 const OPEN_HEDGE_STATUSES = new Set(['open', 'open_protected', 'entry_filled_pending_sl']);
 const PENDING_HEDGE_STATUSES = new Set(['waiting', 'entry_pending']);
@@ -416,7 +417,26 @@ class ProtectedPoolDynamicService {
     };
   }
 
-  async evaluateProtection(protection, mids = null) {
+  async evaluateProtection(storedProtection, mids = null) {
+    // La fila guarda el rango del pool; el motor lo compara con el mid de
+    // Hyperliquid y mueve disparos, asi que trabaja con el rango en USD. Si no
+    // se sabe en que orden se guardaron los disparos, no se toca ninguno: ni
+    // se reapuntan ni se les pone SL, que iria al precio viejo.
+    const usdRange = resolveHedgePriceRange(storedProtection);
+    if (!usdRange) {
+      this.logger.warn('protected_pool_dynamic_price_orientation_unknown', {
+        protectionId: storedProtection.id,
+        userId: storedProtection.userId,
+      });
+      await this._saveState(storedProtection, this._buildState(storedProtection, null, {
+        phase: 'paused',
+        regime: this._normalizePhase(storedProtection.dynamicState?.regime || storedProtection.dynamicState?.phase || 'neutral'),
+        recoveryStatus: 'price_orientation_unknown',
+        transition: 'recovery_pending',
+      }));
+      return;
+    }
+    const protection = { ...storedProtection, ...usdRange };
     const allMids = mids || await this.marketService.getAllPrices();
     const price = asFiniteNumber(allMids?.[protection.inferredAsset]);
     if (!price) {

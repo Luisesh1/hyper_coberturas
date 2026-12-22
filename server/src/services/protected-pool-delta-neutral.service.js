@@ -40,6 +40,14 @@ const POSITION_MISSING_GRACE_MS = 15 * 60_000;
 const DEACTIVATION_RESIDUAL_DUST_USD = 1;
 const DEACTIVATION_RESIDUAL_PCT = 0.01;
 const DELTA_NEUTRAL_LOCK_NAMESPACE = 0x444e;
+// Cuanto espera, en total, una desactivacion a que la evaluacion en curso (de
+// este proceso o de otro) suelte el candado. Pasado el plazo no falla: la
+// peticion ya esta guardada, ninguna orden que suba el short sale mientras
+// tanto y se cumple al acabar la evaluacion (ver `requestDeactivate`).
+// Por debajo de los 30 s de la peticion del navegador, para que la persona vea
+// la respuesta.
+const DEACTIVATION_LOCK_WAIT_MS = 20_000;
+const EVALUATION_LOCK_POLL_MS = 250;
 const DEFAULT_MAX_CONCURRENT_EVALS = 3;
 // Cada evaluacion puede retener una conexion del pool de Postgres (max 10)
 // para su lock consultivo: mas de 5 a la vez dejaria al resto del servidor sin
@@ -97,12 +105,19 @@ const {
   deriveBandSettings,
   resolveProtectionLivePolicy,
   computeVolatilityStats,
+  hasPendingDeactivation,
 } = require('./protected-pool-delta-neutral.helpers');
 const { zoneMultiplier } = require('./legacy-zones-policy.service');
 const { marginMethods } = require('./protected-pool-delta-neutral/margin');
 const { pricingMethods } = require('./protected-pool-delta-neutral/pricing');
 const { executionMethods } = require('./protected-pool-delta-neutral/execution');
 const { evaluateMethods } = require('./protected-pool-delta-neutral/evaluate');
+
+function evaluationLockBusyError() {
+  const err = new Error('Otra evaluacion de esta proteccion sigue en curso; no se ha tocado nada, reintenta.');
+  err.code = 'EVALUATION_LOCK_BUSY';
+  return err;
+}
 
 class ProtectedPoolDeltaNeutralService {
   constructor(deps = {}) {
@@ -170,6 +185,12 @@ class ProtectedPoolDeltaNeutralService {
     // tras una ejecución, no de forma continua.
     this.userFillsCache = new Map();
     this.evaluationLocks = new Map();
+    // Protecciones con una desactivacion pedida en este proceso y aun sin
+    // terminar: ninguna orden que suba el short sale para ellas (ver
+    // `_deactivationRequested`). Lo guardado en BD cubre el reinicio.
+    this.deactivationRequests = new Set();
+    this.evaluationLockPollMs = deps.evaluationLockPollMs || EVALUATION_LOCK_POLL_MS;
+    this.deactivationLockWaitMs = deps.deactivationLockWaitMs ?? DEACTIVATION_LOCK_WAIT_MS;
     // Las evaluaciones completas salen del bucle de 2 s por este limitador:
     // tope global (cada una puede retener una conexion del pool para el lock
     // consultivo) y en serie por cuenta de Hyperliquid. `queuedEvals` evita encolar
@@ -1275,17 +1296,80 @@ class ProtectedPoolDeltaNeutralService {
     return this.repo.getById(current.userId, current.id);
   }
 
+  /**
+   * Cierra el short y desactiva. Corre con el candado de la evaluacion (en
+   * proceso y consultivo): una evaluacion en curso termina antes y ninguna
+   * empieza hasta que la fila quede desactivada, asi que ninguna orden de la
+   * evaluacion puede llegar despues del cierre. Un TWAP en curso se corta en el
+   * siguiente tramo. La fila se relee con el candado: la evaluacion pudo
+   * cambiarla mientras esperabamos.
+   */
   async requestDeactivate(protection) {
-    const strategyState = normalizeStrategyState(protection.strategyState);
-    strategyState.status = 'deactivating';
-    strategyState.deactivationRequestedAt = Date.now();
+    const protectionId = Number(protection.id);
+    this.deactivationRequests.add(protectionId);
     const session = this.twapSessions.get(protection.id);
     if (session) session.cancelRequested = true;
-    await this.repo.updateStrategyState(protection.userId, protection.id, { strategyState });
-    return this._continueDeactivation({
+    let requestedAt = null;
+    let finished = false;
+    try {
+      // Antes de esperar: si el proceso muere esperando, la siguiente
+      // evaluacion encuentra la peticion y desactiva. Dentro del try: si no se
+      // guarda, la marca en memoria se borra y no bloquea subir el short.
+      requestedAt = await this.repo.requestDeactivation(protection.userId, protection.id, Date.now());
+      const result = await this._runExclusive(protection, async () => {
+        const current = (await this.repo.getById(protection.userId, protection.id)) || protection;
+        // Otra desactivacion termino mientras se esperaba (doble clic, el boton
+        // a la vez que el cierre del LP): cerrar ahora cerraria un short que ya
+        // no es de esta proteccion.
+        if (current.status !== 'active') return current;
+        const strategyState = normalizeStrategyState(current.strategyState);
+        strategyState.status = 'deactivating';
+        strategyState.deactivationRequestedAt = Date.now();
+        await this.repo.updateStrategyState(current.userId, current.id, { strategyState });
+        return this._continueDeactivation({
+          ...current,
+          strategyState,
+        });
+      });
+      finished = true;
+      return result;
+    } catch (err) {
+      if (err.code !== 'EVALUATION_LOCK_BUSY') {
+        finished = true;
+        throw err;
+      }
+      return this._deactivationPending(protection, requestedAt);
+    } finally {
+      if (finished) this.deactivationRequests.delete(protectionId);
+    }
+  }
+
+  /**
+   * La evaluacion en curso no solto el candado a tiempo. La peticion ya esta
+   * guardada y, mientras siga en `deactivationRequests`, la evaluacion no puede
+   * subir el short; se repite en cuanto acabe (y, si es de otro proceso, la
+   * cumple la siguiente evaluacion al encontrarla en la fila).
+   */
+  _deactivationPending(protection, requestedAt) {
+    const protectionId = Number(protection.id);
+    this.logger.warn('delta_neutral_deactivation_pending_lock', { protectionId, userId: protection.userId });
+    const running = this.evaluationLocks.get(protectionId);
+    if (running) {
+      Promise.resolve(running).catch(() => null)
+        .then(() => this.requestDeactivate(protection))
+        .catch((err) => this.logger.warn('delta_neutral_deactivation_retry_failed', { protectionId, error: err.message }));
+    } else {
+      this.deactivationRequests.delete(protectionId);
+    }
+    return {
       ...protection,
-      strategyState,
-    });
+      deactivation: {
+        state: 'requested',
+        requestedAt: requestedAt ?? Date.now(),
+        reason: 'evaluation_in_progress',
+        message: 'Desactivación pedida: hay una evaluación en curso. No se abrirá más cobertura y se cerrará en cuanto termine.',
+      },
+    };
   }
 
   /**
@@ -1302,6 +1386,36 @@ class ProtectedPoolDeltaNeutralService {
    * un bot. Una activa se cierra siempre, y también si no se puede leer el uso.
    */
   async forceCloseHedge(protection) {
+    const protectionId = Number(protection.id);
+    const active = protection.status === 'active';
+    if (active) this.deactivationRequests.add(protectionId);
+    let requestedAt = null;
+    let finished = false;
+    try {
+      // Activa: como desactivar, la peticion se guarda antes de esperar (y si
+      // no se guarda, la marca en memoria se borra al salir).
+      requestedAt = await this.repo.requestDeactivation(protection.userId, protection.id, Date.now());
+      // Releida con el candado: la evaluacion por la que se espero pudo
+      // contabilizar fills que la copia de la ruta no tiene.
+      const result = await this._runExclusive(protection, async () => this._forceCloseHedgeUnlocked(
+        (await this.repo.getById(protection.userId, protection.id)) || protection,
+      ));
+      finished = true;
+      return result;
+    } catch (err) {
+      if (err.code !== 'EVALUATION_LOCK_BUSY' || !active) {
+        finished = true;
+        throw err;
+      }
+      // Activa: cerrar y desactivar es lo mismo que pide la desactivacion.
+      const pending = this._deactivationPending(protection, requestedAt);
+      return { closed: false, reason: 'deactivation_requested', deactivation: pending.deactivation };
+    } finally {
+      if (finished && active) this.deactivationRequests.delete(protectionId);
+    }
+  }
+
+  async _forceCloseHedgeUnlocked(protection) {
     const strategyState = normalizeStrategyState(protection.strategyState);
     const hl = await this.hlRegistry.getOrCreate(protection.userId, protection.accountId, { origin: 'hedge' });
     if (protection.status === 'inactive' && await walletPurpose.isConfirmedForBots(hl.address)) {
@@ -1412,6 +1526,9 @@ class ProtectedPoolDeltaNeutralService {
       // Una senal forzada esperando a que venza el min-dwell no puede quedarse
       // a merced de la cadencia larga: es capital descubierto.
       || strategyState.pendingForceReason != null;
+    // Una desactivacion pendiente (pedida o con el LP cerrado) va con la cadencia normal: tras un
+    // reinicio entra en la primera vuelta (lastEvalAt vacio) y, si el cierre
+    // falla en Hyperliquid, se reintenta cada fullEvalMs y no cada 2 s.
 
     // Estar en el borde solo saltea el throttle un rato.
     //
@@ -1433,7 +1550,9 @@ class ProtectedPoolDeltaNeutralService {
     const nearBoundaryFresh = nearBoundary
       && (now - (this.nearBoundarySince.get(protection.id) || now)) <= NEAR_BOUNDARY_URGENCY_MS;
 
-    if (!evalDue && !crossedBoundary && !nearBoundaryFresh) return null;
+    // Lo mismo con el precio en el borde: desactivar no depende del rango.
+    const pendingDeactivation = hasPendingDeactivation(protection);
+    if (!evalDue && (pendingDeactivation || (!crossedBoundary && !nearBoundaryFresh))) return null;
 
     this._recordHybridStat('marketTicks');
     this.lastEvalAt.set(protection.id, now);
@@ -1455,14 +1574,7 @@ class ProtectedPoolDeltaNeutralService {
     // El reset ocupa el candado en proceso: una evaluacion en curso termina
     // antes, los ticks normales reusan esta promesa y un forzado se encola
     // detras, asi que ninguno lee la fila vieja ni la reescribe despues.
-    let lock;
-    while ((lock = this.evaluationLocks.get(protectionId))) {
-      await Promise.resolve(lock).catch(() => null);
-    }
-    let release;
-    const mine = new Promise((resolve) => { release = resolve; });
-    this.evaluationLocks.set(protectionId, mine);
-    try {
+    await this._holdInProcessEvaluationLock(protectionId, async () => {
       const fresh = (await this.repo.getById(protection.userId, protectionId)) || protection;
       // Columnas coherentes con el estado reiniciado (que borra el motivo, el
       // cooldown y nextEligibleAttemptAt): el repo anula cooldown_reason y
@@ -1478,10 +1590,49 @@ class ProtectedPoolDeltaNeutralService {
       for (const [key, entry] of this.shadowStates.entries()) {
         if (key.startsWith(prefix)) this.shadowStates.set(key, { ...(entry || {}), shadowPolicyState: {} });
       }
+    });
+  }
+
+  /**
+   * Ocupa el candado en proceso de la evaluacion mientras corre `fn`: espera a
+   * la evaluacion en curso, los ticks normales reusan esta promesa y un
+   * forzado se encola detras.
+   */
+  async _holdInProcessEvaluationLock(protectionId, fn, { waitMs = Infinity } = {}) {
+    const deadline = Date.now() + waitMs;
+    let lock;
+    while ((lock = this.evaluationLocks.get(protectionId))) {
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) throw evaluationLockBusyError();
+      let timer;
+      const timedOut = Number.isFinite(remaining)
+        ? new Promise((resolve) => { timer = setTimeout(resolve, remaining); timer.unref?.(); })
+        : null;
+      await (timedOut ? Promise.race([Promise.resolve(lock).catch(() => null), timedOut]) : Promise.resolve(lock).catch(() => null));
+      clearTimeout(timer);
+    }
+    let release;
+    const mine = new Promise((resolve) => { release = resolve; });
+    this.evaluationLocks.set(protectionId, mine);
+    try {
+      return await fn();
     } finally {
       if (this.evaluationLocks.get(protectionId) === mine) this.evaluationLocks.delete(protectionId);
       release();
     }
+  }
+
+  /**
+   * Corre `fn` como unico escritor de la posicion de la proteccion: con el
+   * candado en proceso y el consultivo de la evaluacion, esperando a que se
+   * suelten, como mucho `deactivationLockWaitMs` entre los dos. Pasado el
+   * plazo falla sin tocar nada (EVALUATION_LOCK_BUSY).
+   */
+  async _runExclusive(protection, fn) {
+    const deadline = Date.now() + this.deactivationLockWaitMs;
+    return this._holdInProcessEvaluationLock(Number(protection.id), () => (
+      this._withProtectionEvaluationLock(protection, {}, fn, { waitMs: Math.max(deadline - Date.now(), 1) })
+    ), { waitMs: this.deactivationLockWaitMs });
   }
 
   async evaluateProtection(protection, options = {}) {
@@ -1502,20 +1653,36 @@ class ProtectedPoolDeltaNeutralService {
     return evaluation;
   }
 
-  async _withProtectionEvaluationLock(protection, options) {
+  async _withProtectionEvaluationLock(
+    protection,
+    options,
+    run = () => this._evaluateProtectionUnlocked(protection, options),
+    { waitMs = 0 } = {},
+  ) {
     const pool = this._db?.pool;
     if (!this.useDistributedLocks || !pool || typeof pool.connect !== 'function') {
-      return this._evaluateProtectionUnlocked(protection, options);
+      return run();
     }
 
     const client = await pool.connect();
     let acquired = false;
+    // Un unlock que falla deja el candado en la sesion: esa conexion no puede
+    // volver al pool (otro la reusaria con el candado puesto); se destruye.
+    let unlockFailed = false;
     try {
-      const { rows } = await client.query(
-        'SELECT pg_try_advisory_lock($1::integer, $2::integer) AS acquired',
-        [DELTA_NEUTRAL_LOCK_NAMESPACE, Number(protection.id)]
-      );
-      acquired = rows[0]?.acquired === true;
+      const deadline = Date.now() + waitMs;
+      for (;;) {
+        const { rows } = await client.query(
+          'SELECT pg_try_advisory_lock($1::integer, $2::integer) AS acquired',
+          [DELTA_NEUTRAL_LOCK_NAMESPACE, Number(protection.id)]
+        );
+        acquired = rows[0]?.acquired === true;
+        if (acquired || Date.now() >= deadline) break;
+        await new Promise((resolve) => setTimeout(resolve, this.evaluationLockPollMs));
+      }
+      if (!acquired && waitMs > 0) {
+        throw evaluationLockBusyError();
+      }
       if (!acquired) {
         this.logger.info?.('delta_neutral_evaluation_lock_busy', {
           protectionId: protection.id,
@@ -1531,18 +1698,21 @@ class ProtectedPoolDeltaNeutralService {
         }
         return null;
       }
-      return await this._evaluateProtectionUnlocked(protection, options);
+      return await run();
     } finally {
       if (acquired) {
         await client.query(
           'SELECT pg_advisory_unlock($1::integer, $2::integer)',
           [DELTA_NEUTRAL_LOCK_NAMESPACE, Number(protection.id)]
-        ).catch((err) => this.logger.error('delta_neutral_evaluation_unlock_failed', {
-          protectionId: protection.id,
-          error: err.message,
-        }));
+        ).catch((err) => {
+          unlockFailed = true;
+          this.logger.error('delta_neutral_evaluation_unlock_failed', {
+            protectionId: protection.id,
+            error: err.message,
+          });
+        });
       }
-      client.release();
+      client.release(unlockFailed);
     }
   }
 

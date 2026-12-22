@@ -24,13 +24,28 @@ const SL_SETTLE_MS = 5_000;
 const ENTRY_VISIBLE_MS = 15_000;
 // Y para una posición que falta justo después de confirmar la entrada.
 const POSITION_VISIBLE_MS = 10_000;
+// Una vuelta del monitor que dura mas que esto se da por colgada: se reporta y
+// deja de bloquear las siguientes (las llamadas a Hyperliquid cortan a los 10 s;
+// lo que queda es un mutex que no se suelta).
+const MONITOR_RUN_STUCK_MS = 5 * MONITOR_INTERVAL_MS;
 
 const monitorMethods = {
   _startMonitor() {
     this._monitorInterval = setInterval(() => {
-      this._monitorPositions().catch((err) => {
+      // Una vuelta a la vez: una que arranca encima de otra lenta trabaja con
+      // ordenes leidas antes de lo que la otra acaba de colocar. Salvo si esa
+      // otra lleva colgada mas de MONITOR_RUN_STUCK_MS: el SL y los rescates
+      // de cierre no pueden quedarse parados en silencio.
+      if (this._monitorRun) {
+        const runningMs = Date.now() - this._monitorRunStartedAt;
+        if (runningMs <= MONITOR_RUN_STUCK_MS) return;
+        logger.error('hedge_monitor_run_stuck', { userId: this.userId, runningMs });
+      }
+      const run = this._monitorPositions().catch((err) => {
         logger.error('hedge_monitor_error', { userId: this.userId, error: err.message });
-      });
+      }).finally(() => { if (this._monitorRun === run) this._monitorRun = null; });
+      this._monitorRun = run;
+      this._monitorRunStartedAt = Date.now();
     }, MONITOR_INTERVAL_MS);
   },
 

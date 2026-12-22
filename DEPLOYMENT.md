@@ -449,6 +449,12 @@ volver a la version anterior (seccion 6.7).
 
 ### 3.8.5 Migraciones
 
+El servidor aplica las migraciones al arrancar (`initSchema` en
+`server/src/bootstrap/infra.js`), antes de abrir el WebSocket, arrancar ningun
+bucle o escuchar HTTP; si una falla, el proceso sale sin servir nada. Asi el
+codigo nuevo nunca corre sobre el esquema viejo. El `npm run migrate` del final
+del despliegue solo lo confirma: no deberia aplicar nada.
+
 `npm run migrate` corre en cada deploy. Las migraciones del proyecto son
 aditivas (ver convencion en columnas nuevas / tablas nuevas, nunca se
 reescriben migraciones ya aplicadas), asi que es seguro correrlas sin
@@ -505,6 +511,43 @@ docker compose -f docker-compose.prod.yml exec -T postgres psql -U testbot -d te
 Una wallet de coberturas con bots activados por la version anterior no se
 corrige sola: esos bots no pueden enviar ordenes, tampoco de cierre. Pausarlos y
 revisar sus posiciones.
+
+#### Coberturas (063 y 064): volver a una version anterior y actualizar otra vez
+
+Las migraciones 063 (`hedge_price_orientation`) y 064
+(`deactivation_requested_at`) son aditivas: una version anterior arranca igual,
+pero ignora las dos columnas. Al actualizar otra vez, la version nueva las cree:
+
+- una proteccion que la anterior reactivo con `deactivation_requested_at` aun
+  puesto se desactivaria sola (cerrando su short) aunque la persona la acabe de
+  encender;
+- una normal o dinamica con el estable como token0 que la anterior reactivo
+  (disparos en el orden del pool) con `volatile_usd` aun puesto se reapuntaria
+  como si sus precios fueran USD.
+
+Por eso, despues de cualquier vuelta atras y **justo antes de actualizar otra
+vez**, sin cierres de LP, desactivaciones ni reactivaciones en curso:
+
+1. Anotar el momento de la vuelta atras en milisegundos y exportarlo
+   (`export ROLLBACK_MS=...`; p. ej. `date -d '2026-12-21 10:00' +%s000`).
+2. Vaciar las dos columnas en las filas que se tocaron desde entonces. Es
+   conservador: una fila que no lo necesitaba solo queda como antigua (la
+   dinamica con el estable como token0 se pausa y hay que recrearla, sin
+   ordenes; la desactivacion pendiente la repite el bucle por la marca de LP
+   cerrado o la persona).
+
+```bash
+docker compose -f docker-compose.prod.yml exec -T -e ROLLBACK_MS="$ROLLBACK_MS" postgres sh -c \
+  'psql -v ON_ERROR_STOP=1 -v rollback_ms="$ROLLBACK_MS" -U "$POSTGRES_USER" -d "$POSTGRES_DB"' <<'SQL'
+UPDATE protected_uniswap_pools
+   SET hedge_price_orientation = NULL, deactivation_requested_at = NULL
+ WHERE updated_at >= :rollback_ms;
+SQL
+```
+
+3. Actualizar y, ya en marcha, sacar a mano el informe de coberturas
+   (`server/src/scripts/list-hedge-deploy-risks.js`, cabecera del archivo) y
+   revisar cada fila.
 
 ### 3.8.6 Volver a deploy manual
 
