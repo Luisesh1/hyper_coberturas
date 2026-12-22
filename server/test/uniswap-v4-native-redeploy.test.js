@@ -60,6 +60,7 @@ function buildCtx({ token0, token1, currency0, currency1 }) {
     tickUpper: 600,
     tickSpacing: 60,
     currentTick: 0,
+    sqrtPriceX96: '79228162514264337593543950336', // tick 0, como lo deja loadV4PositionContext
     priceCurrent: 2000,
     positionLiquidity: 1_000_000_000n,
     // 1 ETH + 2000 USDC dentro de la posicion, nada suelto en la wallet.
