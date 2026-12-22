@@ -3,7 +3,7 @@ import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { activeShadowCount, approvalProblems, describeDuration, gapsSummary, shadowStatus, waiverProblem } from '../lib/deploy';
-import { BotCard, NO_LIMITS } from './BotCard';
+import { BotCard, NO_LIMITS, unmarkedAccountText } from './BotCard';
 import { GateList } from './GateList';
 import { LIMITS_NOTE, LiveRequestSheet, RejectRequestSheet } from './LiveRequestSheet';
 import { ShadowCard } from './ShadowPanel';
@@ -142,6 +142,19 @@ describe('sombra y real se distinguen por el texto', () => {
     unmount();
     inRouter(<ShadowCard shadow={shadow({ status: 'stopped', shadow: { ...shadow().shadow, stoppedAt: NOW, stoppedBy: null } })} now={NOW} />);
     expect(screen.queryByText(/La detuvo/)).toBeNull();
+  });
+
+  it('un bot en una cuenta sin marcar «Bots» sigue operando, pero pausado no se puede volver a activar', () => {
+    const bot = { id: 18, status: 'active', asset: 'BTC', timeframe: '1h', sizeUsd: 100, leverage: 2, account: { alias: 'Vieja' }, version: { id: 42, number: 2 } };
+    const { unmount } = inRouter(<BotCard bot={bot} account={{ id: 2, alias: 'Vieja', purpose: null }} />);
+    expect(screen.getByText(/«Vieja» no está marcada «Bots»: el bot sigue operando, pero si lo pausas no podrás volver a activarlo/)).toBeTruthy();
+    expect(screen.getByRole('link', { name: 'Cuentas' }).getAttribute('href')).toBe('/config?section=accounts');
+    unmount();
+    expect(unmarkedAccountText({ ...bot, status: 'paused' }, { alias: 'Vieja', purpose: null })).toMatch(/Para activarlo, márcala/);
+    expect(unmarkedAccountText(bot, { alias: 'Robots', purpose: 'bots' })).toBeNull();
+    // La de coberturas tiene su propio aviso; sin saber la cuenta, nada.
+    expect(unmarkedAccountText(bot, { alias: 'Coberturas', purpose: 'hedge' })).toBeNull();
+    expect(unmarkedAccountText(bot, null)).toBeNull();
   });
 
   it('un bot real parado también dice «Real», sin el borde de dinero en juego', () => {

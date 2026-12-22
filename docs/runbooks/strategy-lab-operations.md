@@ -60,6 +60,11 @@ comprueban al pedir, **otra vez al aprobar** y otra vez al activar
 | Sombra | Una sombra de esa versión con ≥ 14 días activos y ≥ 10 operaciones cerradas, con el funding completo. | Sí |
 | Cuenta | Cuenta con uso «Bots»; sin coberturas, protecciones ni orquestadores vivos en su wallet; sin otro bot activo (o parado con posición u órdenes) en ese activo. | **Nunca** |
 
+Un bot real que ya está activo en una cuenta **sin** el uso «Bots» (de antes del
+Laboratorio, o porque se le quitó la marca) sigue operando: nada lo para. Pero tras
+una pausa (de la persona o del sistema) no se puede volver a activar hasta marcar la
+cuenta «Bots». La tarjeta del bot en Despliegue lo avisa.
+
 `lab_policy` la cambia solo un superusuario (`PUT /api/lab/policy`). Cada cambio
 queda en `lab_policy_changes`, que solo admite añadir.
 

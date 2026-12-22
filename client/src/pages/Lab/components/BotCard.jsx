@@ -34,6 +34,19 @@ export function preLabText(bot) {
   return 'Existía antes del Laboratorio: con esta versión, activo y temporalidad no necesita pruebas ni sombra. Si cambias alguno, sí.';
 }
 
+/**
+ * Activar un bot real pide una cuenta marcada «Bots»; uno que ya opera en otra sigue,
+ * pero tras una pausa no se puede volver a activar. null si la cuenta es de bots, de
+ * coberturas (tiene su aviso) o no se sabe.
+ */
+export function unmarkedAccountText(bot, account) {
+  if (!account || account.purpose) return null;
+  const name = `«${account.alias || `#${account.id}`}» no está marcada «Bots»`;
+  return bot.status === 'active'
+    ? `${name}: el bot sigue operando, pero si lo pausas no podrás volver a activarlo hasta marcarla en`
+    : `${name}. Para activarlo, márcala en`;
+}
+
 /** Un bot de la estrategia. Lo demás se maneja en su ficha, con sus avisos y confirmaciones. `children`: más botones. */
 export function BotCard({ bot, account, error = null, children }) {
   const problem = describeMixedAccount(bot, account) || describeError(bot, account) || describePendingStop(bot);
@@ -54,6 +67,9 @@ export function BotCard({ bot, account, error = null, children }) {
       {limitsText(bot) && <p className={ui.muted}>{limitsText(bot)}</p>}
       {bot.managedPosition && <p>Posición registrada: {positionLabel({ asset: bot.asset, ...bot.managedPosition })}</p>}
       {problem && <p className={ui.error}>⚠ {problem}</p>}
+      {!problem && unmarkedAccountText(bot, account) && (
+        <p className={ui.muted}>⚠ {unmarkedAccountText(bot, account)} <Link to="/config?section=accounts">Cuentas</Link> (sin coberturas ni posiciones de otros).</p>
+      )}
       {bot.hasPendingChanges === true && <p className={ui.muted}>El borrador tiene cambios que este bot aún no usa.</p>}
       {error && <p className={ui.error} role="alert">⚠ {error}</p>}
       <div className={ui.actions}><Link className="btn btn-secondary" to={botPath(bot.id)} aria-label={`Abrir el bot #${bot.id}`}>Abrir bot</Link><Link className="btn btn-secondary" to={chartLink({ origin: 'live', botId: bot.id })} aria-label={`Ver el bot #${bot.id} en la gráfica`}>Ver en gráfica</Link>{children}</div>
