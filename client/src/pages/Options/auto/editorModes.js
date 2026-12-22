@@ -56,7 +56,13 @@ export const PRESETS = [
   // toca, y la pérdida diaria de 100 USDT bloqueaba señales tras una sola prima.
   { value: 'letrun', label: 'Dejar correr 1h ×10', desc: 'Lo aprendido en sombra: no corta por tiempo ni gira; deja la opción hasta el vencimiento salvo un movimiento muy grande. Pocas ganan, pero pagan varias primas.',
     strike: 'near', expiry: 'short', exit: 'atr', tpMaxGainPct: 2000, maxHoldMinutes: null, onOpposite: 'ignore',
-    own: { atrBandInterval: '1h', atrBandMultiplier: 10, maxDailyLossUsdt: 300 } },
+    own: { atrBandInterval: '1h', atrBandMultiplier: 10, maxDailyLossUsdt: 300 }, trend: false },
+  // El anterior con el filtro de tendencia: en esas mismas sombras las calls
+  // contra tendencia fueron la mayor pérdida. Las medias diarias de 10 y 55
+  // no cruzaron en todo el periodo: el filtro no está probado en un giro.
+  { value: 'lettrend', label: 'Dejar correr + tendencia 1D', desc: 'No corta por tiempo ni gira, y solo opera a favor de la tendencia diaria: calls con la media de 10 sobre la de 55, puts con la de 10 por debajo.',
+    strike: 'near', expiry: 'short', exit: 'atr', tpMaxGainPct: 2000, maxHoldMinutes: null, onOpposite: 'ignore',
+    own: { atrBandInterval: '1h', atrBandMultiplier: 10, maxDailyLossUsdt: 300 }, trend: { fast: 10, slow: 55 } },
 ];
 
 // Ajustes que solo fija algún preset (`own`): banda ATR y pérdida diaria.
@@ -110,6 +116,21 @@ export function withMaxHold(form, value) {
   return opt ? { ...form, maxHoldMinutes: opt.minutes } : form;
 }
 
+// Filtro de tendencia de un preset: `trend: { fast, slow }` lo activa con esas
+// medias diarias, `trend: false` lo apaga y sin la clave el preset no lo toca
+// (es visible en Simple y en el resumen, así que no hace falta restaurarlo).
+function trendValues(preset) {
+  if (preset.trend === undefined) return {};
+  if (!preset.trend) return { trendFilter: false };
+  return { trendFilter: true, trendFastLength: preset.trend.fast, trendSlowLength: preset.trend.slow };
+}
+
+function trendMatches(preset, form) {
+  if (preset.trend === undefined) return true;
+  if (!preset.trend) return form.trendFilter !== true;
+  return form.trendFilter === true && same(form.trendFastLength, preset.trend.fast) && same(form.trendSlowLength, preset.trend.slow);
+}
+
 // Banda ATR solo existe al comprar: al vender, los presets salen con TP/SL fijo.
 const presetExit = (preset, form) => (isBuy(form) ? preset.exit : 'fixed');
 
@@ -141,7 +162,7 @@ export function applyPreset(form, value) {
   // El TP mínimo es de cada preset (vacío si no lo fija); la señal contraria
   // solo la cambia el preset que la fija.
   return {
-    ...next, ...presetExtras(preset, next), ...ownValues(preset, next), maxHoldMinutes: preset.maxHoldMinutes,
+    ...next, ...presetExtras(preset, next), ...ownValues(preset, next), ...trendValues(preset), maxHoldMinutes: preset.maxHoldMinutes,
     minTpPct: preset.minTpPct ?? null,
     ...(preset.onOpposite ? { onOpposite: preset.onOpposite } : {}),
   };
@@ -154,6 +175,7 @@ export function presetOf(form) {
     && (exitOf(form) !== 'atr' || sameOrEmpty(form.minTpPct, p.minTpPct ?? null))
     && (!p.onOpposite || form.onOpposite === p.onOpposite)
     && Object.entries(p.own || {}).every(([k, v]) => sameValue(form[k], v))
+    && trendMatches(p, form)
     && Object.entries(presetExtras(p, form)).every(([k, v]) => same(form[k], v)))?.value ?? null;
 }
 
@@ -196,6 +218,7 @@ export function presetTags(preset, form) {
     ...(presetExit(preset, form) === 'atr' && preset.minTpPct ? [`TP mín. +${preset.minTpPct} %`] : []),
     ...(preset.onOpposite === 'ignore' ? ['Mantiene ante señal contraria'] : []),
     ...(own.maxDailyLossUsdt ? [`Pérdida diaria máx. ${own.maxDailyLossUsdt} USDT`] : []),
+    ...(preset.trend ? [`Tendencia 1D ${preset.trend.fast}/${preset.trend.slow}`] : []),
   ];
   return [`Strike ${strike.label.toLowerCase()}`, expiry.label, exit, hold, ...extra];
 }

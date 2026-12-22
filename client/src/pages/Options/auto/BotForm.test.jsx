@@ -57,13 +57,35 @@ describe('BotForm · modos Simple, Avanzado y Presets', () => {
     toMode('Presets');
     fireEvent.click(screen.getByRole('radio', { name: /Dejar correr 1h ×10/ }));
     expect(screen.getByRole('radio', { name: /Dejar correr 1h ×10/ }).getAttribute('aria-checked')).toBe('true');
-    expect(screen.getByText('Banda ATR 1 h ×10 · tope +2000 %')).toBeTruthy();
+    // La etiqueta de la banda sale en los dos presets que la fijan.
+    expect(screen.getAllByText('Banda ATR 1 h ×10 · tope +2000 %')).toHaveLength(2);
     fireEvent.click(screen.getByRole('button', { name: 'Guardar cambios' }));
     await waitFor(() => expect(onSubmit).toHaveBeenCalled());
     const sent = onSubmit.mock.calls[0][0];
     expect(sent.params).toMatchObject({
       targetDelta: 0.95, expiryDays: 2, expiryMinDays: 1, expiryMaxDays: 3, takeProfitMode: 'atr_band', atrBandInterval: '1h',
       atrBandLength: 14, atrBandMultiplier: 10, tpMaxGainPct: 2000, maxHoldMinutes: null, minTpPct: null, onOpposite: 'ignore',
+    });
+    expect(sent.limits.maxDailyLossUsdt).toBe(300);
+  });
+
+  it('el preset Dejar correr + tendencia 1D guarda el filtro con las medias 10 y 55', async () => {
+    const onSubmit = vi.fn(() => Promise.resolve());
+    renderEdit({ ...bot('atr_band', []), alertIds: [7], alerts: [{ id: 7, name: 'A', direction: 'bullish', assetList: ['ETHUSDT'], coveredUnderlyings: ['ETH'] }] }, { onSubmit });
+    toMode('Presets');
+    fireEvent.click(screen.getByRole('radio', { name: /Dejar correr \+ tendencia 1D/ }));
+    expect(screen.getByRole('radio', { name: /Dejar correr \+ tendencia 1D/ }).getAttribute('aria-checked')).toBe('true');
+    expect(screen.getByRole('radio', { name: /Dejar correr 1h ×10/ }).getAttribute('aria-checked')).toBe('false');
+    expect(screen.getByText('Tendencia 1D 10/55')).toBeTruthy();
+    toMode('Simple');
+    expect(screen.getByText('Preset: Dejar correr + tendencia 1D')).toBeTruthy();
+    expect(screen.getByRole('checkbox', { name: 'Operar solo a favor de la tendencia diaria' }).checked).toBe(true);
+    fireEvent.click(screen.getByRole('button', { name: 'Guardar cambios' }));
+    await waitFor(() => expect(onSubmit).toHaveBeenCalled());
+    const sent = onSubmit.mock.calls[0][0];
+    expect(sent.params).toMatchObject({
+      takeProfitMode: 'atr_band', atrBandInterval: '1h', atrBandMultiplier: 10, tpMaxGainPct: 2000, maxHoldMinutes: null,
+      onOpposite: 'ignore', trendFilter: true, trendFastLength: 10, trendSlowLength: 55,
     });
     expect(sent.limits.maxDailyLossUsdt).toBe(300);
   });

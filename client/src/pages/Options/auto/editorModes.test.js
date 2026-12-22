@@ -133,13 +133,35 @@ describe('editorModes', () => {
     expect(botSummary(f)).not.toMatch(/tendencia/);
     expect(trendFilterHelp(f)).toBe('Apagado: opera todas las señales.');
     const on = { ...f, trendFilter: true };
-    expect(presetOf(on)).toBe('letrun');
     expect(botSummary(on)).toMatch(/Vende al tocar la banda ATR\. Opera solo a favor de la tendencia diaria \(medias de 10 y 55\)\.$/);
     expect(trendFilterHelp({ ...on, trendFastLength: 20, trendSlowLength: 100 }))
       .toBe('Señales alcistas solo con la media diaria de 20 por encima de la de 100; bajistas solo con la de 20 por debajo. La señal contra la tendencia se ignora.');
     // Cambiar de preset no toca el filtro.
     expect(applyPreset(on, 'fast').trendFilter).toBe(true);
     expect(errorMode({ trendSlowLength: 'x' }, 'simple')).toBe('advanced');
+  });
+
+  it('Dejar correr + tendencia 1D: el mismo preset con el filtro de medias diarias 10 y 55', () => {
+    const trend = applyPreset({ ...base(), trendFastLength: 20, trendSlowLength: 100 }, 'lettrend');
+    expect(trend).toMatchObject({
+      targetDelta: 0.95, expiryDays: 2, takeProfitMode: 'atr_band', atrBandInterval: '1h', atrBandMultiplier: 10, tpMaxGainPct: 2000,
+      maxHoldMinutes: null, onOpposite: 'ignore', maxDailyLossUsdt: 300, trendFilter: true, trendFastLength: 10, trendSlowLength: 55,
+    });
+    expect(presetOf(trend)).toBe('lettrend');
+    expect(validateBotForm({ ...trend, quantity: 1, capitalUsdt: 100 })).toEqual({});
+    expect(presetTags(PRESETS.find((p) => p.value === 'lettrend'), base()).at(-1)).toBe('Tendencia 1D 10/55');
+    expect(botSummary(trend)).toMatch(/Opera solo a favor de la tendencia diaria \(medias de 10 y 55\)\.$/);
+    // Apagar el filtro lo convierte en «Dejar correr 1h ×10»; otras medias, en personalizado.
+    expect(presetOf({ ...trend, trendFilter: false })).toBe('letrun');
+    expect(presetOf({ ...trend, trendSlowLength: 100 })).toBeNull();
+    // «Dejar correr 1h ×10» apaga el filtro; los presets que no lo fijan lo dejan como está.
+    const run = applyPreset(trend, 'letrun');
+    expect(run.trendFilter).toBe(false);
+    expect(presetOf(run)).toBe('letrun');
+    const fast = applyPreset(trend, 'fast');
+    expect(fast).toMatchObject({ trendFilter: true, atrBandMultiplier: 2, maxDailyLossUsdt: 100 });
+    expect(presetOf(fast)).toBe('fast');
+    expect(presetOf(applyPreset(base(), 'fast'))).toBe('fast');
   });
 
   it('tiempo máximo en Simple: seis opciones, otro valor = Personalizado', () => {
@@ -153,7 +175,7 @@ describe('editorModes', () => {
   });
 
   it('cada preset fija su tiempo máximo y cambiarlo rompe la coincidencia', () => {
-    expect(PRESETS.map((p) => [p.value, p.maxHoldMinutes])).toEqual([['fast', 240], ['swing', 4320], ['lottery', null], ['botx', 360], ['letrun', null]]);
+    expect(PRESETS.map((p) => [p.value, p.maxHoldMinutes])).toEqual([['fast', 240], ['swing', 4320], ['lottery', null], ['botx', 360], ['letrun', null], ['lettrend', null]]);
     const fast = applyPreset({ ...base(), maxHoldMinutes: 60 }, 'fast');
     expect(fast.maxHoldMinutes).toBe(240);
     expect(presetOf(fast)).toBe('fast');
