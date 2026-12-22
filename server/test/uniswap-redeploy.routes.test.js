@@ -124,3 +124,33 @@ test('un mint en vuelo, una posición de otra cuenta o un redespliegue ya vivo l
   assert.equal(foreign.status, 403);
   assert.match(JSON.stringify(foreign.json), /otra cuenta/);
 });
+
+// Una pestaña con el bundle anterior (PWA en caché) haría solo la fase 1 y
+// diría "hecho" sin registrar el redespliegue. El cliente nuevo lo pide con
+// twoPhase: true; sin eso, 409 con un mensaje que se entiende.
+test('prepare v3 de modify-range/rebalance sin twoPhase responde 409 "recargá la página"', async () => {
+  const positionActionsService = require('../src/services/uniswap-position-actions.service');
+  const original = positionActionsService.preparePositionAction;
+  const prepared = [];
+  positionActionsService.preparePositionAction = async (args) => { prepared.push(args); return { txPlan: [] }; };
+  try {
+    const base = { network: 'arbitrum', version: 'v3', walletAddress: WALLET, positionIdentifier: '77', rangeLowerPrice: 1000, rangeUpperPrice: 2000 };
+    for (const [action, extra] of [['modify-range', {}], ['rebalance', { targetWeightToken0Pct: 50 }]]) {
+      const old = await call('POST', `/${action}/prepare`, { ...base, ...extra }, {});
+      assert.equal(old.status, 409, action);
+      assert.equal(old.json.errorInfo?.code ?? old.json.code, 'CLIENT_OUTDATED');
+      // Lo que muestra el bundle viejo: errorInfo.message || error.
+      assert.match(old.json.errorInfo?.message || old.json.error, /recargá la página/);
+      assert.match(old.json.errorInfo?.message || old.json.error, /No se firmó nada/);
+
+      const fresh = await call('POST', `/${action}/prepare`, { ...base, ...extra, twoPhase: true }, {});
+      assert.equal(fresh.status, 200, action);
+    }
+    assert.equal(prepared.length, 2, 'solo los del cliente nuevo llegan a preparar');
+    // v4 no tiene redespliegue en dos fases: sigue igual.
+    const v4 = await call('POST', '/modify-range/prepare', { ...base, version: 'v4' }, {});
+    assert.equal(v4.status, 200);
+  } finally {
+    positionActionsService.preparePositionAction = original;
+  }
+});
