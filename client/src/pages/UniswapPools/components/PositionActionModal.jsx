@@ -45,13 +45,17 @@ function SummaryRows({ data }) {
   );
 }
 
+// Estable entre renders: un `{}` nuevo en cada render cambia initialFormState
+// y el flujo se re-inicializa sin fin (bucle de renders).
+const NO_DEFAULTS = Object.freeze({});
+
 export default function PositionActionModal({
   action,
   pool = null,
   wallet,
   sendTransaction,
   waitForTransactionReceipt,
-  defaults = {},
+  defaults = NO_DEFAULTS,
   prefilledPrepareResult = null,
   // Dueña del NFT de la posición. Cuando viene, es la única wallet que puede
   // firmar: el resto revierte en el PositionManager con `NotApproved`.
