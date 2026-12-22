@@ -66,6 +66,8 @@ const LpOrchestratorCostEstimator = require('./lp-orchestrator/cost-estimator');
 const verifier = require('./lp-orchestrator/verifier');
 const LpOrchestratorNotifier = require('./lp-orchestrator/notifier');
 const protectionRecovery = require('./lp-orchestrator/protection-recovery');
+const redeployHedgeAdapter = require('./lp-orchestrator/redeploy-hedge');
+const lpRedeployRepository = require('../repositories/lp-redeploy.repository');
 const {
   SEGMENT_OPENING_ACTIONS,
   SEGMENT_CLOSING_ACTIONS,
@@ -106,6 +108,12 @@ class LpOrchestratorService {
     this.protectionRecovery = deps.protectionRecovery || protectionRecovery;
     this.notifier = deps.notifier || new LpOrchestratorNotifier({ logger: deps.logger || logger });
     this.logger = deps.logger || logger;
+    // Redespliegue v3 en dos fases: la fila viva en lp_redeploys es el estado
+    // "redesplegando" del LP. El servicio se resuelve al usarlo (ver el final
+    // del archivo: el de por defecto se suscribe a sus eventos).
+    this.redeployRepo = deps.redeployRepository || lpRedeployRepository;
+    this._redeployService = deps.redeployService || null;
+    this.redeployHedge = deps.redeployHedgeAdapter || redeployHedgeAdapter;
     // Inyectable para tests: si el caller no pasa `db`, usamos el real.
     // Tests con repos fake pueden pasar un stub que ejecute fn(undefined)
     // (modo no-transaccional) sin tocar el pool pg.
@@ -1759,6 +1767,13 @@ class LpOrchestratorService {
   // ---------- EVALUATION LOOP ---------------------------------------------
 
   async evaluateAll() {
+    // Antes de evaluar: los redespliegues que nadie retomó a tiempo se cierran
+    // (y su evento deja el orquestador en idle). Un fallo aquí no frena el loop.
+    try {
+      await this._getRedeployService().abandonExpired();
+    } catch (err) {
+      this.logger.warn('lp_orchestrator_redeploy_expire_failed', { error: err.message });
+    }
     const orchestrators = await this.repo.listActiveForLoop();
     for (const orch of orchestrators) {
       try {
@@ -2272,6 +2287,12 @@ class LpOrchestratorService {
           orch = await this.repo.getById(orch.userId, orch.id);
         }
       } else {
+        // Redespliegue v3 a medio camino: la fase 1 retiró el LP y los fondos
+        // esperan en la wallet a la fase 2. No es una ausencia, ni pasado el
+        // plazo de closing: su salida es el mint, el abandono o el vencimiento.
+        const redeploy = await this._findLiveRedeploy(orch);
+        if (redeploy) return { skipped: 'redeploying', redeployId: redeploy.id };
+
         // Ajuste en firma: el LP viejo puede estar vacío o no aparecer
         // mientras llega el nuevo. No cuenta como ausencia.
         let closingLive = null;
@@ -2873,6 +2894,144 @@ class LpOrchestratorService {
     };
   }
 
+  // ---------- REDESPLIEGUE v3 EN DOS FASES -----------------------------------
+
+  _getRedeployService() {
+    if (!this._redeployService) this._redeployService = require('./uniswap/redeploy.service');
+    return this._redeployService;
+  }
+
+  async _findLiveRedeploy(orch) {
+    try {
+      return await this.redeployRepo.findLiveForPosition({
+        network: orch.network,
+        walletAddress: orch.walletAddress,
+        positionIdentifier: String(orch.activePositionIdentifier),
+      });
+    } catch (err) {
+      // Sin poder confirmarlo seguimos el camino de siempre (closing y, pasado
+      // el plazo, position_not_found).
+      this.logger.warn('lp_orchestrator_redeploy_lookup_failed', { orchestratorId: orch.id, error: err.message });
+      return null;
+    }
+  }
+
+  async _orchestratorsForRedeploy(redeploy) {
+    const all = await this.repo.listForUser(redeploy.userId);
+    const wallet = String(redeploy.walletAddress || '').toLowerCase();
+    return all.filter((o) => o.status === 'active'
+      && o.network === redeploy.network
+      && String(o.walletAddress || '').toLowerCase() === wallet
+      && o.activePositionIdentifier != null
+      && String(o.activePositionIdentifier) === String(redeploy.positionIdentifier));
+  }
+
+  /**
+   * Eventos del servicio de redespliegue ({ type, redeploy }):
+   *  - withdrawn: la fase 1 está minada. El orquestador sigue apuntando al LP
+   *    viejo (la evaluación salta mientras tanto); se avisa a la persona y se
+   *    marca la cobertura como redesplegando.
+   *  - abandoned: la persona dejó los fondos en la wallet o venció el plazo.
+   *    Como un LP ya cerrado: se apaga la cobertura, se cierra el tramo con
+   *    redeploy_abandoned y el orquestador pasa a idle.
+   *  - done: el mint de la fase 2 está minado. El tramo nuevo lo abre el
+   *    finalize de siempre (o la reconciliación del loop); aquí solo se
+   *    levanta la marca de la cobertura.
+   */
+  async handleRedeployEvent({ type, redeploy } = {}) {
+    if (!redeploy) return { orchestratorIds: [] };
+    const orchestrators = await this._orchestratorsForRedeploy(redeploy);
+    for (const orch of orchestrators) {
+      try {
+        if (type === 'withdrawn') await this._onRedeployWithdrawn(orch, redeploy);
+        else if (type === 'abandoned') await this._onRedeployAbandoned(orch, redeploy);
+        else if (type === 'done') await this._onRedeployDone(orch, redeploy);
+      } catch (err) {
+        this.logger.warn('lp_orchestrator_redeploy_event_failed', {
+          orchestratorId: orch.id, redeployId: redeploy.id, type, error: err.message,
+        });
+      }
+    }
+    return { orchestratorIds: orchestrators.map((o) => o.id) };
+  }
+
+  async _hedgeCall(method, orch, payload) {
+    if (orch.activeProtectedPoolId == null) return;
+    try {
+      await this.redeployHedge[method](Number(orch.activeProtectedPoolId), payload);
+    } catch (err) {
+      this.logger.warn('lp_orchestrator_redeploy_hedge_failed', {
+        orchestratorId: orch.id, protectedPoolId: orch.activeProtectedPoolId, method, error: err.message,
+      });
+    }
+  }
+
+  async _onRedeployWithdrawn(orch, redeploy) {
+    await this.repo.appendActionLog({
+      orchestratorId: orch.id,
+      segmentId: orch.activeSegmentId ?? null,
+      kind: 'decision',
+      reason: 'redeploy_withdrawn',
+      payload: { redeployId: redeploy.id, action: redeploy.action, released: redeploy.released },
+      createdAt: Date.now(),
+    });
+    await this._hedgeCall('markRedeploying', orch, {
+      operationId: redeploy.id, released: redeploy.released, since: redeploy.createdAt,
+    });
+    await this.notifier.redeployPending(orch, redeploy);
+  }
+
+  async _onRedeployAbandoned(orch, redeploy) {
+    const protectedPoolId = orch.activeProtectedPoolId;
+    if (protectedPoolId) {
+      await this._deactivateLinkedProtection(orch.userId, protectedPoolId, {
+        orchestratorId: orch.id, reason: 'redeploy_abandoned',
+      });
+    }
+    await this._withTransaction(async (client) => {
+      const cut = await this._cutSegment(orch, {
+        action: null, closeReason: 'redeploy_abandoned', newSnapshot: null, executor: client,
+      });
+      await this.repo.updateActiveLp(orch.userId, orch.id, {
+        activePositionIdentifier: null,
+        activePoolAddress: null,
+        activeProtectedPoolId: null,
+        phase: 'idle',
+      }, client);
+      await this.repo.appendActionLog({
+        orchestratorId: orch.id,
+        segmentId: cut.closedSegmentId,
+        kind: 'recovery',
+        reason: 'redeploy_abandoned',
+        payload: {
+          redeployId: redeploy.id,
+          abandonReason: redeploy.abandonReason,
+          previousIdentifier: redeploy.positionIdentifier,
+          released: redeploy.released,
+        },
+        createdAt: Date.now(),
+      }, client);
+    });
+    if (protectedPoolId) {
+      await this._hedgeCall('clearRedeploying', { ...orch, activeProtectedPoolId: protectedPoolId }, {
+        operationId: redeploy.id, outcome: 'abandoned',
+      });
+    }
+    await this.notifier.redeployAbandoned(orch, redeploy);
+  }
+
+  async _onRedeployDone(orch, redeploy) {
+    await this.repo.appendActionLog({
+      orchestratorId: orch.id,
+      segmentId: orch.activeSegmentId ?? null,
+      kind: 'decision',
+      reason: 'redeploy_done',
+      payload: { redeployId: redeploy.id, newPositionIdentifier: redeploy.newPositionIdentifier },
+      createdAt: Date.now(),
+    });
+    await this._hedgeCall('clearRedeploying', orch, { operationId: redeploy.id, outcome: 'redeployed' });
+  }
+
   // ---------- helpers ------------------------------------------------------
 
   async _loadOrThrow(userId, id) {
@@ -2888,5 +3047,10 @@ class LpOrchestratorService {
   }
 }
 
-module.exports = new LpOrchestratorService();
+const defaultInstance = new LpOrchestratorService();
+// El orquestador por defecto sigue los redespliegues del servicio por defecto.
+defaultInstance._getRedeployService().subscribe((event) => defaultInstance.handleRedeployEvent(event));
+defaultInstance.redeployEventsAttached = true;
+
+module.exports = defaultInstance;
 module.exports.LpOrchestratorService = LpOrchestratorService;

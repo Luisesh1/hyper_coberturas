@@ -178,6 +178,8 @@ async function setup({ protection = null, pools = {}, scanPools = null, accounti
     notifier: makeNotifier(),
     logger: silentLogger,
     db: fakeDb,
+    redeployRepository: { findLiveForPosition: async () => null },
+    redeployService: { abandonExpired: async () => [] },
     ...(accountingDeps ? { accounting: accountingDeps } : {}),
   });
 

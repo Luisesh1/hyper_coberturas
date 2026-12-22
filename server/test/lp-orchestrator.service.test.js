@@ -18,6 +18,9 @@ class LpOrchestratorService extends RealLpOrchestratorService {
       rebalanceRepository: { listByProtectedPoolId: async () => [] },
       // El corte es transaccional: sin db fake caería al pool real.
       db: { transaction: async (fn) => fn(undefined) },
+      // Sin redespliegues en curso: que la consulta nunca llegue a pg.
+      redeployRepository: { findLiveForPosition: async () => null },
+      redeployService: { abandonExpired: async () => [] },
       ...deps,
     });
   }

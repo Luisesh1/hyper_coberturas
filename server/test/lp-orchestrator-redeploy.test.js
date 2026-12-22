@@ -387,3 +387,26 @@ test('el servicio por defecto escucha los eventos del servicio de redespliegue p
   assert.equal(typeof lpOrchestratorService.handleRedeployEvent, 'function');
   assert.equal(lpOrchestratorService.redeployEventsAttached, true);
 });
+
+test('los avisos dicen sin rodeos que los fondos están en la wallet sin LP', async () => {
+  const LpOrchestratorNotifier = require('../src/services/lp-orchestrator/notifier');
+  const sent = [];
+  const notifier = new LpOrchestratorNotifier({
+    logger: silentLogger,
+    telegramRegistry: { getOrCreate: async () => ({ enabled: true, send: async (text) => { sent.push(text); } }) },
+  });
+  const orch = { id: 3, userId: 1, name: 'RD', token0Symbol: 'WETH', token1Symbol: 'USDC', network: 'arbitrum', version: 'v3' };
+
+  await notifier.redeployPending(orch, redeployRow());
+  assert.match(sent[0], /#3 · RD/);
+  assert.match(sent[0], /LP #777 están en tu wallet, sin posición/);
+  assert.match(sent[0], /Continuá el redespliegue/);
+
+  await notifier.redeployAbandoned(orch, redeployRow({ phase: 'abandoned', abandonReason: 'timeout' }));
+  assert.match(sent[1], /Nadie lo retomó a tiempo/);
+  assert.match(sent[1], /siguen en tu wallet/);
+  assert.match(sent[1], /cobertura quedó apagada/);
+
+  await notifier.redeployAbandoned(orch, redeployRow({ phase: 'abandoned', abandonReason: 'user' }));
+  assert.match(sent[2], /Elegiste dejar los fondos en la wallet/);
+});

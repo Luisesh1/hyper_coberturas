@@ -139,6 +139,35 @@ class LpOrchestratorNotifier {
     await this._sendTelegram(orchestrator.userId, lines.join('\n'));
   }
 
+  // Redespliegue v3 a medio camino: el LP viejo se retiró y el nuevo falta.
+  // Dicho sin rodeos: los fondos están en la wallet, sin posición.
+  async redeployPending(orchestrator, redeploy) {
+    const head = this._header(orchestrator);
+    const lines = [
+      head,
+      '',
+      '⏸ <b>LP retirado, falta crear el nuevo</b>',
+      `Los fondos del LP #${escapeHtml(String(redeploy?.positionIdentifier ?? ''))} están en tu wallet, sin posición: no generan comisiones.`,
+      'Continuá el redespliegue desde la app para crear la posición nueva, o dejá los fondos en la wallet.',
+    ];
+    await this._sendTelegram(orchestrator.userId, lines.join('\n'));
+  }
+
+  async redeployAbandoned(orchestrator, redeploy) {
+    const head = this._header(orchestrator);
+    const why = redeploy?.abandonReason === 'timeout'
+      ? 'Nadie lo retomó a tiempo.'
+      : 'Elegiste dejar los fondos en la wallet.';
+    const lines = [
+      head,
+      '',
+      '⏹ <b>Redespliegue cerrado sin LP nuevo</b>',
+      `${why} Los fondos siguen en tu wallet, no se movieron.`,
+      'La cobertura quedó apagada y el orquestador en idle, listo para crear un LP nuevo o ser archivado.',
+    ];
+    await this._sendTelegram(orchestrator.userId, lines.join('\n'));
+  }
+
   async positionMissing(orchestrator) {
     const head = this._header(orchestrator);
     const lines = [
