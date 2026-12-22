@@ -143,6 +143,7 @@ jobs:
           test/predeploy-db-check.test.js
           test/predeploy-gate-workflow.test.js
           test/hedges-evaluating-workflow.test.js
+          test/protected-uniswap-pool.repository.pg.test.js
 
   # Cotizaciones reales de Li.Fi y Across (fondeo cross-chain). Detecta cambios
   # de formato o de contratos de los proveedores; no bloquea el CI porque

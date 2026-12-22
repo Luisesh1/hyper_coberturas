@@ -4,6 +4,27 @@ function exec(executor) {
   return executor || db;
 }
 
+/**
+ * SET de un UPDATE parcial, con la semantica de cada columna declarada en un
+ * solo sitio. Cada entrada es `[columna, valor]`:
+ * - `overwrite`: se escribe el valor; si no viene (undefined o null) escribe NULL.
+ * - `keepIfAbsent`: si no viene (undefined o null) se conserva lo guardado
+ *   (COALESCE). Un 0 o una cadena vacia si se escriben.
+ * Anade los valores a `values`, detras de los que ya tenga, y devuelve los SET.
+ */
+function partialUpdateSets(values, { overwrite = [], keepIfAbsent = [] }) {
+  const sets = [];
+  for (const [column, value] of overwrite) {
+    values.push(value ?? null);
+    sets.push(`${column} = $${values.length}`);
+  }
+  for (const [column, value] of keepIfAbsent) {
+    values.push(value ?? null);
+    sets.push(`${column} = COALESCE($${values.length}, ${column})`);
+  }
+  return sets;
+}
+
 function parseJsonSafe(value, fallback = null) {
   if (value == null) return fallback;
   if (typeof value === 'object') return value;
@@ -809,28 +830,28 @@ async function updateDynamicState(userId, id, {
   breakoutConfirmDistancePct,
   breakoutConfirmDurationSec,
 }, executor) {
+  const values = [userId, id];
+  const sets = partialUpdateSets(values, {
+    overwrite: [
+      ['dynamic_state_json', dynamicState ? JSON.stringify(dynamicState) : null],
+    ],
+    keepIfAbsent: [
+      ['reentry_buffer_pct', reentryBufferPct],
+      ['flip_cooldown_sec', flipCooldownSec],
+      ['max_sequential_flips', maxSequentialFlips],
+      ['breakout_confirm_distance_pct', breakoutConfirmDistancePct],
+      ['breakout_confirm_duration_sec', breakoutConfirmDurationSec],
+    ],
+  });
+  values.push(updatedAt);
+  sets.push(`updated_at = $${values.length}`);
+
   const { rows } = await exec(executor).query(
     `UPDATE protected_uniswap_pools
-        SET dynamic_state_json = $3,
-            reentry_buffer_pct = COALESCE($4, reentry_buffer_pct),
-            flip_cooldown_sec = COALESCE($5, flip_cooldown_sec),
-            max_sequential_flips = COALESCE($6, max_sequential_flips),
-            breakout_confirm_distance_pct = COALESCE($7, breakout_confirm_distance_pct),
-            breakout_confirm_duration_sec = COALESCE($8, breakout_confirm_duration_sec),
-            updated_at = $9
+        SET ${sets.join(',\n            ')}
       WHERE user_id = $1 AND id = $2
       RETURNING id`,
-    [
-      userId,
-      id,
-      dynamicState ? JSON.stringify(dynamicState) : null,
-      reentryBufferPct ?? null,
-      flipCooldownSec ?? null,
-      maxSequentialFlips ?? null,
-      breakoutConfirmDistancePct ?? null,
-      breakoutConfirmDurationSec ?? null,
-      updatedAt,
-    ]
+    values
   );
 
   return rows[0]?.id || null;
@@ -901,51 +922,48 @@ async function updateStrategyState(userId, id, {
   trackingErrorQty,
   trackingErrorUsd,
   executionMode,
-  // `nextEligibleAttemptAt` va con COALESCE (null = conservar); para anularlo
-  // de verdad hay que pedirlo explicitamente.
   clearNextEligibleAttemptAt = false,
   updatedAt = Date.now(),
 }, executor) {
+  const values = [userId, id];
+  const sets = partialUpdateSets(values, {
+    // El estado, el motivo del cooldown y el de la ultima decision describen
+    // la evaluacion que se esta guardando: si no vienen, se borran.
+    overwrite: [
+      ['strategy_state_json', strategyState ? JSON.stringify(strategyState) : null],
+      ['cooldown_reason', cooldownReason],
+      ['last_decision_reason', lastDecisionReason],
+    ],
+    keepIfAbsent: [
+      ['price_current', priceCurrent],
+      ['hedge_size', hedgeSize],
+      ['hedge_notional_usd', hedgeNotionalUsd],
+      ['snapshot_status', snapshotStatus],
+      ['snapshot_fresh_at', snapshotFreshAt],
+      ['snapshot_hash', snapshotHash],
+      ['last_decision', lastDecision],
+      ['tracking_error_qty', trackingErrorQty],
+      ['tracking_error_usd', trackingErrorUsd],
+      ['execution_mode', executionMode],
+    ],
+  });
+  // `next_eligible_attempt_at` se conserva si no viene, como las de arriba;
+  // para anularlo de verdad hay que pedirlo con `clearNextEligibleAttemptAt`
+  // (solo `true` literal), que gana al valor si llegan los dos.
+  values.push(nextEligibleAttemptAt ?? null, clearNextEligibleAttemptAt === true);
+  const nextParam = `$${values.length - 1}`;
+  const clearParam = `$${values.length}`;
+  sets.push(`next_eligible_attempt_at = CASE WHEN ${clearParam}::boolean THEN NULL
+                                            ELSE COALESCE(${nextParam}, next_eligible_attempt_at) END`);
+  values.push(updatedAt);
+  sets.push(`updated_at = $${values.length}`);
+
   const { rows } = await exec(executor).query(
     `UPDATE protected_uniswap_pools
-        SET strategy_state_json = $3,
-            price_current = COALESCE($4, price_current),
-            hedge_size = COALESCE($5, hedge_size),
-            hedge_notional_usd = COALESCE($6, hedge_notional_usd),
-            snapshot_status = COALESCE($7, snapshot_status),
-            snapshot_fresh_at = COALESCE($8, snapshot_fresh_at),
-            snapshot_hash = COALESCE($9, snapshot_hash),
-            next_eligible_attempt_at = CASE WHEN $18::boolean THEN NULL
-                                            ELSE COALESCE($10, next_eligible_attempt_at) END,
-            cooldown_reason = $11,
-            last_decision = COALESCE($12, last_decision),
-            last_decision_reason = $13,
-            tracking_error_qty = COALESCE($14, tracking_error_qty),
-            tracking_error_usd = COALESCE($15, tracking_error_usd),
-            execution_mode = COALESCE($16, execution_mode),
-            updated_at = $17
+        SET ${sets.join(',\n            ')}
       WHERE user_id = $1 AND id = $2
       RETURNING id`,
-    [
-      userId,
-      id,
-      strategyState ? JSON.stringify(strategyState) : null,
-      priceCurrent ?? null,
-      hedgeSize ?? null,
-      hedgeNotionalUsd ?? null,
-      snapshotStatus ?? null,
-      snapshotFreshAt ?? null,
-      snapshotHash ?? null,
-      nextEligibleAttemptAt ?? null,
-      cooldownReason ?? null,
-      lastDecision ?? null,
-      lastDecisionReason ?? null,
-      trackingErrorQty ?? null,
-      trackingErrorUsd ?? null,
-      executionMode ?? null,
-      updatedAt,
-      clearNextEligibleAttemptAt === true,
-    ]
+    values
   );
 
   return rows[0]?.id || null;
