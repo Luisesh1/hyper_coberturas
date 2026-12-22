@@ -52,7 +52,7 @@ comprueban al pedir, **otra vez al aprobar** y otra vez al activar
 
 | Requisito | Qué pide (por defecto) | ¿Admite excepción? |
 |---|---|---|
-| Backtest | Una prueba válida de esa versión, activo y temporalidad: ≥ 30 operaciones, ≥ 60 días, de hace ≤ 30 días, y **su último 30 % con neto > 0**. Si un barrido **terminado** reservó un tramo al final de esa prueba que cubre ≥ 30 % de ella, ese tramo también tiene que ser > 0 (un barrido solo endurece; cancelados, fallidos o tramos en otro sitio no cuentan). | Sí |
+| Backtest | La última prueba **simple** válida de esa versión, activo y temporalidad (los barridos no la desplazan): ≥ 30 operaciones, ≥ 60 días, de hace ≤ 30 días, y **su último 30 % con neto > 0**. Si un barrido **terminado** reservó un tramo al final de esa prueba que cubre ≥ 30 % de ella, ese tramo también tiene que ser > 0 (un barrido solo endurece; cancelados, fallidos o tramos en otro sitio no cuentan). Cuentan los barridos de esa versión y los de otra cuya combinación probada es esta versión: la que sale de «Crear versión» hereda el tramo. | Sí |
 | Sombra | Una sombra de esa versión con ≥ 14 días activos y ≥ 10 operaciones cerradas, con el funding completo. | Sí |
 | Cuenta | Cuenta con uso «Bots»; sin coberturas, protecciones ni orquestadores vivos en su wallet; sin otro bot activo (o parado con posición u órdenes) en ese activo. | **Nunca** |
 

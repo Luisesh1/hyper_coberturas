@@ -554,3 +554,29 @@ test('backtest: los barridos más recientes no tapan la última prueba simple v�
   assert.equal(gate.current.runId, run.id);
   assert.doesNotMatch(gate.detail, /barrido/);
 });
+
+test('backtest: una versión creada desde un barrido hereda el tramo que reservó, aunque ya existiera', { skip }, async (t) => {
+  const { pool, gates } = await setup(t);
+  // La combinación rapida=5 del barrido sobre la v1, como versión: una desde el barrido (con
+  // padre) y otra igual guardada antes a mano (sin padre: «Crear versión» devuelve esa).
+  await pool.query(`INSERT INTO strategy_versions(id,strategy_id,number,parent_version_id,script_source,params_json,contract,content_hash,created_by_user_id,created_at)
+    VALUES (4,1,3,1,'x','{"rapida":5}','v2','h4',1,1),(5,1,4,NULL,'x','{"rapida":6}','v2','h5',1,1),
+           (6,1,5,NULL,'x','{"rapida":7}','v2','h6',1,1),(7,1,6,1,'y','{"rapida":5}','v2','h7',1,1)`);
+  const sweep = await sweepOf(pool)({ reserved: { from: BASE + (1_200 * HOUR), to: TO } });
+  for (const [ordinal, rapida] of [[1, 5], [2, 6]]) {
+    await pool.query(`INSERT INTO experiment_runs(experiment_id,user_id,ordinal,params_json,from_ms,to_ms,actual_from_ms,actual_to_ms,partial,status,metrics_json,created_at,finished_at)
+      VALUES ($1,1,$2,$3,$4,$5,$4,$5,false,'completed','{}',1,1)`, [sweep, ordinal, { rapida }, FROM, TO]);
+  }
+  // El último 30 % gana 5; en el tramo del barrido, desde la vela 1.200, pierde 5.
+  const ops = [...operations(40, { reservedPnl: 1, pnl: -1 }), tradeAt(1_210, -10)];
+  for (const versionId of [4, 5, 6, 7]) await backtest(pool, { versionId, ops });
+  const backtestOf = async (versionId) => gateOf(await evaluate(gates, { versionId }), 'backtest');
+  for (const versionId of [4, 5]) {
+    const gate = await backtestOf(versionId);
+    assert.deepEqual([gate.passed, gate.current.reservedMarked, gate.current.markedNetPnl], [false, true, -5], `v${versionId}`);
+    assert.match(gate.detail, new RegExp(`el tramo que reservó el barrido #${sweep}`));
+  }
+  // Otra combinación que el barrido no probó, u otro código: no la hereda.
+  assert.deepEqual([(await backtestOf(6)).passed, (await backtestOf(6)).current.reservedMarked], [true, false]);
+  assert.deepEqual([(await backtestOf(7)).passed, (await backtestOf(7)).current.reservedMarked], [true, false]);
+});

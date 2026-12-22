@@ -110,14 +110,28 @@ function reservedOf(run, { interval, reservedPct, marked = [] }) {
   return { own, marked: fits ?? null };
 }
 
-/** Los tramos reservados de los barridos y walk-forward TERMINADOS, del más reciente al más antiguo. */
+/**
+ * Los tramos reservados de los barridos y walk-forward TERMINADOS, del más reciente al
+ * más antiguo: los de esta versión y los de cualquier otra cuya combinación probada es
+ * esta versión (mismo código, indicadores y contrato, y sus parámetros con los de la
+ * prueba). Así una versión creada desde un barrido hereda su tramo, también si
+ * «Crear versión» devolvió una igual que ya existía.
+ */
 async function markedReserves(userId, { versionId, asset, timeframe }) {
   const { rows } = await db.query(
     `SELECT e.id, (e.config_json -> 'reserved' ->> 'from')::bigint AS from_ms, (e.config_json -> 'reserved' ->> 'to')::bigint AS to_ms
        FROM experiments e
-      WHERE e.user_id = $1 AND e.strategy_version_id = $2 AND e.kind IN ('sweep', 'walk_forward') AND e.status = 'completed'
+      WHERE e.user_id = $1 AND e.kind IN ('sweep', 'walk_forward') AND e.status = 'completed'
         AND e.config_json ->> 'asset' = $3 AND e.config_json ->> 'timeframe' = $4
         AND jsonb_typeof(e.config_json -> 'reserved') = 'object'
+        AND (e.strategy_version_id = $2 OR EXISTS (
+          SELECT 1
+            FROM strategy_versions x
+            JOIN strategy_versions w ON w.id = e.strategy_version_id AND w.strategy_id = x.strategy_id
+            JOIN experiment_runs r ON r.user_id = e.user_id AND r.experiment_id = e.id AND r.status = 'completed'
+           WHERE x.id = $2 AND w.script_source = x.script_source AND w.contract = x.contract
+             AND w.indicators_json = x.indicators_json
+             AND w.params_json || COALESCE(r.params_json, '{}'::jsonb) = x.params_json))
       ORDER BY e.id DESC
       LIMIT $5`,
     [userId, versionId, asset, timeframe, MAX_CANDIDATES]
