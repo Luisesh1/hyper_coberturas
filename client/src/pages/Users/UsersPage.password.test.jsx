@@ -1,6 +1,6 @@
 import { render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import UsersPage from './UsersPage';
 
 const { usersApi, addNotification } = vi.hoisted(() => ({
@@ -27,6 +27,9 @@ describe('cambiar la contraseña desde Usuarios', () => {
     usersApi.getAll.mockResolvedValue([ME, OTHER]);
     usersApi.update.mockImplementation(async (id, payload) => ({ ...(id === 1 ? ME : OTHER), name: payload.name }));
   });
+
+  // jsdom no trae scrollIntoView: el test que lo simula lo deja; se quita aunque falle.
+  afterEach(() => { delete Element.prototype.scrollIntoView; });
 
   it('la propia pide la actual y la envía con la nueva', async () => {
     render(<UsersPage />);
@@ -65,7 +68,6 @@ describe('cambiar la contraseña desde Usuarios', () => {
     await userEvent.click(within(dialog).getByRole('button', { name: 'Guardar cambios' }));
     const alert = within(dialog).getByRole('alert');
     expect(scrolled).toHaveBeenCalledWith(alert);
-    delete Element.prototype.scrollIntoView;
   });
 
   it('restablecer la de otra persona no pide la tuya', async () => {
