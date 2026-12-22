@@ -39,6 +39,7 @@ const claimFeesService = require('../../uniswap-claim-fees.service');
 const smartPoolCreatorService = require('../../smart-pool-creator.service');
 const logger = require('../../logger.service');
 const onChainManager = require('../../onchain-manager.service');
+const { mintMinimums } = require('../liquidity-amounts');
 const {
   applyQuotedSwapOut,
   buildModifyRangeRedeployPlan,
@@ -864,6 +865,42 @@ async function prepareCloseToUsdc(payload) {
   };
 }
 
+/**
+ * Dónde estará el precio del pool destino cuando se mine el mint de crear
+ * pool inteligente, para centrar ahí la banda de sus mínimos.
+ *  - Ningún swap propio pasa por ese pool: el slot0 de ahora.
+ *  - Pasan uno o varios, todos cotizados con QuoterV2: cada cotización da el
+ *    √P tras ese swap contra el estado previo. Con liquidez constante (sin
+ *    cruzar un tick inicializado) un swap que mete token1 mueve √P en
+ *    Δy/L y uno que mete token0 mueve 1/√P en Δx/L, sin depender del punto
+ *    de partida: se acumulan en ese orden. Si cruzan ticks es una
+ *    aproximación; la banda ±slippage absorbe el error chico.
+ *  - Alguno sin cotización (spot) o sin √P del pool: no se sabe, null.
+ */
+const Q192 = 2n ** 192n;
+function smartMintCentre(plan) {
+  if (plan?.sqrtPriceX96 == null) return null;
+  const pre = BigInt(plan.sqrtPriceX96);
+  if (pre <= 0n) return null;
+  const target = String(plan.poolAddress || '').toLowerCase();
+  const own = (plan.swapPlan || []).filter((swap) => String(swap.routePoolAddress || '').toLowerCase() === target);
+  if (own.length === 0) return { sqrtPriceX96: pre, centre: 'slot0' };
+  if (own.some((swap) => swap.sqrtPriceX96AfterRaw == null)) return null;
+  let sqrt = pre;
+  for (const swap of own) {
+    const after = BigInt(swap.sqrtPriceX96AfterRaw);
+    if (after <= 0n) return null;
+    if (after >= pre) {
+      sqrt += after - pre;
+    } else {
+      const inverse = Q192 / sqrt + (Q192 / after - Q192 / pre);
+      if (inverse <= 0n) return null;
+      sqrt = Q192 / inverse;
+    }
+  }
+  return { sqrtPriceX96: sqrt, centre: 'after_own_swaps' };
+}
+
 async function prepareCreatePosition(payload) {
   const usingSmartFunding = payload.totalUsdTarget != null
     || Array.isArray(payload.fundingSelections)
@@ -982,13 +1019,24 @@ async function prepareCreatePosition(payload) {
       requiresApproval.push(buildApprovalRequirement(token1, pmAddress, amount1Desired));
       txPlan.push(maybeBuildApprovalTx(token1, pmAddress, amount1Desired, networkConfig.chainId));
     }
-    const mintSlippageBps = payload.maxSlippageBps ?? payload.slippageBps;
+    const mintSlippageBps = payload.maxSlippageBps ?? payload.slippageBps ?? DEFAULT_SLIPPAGE_BPS;
 
-    // expectedPostSwapBalances now uses amountOutMinimumRaw (guaranteed swap output),
-    // so amount0Desired/amount1Desired are conservative -- the wallet will always have
-    // at least this much. No additional buffer needed. amount0Min/amount1Min = 0
-    // for safety; gas is estimated client-side at signing time using the fresh state
-    // after the prior wraps/swaps/approvals are confirmed.
+    // expectedPostSwapBalances usa amountOutMinimumRaw (lo garantizado de cada
+    // swap), así que los desired son conservadores. Los mínimos son los de la
+    // banda ±mintSlippageBps (mintMinimums, regla de I1/I2) alrededor de donde
+    // estará el precio al minar. Si ese centro no se puede saber, se firma 0/0
+    // como antes y queda dicho en el resumen.
+    const centre = smartMintCentre(plan);
+    const minimums = centre
+      ? mintMinimums({
+        sqrtPriceX96: centre.sqrtPriceX96,
+        tickLower,
+        tickUpper,
+        amount0Desired,
+        amount1Desired,
+        slippageBps: BigInt(mintSlippageBps),
+      })
+      : { amount0Desired, amount1Desired, amount0Min: 0n, amount1Min: 0n };
     logger.info('create_position_mint_params', {
       network: networkConfig.id,
       chainId: networkConfig.chainId,
@@ -1001,8 +1049,9 @@ async function prepareCreatePosition(payload) {
       amount1Desired: amount1Desired.toString(),
       amount0DesiredFormatted: ethers.formatUnits(amount0Desired, token0.decimals),
       amount1DesiredFormatted: ethers.formatUnits(amount1Desired, token1.decimals),
-      amount0Min: '0',
-      amount1Min: '0',
+      amount0Min: minimums.amount0Min.toString(),
+      amount1Min: minimums.amount1Min.toString(),
+      mintCentre: centre?.centre || 'unknown',
       mintSlippageBps,
       fee: Number(payload.fee),
       recipient: normalizedWallet,
@@ -1010,10 +1059,10 @@ async function prepareCreatePosition(payload) {
     txPlan.push(buildV3MintTx(dummyCtx, {
       tickLower,
       tickUpper,
-      amount0Desired,
-      amount1Desired,
-      amount0Min: 0n,
-      amount1Min: 0n,
+      amount0Desired: minimums.amount0Desired,
+      amount1Desired: minimums.amount1Desired,
+      amount0Min: minimums.amount0Min,
+      amount1Min: minimums.amount1Min,
       recipient: normalizedWallet,
     }));
 
@@ -1036,6 +1085,13 @@ async function prepareCreatePosition(payload) {
         gasReserve: plan.gasReserve,
         fundingPlan: plan.fundingPlan,
         swapCount: plan.swapPlan.length,
+        // centre: 'slot0' | 'after_own_swaps' | 'unknown' (mínimos 0/0).
+        mintMinimums: {
+          centre: centre?.centre || 'unknown',
+          slippageBps: Number(mintSlippageBps),
+          amount0MinRaw: minimums.amount0Min.toString(),
+          amount1MinRaw: minimums.amount1Min.toString(),
+        },
       },
       requiresApproval,
       txPlan: txPlan.filter(Boolean),
@@ -1182,6 +1238,7 @@ async function prepareCreatePosition(payload) {
 }
 
 module.exports = {
+  _internals: { smartMintCentre },
   prepareIncreaseLiquidity,
   prepareDecreaseLiquidity,
   prepareCollectFees,

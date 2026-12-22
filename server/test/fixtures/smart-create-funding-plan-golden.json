@@ -18,7 +18,7 @@
           "decimals": 6
         },
         "currentPrice": 3000.10429,
-        "sqrtPriceX96": null,
+        "sqrtPriceX96": "4339580607350357073330176",
         "poolExists": true,
         "initialTick": null,
         "poolAddress": "0xC6962004f452bE9203591991D15f6b388e09E8D0",
@@ -169,7 +169,7 @@
           "decimals": 6
         },
         "currentPrice": 3000.10429,
-        "sqrtPriceX96": null,
+        "sqrtPriceX96": "4339580607350357073330176",
         "poolExists": true,
         "initialTick": null,
         "poolAddress": "0xC6962004f452bE9203591991D15f6b388e09E8D0",
@@ -306,6 +306,7 @@
             "estimatedSlippageBps": 50,
             "direction": "to_token0",
             "currentPrice": 3000.10429,
+            "sqrtPriceX96AfterRaw": "4339580607350357073330176",
             "wrapToken": null,
             "hopIndex": 0,
             "hopCount": 1
@@ -335,6 +336,7 @@
             "estimatedSlippageBps": 50,
             "direction": "to_token0",
             "currentPrice": 3000.10429,
+            "sqrtPriceX96AfterRaw": "4339580607350357073330176",
             "wrapToken": null,
             "hopIndex": 0,
             "hopCount": 1
@@ -371,7 +373,7 @@
           "decimals": 6
         },
         "currentPrice": 3000.10429,
-        "sqrtPriceX96": null,
+        "sqrtPriceX96": "4339580607350357073330176",
         "poolExists": true,
         "initialTick": null,
         "poolAddress": "0xC6962004f452bE9203591991D15f6b388e09E8D0",
@@ -524,6 +526,7 @@
             "estimatedSlippageBps": 50,
             "direction": "to_token1",
             "currentPrice": 3000.10429,
+            "sqrtPriceX96AfterRaw": "4339580607350357073330176",
             "wrapToken": {
               "symbol": "WETH",
               "address": "0x82aF49447D8a07e3bd95BD0d56f35241523fBab1",
@@ -558,6 +561,7 @@
             "estimatedSlippageBps": 50,
             "direction": "to_token1",
             "currentPrice": 3000.10429,
+            "sqrtPriceX96AfterRaw": "4339580607350357073330176",
             "wrapToken": {
               "symbol": "WETH",
               "address": "0x82aF49447D8a07e3bd95BD0d56f35241523fBab1",
@@ -599,7 +603,7 @@
           "decimals": 6
         },
         "currentPrice": 3000.10429,
-        "sqrtPriceX96": null,
+        "sqrtPriceX96": "4339580607350357073330176",
         "poolExists": true,
         "initialTick": null,
         "poolAddress": "0xC6962004f452bE9203591991D15f6b388e09E8D0",
@@ -748,6 +752,7 @@
             "estimatedSlippageBps": 50,
             "direction": "hop",
             "currentPrice": 0,
+            "sqrtPriceX96AfterRaw": "4339580607350357073330176",
             "wrapToken": null,
             "hopIndex": 0,
             "hopCount": 2
@@ -777,6 +782,7 @@
             "estimatedSlippageBps": 50,
             "direction": "to_token1",
             "currentPrice": 3000.10429,
+            "sqrtPriceX96AfterRaw": "4339580607350357073330176",
             "wrapToken": null,
             "hopIndex": 1,
             "hopCount": 2
@@ -806,6 +812,7 @@
             "estimatedSlippageBps": 50,
             "direction": "to_token0",
             "currentPrice": 0,
+            "sqrtPriceX96AfterRaw": "4339580607350357073330176",
             "wrapToken": null,
             "hopIndex": 0,
             "hopCount": 1
@@ -835,6 +842,7 @@
             "estimatedSlippageBps": 50,
             "direction": "hop",
             "currentPrice": 0,
+            "sqrtPriceX96AfterRaw": "4339580607350357073330176",
             "wrapToken": null,
             "hopIndex": 0,
             "hopCount": 2
@@ -864,6 +872,7 @@
             "estimatedSlippageBps": 50,
             "direction": "to_token1",
             "currentPrice": 3000.10429,
+            "sqrtPriceX96AfterRaw": "4339580607350357073330176",
             "wrapToken": null,
             "hopIndex": 1,
             "hopCount": 2
@@ -893,6 +902,7 @@
             "estimatedSlippageBps": 50,
             "direction": "to_token0",
             "currentPrice": 0,
+            "sqrtPriceX96AfterRaw": "4339580607350357073330176",
             "wrapToken": null,
             "hopIndex": 0,
             "hopCount": 1
@@ -929,7 +939,7 @@
           "decimals": 6
         },
         "currentPrice": 3000.10429,
-        "sqrtPriceX96": null,
+        "sqrtPriceX96": "4339580607350357073330176",
         "poolExists": true,
         "initialTick": null,
         "poolAddress": "0xC6962004f452bE9203591991D15f6b388e09E8D0",
@@ -1086,6 +1096,7 @@
             "estimatedSlippageBps": 50,
             "direction": "to_token1",
             "currentPrice": 3000.10429,
+            "sqrtPriceX96AfterRaw": "4339580607350357073330176",
             "wrapToken": null,
             "hopIndex": 0,
             "hopCount": 1
@@ -1115,6 +1126,7 @@
             "estimatedSlippageBps": 50,
             "direction": "to_token1",
             "currentPrice": 3000.10429,
+            "sqrtPriceX96AfterRaw": "4339580607350357073330176",
             "wrapToken": null,
             "hopIndex": 0,
             "hopCount": 1
@@ -1151,7 +1163,7 @@
           "decimals": 6
         },
         "currentPrice": 3000.10429,
-        "sqrtPriceX96": null,
+        "sqrtPriceX96": "4339580607350357073330176",
         "poolExists": true,
         "initialTick": null,
         "poolAddress": "0xC6962004f452bE9203591991D15f6b388e09E8D0",
@@ -1288,6 +1300,7 @@
             "estimatedSlippageBps": 25,
             "direction": "to_token0",
             "currentPrice": 3000.10429,
+            "sqrtPriceX96AfterRaw": "4339580607350357073330176",
             "wrapToken": null,
             "hopIndex": 0,
             "hopCount": 1
@@ -1317,6 +1330,7 @@
             "estimatedSlippageBps": 25,
             "direction": "to_token0",
             "currentPrice": 3000.10429,
+            "sqrtPriceX96AfterRaw": "4339580607350357073330176",
             "wrapToken": null,
             "hopIndex": 0,
             "hopCount": 1

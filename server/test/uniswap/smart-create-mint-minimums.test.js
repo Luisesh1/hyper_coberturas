@@ -11,7 +11,9 @@ const { mintMinimums } = require('../../src/services/uniswap/liquidity-amounts')
 // moviera el precio entre la firma y el bloque decidía cuánto entraba. Ahora
 // lleva los de la banda ±maxSlippageBps (la regla de I1/I2), centrada donde
 // estará el precio al minar: el slot0 si ningún swap propio pasa por ese pool,
-// o el precio tras el swap (QuoterV2) si pasa uno.
+// o el precio tras los swaps propios. Cada swap se cotiza (QuoterV2) contra el
+// estado previo; dentro de un mismo tramo de liquidez el movimiento es lineal
+// en √P (entra token1) o en 1/√P (entra token0), así que se suman.
 
 const addr = (hex) => ethers.getAddress(hex);
 const WALLET = addr('0x00000000000000000000000000000000a11ce000');
@@ -118,33 +120,45 @@ test('sin swaps propios por el pool, los mínimos son los de la banda alrededor 
   assert.equal(plan.quoteSummary.mintMinimums.centre, 'slot0');
 });
 
-test('con un swap propio por el pool, la banda se centra en el precio tras el swap', async () => {
+test('con swaps propios por el pool, la banda se centra en el precio tras ellos', async () => {
   const plan = await prepare(
     { USDC: 5_000_000_000n, ETH: 10n ** 16n },
     { totalUsdTarget: 2000, targetWeightToken0Pct: 70 },
   );
-  assert.ok(plan.txPlan.some((tx) => String(tx.kind).startsWith('swap')), 'el escenario tiene un swap');
+  const own = plan.swapPlan.filter((swap) => swap.routePoolAddress.toLowerCase() === TARGET_POOL.toLowerCase());
+  assert.ok(own.length >= 1, 'el escenario tiene swaps por el pool destino');
+  // Todos USDC -> WETH: cada uno sube √P lo que dice su cotización.
+  const centre = SQRT_PRICE_X96 + BigInt(own.length) * (SQRT_AFTER_SWAP - SQRT_PRICE_X96);
   const params = decodedMint(plan);
-  const expected = expectedAt(SQRT_AFTER_SWAP, params);
+  const expected = expectedAt(centre, params);
   const atSlot0 = expectedAt(SQRT_PRICE_X96, params);
   assert.notDeepEqual([expected.amount0Min, expected.amount1Min], [atSlot0.amount0Min, atSlot0.amount1Min]);
   assert.equal(params.amount0Min, expected.amount0Min);
   assert.equal(params.amount1Min, expected.amount1Min);
-  assert.equal(plan.quoteSummary.mintMinimums.centre, 'after_own_swap');
+  assert.equal(plan.quoteSummary.mintMinimums.centre, 'after_own_swaps');
 });
 
-test('el centro del mint: slot0, tras el único swap propio, o ninguno si no se puede saber', () => {
+test('el centro del mint: slot0, tras los swaps propios, o ninguno si no se puede saber', () => {
   const { smartMintCentre } = prepareV3._internals;
-  const plan = (swapPlan) => ({ poolAddress: TARGET_POOL, sqrtPriceX96: '100', swapPlan });
-  const through = (after) => ({ routePoolAddress: TARGET_POOL.toLowerCase(), sqrtPriceX96AfterRaw: after });
+  const Q = 2n ** 96n;
+  const plan = (swapPlan, pre = Q) => ({ poolAddress: TARGET_POOL, sqrtPriceX96: pre.toString(), swapPlan });
+  const through = (after) => ({ routePoolAddress: TARGET_POOL.toLowerCase(), sqrtPriceX96AfterRaw: after == null ? null : after.toString() });
   const elsewhere = { routePoolAddress: addr('0x92c63d0e701caae670c9415d91c474f686298f00'), sqrtPriceX96AfterRaw: '7' };
 
-  assert.deepEqual(smartMintCentre(plan([])), { sqrtPriceX96: 100n, centre: 'slot0' });
-  assert.deepEqual(smartMintCentre(plan([elsewhere])), { sqrtPriceX96: 100n, centre: 'slot0' });
-  assert.deepEqual(smartMintCentre(plan([elsewhere, through('120')])), { sqrtPriceX96: 120n, centre: 'after_own_swap' });
+  assert.deepEqual(smartMintCentre(plan([])), { sqrtPriceX96: Q, centre: 'slot0' });
+  assert.deepEqual(smartMintCentre(plan([elsewhere])), { sqrtPriceX96: Q, centre: 'slot0' });
+  assert.deepEqual(smartMintCentre(plan([elsewhere, through((Q * 12n) / 10n)])), { sqrtPriceX96: (Q * 12n) / 10n, centre: 'after_own_swaps' });
+  // Dos que suben √P: se suman sus subidas.
+  assert.deepEqual(
+    smartMintCentre(plan([through((Q * 11n) / 10n), through((Q * 12n) / 10n)])),
+    { sqrtPriceX96: (Q * 13n) / 10n, centre: 'after_own_swaps' },
+  );
+  // Dos que lo bajan (entra token0): se suman en 1/√P. 1/√P pasa de 1 a 1.25 y a 1.5.
+  const down = smartMintCentre(plan([through((Q * 4n) / 5n), through((Q * 4n) / 5n)]));
+  assert.equal(down.centre, 'after_own_swaps');
+  const diff = down.sqrtPriceX96 - (Q * 2n) / 3n;
+  assert.ok(diff >= -1n && diff <= 1n, `redondeo de 1 wei como mucho (${diff})`);
   // Cotizado a precio spot (sin QuoterV2): no se sabe a dónde mueve el precio.
   assert.equal(smartMintCentre(plan([through(null)])), null);
-  // Dos swaps por el mismo pool se cotizaron cada uno contra el estado previo.
-  assert.equal(smartMintCentre(plan([through('120'), through('130')])), null);
   assert.equal(smartMintCentre({ poolAddress: TARGET_POOL, sqrtPriceX96: null, swapPlan: [] }), null);
 });
