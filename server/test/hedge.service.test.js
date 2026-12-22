@@ -950,3 +950,823 @@ test('monitor registra el funding con signo recibido (cumFunding es positivo al 
 
   assert.equal(hedge.fundingAccum, -3.5);
 });
+
+// ─── Pins del lote 4e: rescate de entrada, SL pendiente y precio en tiempo real ───
+//
+// Fijan lo que hace hoy cada rama que no tenia prueba, llamando como llaman el
+// monitor (`_monitorPositions` / `_monitorPendingSl`) y el WebSocket
+// (`onPriceUpdate`). Ninguna orden sale: el Hyperliquid es el falso de arriba.
+
+// Hyperliquid falso que apunta cada orden: `log` recoge cancelaciones e IOC.
+function recordingHl(overrides = {}) {
+  const log = { cancels: [], orders: [], sls: [], openOrdersReads: 0, positionReads: 0 };
+  const hl = {
+    cancelOrder: async (_assetIndex, oid) => { log.cancels.push(Number(oid)); return {}; },
+    placeOrder: async (order) => { log.orders.push(order); return { oid: 222 }; },
+    placeSL: async (order) => { log.sls.push(order); return 333; },
+    ...overrides,
+  };
+  return { log, hl };
+}
+
+// Deja correr los callbacks encadenados por el mutex del WebSocket.
+const settle = async () => { for (let i = 0; i < 20; i += 1) await new Promise((resolve) => setImmediate(resolve)); };
+
+test('rescate: un hedge que no esta en entry_pending no toca el exchange', async () => {
+  const { log, hl } = recordingHl({ getOpenOrders: async () => { throw new Error('no deberia leer'); } });
+  const { service } = createService({ hlOverrides: hl });
+  for (const hedge of [buildHedge({ status: 'open_protected' }), buildHedge({ entryOid: null })]) {
+    const result = await service._reconcileTriggeredEntry(hedge, { currentPrice: 69900, source: 'monitor' });
+    assert.deepEqual(result, { acted: false, reason: 'not_pending' });
+  }
+  assert.deepEqual(log.cancels, []);
+  assert.deepEqual(log.orders, []);
+});
+
+test('rescate: con otro rescate en curso no actua y no le quita la marca', async () => {
+  const { log, hl } = recordingHl();
+  const { service } = createService({ hlOverrides: hl });
+  const hedge = buildHedge();
+  hedge._entryRescueInProgress = true;
+
+  const result = await service._reconcileTriggeredEntry(hedge, { currentPrice: 69900, source: 'ws' });
+
+  assert.deepEqual(result, { acted: false, reason: 'in_progress' });
+  assert.equal(hedge._entryRescueInProgress, true, 'la marca es del otro rescate');
+  assert.deepEqual(log.orders, []);
+});
+
+test('rescate: dentro de los 15 s de gracia tras colocar la entrada no actua', async () => {
+  const { log, hl } = recordingHl();
+  const { service } = createService({ hlOverrides: hl });
+  const hedge = buildHedge({ entryPlacedAt: Date.now() - 5_000 });
+
+  const result = await service._reconcileTriggeredEntry(hedge, { currentPrice: 69900, source: 'ws' });
+
+  assert.deepEqual(result, { acted: false, reason: 'grace_period' });
+  assert.equal(hedge._entryRescueInProgress, false);
+  assert.deepEqual(log.cancels, []);
+});
+
+test('rescate: sin precio dado lo lee de allMids; si allMids falla no actua', async () => {
+  const { log, hl } = recordingHl({ getAllMids: async () => { throw new Error('429'); } });
+  const { service } = createService({ hlOverrides: hl });
+  const hedge = buildHedge();
+
+  const result = await service._reconcileTriggeredEntry(hedge, { currentPrice: null, source: 'monitor' });
+
+  assert.deepEqual(result, { acted: false, reason: 'condition_not_met' });
+  assert.deepEqual(log.cancels, []);
+
+  // Con allMids por debajo de la entrada del short, el rescate si sigue.
+  service.hl.getAllMids = async () => ({ BTC: '69900' });
+  service.hl.getOpenOrders = async () => { throw new Error('ETIMEDOUT'); };
+  const next = await service._reconcileTriggeredEntry(hedge, { source: 'monitor' });
+  assert.equal(next.reason, 'open_orders_unavailable');
+});
+
+test('rescate: con el precio aun del lado de espera (short por encima, long por debajo) no actua', async () => {
+  const { log, hl } = recordingHl();
+  const { service } = createService({ hlOverrides: hl });
+
+  const short = await service._reconcileTriggeredEntry(buildHedge(), { currentPrice: 70000.5, source: 'ws' });
+  const long = await service._reconcileTriggeredEntry(
+    buildHedge({ direction: 'long', entryPrice: 70000, exitPrice: 69000 }),
+    { currentPrice: 69999.5, source: 'ws' },
+  );
+
+  assert.equal(short.reason, 'condition_not_met');
+  assert.equal(long.reason, 'condition_not_met');
+  assert.deepEqual(log.cancels, []);
+});
+
+test('rescate: si el precio ya cruzo tambien la salida, pasa a error sin ordenar', async () => {
+  // Solo se llega con niveles incoherentes (salida del short por debajo de la
+  // entrada): la validacion de crear/re-apuntar no lo admite.
+  const { log, hl } = recordingHl();
+  const { service } = createService({ hlOverrides: hl });
+  const hedge = buildHedge({ entryPrice: 70000, exitPrice: 69000 });
+
+  const result = await service._reconcileTriggeredEntry(hedge, { currentPrice: 69500, source: 'ws' });
+
+  assert.deepEqual(result, { acted: false, reason: 'exit_breached' });
+  assert.equal(hedge.status, 'error');
+  assert.match(hedge.error, /Precio \(69500\) cruzó nivel de salida \(69000\)/);
+  assert.deepEqual(log.cancels, []);
+  assert.deepEqual(log.orders, []);
+});
+
+test('rescate: si no puede leer las ordenes abiertas, deja el error y no cancela', async () => {
+  const { log, hl } = recordingHl({ getOpenOrders: async () => { throw new Error('ETIMEDOUT'); } });
+  const { service } = createService({ hlOverrides: hl });
+  const hedge = buildHedge();
+
+  const result = await service._reconcileTriggeredEntry(hedge, { currentPrice: 69900, source: 'ws' });
+
+  assert.deepEqual(result, { acted: false, reason: 'open_orders_unavailable' });
+  assert.match(hedge.error, /no se pudo confirmar estado de orden \(ETIMEDOUT\)/);
+  assert.equal(hedge.status, 'entry_pending');
+  assert.equal(hedge.entryOid, 111);
+  assert.deepEqual(log.cancels, []);
+});
+
+test('rescate: un fill que llega mientras se lee la posicion detiene el rescate', async () => {
+  const { log, hl } = recordingHl();
+  const { service } = createService({ hlOverrides: hl });
+  const hedge = buildHedge();
+  service.hl.getPosition = async () => {
+    // El fill por WebSocket mueve el ciclo mientras se espera la lectura.
+    hedge.status = 'entry_filled_pending_sl';
+    return null;
+  };
+
+  const result = await service._reconcileTriggeredEntry(hedge, {
+    currentPrice: 69900, openOrders: [{ oid: 111 }], openOrdersAvailable: true, source: 'ws',
+  });
+
+  assert.deepEqual(result, { acted: false, reason: 'state_changed' });
+  assert.deepEqual(log.cancels, []);
+  assert.deepEqual(log.orders, []);
+});
+
+test('rescate: sin la posicion confirmada tras recuperar una orden desaparecida no hay IOC', async () => {
+  const { log, hl } = recordingHl({ getOpenOrders: async () => [] });
+  const { service } = createService({ hlOverrides: hl });
+  const hedge = buildHedge();
+  // La orden ya no esta; la recuperacion no encuentra fill pero el estado cambio.
+  service._recoverEntryFromExchange = async (target) => { target.status = 'cancel_pending'; return false; };
+
+  const result = await service._reconcileTriggeredEntry(hedge, { currentPrice: 69900, openOrders: [], openOrdersAvailable: true, source: 'monitor' });
+
+  assert.deepEqual(result, { acted: false, reason: 'state_changed' });
+  assert.deepEqual(log.orders, []);
+});
+
+test('rescate: si tras cancelar no se pueden releer las ordenes, no manda la IOC', async () => {
+  let reads = 0;
+  const { log, hl } = recordingHl({
+    getOpenOrders: async () => { reads += 1; throw new Error('ETIMEDOUT'); },
+  });
+  const { service } = createService({ hlOverrides: hl });
+  const hedge = buildHedge();
+
+  const result = await service._reconcileTriggeredEntry(hedge, {
+    currentPrice: 69900, openOrders: [{ oid: 111 }], openOrdersAvailable: true, source: 'monitor',
+  });
+
+  assert.deepEqual(result, { acted: false, reason: 'cancel_unconfirmed' });
+  assert.equal(reads, 1, 'solo la relectura tras cancelar');
+  assert.deepEqual(log.cancels, [111]);
+  assert.deepEqual(log.orders, []);
+  assert.equal(hedge.entryOid, 111, 'el oid se conserva: la cancelacion no consta');
+  assert.match(hedge.error, /cancelacion solicitada pero no se pudo confirmar \(ETIMEDOUT\)/);
+});
+
+for (const [label, positionSzi, recovers, expectedReason] of [
+  ['completo', '-0.00771', true, 'recovered_after_cancel'],
+  ['parcial', '-0.004', true, 'recovered_after_cancel'],
+  ['sin recuperar', '-0.00771', false, 'position_open_after_cancel'],
+]) {
+  test(`rescate: un fill ${label} que llega entre la cancelacion y la IOC se adopta, sin IOC`, async () => {
+    let positionReads = 0;
+    const recovered = [];
+    const { log, hl } = recordingHl({
+      getOpenOrders: async () => [],
+      // Antes de cancelar no hay posicion; despues si: el stop se lleno en medio.
+      getPosition: async () => { positionReads += 1; return positionReads === 1 ? null : { szi: positionSzi, entryPx: '69950' }; },
+    });
+    const { service } = createService({ hlOverrides: hl });
+    const hedge = buildHedge();
+    service._recoverEntryFromExchange = async () => { recovered.push(hedge.status); return recovers; };
+
+    const result = await service._reconcileTriggeredEntry(hedge, {
+      currentPrice: 69900, openOrders: [{ oid: 111 }], openOrdersAvailable: true, source: 'ws',
+    });
+
+    assert.deepEqual(result, { acted: false, reason: expectedReason });
+    assert.deepEqual(log.cancels, [111]);
+    assert.deepEqual(log.orders, []);
+    assert.equal(recovered.length, 1);
+    assert.equal(hedge.status, 'entry_pending');
+  });
+}
+
+test('rescate: una posicion sobredimensionada tras cancelar detiene la cobertura', async () => {
+  let positionReads = 0;
+  const { log, hl } = recordingHl({
+    getOpenOrders: async () => [],
+    getPosition: async () => { positionReads += 1; return positionReads === 1 ? null : { szi: '-0.02', entryPx: '69950' }; },
+  });
+  const { service, events } = createService({ hlOverrides: hl });
+  const hedge = buildHedge();
+
+  const result = await service._reconcileTriggeredEntry(hedge, {
+    currentPrice: 69900, openOrders: [{ oid: 111 }], openOrdersAvailable: true, source: 'ws',
+  });
+
+  assert.deepEqual(result, { acted: false, reason: 'oversized_position' });
+  assert.equal(hedge.status, 'error');
+  assert.match(hedge.error, /sobredimensionada detectada \(ws:post_cancel_position\)/);
+  assert.equal(events.errors.length, 1);
+  assert.deepEqual(log.orders, []);
+});
+
+test('rescate: si el ciclo cambia mientras se relee la posicion tras cancelar, no manda la IOC', async () => {
+  let positionReads = 0;
+  const { log, hl } = recordingHl({ getOpenOrders: async () => [] });
+  const { service } = createService({ hlOverrides: hl });
+  const hedge = buildHedge();
+  service.hl.getPosition = async () => {
+    positionReads += 1;
+    if (positionReads === 2) hedge.status = 'cancel_pending';
+    return null;
+  };
+
+  const result = await service._reconcileTriggeredEntry(hedge, {
+    currentPrice: 69900, openOrders: [{ oid: 111 }], openOrdersAvailable: true, source: 'ws',
+  });
+
+  assert.deepEqual(result, { acted: false, reason: 'state_changed' });
+  assert.deepEqual(log.cancels, [111]);
+  assert.deepEqual(log.orders, []);
+});
+
+test('rescate: si la orden sigue abierta tras cancelar, omite la IOC', async () => {
+  const { log, hl } = recordingHl({ getOpenOrders: async () => [{ oid: 111 }] });
+  const { service } = createService({ hlOverrides: hl });
+  const hedge = buildHedge();
+
+  const result = await service._reconcileTriggeredEntry(hedge, {
+    currentPrice: 69900, openOrders: [{ oid: 111 }], openOrdersAvailable: true, source: 'ws',
+  });
+
+  assert.deepEqual(result, { acted: false, reason: 'order_still_open' });
+  assert.equal(hedge.error, 'Entrada pendiente: cancelacion no confirmada; IOC omitida para evitar duplicados.');
+  assert.equal(hedge.entryOid, 111);
+  assert.deepEqual(log.orders, []);
+});
+
+test('rescate: un fill tardio de la entrada cancelada se encuentra antes de la IOC', async () => {
+  const { log, hl } = recordingHl({ getOpenOrders: async () => [] });
+  const { service } = createService({ hlOverrides: hl });
+  const hedge = buildHedge();
+  service._recoverEntryFromExchange = async (target) => { target.status = 'entry_filled_pending_sl'; return true; };
+
+  const result = await service._reconcileTriggeredEntry(hedge, {
+    currentPrice: 69900, openOrders: [{ oid: 111 }], openOrdersAvailable: true, source: 'ws',
+  });
+
+  assert.deepEqual(result, { acted: false, reason: 'recovered_after_cancel_check' });
+  assert.deepEqual(log.cancels, [111]);
+  assert.deepEqual(log.orders, []);
+});
+
+test('rescate: una posicion que aparece en la ultima lectura antes de la IOC se adopta', async () => {
+  let positionReads = 0;
+  let recoverCalls = 0;
+  const { log, hl } = recordingHl({
+    getOpenOrders: async () => [],
+    getPosition: async () => { positionReads += 1; return positionReads < 2 ? null : { szi: '-0.00771', entryPx: '69950' }; },
+  });
+  const { service } = createService({ hlOverrides: hl });
+  const hedge = buildHedge();
+  service._recoverEntryFromExchange = async () => { recoverCalls += 1; return false; };
+
+  const result = await service._reconcileTriggeredEntry(hedge, {
+    currentPrice: 69900, openOrders: [], openOrdersAvailable: true, source: 'monitor',
+  });
+
+  assert.deepEqual(result, { acted: false, reason: 'position_open_pre_ioc' });
+  assert.equal(recoverCalls, 2, 'una por la orden desaparecida y otra por la posicion');
+  assert.deepEqual(log.orders, []);
+});
+
+test('rescate: si el ciclo cambia durante la ultima lectura, no manda la IOC', async () => {
+  let positionReads = 0;
+  const { log, hl } = recordingHl({ getOpenOrders: async () => [] });
+  const { service } = createService({ hlOverrides: hl });
+  const hedge = buildHedge();
+  service._recoverEntryFromExchange = async () => false;
+  service.hl.getPosition = async () => {
+    positionReads += 1;
+    if (positionReads === 2) hedge.status = 'entry_filled_pending_sl';
+    return null;
+  };
+
+  const result = await service._reconcileTriggeredEntry(hedge, {
+    currentPrice: 69900, openOrders: [], openOrdersAvailable: true, source: 'monitor',
+  });
+
+  assert.deepEqual(result, { acted: false, reason: 'state_changed' });
+  assert.deepEqual(log.orders, []);
+});
+
+test('rescate: la IOC forzada sale con el tamano del hedge y el precio con deslizamiento', async () => {
+  const { log, hl } = recordingHl({ getOpenOrders: async () => [] });
+  const { service } = createService({ hlOverrides: hl });
+  service._ensureEntryConfig = async () => {};
+  service._recoverEntryFromExchange = async () => false;
+  const short = buildHedge({ slOid: 5, slPlacedAt: 1, error: 'viejo' });
+
+  const result = await service._reconcileTriggeredEntry(short, {
+    currentPrice: 70000, openOrders: [], openOrdersAvailable: true, source: 'monitor',
+  });
+
+  assert.deepEqual(result, { acted: true, reason: 'forced_ioc' });
+  assert.equal(log.orders.length, 1);
+  assert.deepEqual(log.orders[0], {
+    assetIndex: 0, isBuy: false, size: '0.00771', price: '69860', reduceOnly: false, tif: 'Ioc',
+  });
+  assert.equal(short.entryOid, 222);
+  assert.equal(short.slOid, null);
+  assert.equal(short.slPlacedAt, null);
+  assert.equal(short.error, null);
+  assert.equal(short._stopPlacedAt, null);
+  assert.ok(Date.now() - short.entryPlacedAt < 1_000);
+
+  const long = buildHedge({ direction: 'long', entryPrice: 70000, exitPrice: 69000, entryOid: 112 });
+  await service._reconcileTriggeredEntry(long, { currentPrice: 70000, openOrders: [], openOrdersAvailable: true, source: 'ws' });
+  assert.equal(log.orders[1].isBuy, true);
+  assert.equal(log.orders[1].price, '70140');
+});
+
+test('rescate: si la IOC falla queda sin entrada, con el error, y el rescate se puede repetir', async () => {
+  const { hl } = recordingHl({
+    getOpenOrders: async () => [],
+    placeOrder: async () => { throw new Error('Insufficient margin'); },
+  });
+  const { service } = createService({ hlOverrides: hl });
+  service._ensureEntryConfig = async () => {};
+  service._recoverEntryFromExchange = async () => false;
+  const hedge = buildHedge();
+
+  const result = await service._reconcileTriggeredEntry(hedge, {
+    currentPrice: 69900, openOrders: [], openOrdersAvailable: true, source: 'ws',
+  });
+
+  assert.deepEqual(result, { acted: false, reason: 'ioc_failed' });
+  assert.equal(hedge.status, 'entry_pending');
+  assert.equal(hedge.entryOid, null, 'la entrada vieja se dio por cancelada antes de la IOC');
+  assert.equal(hedge.error, 'Error entrada forzada: Insufficient margin');
+  assert.equal(hedge._entryRescueInProgress, false);
+});
+
+// _monitorPendingSl: posicion abierta y SL aun sin confirmar.
+
+function pendingSlHedge(overrides = {}) {
+  return buildHedge({
+    status: 'entry_filled_pending_sl',
+    entryOid: null,
+    openPrice: 70000,
+    openedAt: Date.now() - 60_000,
+    positionSize: 0.00771,
+    ...overrides,
+  });
+}
+
+const OPEN_SHORT = { szi: '-0.00771', entryPx: '70000', unrealizedPnl: '0' };
+
+function pendingSlService(hlOverrides = {}, notifierOverrides = {}) {
+  const calls = { opened: 0, protectionMissing: 0 };
+  const { log, hl } = recordingHl({ getPosition: async () => OPEN_SHORT, getOpenOrders: async () => [], ...hlOverrides });
+  const { service, events } = createService({
+    hlOverrides: hl,
+    notifierOverrides: {
+      opened: () => { calls.opened += 1; },
+      protectionMissing: () => { calls.protectionMissing += 1; },
+      ...notifierOverrides,
+    },
+  });
+  return { service, events, calls, log };
+}
+
+test('SL pendiente: sin posicion y con el fill del SL encontrado, cierra el ciclo con ese fill', async () => {
+  const slFill = { oid: 333, px: '71000', sz: '0.00771', time: Date.now(), fee: '0.1' };
+  const { service } = pendingSlService({ getPosition: async () => null, getUserFills: async () => [slFill] });
+  const seen = [];
+  service._onSlFill = async (_hedge, fill, opts) => { seen.push({ fill, opts }); };
+  service._completeCycleWithoutExitFill = async () => { throw new Error('no deberia cerrarse sin fill'); };
+  const hedge = pendingSlHedge({ slOid: 333 });
+
+  await service._monitorPendingSl(hedge, { openOrders: [], openOidSet: new Set(), openOrdersAvailable: true });
+
+  assert.equal(seen.length, 1);
+  assert.equal(seen[0].fill, slFill);
+  assert.deepEqual(seen[0].opts, { flat: true });
+});
+
+test('SL pendiente: sin posicion justo despues de confirmar la entrada, espera; pasado el margen cierra el ciclo', async () => {
+  const { service } = pendingSlService({ getPosition: async () => null, getUserFills: async () => [] });
+  let completed = 0;
+  service._completeCycleWithoutExitFill = async () => { completed += 1; };
+  const hedge = pendingSlHedge({ _openConfirmedAt: Date.now() - 2_000 });
+  const args = { openOrders: [], openOidSet: new Set(), openOrdersAvailable: true };
+
+  await service._monitorPendingSl(hedge, args);
+  assert.equal(completed, 0, 'una lectura recien confirmada puede ir atrasada');
+
+  hedge._openConfirmedAt = Date.now() - 11_000;
+  await service._monitorPendingSl(hedge, args);
+  assert.equal(completed, 1);
+});
+
+test('SL pendiente: una posicion mayor a la esperada detiene la cobertura sin poner SL', async () => {
+  const { service, log } = pendingSlService({ getPosition: async () => ({ szi: '-0.02', entryPx: '70000' }) });
+  const hedge = pendingSlHedge();
+
+  await service._monitorPendingSl(hedge, { openOrders: [], openOidSet: new Set(), openOrdersAvailable: true });
+
+  assert.equal(hedge.status, 'error');
+  assert.match(hedge.error, /sobredimensionada detectada \(entry_filled_pending_sl\)/);
+  assert.equal(hedge.positionSize, 0.02);
+  assert.deepEqual(log.sls, []);
+});
+
+test('SL pendiente: de las entradas que sigan vivas conserva la primera y cancela el resto', async () => {
+  const entry = (oid) => ({ oid, coin: 'BTC', side: 'A', sz: '0.00771', reduceOnly: false });
+  const { service, log } = pendingSlService({ getAllMids: async () => ({ BTC: '70000' }) });
+  service._ensureStopLoss = async () => ({ placed: true, transitioned: true });
+  const hedge = pendingSlHedge();
+  const args = (orders) => ({ openOrders: orders, openOidSet: new Set(orders.map((o) => o.oid)), openOrdersAvailable: true });
+
+  await service._monitorPendingSl(hedge, args([entry(444)]));
+  // Comportamiento actual: con la posicion ya abierta, una entrada sobrante del
+  // mismo tamano no se cancela (`keepFirstWhenNoKeepOid`).
+  assert.deepEqual(log.cancels, []);
+
+  await service._monitorPendingSl(hedge, args([entry(444), entry(445)]));
+  assert.deepEqual(log.cancels, [445]);
+});
+
+test.todo('SL pendiente / open_protected: con la posicion ya abierta deberia cancelar toda entrada sobrante, no conservar la primera');
+
+test('SL pendiente: si el SL ya aparece entre las ordenes abiertas, pasa a open_protected', async () => {
+  const { service, calls, log } = pendingSlService();
+  const hedge = pendingSlHedge({ slOid: 333 });
+
+  await service._monitorPendingSl(hedge, { openOrders: [], openOidSet: new Set([333]), openOrdersAvailable: true });
+
+  assert.equal(hedge.status, 'open_protected');
+  assert.equal(calls.opened, 1);
+  assert.deepEqual(log.sls, []);
+});
+
+test('SL pendiente: con el precio ya pasado la salida cierra a mercado en vez de poner SL', async () => {
+  const { service, log } = pendingSlService({ getAllMids: async () => ({ BTC: '71000' }) });
+  const hedge = pendingSlHedge();
+
+  await service._monitorPendingSl(hedge, { openOrders: [], openOidSet: new Set(), openOrdersAvailable: true });
+
+  assert.equal(hedge.status, 'closing');
+  assert.ok(hedge.closingStartedAt);
+  assert.deepEqual(log.sls, []);
+  assert.equal(log.orders.length, 1);
+  assert.equal(log.orders[0].reduceOnly, true);
+  assert.equal(log.orders[0].isBuy, true);
+  assert.equal(log.orders[0].size, '0.00771');
+});
+
+test('SL pendiente: si el cierre a mercado falla queda en closing para el siguiente tick', async () => {
+  const { service } = pendingSlService({
+    getAllMids: async () => ({ BTC: '72000' }),
+    placeOrder: async () => { throw new Error('rejected'); },
+  });
+  const hedge = pendingSlHedge({ direction: 'long', entryPrice: 70000, exitPrice: 72500 });
+  // Long: la salida se cruza con el precio por debajo.
+  service.hl.getPosition = async () => ({ szi: '0.00771', entryPx: '70000' });
+
+  await service._monitorPendingSl(hedge, { openOrders: [], openOidSet: new Set(), openOrdersAvailable: true });
+
+  assert.equal(hedge.status, 'closing');
+});
+
+test('SL pendiente: sin ordenes abiertas legibles y con un SL ya puesto, no pone otro', async () => {
+  const { service, log } = pendingSlService();
+  const hedge = pendingSlHedge({ slOid: 333, slPlacedAt: Date.now() - 120_000 });
+
+  await service._monitorPendingSl(hedge, { openOrders: [], openOidSet: new Set(), openOrdersAvailable: false });
+
+  assert.equal(hedge.status, 'entry_filled_pending_sl');
+  assert.equal(hedge.slOid, 333);
+  assert.equal(hedge.slRetryCount, undefined);
+  assert.deepEqual(log.sls, []);
+});
+
+test('SL pendiente: un SL recien puesto que aun no aparece se espera 30 s sin contar intento', async () => {
+  const { service, log } = pendingSlService();
+  const hedge = pendingSlHedge({ slOid: 333, slPlacedAt: Date.now() - 10_000 });
+
+  await service._monitorPendingSl(hedge, { openOrders: [], openOidSet: new Set(), openOrdersAvailable: true });
+
+  assert.equal(hedge.status, 'entry_filled_pending_sl');
+  assert.equal(hedge.slRetryCount, undefined);
+  assert.deepEqual(log.sls, []);
+});
+
+test('SL pendiente: si poner el SL falla, cuenta el intento, avisa y sigue pendiente', async () => {
+  const { service, calls } = pendingSlService({ placeSL: async () => { throw new Error('Order would immediately trigger'); } });
+  const hedge = pendingSlHedge();
+
+  await service._monitorPendingSl(hedge, { openOrders: [], openOidSet: new Set(), openOrdersAvailable: true });
+
+  assert.equal(hedge.status, 'entry_filled_pending_sl');
+  assert.equal(hedge.slRetryCount, 1);
+  assert.equal(hedge.error, 'SL pendiente (intento 1/8): Order would immediately trigger');
+  assert.equal(calls.protectionMissing, 1);
+  assert.equal(calls.opened, 0);
+});
+
+test('SL pendiente: al noveno fallo pasa a error sin volver a intentarlo', async () => {
+  const { service, calls, log } = pendingSlService();
+  const hedge = pendingSlHedge({ slRetryCount: 8 });
+
+  await service._monitorPendingSl(hedge, { openOrders: [], openOidSet: new Set(), openOrdersAvailable: true });
+
+  assert.equal(hedge.status, 'error');
+  assert.equal(hedge.slRetryCount, 9);
+  assert.match(hedge.error, /SL falló 8 veces seguidas/);
+  assert.equal(calls.protectionMissing, 1);
+  assert.deepEqual(log.sls, []);
+});
+
+test('SL pendiente: un SL puesto con exito protege, reinicia la cuenta y avisa una vez', async () => {
+  const { service, calls, log } = pendingSlService();
+  const hedge = pendingSlHedge({ slRetryCount: 3 });
+
+  await service._monitorPendingSl(hedge, { openOrders: [], openOidSet: new Set(), openOrdersAvailable: true });
+
+  assert.equal(hedge.status, 'open_protected');
+  assert.equal(hedge.slOid, 333);
+  assert.equal(hedge.slRetryCount, 0);
+  assert.equal(calls.opened, 1);
+  assert.equal(log.sls.length, 1);
+  assert.equal(log.sls[0].isBuy, true);
+  assert.equal(log.sls[0].size, '0.00771');
+  assert.equal(log.sls[0].triggerPx, '71000');
+});
+
+// onPriceUpdate: el camino del WebSocket.
+
+test('onPriceUpdate guarda el ultimo precio en mayusculas', () => {
+  const { service } = createService();
+  service.onPriceUpdate('eth', 2500);
+  assert.equal(service._lastPrices.get('ETH').price, 2500);
+});
+
+test('onPriceUpdate dispara el rescate de entrada solo al cruzar la entrada, por direccion', async () => {
+  const { service } = createService();
+  const seen = [];
+  service._reconcileTriggeredEntry = async (hedge, opts) => { seen.push([hedge.id, opts.currentPrice, opts.source]); return { acted: false }; };
+  service.hedges.set(1, buildHedge({ id: 1 }));
+  service.hedges.set(2, buildHedge({ id: 2, direction: 'long', entryPrice: 70000, exitPrice: 69000 }));
+
+  service.onPriceUpdate('BTC', 70000.5);
+  await settle();
+  assert.deepEqual(seen, [[2, 70000.5, 'ws']], 'por encima de la entrada: solo el long');
+
+  service.onPriceUpdate('BTC', 70000);
+  await settle();
+  assert.deepEqual(seen.slice(1), [[1, 70000, 'ws'], [2, 70000, 'ws']], 'en la entrada: los dos');
+});
+
+test('onPriceUpdate ignora otro activo, estados en transicion y entradas sin orden', async () => {
+  const { service } = createService();
+  let rescues = 0;
+  let exits = 0;
+  service._reconcileTriggeredEntry = async () => { rescues += 1; };
+  service._handleExitTrigger = async () => { exits += 1; };
+  const statuses = ['waiting', 'entry_filled_pending_sl', 'closing', 'cancel_pending', 'open', 'error', 'cancelled'];
+  statuses.forEach((status, i) => service.hedges.set(i + 1, buildHedge({ id: i + 1, status, slOid: 9 })));
+  service.hedges.set(50, buildHedge({ id: 50, entryOid: null }));
+  service.hedges.set(51, buildHedge({ id: 51, asset: 'ETH' }));
+
+  // Precio que cruzaria la entrada (69000) y la salida (72000) de un short.
+  service.onPriceUpdate('BTC', 69000);
+  service.onPriceUpdate('BTC', 72000);
+  await settle();
+
+  assert.equal(rescues, 0);
+  assert.equal(exits, 0);
+});
+
+test('onPriceUpdate compara el activo tal cual llega: kPEPE no llega a un hedge KPEPE', async () => {
+  const { service } = createService();
+  let rescues = 0;
+  service._reconcileTriggeredEntry = async () => { rescues += 1; };
+  service.hedges.set(1, buildHedge({ asset: 'KPEPE', entryPrice: 0.01, exitPrice: 0.011 }));
+
+  service.onPriceUpdate('kPEPE', 0.009);
+  await settle();
+
+  assert.equal(rescues, 0, 'comportamiento actual: el WebSocket no rescata activos con minusculas');
+  assert.equal(service._lastPrices.get('KPEPE').price, 0.009, 'el precio si se guarda');
+});
+
+test.todo('onPriceUpdate deberia comparar el activo sin distinguir mayusculas (kPEPE, kSHIB, kBONK) como ya hace _lastPrices');
+
+test('onPriceUpdate: con la salida cruzada cancela el SL, pasa a closing y cierra reduceOnly', async () => {
+  const { log, hl } = recordingHl({
+    getPosition: async () => OPEN_SHORT,
+    getAllMids: async () => ({ BTC: '71000' }),
+  });
+  const { service } = createService({ hlOverrides: hl });
+  const hedge = buildHedge({ status: 'open_protected', entryOid: null, slOid: 333 });
+  service.hedges.set(hedge.id, hedge);
+
+  service.onPriceUpdate('BTC', 70999);
+  await settle();
+  assert.deepEqual(log.cancels, [], 'aun no se cruza');
+
+  service.onPriceUpdate('BTC', 71000);
+  await settle();
+
+  assert.deepEqual(log.cancels, [333]);
+  assert.equal(hedge.slOid, null);
+  assert.equal(hedge.status, 'closing');
+  assert.ok(hedge.closingStartedAt);
+  assert.equal(log.orders.length, 1);
+  assert.deepEqual(
+    { isBuy: log.orders[0].isBuy, reduceOnly: log.orders[0].reduceOnly, tif: log.orders[0].tif, size: log.orders[0].size },
+    { isBuy: true, reduceOnly: true, tif: 'Ioc', size: '0.00771' },
+  );
+});
+
+test('onPriceUpdate: un long protegido sale con el precio por debajo de la salida', async () => {
+  const { log, hl } = recordingHl({
+    getPosition: async () => ({ szi: '0.00771', entryPx: '70000' }),
+    getAllMids: async () => ({ BTC: '69000' }),
+  });
+  const { service } = createService({ hlOverrides: hl });
+  const hedge = buildHedge({ status: 'open_protected', direction: 'long', entryPrice: 70000, exitPrice: 69000, entryOid: null, slOid: 333 });
+  service.hedges.set(hedge.id, hedge);
+
+  service.onPriceUpdate('BTC', 69000);
+  await settle();
+
+  assert.equal(hedge.status, 'closing');
+  assert.equal(log.orders[0].isBuy, false);
+});
+
+test('salida por WebSocket: aunque cancelar el SL falle cierra; sin posicion no ordena', async () => {
+  const { log, hl } = recordingHl({
+    cancelOrder: async () => { throw new Error('already filled'); },
+    getPosition: async () => null,
+  });
+  const { service } = createService({ hlOverrides: hl });
+  const hedge = buildHedge({ status: 'open_protected', entryOid: null, slOid: 333 });
+
+  await service._handleExitTrigger(hedge, 71500);
+
+  assert.equal(hedge.status, 'closing');
+  assert.equal(hedge.slOid, null);
+  assert.deepEqual(log.orders, []);
+});
+
+test('salida por WebSocket: si el cierre a mercado falla, queda en closing sin lanzar', async () => {
+  const { hl } = recordingHl({
+    getPosition: async () => OPEN_SHORT,
+    getAllMids: async () => ({ BTC: '71500' }),
+    placeOrder: async () => { throw new Error('rejected'); },
+  });
+  const { service } = createService({ hlOverrides: hl });
+  const hedge = buildHedge({ status: 'open_protected', entryOid: null, slOid: 333 });
+
+  await service._handleExitTrigger(hedge, 71500);
+
+  assert.equal(hedge.status, 'closing');
+  assert.equal(hedge.error, null);
+});
+
+test('salida por WebSocket: si el ciclo ya cambio cuando le toca el mutex, no hace nada', async () => {
+  const { log, hl } = recordingHl({ getPosition: async () => OPEN_SHORT });
+  const { service } = createService({ hlOverrides: hl });
+  const hedge = buildHedge({ status: 'closing', entryOid: null, slOid: 333 });
+
+  await service._handleExitTrigger(hedge, 71500);
+
+  assert.equal(hedge.status, 'closing');
+  assert.equal(hedge.slOid, 333);
+  assert.deepEqual(log.cancels, []);
+  assert.deepEqual(log.orders, []);
+});
+
+test('onPriceUpdate: un fallo del rescate deja la cobertura en error', async () => {
+  const { service, events } = createService();
+  service._reconcileTriggeredEntry = async () => { throw new Error('boom'); };
+  const hedge = buildHedge();
+  service.hedges.set(hedge.id, hedge);
+
+  service.onPriceUpdate('BTC', 69000);
+  await settle();
+
+  assert.equal(hedge.status, 'error');
+  assert.equal(hedge.error, 'boom');
+  assert.deepEqual(events.errors, ['boom']);
+});
+
+test('onPriceUpdate: varios ticks seguidos con la entrada cruzada mandan una sola IOC', async () => {
+  let openOrdersReads = 0;
+  const { log, hl } = recordingHl({
+    getOpenOrders: async () => { openOrdersReads += 1; return openOrdersReads === 1 ? [{ oid: 111 }] : []; },
+    getPosition: async () => null,
+    cancelOrder: async (_i, oid) => { log.cancels.push(Number(oid)); await new Promise((resolve) => setTimeout(resolve, 5)); },
+  });
+  const { service } = createService({ hlOverrides: hl });
+  service._ensureEntryConfig = async () => {};
+  service._recoverEntryFromExchange = async () => false;
+  const hedge = buildHedge();
+  service.hedges.set(hedge.id, hedge);
+
+  service.onPriceUpdate('BTC', 69900);
+  service.onPriceUpdate('BTC', 69850);
+  service.onPriceUpdate('BTC', 69800);
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  await settle();
+
+  assert.deepEqual(log.cancels, [111]);
+  assert.equal(log.orders.length, 1);
+  assert.equal(hedge.entryOid, 222);
+});
+
+// updateOpenHedgeExit y updateOpenHedgeDynamicAnchor: hoy son gemelos. Se fijan
+// los dos con los mismos casos para poder unirlos despues sin cambiar nada.
+
+const updateLevels = {
+  updateOpenHedgeExit: (service, id, exitPrice) => service.updateOpenHedgeExit(id, exitPrice),
+  updateOpenHedgeDynamicAnchor: (service, id, exitPrice) => service.updateOpenHedgeDynamicAnchor(id, {
+    dynamicAnchorPrice: 70000, exitPrice, label: 'nuevo',
+  }),
+};
+
+for (const [name, update] of Object.entries(updateLevels)) {
+  test(`${name}: en un hedge sin posicion abierta solo cambia el nivel, no toca el SL`, async () => {
+    const { log, hl } = recordingHl();
+    const { service, events } = createService({ hlOverrides: hl });
+    let ensured = 0;
+    service._ensureStopLoss = async () => { ensured += 1; };
+    const hedge = buildHedge({ status: 'entry_pending', slOid: 333, error: 'viejo' });
+    service.hedges.set(hedge.id, hedge);
+
+    const result = await update(service, hedge.id, 71500);
+
+    assert.equal(result, hedge);
+    assert.equal(hedge.exitPrice, 71500);
+    assert.equal(hedge.status, 'entry_pending');
+    assert.equal(hedge.slOid, 333);
+    assert.equal(hedge.error, null);
+    assert.equal(ensured, 0);
+    assert.deepEqual(log.cancels, []);
+    assert.equal(events.updated, 1);
+  });
+
+  test(`${name}: con posicion cancela el SL viejo y pone el nuevo`, async () => {
+    const { log, hl } = recordingHl({ getPosition: async () => OPEN_SHORT, getOpenOrders: async () => [] });
+    const { service } = createService({ hlOverrides: hl });
+    service._ensureEntryConfig = async () => {};
+    const statusesSeen = [];
+    service.notifier.updated = (h) => statusesSeen.push(h.status);
+    const hedge = buildHedge({ status: 'open_protected', entryOid: null, slOid: 333, slPlacedAt: 1, positionSize: 0.00771 });
+    service.hedges.set(hedge.id, hedge);
+    service.hl.placeSL = async (order) => { log.sls.push(order); return 444; };
+
+    await update(service, hedge.id, 71500);
+
+    assert.deepEqual(log.cancels, [333]);
+    assert.equal(log.sls.length, 1);
+    assert.equal(log.sls[0].triggerPx, '71500');
+    assert.equal(hedge.slOid, 444);
+    assert.equal(hedge.status, 'open_protected');
+    assert.deepEqual(statusesSeen, ['entry_filled_pending_sl', 'open_protected']);
+  });
+
+  test(`${name}: si no puede cancelar el SL viejo falla sin poner otro`, async () => {
+    const { log, hl } = recordingHl({ cancelOrder: async () => { throw new Error('rate limited'); } });
+    const { service } = createService({ hlOverrides: hl });
+    service._ensureEntryConfig = async () => {};
+    const hedge = buildHedge({ status: 'open_protected', entryOid: null, slOid: 333 });
+    service.hedges.set(hedge.id, hedge);
+
+    await assert.rejects(update(service, hedge.id, 71500), /No se pudo cancelar el stop actual: rate limited/);
+
+    assert.equal(hedge.slOid, 333);
+    assert.equal(hedge.status, 'open_protected');
+    assert.deepEqual(log.sls, []);
+    // Comportamiento actual: el nivel en memoria ya es el nuevo aunque el SL del
+    // exchange siga en el viejo (y no se guarda).
+    assert.equal(hedge.exitPrice, 71500);
+  });
+
+  test(`${name}: un nivel invalido se rechaza antes de tocar nada`, async () => {
+    const { log, hl } = recordingHl();
+    const { service } = createService({ hlOverrides: hl });
+    const hedge = buildHedge({ status: 'open_protected', entryOid: null, slOid: 333 });
+    service.hedges.set(hedge.id, hedge);
+
+    await assert.rejects(update(service, hedge.id, 69000), /exitPrice debe ser mayor/);
+
+    assert.equal(hedge.exitPrice, 71000);
+    assert.deepEqual(log.cancels, []);
+  });
+}
+
+test.todo('updateOpenHedgeExit/DynamicAnchor: si cancelar el SL viejo falla, el nivel en memoria deberia seguir siendo el del SL vivo');
