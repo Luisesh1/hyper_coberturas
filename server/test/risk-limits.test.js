@@ -95,6 +95,17 @@ test('lo abierto de la posición', () => {
 
 // ── El bot ───────────────────────────────────────────────────────────────────
 
+/**
+ * Las pruebas del día con el bot en marcha, a las 12:30 UTC de hoy: necesitan velas de
+ * hoy ya cerradas, y en la primera hora tras las 00:00 UTC no las hay. Solo se fija
+ * Date; los temporizadores siguen siendo los de verdad. Devuelve las 00:00 de ese día.
+ */
+function middayToday(t) {
+  const today = dayStartOf(Date.now());
+  t.mock.timers.enable({ apis: ['Date'], now: today + (12.5 * HOUR_MS) });
+  return today;
+}
+
 const PARITY = { execution_profile: 'parity', leverage: 3, max_size_usd: 1_000, max_leverage: 3, max_daily_loss_usd: 50 };
 const parse = (value) => (typeof value === 'string' ? JSON.parse(value) : value);
 const runsOf = (harness) => harness.runs.map((row) => ({ ...row, details: parse(row.details_json) }));
@@ -118,7 +129,7 @@ function useLedger(t, harness, { realized = () => 0, fills = [] } = {}) {
 test('pérdida diaria superada con una posición abierta: deja de abrir y avisa, pero mantiene el SL y puede cerrar', async (t) => {
   const exchange = createFakeExchange({ mid: 2000 });
   const signals = ['long', 'hold', 'close', 'long', 'long'];
-  const today = dayStartOf(Date.now());
+  const today = middayToday(t);
   const harness = createBotHarness(t, {
     exchange,
     row: { ...PARITY, stop_loss_pct: 10, day_start_equity: 0, day_start_at: today },
@@ -148,7 +159,7 @@ test('pérdida diaria superada con una posición abierta: deja de abrir y avisa,
 });
 
 test('cambio de día UTC con la posición abierta: la pérdida se mide desde el valor de las 00:00', async (t) => {
-  const today = dayStartOf(Date.now());
+  const today = middayToday(t);
   // Abrió ayer a 2000; el valor de partida guardado es de ayer.
   const exchange = createFakeExchange({ mid: 1900, position: { side: 'long', qty: 0.5, entryPx: 2000 } });
   const managed = { side: 'long', size: 0.5, openedSize: 0.5, entryPrice: 2000, openedAt: today - (5 * HOUR_MS), entryCandle: today - (5 * HOUR_MS) };
@@ -175,7 +186,7 @@ test('cambio de día UTC con la posición abierta: la pérdida se mide desde el 
 
 /** Un largo de 0,5 abierto ayer a 2000 que sigue abierto; el valor de partida guardado es de ayer. */
 function heldSinceYesterday(t, { midnightClose, mid, signals, row = {}, exchangePosition = { side: 'long', qty: 0.5, entryPx: 2000 } }) {
-  const today = dayStartOf(Date.now());
+  const today = middayToday(t);
   const exchange = createFakeExchange({ mid, position: exchangePosition });
   const managed = { side: 'long', size: 0.5, openedSize: 0.5, entryPrice: 2000, openedAt: today - (5 * HOUR_MS), entryCandle: today - (5 * HOUR_MS) };
   const harness = createBotHarness(t, {
@@ -236,7 +247,7 @@ for (const [name, skip] of [
 }
 
 test('lo cerrado hoy de una posición de ayer cuenta desde las 00:00: el ejemplo de la revisión, reducido a la mitad', async (t) => {
-  const today = dayStartOf(Date.now());
+  const today = middayToday(t);
   // Largo de 2 desde 1000; a las 00:00, 1100 (+200). Hoy se redujo 1 a 1050 (+50 cerrado). Ahora 1050.
   const exchange = createFakeExchange({ mid: 1050, position: { side: 'long', qty: 1, entryPx: 1000 } });
   exchange.state.mark = 1050;
@@ -260,7 +271,7 @@ test('lo cerrado hoy de una posición de ayer cuenta desde las 00:00: el ejemplo
 });
 
 test('una posición de ayer cerrada hoy por SL/TP con menos de lo que valía a las 00:00: no vuelve a entrar', async (t) => {
-  const today = dayStartOf(Date.now());
+  const today = middayToday(t);
   // Largo de 0,5 desde 2000: +50 a las 00:00 (2100); el TP lo cerró hoy a 2050 (+25). Plano. Máxima: 20.
   const exchange = createFakeExchange({ mid: 2050 });
   const harness = createBotHarness(t, {
@@ -303,7 +314,7 @@ test('la pérdida diaria no se puede medir con velas de más de un día', () => 
 });
 
 test('un SL ejecutado cuya ejecución aún no consta: lo registrado es más de lo que se ve, no se sabe la pérdida y no vuelve a entrar', async (t) => {
-  const today = dayStartOf(Date.now());
+  const today = middayToday(t);
   // El bot registró 0,5 en largo, pero el exchange ya no tiene nada y bot_fills aún no trae la salida.
   const exchange = createFakeExchange({ mid: 1800 });
   const managed = { side: 'long', size: 0.5, openedSize: 0.5, entryPrice: 2000, openedAt: today + 1, entryCandle: today + 1 };
@@ -321,7 +332,7 @@ test('un SL ejecutado cuya ejecución aún no consta: lo registrado es más de l
 });
 
 test('el mismo caso sin cambio de día: con el valor de partida de hoy en 0, no abre', async (t) => {
-  const today = dayStartOf(Date.now());
+  const today = middayToday(t);
   const exchange = createFakeExchange({ mid: 1890, position: { side: 'long', qty: 0.5, entryPx: 2000 } });
   const managed = { side: 'long', size: 0.5, openedSize: 0.5, entryPrice: 2000, openedAt: today + 1, entryCandle: today + 1 };
   const harness = createBotHarness(t, {
