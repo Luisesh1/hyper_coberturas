@@ -160,3 +160,34 @@ test('redespliegues por usuario: aislados, con conflicto claro, hash del mint y 
   // Orquestador sin protección ligada: no hay hedge que cerrar.
   assert.equal(await repoModule.abandonEffect({ userId: other, ...where }, scoped), 'none');
 });
+
+// Revisión 3 (m-B): el piso va en su propia migración. Una base que ya corrió
+// el 080 publicado (sin la columna) la recibe con el 081, y 079-081 se pueden
+// repetir sin errores.
+test('una base que ya corrió el 080 recibe mint_token_floor con el 081, y 079-081 se repiten', { skip }, async (t) => {
+  const { Pool } = require('pg');
+  const schema = `redeploy_mig_${process.pid}_${Date.now()}`;
+  const admin = new Pool({ connectionString: DATABASE_URL });
+  await admin.query(`CREATE SCHEMA ${schema}`);
+  await admin.end();
+  const scoped = new Pool({ connectionString: DATABASE_URL, options: `-c search_path=${schema}` });
+  t.after(async () => {
+    await scoped.query(`DROP SCHEMA ${schema} CASCADE`);
+    await scoped.end();
+  });
+  const dir = path.join(__dirname, '../src/db/migrations');
+  const files = fs.readdirSync(dir).filter((name) => /^\d+_.*\.sql$/.test(name)).sort();
+  const run = (f) => scoped.query(fs.readFileSync(path.join(dir, f), 'utf8'));
+  const columns = async () => (await scoped.query(
+    `SELECT column_name FROM information_schema.columns WHERE table_schema = $1 AND table_name = 'lp_redeploys'`, [schema]
+  )).rows.map((r) => r.column_name);
+
+  for (const f of files.filter((name) => Number(name.slice(0, 3)) <= 80)) await run(f);
+  assert.ok(!(await columns()).includes('mint_token_floor'), 'el 080 publicado no trae la columna');
+  const floorMigration = files.find((name) => name.startsWith('081_'));
+  assert.ok(floorMigration, 'falta la migración 081');
+  for (const f of files.filter((name) => Number(name.slice(0, 3)) > 80)) await run(f);
+  assert.ok((await columns()).includes('mint_token_floor'));
+  for (const f of files.filter((name) => /^(079|080|081)_/.test(name))) await run(f);
+  assert.ok((await columns()).includes('mint_token_floor'));
+});
