@@ -743,6 +743,7 @@ const evaluateMethods = {
       nextState.nextEligibleAttemptAt = null;
       nextState.cooldownReason = null;
       nextState.lastMissingDetectedAt = Date.now();
+      Object.assign(nextState, this._positionUnreadableNotice(activeProtection, strategyState, positionObservation, { context: 'evaluation' }));
 
       this.logger.warn?.('delta_neutral_position_gap_unconfirmed', {
         protectionId: activeProtection.id,

@@ -532,6 +532,28 @@ class ProtectedPoolDeltaNeutralService {
     ) || 0, 0);
     const first = await this._readPositionAttempt(hl, protection, 'primary');
     const firstActualQty = this._extractShortQty(first.position);
+    // Una lectura que falla no dice nada de la posicion: nunca cuenta como "no
+    // hay posicion" (contarla dejaba la fila inactiva con el short abierto).
+    // Sin ninguna lectura buena, la posicion es desconocida: se mantiene la
+    // ultima cantidad conocida, el contador de ausencias no avanza y quien
+    // llama espera (no opera ni desactiva).
+    const unknownPosition = (attempts, error) => ({
+      position: null,
+      rawPosition: null,
+      actualQtyRaw: 0,
+      effectiveActualQty: fallbackActualQty,
+      positionObserved: false,
+      positionUnknown: true,
+      positionMissingUnconfirmed: true,
+      positionMissingConfirmed: false,
+      positionMissingSince: strategyState?.positionMissingSince ?? null,
+      positionMissingConsecutiveCount: Number(strategyState?.positionMissingConsecutiveCount || 0),
+      lastPositionReadAt: strategyState?.lastPositionReadAt ?? null,
+      lastPositionReadSource: 'position_read_failed',
+      readCount: attempts,
+      readError: error?.message || String(error),
+      fallbackActualQty,
+    });
 
     if (first.position) {
       return {
@@ -547,6 +569,27 @@ class ProtectedPoolDeltaNeutralService {
         lastPositionReadAt: now,
         lastPositionReadSource: firstActualQty > 0 ? 'short_position' : 'non_short_position',
         readCount: 1,
+        fallbackActualQty,
+      };
+    }
+
+    if (first.error) {
+      const retried = await this._readPositionAttempt(hl, protection, 'retry');
+      if (!retried.position) return unknownPosition(2, retried.error || first.error);
+      const retriedQty = this._extractShortQty(retried.position);
+      return {
+        position: retried.position,
+        rawPosition: retried.position,
+        actualQtyRaw: retriedQty,
+        effectiveActualQty: retriedQty,
+        positionObserved: true,
+        positionMissingUnconfirmed: false,
+        positionMissingConfirmed: false,
+        positionMissingSince: null,
+        positionMissingConsecutiveCount: 0,
+        lastPositionReadAt: now,
+        lastPositionReadSource: retriedQty > 0 ? 'retry_short_position' : 'retry_non_short_position',
+        readCount: 2,
         fallbackActualQty,
       };
     }
@@ -598,6 +641,8 @@ class ProtectedPoolDeltaNeutralService {
       };
     }
 
+    if (second.error) return unknownPosition(2, second.error);
+
     const consecutiveMissing = priorMissingCount + 1;
     const positionMissingConfirmed = consecutiveMissing >= POSITION_MISSING_CONFIRMATION_COUNT
       || forceReason === 'restart_reconcile';
@@ -617,6 +662,33 @@ class ProtectedPoolDeltaNeutralService {
       fallbackActualQty,
       missingHints,
     };
+  }
+
+  /**
+   * Posicion ilegible: log y aviso como los demas bloqueos, como mucho uno por
+   * intervalo (la marca va en el estado, asi que tambien tras un reinicio).
+   * Devuelve los campos a guardar en el estado.
+   */
+  _positionUnreadableNotice(protection, strategyState, observation, { context } = {}) {
+    if (!observation?.positionUnknown) return {};
+    const now = Date.now();
+    const last = Number(strategyState?.positionUnreadableNotifiedAt || 0);
+    if (last && (now - last) < BLOCK_NOTIFICATION_THROTTLE_MS) return { positionUnreadableNotifiedAt: last };
+    this.logger.warn('delta_neutral_position_unreadable', {
+      protectionId: protection.id,
+      accountId: protection.accountId,
+      asset: protection.inferredAsset,
+      context,
+      lastKnownQty: observation.fallbackActualQty,
+      error: observation.readError,
+    });
+    this._notifyBlock(protection, {
+      blockType: 'position_unreadable',
+      reason: 'position_read_failed',
+      detail: `No se pudo leer la posición en Hyperliquid (${observation.readError}); se reintenta sin operar.`,
+      extra: { context },
+    }).catch(() => {});
+    return { positionUnreadableNotifiedAt: now };
   }
 
   async _notifyBlock(protection, { blockType, reason, detail, extra = {} }) {
@@ -1749,12 +1821,23 @@ class ProtectedPoolDeltaNeutralService {
         forceReason: 'deactivation',
       }).catch((err) => {
         logger.warn('observeHedgePosition failed in deactivation', { poolId: protection.id, asset: protection.inferredAsset, error: err.message });
-        return null;
+        // Sin observacion la posicion es desconocida, no "cerrada".
+        return {
+          positionUnknown: true,
+          positionMissingUnconfirmed: true,
+          positionMissingSince: strategyState.positionMissingSince ?? null,
+          positionMissingConsecutiveCount: Number(strategyState.positionMissingConsecutiveCount || 0),
+          lastPositionReadAt: strategyState.lastPositionReadAt ?? null,
+          lastPositionReadSource: 'position_read_failed',
+          readError: err.message,
+          fallbackActualQty: Number(strategyState.lastActualQty || 0),
+        };
       });
       if (observation?.positionMissingUnconfirmed) {
-        // Lectura no confirmada: no desactivamos; reintentamos en el siguiente tick.
-        // Se guarda el contador de lecturas sin posicion: sin el, cada reintento
-        // volvia a ser la "primera" lectura y la desactivacion no confirmaba nunca.
+        // Lectura no confirmada o imposible: no desactivamos; reintentamos en el
+        // siguiente tick. Se guarda el contador de lecturas sin posicion: sin el,
+        // cada reintento volvia a ser la "primera" lectura y la desactivacion no
+        // confirmaba nunca. Un fallo de lectura no lo hace avanzar.
         const nextState = {
           ...strategyState,
           status: 'deactivation_pending',
@@ -1762,7 +1845,10 @@ class ProtectedPoolDeltaNeutralService {
           positionMissingConsecutiveCount: observation.positionMissingConsecutiveCount,
           lastPositionReadAt: observation.lastPositionReadAt,
           lastPositionReadSource: observation.lastPositionReadSource,
-          lastError: 'Lectura de posición no confirmada; se reintenta cierre antes de desactivar.',
+          lastError: observation.positionUnknown
+            ? 'No se pudo leer la posición en Hyperliquid; no se desactiva hasta poder comprobar que el short está cerrado.'
+            : 'Lectura de posición no confirmada; se reintenta cierre antes de desactivar.',
+          ...this._positionUnreadableNotice(protection, strategyState, observation, { context: 'deactivation' }),
         };
         await this.repo.updateStrategyState(protection.userId, protection.id, { strategyState: nextState });
         return nextState;
