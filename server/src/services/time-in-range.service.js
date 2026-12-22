@@ -1,18 +1,6 @@
 const marketDataService = require('./market-data.service');
 
-const STABLE_SYMBOLS = new Set([
-  'USDC',
-  'USDC.E',
-  'USDBC',
-  'USDT',
-  'USDT0',
-  'USD₮0',
-  'DAI',
-  'LUSD',
-  'FDUSD',
-  'USDE',
-  'USDG',
-]);
+const { STABLE_SYMBOLS } = require('./delta-neutral-math.service');
 
 const WRAPPED_TOKEN_EQUIVALENTS = new Map([
   ['WBTC', 'BTC'],

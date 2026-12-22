@@ -1,3 +1,6 @@
+// La lista de estables del servidor: precios de Uniswap y tiempo en rango la
+// importan de aqui. El cliente tiene una copia en
+// client/src/pages/LpOrchestrator/components/usdQuotedPool.js.
 const STABLE_SYMBOLS = new Set([
   'USDC',
   'USDC.E',
@@ -10,6 +13,9 @@ const STABLE_SYMBOLS = new Set([
   'FDUSD',
   'USDE',
   'USDG',
+  'USDS',
+  'PYUSD',
+  'GHO',
 ]);
 
 const WRAPPED_TOKEN_EQUIVALENTS = new Map([
@@ -165,6 +171,79 @@ function getCurrentVolatilePriceUsd(snapshot, orientation) {
     : 1 / currentPrice;
 }
 
+/**
+ * Rango y precio del pool en USD por unidad del volatil, como cotiza
+ * Hyperliquid. El pool cotiza token1 por token0: con el estable como token0 eso
+ * es volatil por estable, asi que se invierte (`getCurrentVolatilePriceUsd`) y
+ * los bordes se cruzan: el inferior en USD es 1 / el superior del pool. Con el
+ * estable como token1, o sin orientacion stable/volatil, devuelve los precios
+ * tal cual.
+ */
+// El snapshot del LP redondea los precios del pool a 6 decimales: con el
+// estable como token0 y un volatil caro (BTC, ~0.00001 por USDC) eso se come
+// el rango. Si la fila trae los ticks, el precio sale de ahi a precision
+// completa, siempre que redondeado sea el mismo precio que la fila guarda
+// (si no, la fila y los ticks no hablan del mismo rango y manda la fila).
+function poolPriceAtFullPrecision(pool, tickKey, priceKey) {
+  const stored = pool?.[priceKey];
+  const snapshot = pool?.poolSnapshot || {};
+  const tick = Number(pool?.[tickKey] ?? snapshot[tickKey]);
+  const decimals0 = Number(pool?.token0?.decimals ?? snapshot.token0?.decimals);
+  const decimals1 = Number(pool?.token1?.decimals ?? snapshot.token1?.decimals);
+  if (stored == null || !Number.isInteger(tick) || !Number.isInteger(decimals0) || !Number.isInteger(decimals1)) {
+    return stored;
+  }
+  const exact = Math.pow(1.0001, tick) * Math.pow(10, decimals0 - decimals1);
+  return Number.isFinite(exact) && exact > 0 && compactNumber(exact, 6) === Number(stored) ? exact : stored;
+}
+
+function toVolatileUsdRange(pool) {
+  const orientation = resolveDeltaNeutralOrientation(pool);
+  const lower = poolPriceAtFullPrecision(pool, 'tickLower', 'rangeLowerPrice');
+  const upper = poolPriceAtFullPrecision(pool, 'tickUpper', 'rangeUpperPrice');
+  const current = poolPriceAtFullPrecision(pool, 'currentTick', 'priceCurrent');
+  if (!orientation.eligible || orientation.volatileTokenIndex === 0) {
+    return {
+      rangeLowerPrice: lower,
+      rangeUpperPrice: upper,
+      priceCurrent: current,
+    };
+  }
+  const toUsd = (price) => getCurrentVolatilePriceUsd({ priceCurrent: price }, orientation);
+  return {
+    rangeLowerPrice: toUsd(upper),
+    rangeUpperPrice: toUsd(lower),
+    priceCurrent: current == null ? current : toUsd(current),
+  };
+}
+
+// Orden en que una proteccion estatica/dinamica guardo los precios de sus
+// coberturas. 'volatile_usd': USD por unidad del volatil, como cotiza
+// Hyperliquid. Las filas anteriores no lo guardaban (null).
+const HEDGE_PRICE_ORIENTATION_VOLATILE_USD = 'volatile_usd';
+
+/**
+ * Rango en USD del volatil con el que se pueden mover las coberturas de la
+ * fila, o null si no se puede saber en que orden se guardaron sus precios.
+ * Sin orden guardado solo se fia del estable como token1: ahi el orden del
+ * pool ya es USD, y asi lo guardaba el codigo anterior.
+ */
+function resolveHedgePriceRange(protection) {
+  const orientation = resolveDeltaNeutralOrientation(protection);
+  if (!orientation.eligible) return null;
+  const stored = protection?.hedgePriceOrientation ?? null;
+  if (stored === HEDGE_PRICE_ORIENTATION_VOLATILE_USD) return toVolatileUsdRange(protection);
+  if (stored === null && orientation.volatileTokenIndex === 0) {
+    // Fila anterior: sus disparos salieron de estos mismos precios redondeados.
+    return {
+      rangeLowerPrice: protection.rangeLowerPrice,
+      rangeUpperPrice: protection.rangeUpperPrice,
+      priceCurrent: protection.priceCurrent,
+    };
+  }
+  return null;
+}
+
 function quotePriceFromVolatileUsd(volatilePriceUsd, orientation) {
   const price = Number(volatilePriceUsd);
   if (!Number.isFinite(price) || price <= 0) return null;
@@ -316,6 +395,7 @@ function networkSentinelIntervalMs(network) {
 }
 
 module.exports = {
+  STABLE_SYMBOLS,
   asFiniteNumber,
   buildSyntheticLpState,
   calculatePoolValueAtPrice,
@@ -327,4 +407,7 @@ module.exports = {
   normalizeSymbol,
   quotePriceFromVolatileUsd,
   resolveDeltaNeutralOrientation,
+  toVolatileUsdRange,
+  resolveHedgePriceRange,
+  HEDGE_PRICE_ORIENTATION_VOLATILE_USD,
 };

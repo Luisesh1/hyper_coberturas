@@ -1,4 +1,5 @@
 const { ethers } = require('ethers');
+const config = require('../config');
 const db = require('../db');
 const hedgeRegistry = require('./hedge.registry');
 const marketService = require('./market.service');
@@ -9,9 +10,10 @@ const protectedPoolRepository = require('../repositories/protected-uniswap-pool.
 const logger = require('./logger.service');
 const timeInRangeService = require('./time-in-range.service');
 const { formatPrice } = require('../utils/format');
-const { ValidationError, NotFoundError } = require('../errors/app-error');
+const { AppError, ValidationError, NotFoundError, ExternalServiceError } = require('../errors/app-error');
 const protectedPoolDeltaNeutralService = require('./protected-pool-delta-neutral.service');
 const { getTradingService } = require('./trading.factory');
+const { SUPPORTED_NETWORKS } = require('./uniswap/networks');
 const {
   computeInitialTerminalQty,
 } = require('./protected-pool-delta-neutral/terminal-range');
@@ -31,6 +33,8 @@ const {
 const {
   computeDeltaNeutralMetrics,
   resolveDeltaNeutralOrientation,
+  toVolatileUsdRange,
+  HEDGE_PRICE_ORIENTATION_VOLATILE_USD,
 } = require('./delta-neutral-math.service');
 const {
   computeSnapshotHash,
@@ -857,6 +861,31 @@ function normalizeTwapMinNotionalUsd(value) {
   return parsed;
 }
 
+/**
+ * Una sola proteccion activa por cuenta y activo, sea del modo que sea: todas
+ * cubren con la misma posicion de Hyperliquid (una por activo y cuenta), y
+ * cancelar una normal o dinamica cierra cualquier posicion del activo.
+ */
+async function assertNoActiveProtectionOnAsset(repository, userId, { accountId, asset, excludeId = null }) {
+  // Sin poder leerlas no se crea a ciegas. 409 y no 5xx: en produccion el
+  // texto de un 5xx se oculta, y la persona tiene que saber que puede reintentar.
+  const activeForUser = await repository.listActiveByUser(userId).catch((err) => {
+    throw new AppError(
+      'No se pudieron comprobar las demás protecciones de esta cuenta; no se ha creado nada. Vuelve a intentarlo en un momento.',
+      { status: 409, code: 'PROTECTION_CHECK_UNAVAILABLE', cause: err },
+    );
+  });
+  const conflict = activeForUser.find((item) => (
+    Number(item.accountId) === Number(accountId)
+    && String(item.inferredAsset || '').toUpperCase() === String(asset || '').toUpperCase()
+    && item.status === 'active'
+    && item.id !== excludeId
+  ));
+  if (conflict) {
+    throw new ValidationError(`Ya existe otra proteccion activa en ${asset} para esta cuenta.`);
+  }
+}
+
 async function createDeltaNeutralProtectedPool({
   userId,
   snapshot,
@@ -973,16 +1002,11 @@ async function createDeltaNeutralProtectedPool({
     throw new ValidationError('Este pool ya tiene una proteccion activa');
   }
 
-  const activeForUser = await repository.listActiveByUser(userId).catch(() => []);
-  const assetConflict = activeForUser.find((item) => (
-    Number(item.accountId) === Number(account.id)
-    && String(item.inferredAsset || '').toUpperCase() === String(candidate.deltaNeutralAsset || '').toUpperCase()
-    && item.status === 'active'
-    && item.id !== existing?.id
-  ));
-  if (assetConflict) {
-    throw new ValidationError(`Ya existe otra proteccion activa en ${candidate.deltaNeutralAsset} para esta cuenta.`);
-  }
+  await assertNoActiveProtectionOnAsset(repository, userId, {
+    accountId: account.id,
+    asset: candidate.deltaNeutralAsset,
+    excludeId: existing?.id,
+  });
 
   const createdAt = Date.now();
   const snapshotMeta = buildSnapshotMetadata(snapshot, {
@@ -1203,6 +1227,13 @@ async function createProtectedPool({
   creationOperationId,
 }, deps = {}) {
   const snapshot = normalizePoolSnapshot(pool);
+  // Un LP de testnet se valora con precios de testnet: nunca puede mover dinero
+  // real en Hyperliquid. Al reves (LP real, Hyperliquid testnet) no arriesga nada.
+  const lpOnTestnet = SUPPORTED_NETWORKS[String(snapshot.network || '').toLowerCase()]?.isTestnet === true;
+  const hyperliquidIsTestnet = deps.hyperliquidIsTestnet ?? config.hyperliquid.isTestnet;
+  if (lpOnTestnet && !hyperliquidIsTestnet) {
+    throw new ValidationError('Este LP está en una testnet y Hyperliquid opera en la red principal: no se puede proteger con dinero real.');
+  }
   const candidate = await buildProtectionCandidate(snapshot, deps);
 
   if (!candidate.eligible || !candidate.inferredAsset || !candidate.maxLeverage) {
@@ -1258,15 +1289,38 @@ async function createProtectedPool({
     breakoutConfirmDurationSec,
     normalizedProtectionMode
   );
+  // Los disparos van a Hyperliquid, que cotiza en USD por unidad del volatil;
+  // el rango del pool puede estar al reves (estable como token0). La fila sigue
+  // guardando el rango del pool, como el resto de modos.
+  // Sin un estable y un volatil no hay forma de pasar el rango a USD.
+  const priceOrientation = resolveDeltaNeutralOrientation(snapshot);
+  if (!priceOrientation.eligible) {
+    throw new ValidationError(`No se puede proteger este pool en modo ${normalizedProtectionMode}: ${priceOrientation.reason}`);
+  }
+  const hedgeRange = { ...snapshot, ...toVolatileUsdRange(snapshot) };
+  // Los disparos se redondean a 5 cifras al enviarlos: el rango tiene que
+  // seguir teniendo dos bordes distintos y, con el LP en rango, el mid de
+  // Hyperliquid entre los dos (si no, un disparo salta nada mas crearse).
+  if (!(hedgeRange.rangeLowerPrice < hedgeRange.rangeUpperPrice)
+    || formatPrice(hedgeRange.rangeLowerPrice) === formatPrice(hedgeRange.rangeUpperPrice)) {
+    throw new ValidationError('El rango del pool en USD no tiene dos bordes distintos; no se pueden colocar los disparos');
+  }
+  if (snapshot.inRange
+    && !(hedgeRange.rangeLowerPrice < candidate.midPrice && candidate.midPrice < hedgeRange.rangeUpperPrice)) {
+    throw new ValidationError(
+      `El precio de ${candidate.inferredAsset} en Hyperliquid (${candidate.midPrice}) esta fuera del rango en USD `
+      + `(${formatPrice(hedgeRange.rangeLowerPrice)}-${formatPrice(hedgeRange.rangeUpperPrice)}): un disparo ya estaria cruzado`
+    );
+  }
   validateDynamicSpacing({
-    rangeLowerPrice: snapshot.rangeLowerPrice,
-    rangeUpperPrice: snapshot.rangeUpperPrice,
+    rangeLowerPrice: hedgeRange.rangeLowerPrice,
+    rangeUpperPrice: hedgeRange.rangeUpperPrice,
     stopLossDifferencePct: normalizedStopLossDifferencePct,
     reentryBufferPct: normalizedReentryBufferPct,
     protectionMode: normalizedProtectionMode,
   });
   const { downsideExitPrice, upsideExitPrice } = buildStopLossExitPrices(
-    snapshot,
+    hedgeRange,
     normalizedStopLossDifferencePct
   );
   const hedgeSize = normalizedNotionalUsd / candidate.midPrice;
@@ -1292,12 +1346,17 @@ async function createProtectedPool({
   if (existing?.status === 'active') {
     throw new ValidationError('Este pool ya tiene una proteccion activa');
   }
+  await assertNoActiveProtectionOnAsset(repository, userId, {
+    accountId: account.id,
+    asset: candidate.inferredAsset,
+    excludeId: existing?.id,
+  });
 
   const hedgeSvc = await (deps.hedgeRegistry || hedgeRegistry).getOrCreate(userId, account.id);
   hedgeSvc.validateCreateRequest({
     asset: candidate.inferredAsset,
     direction: 'short',
-    entryPrice: snapshot.rangeLowerPrice,
+    entryPrice: hedgeRange.rangeLowerPrice,
     exitPrice: downsideExitPrice,
     size: hedgeSize,
     leverage: normalizedLeverage,
@@ -1305,7 +1364,7 @@ async function createProtectedPool({
   hedgeSvc.validateCreateRequest({
     asset: candidate.inferredAsset,
     direction: 'long',
-    entryPrice: snapshot.rangeUpperPrice,
+    entryPrice: hedgeRange.rangeUpperPrice,
     exitPrice: upsideExitPrice,
     size: hedgeSize,
     leverage: normalizedLeverage,
@@ -1313,7 +1372,7 @@ async function createProtectedPool({
 
   const createdAt = Date.now();
   const dynamicState = normalizedProtectionMode === 'dynamic'
-    ? buildInitialDynamicState(snapshot, {
+    ? buildInitialDynamicState(hedgeRange, {
         reentryBufferPct: normalizedReentryBufferPct,
         breakoutConfirmDistancePct: normalizedBreakoutConfirmDistancePct,
         breakoutConfirmDurationSec: normalizedBreakoutConfirmDurationSec,
@@ -1348,6 +1407,8 @@ async function createProtectedPool({
     breakoutConfirmDistancePct: normalizedBreakoutConfirmDistancePct,
     breakoutConfirmDurationSec: normalizedBreakoutConfirmDurationSec,
     dynamicState,
+    // Los disparos de las coberturas se guardan en USD del volatil.
+    hedgePriceOrientation: HEDGE_PRICE_ORIENTATION_VOLATILE_USD,
     valueMode: 'usd',
     leverage: normalizedLeverage,
     marginMode: 'isolated',
@@ -1452,7 +1513,7 @@ async function createProtectedPool({
     downside = await hedgeSvc.createHedge({
       asset: candidate.inferredAsset,
       direction: 'short',
-      entryPrice: snapshot.rangeLowerPrice,
+      entryPrice: hedgeRange.rangeLowerPrice,
       exitPrice: downsideExitPrice,
       size: hedgeSize,
       leverage: normalizedLeverage,
@@ -1464,7 +1525,7 @@ async function createProtectedPool({
     await hedgeSvc.createHedge({
       asset: candidate.inferredAsset,
       direction: 'long',
-      entryPrice: snapshot.rangeUpperPrice,
+      entryPrice: hedgeRange.rangeUpperPrice,
       exitPrice: upsideExitPrice,
       size: hedgeSize,
       leverage: normalizedLeverage,
@@ -1518,9 +1579,20 @@ async function deactivateProtectedPool(userId, protectionId, deps = {}) {
   const hedgeSvc = await (deps.hedgeRegistry || hedgeRegistry).getOrCreate(userId, protection.accountId);
   const linkedHedges = [protection.hedges.downside, protection.hedges.upside].filter(Boolean);
 
+  const stillArmed = [];
   for (const hedge of linkedHedges) {
     if (!ACTIVE_HEDGE_STATUSES.has(hedge.status)) continue;
-    await hedgeSvc.cancelHedge(hedge.id);
+    const result = await hedgeSvc.cancelHedge(hedge.id);
+    if (ACTIVE_HEDGE_STATUSES.has(result?.status)) stillArmed.push(hedge.id);
+  }
+  // Sin confirmar que no queda orden ni posicion en Hyperliquid, la proteccion
+  // sigue activa y vinculada: cada cobertura queda en `cancel_pending`, que el
+  // monitor reintenta, y la desactivacion se repite (ver el refresco).
+  if (stillArmed.length) {
+    throw new ExternalServiceError(
+      `No se pudo confirmar la cancelación de las coberturas ${stillArmed.join(', ')} en Hyperliquid; la protección sigue activa y se reintenta.`,
+      { hedgeIds: stillArmed },
+    );
   }
 
   const deactivatedAt = Date.now();

@@ -132,7 +132,8 @@ router.post('/protected-pools', validate(createProtectedPoolSchema), asyncHandle
 router.post('/protected-pools/:id/deactivate', asyncHandler(async (req, res) => {
   const id = requireIntParam(req, 'id');
   const data = await uniswapProtectionService.deactivateProtectedPool(req.user.userId, id);
-  res.json({ success: true, data });
+  // 202: pedida y guardada; se cumple en cuanto acabe la evaluacion en curso.
+  res.status(data?.deactivation?.state === 'requested' ? 202 : 200).json({ success: true, data });
 }));
 
 /**
@@ -152,7 +153,7 @@ router.post('/protected-pools/:id/force-close-hedge', asyncHandler(async (req, r
     return res.status(400).json({ success: false, error: 'force-close-hedge solo aplica a protecciones delta_neutral' });
   }
   const result = await protectedPoolDeltaNeutralService.forceCloseHedge(protection);
-  res.json({ success: true, data: result });
+  res.status(result?.deactivation?.state === 'requested' ? 202 : 200).json({ success: true, data: result });
 }));
 
 // --- Smart Pool Creation -------------------------------------------------------

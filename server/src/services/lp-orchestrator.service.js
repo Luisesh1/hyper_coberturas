@@ -24,7 +24,7 @@ const protectedPoolDeltaNeutralService = require('./protected-pool-delta-neutral
 const { loadWalletPoolSnapshot } = require('./uniswap/actions/helpers');
 const logger = require('./logger.service');
 const onChainManager = require('./onchain-manager.service');
-const { ValidationError } = require('../errors/app-error');
+const { ValidationError, ExternalServiceError } = require('../errors/app-error');
 const { computeSnapshotHash } = require('./delta-neutral-snapshot.service');
 const gasCalibration = require('./cross-chain/gas-calibration');
 const { rpcSender } = require('./cross-chain/fee-oracle');
@@ -148,7 +148,19 @@ class LpOrchestratorService {
   async _deactivateLinkedProtection(userId, protectionId, { orchestratorId, reason } = {}) {
     if (!protectionId) return null;
     try {
-      return await this.uniswapProtectionService.deactivateProtectedPool(userId, protectionId);
+      const result = await this.uniswapProtectionService.deactivateProtectedPool(userId, protectionId);
+      // Pedida pero sin hacer (una evaluacion en curso no solto a tiempo): la
+      // proteccion se desactivara sola, pero aun no se puede desvincular ni
+      // leer su contabilidad final. El paso falla y se reintenta.
+      if (result?.deactivation?.state === 'requested') {
+        const pending = new ExternalServiceError(
+          'La desactivación de la cobertura sigue pendiente; se reintenta en cuanto termine la evaluación en curso.',
+          { protectionId },
+        );
+        pending.code = 'DEACTIVATION_PENDING';
+        throw pending;
+      }
+      return result;
     } catch (err) {
       this.logger.warn('lp_orchestrator_linked_protection_deactivate_failed', {
         orchestratorId,
