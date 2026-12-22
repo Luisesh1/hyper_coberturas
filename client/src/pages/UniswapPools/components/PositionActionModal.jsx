@@ -572,7 +572,7 @@ export default function PositionActionModal({
         {step === STEP.REDEPLOY_PENDING && redeploy && (
           <div className={ui.section}>
             {error && <p className={ui.errorBox}>{error}</p>}
-            <div className={ui.noticeWarn}>
+            <div className={`${ui.notice} ${ui.noticeWarn}`} role="status">
               <strong>Falta crear la posición nueva.</strong>
               <p style={{ margin: '4px 0 0' }}>
                 Tu LP #{redeploy.positionIdentifier} está retirado. Los fondos están en tu wallet, sin posición:
