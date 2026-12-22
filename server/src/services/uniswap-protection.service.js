@@ -861,6 +861,24 @@ function normalizeTwapMinNotionalUsd(value) {
   return parsed;
 }
 
+/**
+ * Una sola proteccion activa por cuenta y activo, sea del modo que sea: todas
+ * cubren con la misma posicion de Hyperliquid (una por activo y cuenta), y
+ * cancelar una normal o dinamica cierra cualquier posicion del activo.
+ */
+async function assertNoActiveProtectionOnAsset(repository, userId, { accountId, asset, excludeId = null }) {
+  const activeForUser = await repository.listActiveByUser(userId).catch(() => []);
+  const conflict = activeForUser.find((item) => (
+    Number(item.accountId) === Number(accountId)
+    && String(item.inferredAsset || '').toUpperCase() === String(asset || '').toUpperCase()
+    && item.status === 'active'
+    && item.id !== excludeId
+  ));
+  if (conflict) {
+    throw new ValidationError(`Ya existe otra proteccion activa en ${asset} para esta cuenta.`);
+  }
+}
+
 async function createDeltaNeutralProtectedPool({
   userId,
   snapshot,
@@ -977,16 +995,11 @@ async function createDeltaNeutralProtectedPool({
     throw new ValidationError('Este pool ya tiene una proteccion activa');
   }
 
-  const activeForUser = await repository.listActiveByUser(userId).catch(() => []);
-  const assetConflict = activeForUser.find((item) => (
-    Number(item.accountId) === Number(account.id)
-    && String(item.inferredAsset || '').toUpperCase() === String(candidate.deltaNeutralAsset || '').toUpperCase()
-    && item.status === 'active'
-    && item.id !== existing?.id
-  ));
-  if (assetConflict) {
-    throw new ValidationError(`Ya existe otra proteccion activa en ${candidate.deltaNeutralAsset} para esta cuenta.`);
-  }
+  await assertNoActiveProtectionOnAsset(repository, userId, {
+    accountId: account.id,
+    asset: candidate.deltaNeutralAsset,
+    excludeId: existing?.id,
+  });
 
   const createdAt = Date.now();
   const snapshotMeta = buildSnapshotMetadata(snapshot, {
@@ -1326,6 +1339,11 @@ async function createProtectedPool({
   if (existing?.status === 'active') {
     throw new ValidationError('Este pool ya tiene una proteccion activa');
   }
+  await assertNoActiveProtectionOnAsset(repository, userId, {
+    accountId: account.id,
+    asset: candidate.inferredAsset,
+    excludeId: existing?.id,
+  });
 
   const hedgeSvc = await (deps.hedgeRegistry || hedgeRegistry).getOrCreate(userId, account.id);
   hedgeSvc.validateCreateRequest({

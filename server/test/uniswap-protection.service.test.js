@@ -217,6 +217,7 @@ test('createProtectedPool crea dos coberturas ligadas con parametros correctos',
     },
     protectedPoolRepository: {
       findReusableByIdentity: async () => null,
+      listActiveByUser: async () => [],
       create: async (record) => {
         protectionWrites.push(record);
         return 77;
@@ -282,6 +283,7 @@ test('createProtectedPool usa 0.05 como diferencia SL por defecto', async () => 
     },
     protectedPoolRepository: {
       findReusableByIdentity: async () => null,
+      listActiveByUser: async () => [],
       create: async () => 90,
       updateSnapshot: async () => 90,
       getById: async () => ({ id: 90, status: 'active' }),
@@ -324,6 +326,7 @@ test('createProtectedPool reactiva un pool inactivo sin duplicar el registro', a
     },
     protectedPoolRepository: {
       findReusableByIdentity: async () => ({ id: 55, status: 'inactive' }),
+      listActiveByUser: async () => [],
       reactivate: async (userId, id, record) => {
         reactivated.push({ userId, id, record });
         return id;
@@ -370,6 +373,7 @@ test('createProtectedPool guarda configuracion dinamica y defaults operativos', 
     },
     protectedPoolRepository: {
       findReusableByIdentity: async () => null,
+      listActiveByUser: async () => [],
       create: async (record) => {
         protectionWrites.push(record);
         return 91;

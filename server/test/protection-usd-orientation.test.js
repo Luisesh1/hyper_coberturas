@@ -68,7 +68,7 @@ function infoReply(body, mids = { BTC: '60000', ETH: String(ETH_USD) }) {
 
 /** Crea la proteccion y devuelve lo que se habria enviado a Hyperliquid. */
 async function recordProtection(t, {
-  stableIsToken0, protectionMode, pool = lpPool(stableIsToken0), asset = 'ETH', mid = ETH_USD,
+  stableIsToken0, protectionMode, pool = lpPool(stableIsToken0), asset = 'ETH', mid = ETH_USD, activeForUser = [],
 }) {
   const sent = [];
   const records = [];
@@ -109,6 +109,7 @@ async function recordProtection(t, {
     hyperliquidAccountsService: { resolveAccount: async () => ({ id: 9, alias: 'test', address: ADDRESS }) },
     protectedPoolRepository: {
       findReusableByIdentity: async () => null,
+      listActiveByUser: async () => activeForUser,
       create: async (record) => { records.push(record); return 77; },
       updateSnapshot: async () => 77,
       getById: async () => ({ id: 77, status: 'active' }),
@@ -322,3 +323,31 @@ test('I-4: un disparo ya cruzado contra el mid de Hyperliquid en un LP en rango 
     (err) => err.name === 'ValidationError' && /cruzad/i.test(err.message),
   );
 });
+
+// Revision 2, N-3: cancelar una cobertura normal o dinamica cierra cualquier
+// posicion del activo en la cuenta. Por eso, como en delta-neutral, no se crea
+// una segunda proteccion activa en la misma cuenta y el mismo activo.
+for (const protectionMode of ['static', 'dynamic']) {
+  for (const otherMode of ['delta_neutral', 'static', 'dynamic']) {
+    test(`N-3 ${protectionMode}: con una ${otherMode} activa en la misma cuenta y activo no se crea`, async (t) => {
+      await assert.rejects(
+        recordProtection(t, {
+          stableIsToken0: false, protectionMode,
+          activeForUser: [{ id: 40, accountId: 9, inferredAsset: 'ETH', status: 'active', protectionMode: otherMode }],
+        }),
+        (err) => err.name === 'ValidationError' && err.message === 'Ya existe otra proteccion activa en ETH para esta cuenta.',
+      );
+    });
+  }
+
+  test(`N-3 ${protectionMode}: otra cuenta u otro activo no lo impiden`, async (t) => {
+    const { record } = await recordProtection(t, {
+      stableIsToken0: false, protectionMode,
+      activeForUser: [
+        { id: 40, accountId: 10, inferredAsset: 'ETH', status: 'active', protectionMode: 'delta_neutral' },
+        { id: 41, accountId: 9, inferredAsset: 'BTC', status: 'active', protectionMode: 'static' },
+      ],
+    });
+    assert.equal(record.protectionMode, protectionMode);
+  });
+}
