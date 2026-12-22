@@ -139,4 +139,42 @@ describe('PositionActionModal · redespliegue v3 entre fases', () => {
     expect(screen.getByText(/1900\.5 – 2300/)).toBeTruthy();
     expect(screen.getByText(/1\.2 WETH y 2400 USDC/)).toBeTruthy();
   });
+
+  // ---- Revisión 2 ----
+
+  it('el botón que cierra el hedge tiene estilo de peligro', async () => {
+    render(<PositionActionModal action="modify-range" pool={pool} wallet={walletState} pendingRedeploy={REDEPLOY_ROW} onClose={vi.fn()} />);
+    await userEvent.click(screen.getByRole('button', { name: 'Dejar los fondos en la wallet' }));
+    const confirm = screen.getByRole('button', { name: 'Sí, cerrar el hedge y dejar los fondos' });
+    expect(confirm.className).toMatch(/btnDanger/);
+  });
+
+  it('con una protección sin orquestador no promete cerrar el hedge: dice que sigue abierto', async () => {
+    const row = { ...REDEPLOY_ROW, abandonEffect: 'protection_stays' };
+    render(<PositionActionModal action="modify-range" pool={pool} wallet={walletState} pendingRedeploy={row} onClose={vi.fn()} />);
+    expect(screen.queryByText(/se cierra el hedge/)).toBeNull();
+    expect(screen.getByText(/24 h/).textContent).toMatch(/la protección no se toca y el hedge sigue abierto/);
+    await userEvent.click(screen.getByRole('button', { name: 'Dejar los fondos en la wallet' }));
+    expect(screen.getByText(/La protección de este LP no se toca: el hedge sigue abierto/)).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Sí, dejar los fondos en la wallet' })).toBeTruthy();
+  });
+
+  it('sin cobertura no habla de hedge', async () => {
+    const row = { ...REDEPLOY_ROW, abandonEffect: 'none' };
+    const { container } = render(<PositionActionModal action="modify-range" pool={pool} wallet={walletState} pendingRedeploy={row} onClose={vi.fn()} />);
+    await userEvent.click(screen.getByRole('button', { name: 'Dejar los fondos en la wallet' }));
+    expect(container.textContent).not.toMatch(/hedge/);
+  });
+
+  it('si el servidor no pudo migrar la protección al LP nuevo, lo dice y qué hacer', async () => {
+    uniswapApi.prepareRedeployMint.mockResolvedValue({
+      alreadyMinted: true, newPositionIdentifier: '888', action: 'modify-range', network: 'arbitrum', version: 'v3',
+      walletAddress: WALLET, positionIdentifier: '777', redeploy: { ...REDEPLOY_ROW, phase: 'done' }, finalize: null,
+      protectionMigrated: false,
+    });
+    render(<PositionActionModal action="modify-range" pool={pool} wallet={walletState} pendingRedeploy={REDEPLOY_ROW} onClose={vi.fn()} />);
+    await userEvent.click(screen.getByRole('button', { name: 'Continuar' }));
+    expect(await screen.findByText(/La protección sigue en el LP viejo #777/)).toBeTruthy();
+    expect(screen.getByText(/volvé a protegerla sobre #888/)).toBeTruthy();
+  });
 });

@@ -290,4 +290,18 @@ describe('usePositionActionFlow · redespliegue v3 en dos fases', () => {
     expect(result.current.redeployOutcome).toBe('redeployed');
     expect(result.current.newPositionIdentifier).toBe('888');
   });
+
+  it('si el LP nuevo se encontró sin hash (sin finalize), no avisa un finalize que no ocurrió', async () => {
+    const onFinalized = vi.fn();
+    uniswapApi.prepareRedeployMint.mockResolvedValueOnce({
+      alreadyMinted: true, newPositionIdentifier: '888', action: 'modify-range', network: 'arbitrum', version: 'v3',
+      walletAddress: walletMock.address, positionIdentifier: '777',
+      redeploy: { ...REDEPLOY_ROW, phase: 'done' }, finalize: null, protectionMigrated: true,
+    });
+    const { result } = renderFlow({ prefilledPrepareResult: null, pendingRedeploy: REDEPLOY_ROW, onFinalized });
+    await act(async () => { await result.current.handleContinueRedeploy(); });
+    expect(result.current.step).toBe(POSITION_ACTION_STEP.DONE);
+    expect(uniswapApi.finalizePositionAction).not.toHaveBeenCalled();
+    expect(onFinalized).not.toHaveBeenCalled();
+  });
 });
