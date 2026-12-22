@@ -23,8 +23,8 @@ function position({ id = 1, side, type, entryPrice = 1000, quote = { bid: 1000, 
   return { id, symbol: `BTC-261023-${type === 'C' ? 65000 : 55000}-${type}`, side, type, quantity: 0.01, entryPrice, expiryMs, quote };
 }
 
-function run(p, { signal, positions = [], tradesToday = 0, chain = chainFor(p.expiryDays), atrBand } = {}) {
-  return alertSignal.evaluate({ now: NOW, underlying: 'BTC', spot: SPOT, chain, positions, params: p, signal, tradesToday, atrBand });
+function run(p, { signal, positions = [], tradesToday = 0, chain = chainFor(p.expiryDays), atrBand, trend, pendingEntries } = {}) {
+  return alertSignal.evaluate({ now: NOW, underlying: 'BTC', spot: SPOT, chain, positions, params: p, signal, tradesToday, atrBand, trend, pendingEntries });
 }
 
 test('alert_signal: registrado pero fuera de la lista de plantillas de Estrategias', () => {
@@ -249,6 +249,78 @@ test('alert_signal atr_band: sin objetivo guardado espera (hold) y no inventa sa
 // ---------- TP mínimo para entrar (solo banda ATR) ----------
 
 const band = (upper, lower = 2 * SPOT - upper) => ({ close: SPOT, atr: Math.abs(upper - SPOT) / 2, multiplier: 2, upper, lower });
+
+const trendOf = (direction, fast = direction === 'bullish' ? 61000 : 59000, slow = 60000) => ({ direction, fast, slow, fastLength: 10, slowLength: 55 });
+
+test('alert_signal trendFilter: apagado por defecto, medias 10 y 55, y validación', () => {
+  const p = params();
+  assert.deepEqual([p.trendFilter, p.trendFastLength, p.trendSlowLength], [false, 10, 55]);
+  const on = params({ trendFilter: true, trendFastLength: 20, trendSlowLength: 100 });
+  assert.deepEqual([on.trendFilter, on.trendFastLength, on.trendSlowLength], [true, 20, 100]);
+  assert.throws(() => params({ trendFilter: 'si' }), /trendFilter: debe ser booleano/);
+  assert.throws(() => params({ trendFastLength: 55, trendSlowLength: 55 }), /la media rápida debe ser menor que la lenta/);
+  assert.throws(() => params({ trendFastLength: 1 }), /Media rápida/);
+  assert.throws(() => params({ trendSlowLength: 401 }), /Media lenta/);
+  assert.throws(() => params({ trendFastLength: 10.5 }), /Media rápida/);
+});
+
+test('alert_signal trendFilter: apagado, la tendencia no interviene', () => {
+  const actions = run(params(), { signal: { direction: 'bullish' }, trend: trendOf('bearish') });
+  assert.equal(actions.at(-1).type, 'open');
+});
+
+test('alert_signal trendFilter: a favor de la tendencia abre; en contra no opera', () => {
+  const p = params({ trendFilter: true });
+  for (const direction of ['bullish', 'bearish']) {
+    const withTrend = run(p, { signal: { direction }, trend: trendOf(direction) });
+    assert.equal(withTrend.at(-1).type, 'open', `${direction} a favor`);
+  }
+  const call = run(p, { signal: { direction: 'bullish' }, trend: trendOf('bearish') });
+  assert.equal(call.length, 1);
+  assert.deepEqual([call[0].type, call[0].reason], ['skip', 'against_trend']);
+  assert.equal(call[0].detail, 'Señal alcista contra la tendencia bajista (medias diarias de 10 y 55: 59000 < 60000)');
+  const put = run(p, { signal: { direction: 'bearish' }, trend: trendOf('bullish') });
+  assert.equal(put[0].reason, 'against_trend');
+  assert.match(put[0].detail, /^Señal bajista contra la tendencia alcista \(medias diarias de 10 y 55: 61000 > 60000\)$/);
+});
+
+test('alert_signal trendFilter: vender en contra se filtra por la dirección de la señal', () => {
+  const p = params({ structure: 'sell_against', trendFilter: true });
+  assert.equal(run(p, { signal: { direction: 'bullish' }, trend: trendOf('bearish') })[0].reason, 'against_trend');
+  const open = run(p, { signal: { direction: 'bullish' }, trend: trendOf('bullish') }).at(-1);
+  assert.equal(open.type, 'open');
+  assert.deepEqual([open.legs[0].side, parseSymbol(open.legs[0].symbol).type], ['SELL', 'P']);
+});
+
+test('alert_signal trendFilter: sin tendencia calculable o con medias iguales no opera', () => {
+  const p = params({ trendFilter: true });
+  const none = run(p, { signal: { direction: 'bearish' } });
+  assert.deepEqual([none.length, none[0].reason], [1, 'trend_unknown']);
+  assert.match(none[0].detail, /^Sin velas diarias/);
+  const flat = run(p, { signal: { direction: 'bearish' }, trend: { ...trendOf('bearish'), direction: null } });
+  assert.equal(flat[0].reason, 'trend_unknown');
+  assert.match(flat[0].detail, /^Sin tendencia definida/);
+});
+
+test('alert_signal trendFilter: la señal contra tendencia se ignora entera (no cierra la contraria ni cancela pendientes)', () => {
+  const p = params({ trendFilter: true, onOpposite: 'reverse' });
+  const put = position({ side: 'BUY', type: 'P' });
+  const actions = run(p, {
+    signal: { direction: 'bullish' }, trend: trendOf('bearish'), positions: [put],
+    pendingEntries: [{ id: 9, direction: 'bearish' }],
+  });
+  assert.deepEqual(actions.map((a) => [a.type, a.reason]), [['skip', 'against_trend']]);
+  // A favor de la tendencia el giro sigue funcionando como siempre.
+  const call = position({ side: 'BUY', type: 'C' });
+  const reverse = run(p, { signal: { direction: 'bearish' }, trend: trendOf('bearish'), positions: [call] });
+  assert.deepEqual(reverse.map((a) => a.type), ['close', 'open']);
+});
+
+test('alert_signal trendFilter: sin señal (tick de salidas) no se consulta', () => {
+  const p = params({ trendFilter: true });
+  const actions = run(p, { positions: [position({ side: 'BUY', type: 'C' })] });
+  assert.ok(!actions.some((a) => a.reason === 'trend_unknown' || a.reason === 'against_trend'));
+});
 
 test('alert_signal minTpPct: por defecto sin filtro, solo con banda ATR y como mucho el tope', () => {
   assert.equal(params().minTpPct, null);

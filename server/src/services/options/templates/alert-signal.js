@@ -25,6 +25,12 @@
  *
  * `maxHoldMinutes` (opcional, cualquier modo de TP): cierra la posición
  * cuando lleva ese tiempo abierta desde el llenado (`max_hold_exit`).
+ *
+ * `trendFilter` (opcional): solo opera señales a favor de la tendencia diaria,
+ * definida por dos medias simples del cierre (`trendFastLength` sobre
+ * `trendSlowLength`, por defecto 10 y 55; `ctx.trend`, ver options-trend).
+ * Una señal contra la tendencia se ignora entera: no abre, no cierra la
+ * posición contraria ni cancela entradas pendientes.
  */
 
 const { ValidationError } = require('../../../errors/app-error');
@@ -83,6 +89,9 @@ const defaultParams = {
   minLeverage: null,
   entryPricing: 'market',
   anticipateDailyLoss: false,
+  trendFilter: false,
+  trendFastLength: 10,
+  trendSlowLength: 55,
   notify: { trades: true, errors: true },
 };
 
@@ -105,6 +114,8 @@ const NUMERIC_FIELDS = [
   { key: 'atrBandMultiplier', label: 'Multiplicador de la banda ATR', type: 'number', min: 0.25, max: 10, step: 0.25 },
   { key: 'tpMaxGainPct', label: 'Tope de ganancia del TP', type: 'number', min: 10, max: 2000, step: 10, unit: '% de la prima' },
   { key: 'minTpPct', label: 'TP mínimo para entrar', type: 'number', min: 1, max: 2000, step: 5, unit: '% de la prima', nullable: true },
+  { key: 'trendFastLength', label: 'Media rápida de la tendencia', type: 'number', integer: true, min: 2, max: 200, step: 1, unit: 'velas diarias' },
+  { key: 'trendSlowLength', label: 'Media lenta de la tendencia', type: 'number', integer: true, min: 3, max: 400, step: 1, unit: 'velas diarias' },
 ];
 
 const paramSchema = [
@@ -172,6 +183,10 @@ function validateParams(raw = {}) {
     throw new ValidationError('anticipateDailyLoss: debe ser booleano');
   }
   const anticipateDailyLoss = input.anticipateDailyLoss === true;
+  if (input.trendFilter != null && typeof input.trendFilter !== 'boolean') {
+    throw new ValidationError('trendFilter: debe ser booleano');
+  }
+  const trendFilter = input.trendFilter === true;
   if (takeProfitMode === 'atr_band' && structure !== 'buy_with') {
     throw new ValidationError('Tipo de Take Profit: la banda ATR solo existe con «Comprar a favor»');
   }
@@ -182,6 +197,9 @@ function validateParams(raw = {}) {
   const { expiryMinDays: lo, expiryMaxDays: hi } = numeric;
   if ((lo == null) !== (hi == null) || (lo != null && lo > hi)) {
     throw new ValidationError('Vencimiento: indica mínimo y máximo (o ninguno), con mínimo ≤ máximo');
+  }
+  if (numeric.trendFastLength >= numeric.trendSlowLength) {
+    throw new ValidationError('Filtro de tendencia: la media rápida debe ser menor que la lenta');
   }
   // La prima máxima solo aplica al comprar.
   if (structure !== 'buy_with') numeric.maxPremiumUsdt = null;
@@ -209,7 +227,7 @@ function validateParams(raw = {}) {
   const minLeverage = structure === 'buy_with' ? optionalPositive(input.minLeverage, 'Apalancamiento mínimo', 1000) : null;
   // Varios subyacentes (opcional): sin la clave el bot opera solo su `underlying`.
   const underlyings = normalizeUnderlyings(input.underlyings);
-  return { alertIds: normalizeAlertIds(input.alertIds), ...(underlyings ? { underlyings } : {}), structure, onOpposite, takeProfitMode, atrBandInterval, ...numeric, contractCount, capitalUsdt, budgetUsdt, budgetFractions, maxSpreadPct, minLeverage, entryPricing, anticipateDailyLoss, notify: normalizeNotify(input.notify) };
+  return { alertIds: normalizeAlertIds(input.alertIds), ...(underlyings ? { underlyings } : {}), structure, onOpposite, takeProfitMode, atrBandInterval, ...numeric, contractCount, capitalUsdt, budgetUsdt, budgetFractions, maxSpreadPct, minLeverage, entryPricing, anticipateDailyLoss, trendFilter, notify: normalizeNotify(input.notify) };
 }
 
 /**
@@ -231,6 +249,23 @@ function minTpSkip(ctx, leg, quote) {
   const gain = tp ? tp.appliedGainPct : 0;
   if (gain >= params.minTpPct) return null;
   return skip('tp_below_min', `TP por banda ATR de +${fmtFilter(gain)} % por debajo del mínimo +${fmtFilter(params.minTpPct)} %`);
+}
+
+/**
+ * Filtro de tendencia: la señal solo pasa si va a favor de la tendencia
+ * diaria (`ctx.trend`). Sin tendencia calculable no se opera (falla cerrado).
+ * Devuelve la acción skip o null.
+ */
+function trendSkip(ctx, direction) {
+  const { params, trend } = ctx;
+  if (!params.trendFilter) return null;
+  const pair = `medias diarias de ${params.trendFastLength} y ${params.trendSlowLength}`;
+  if (!trend) return skip('trend_unknown', `Sin velas diarias: no se puede comprobar la tendencia (${pair})`);
+  if (!DIRECTIONS.includes(trend.direction)) return skip('trend_unknown', `Sin tendencia definida: las ${pair} coinciden`);
+  if (trend.direction === direction) return null;
+  return skip('against_trend',
+    `Señal ${DIRECTION_LABEL[direction]} contra la tendencia ${DIRECTION_LABEL[trend.direction]} `
+    + `(${pair}: ${fmtFilter(trend.fast)} ${trend.fast > trend.slow ? '>' : '<'} ${fmtFilter(trend.slow)})`);
 }
 
 /** Pata que abre una señal según la estructura. */
@@ -488,6 +523,10 @@ function evaluate(ctx) {
 
   const direction = signal.direction;
   if (!DIRECTIONS.includes(direction)) return [skip('neutral', 'Alerta neutral')];
+
+  // Filtro de tendencia: una señal contra la tendencia se ignora entera.
+  const against = trendSkip(ctx, direction);
+  if (against) return [against];
 
   const actions = [];
   // 2. Entradas pendientes (LIMIT al medio) de este subyacente y modo. Una

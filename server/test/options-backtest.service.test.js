@@ -417,6 +417,30 @@ function atrParams(extra = {}) {
   });
 }
 
+test('simulate con filtro de tendencia: solo opera la señal a favor de las medias diarias cerradas antes de la señal', () => {
+  // 60 velas diarias cerradas antes de la señal: bajando → tendencia bajista; subiendo → alcista.
+  const dailyOf = (step) => Array.from({ length: 60 }, (_, i) => {
+    const time = ATR_T0 - (60 - i) * DAY_MS;
+    const close = 60000 + step * i;
+    return { time, closeTime: time + DAY_MS - 1, open: close, high: close, low: close, close };
+  });
+  const run = (dailyCandles, direction = 'bullish') => simulate({
+    template: templatesIndex.getTemplate('alert_signal'), params: atrParams({ trendFilter: true }),
+    steps: controlledSteps([195, 195, 195]), capitalUsdt: 1000, feePct: 0,
+    signals: [{ t: ATR_T0 - 10 * 60 * 1000, direction, alertId: 5 }], candles: atrCandles, dailyCandles,
+  });
+  assert.equal(run(dailyOf(-100)).metrics.cycles, 0, 'call contra tendencia bajista: no abre');
+  assert.equal(run(dailyOf(100)).metrics.cycles, 1, 'call a favor de tendencia alcista: abre');
+  assert.equal(run([]).metrics.cycles, 0, 'sin velas diarias no se puede comprobar: no abre');
+  // Sin el filtro las velas diarias no intervienen.
+  const off = simulate({
+    template: templatesIndex.getTemplate('alert_signal'), params: atrParams(),
+    steps: controlledSteps([195, 195, 195]), capitalUsdt: 1000, feePct: 0,
+    signals: [{ t: ATR_T0 - 10 * 60 * 1000, direction: 'bullish', alertId: 5 }], candles: atrCandles, dailyCandles: dailyOf(-100),
+  });
+  assert.equal(off.metrics.cycles, 1);
+});
+
 test('simulate atr_band: abre con la señal y cierra con take_profit_atr_band al llegar el bid al objetivo', () => {
   // Fill 200, spot 60000, banda 60200 → distancia 0,333 % × apalancamiento 300 = +100 % → objetivo 400.
   // El bid se desploma (sin stop) y luego llega a 399 (no cierra) y a 400 (cierra).

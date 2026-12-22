@@ -180,12 +180,14 @@ test('PUT /options/auto-bots/:id valida alertas contra el subyacente del bot', a
   try {
     await withServer(async (call) => {
       const bot = (await call('POST', '/auto-bots', validBot)).json.data;
-      const ok = await call('PUT', `/auto-bots/${bot.id}`, { name: 'Renombrado', alertIds: [2], params: { onOpposite: 'close' } });
+      // El editor envía siempre el filtro de tendencia (booleano) con sus dos medias.
+      const ok = await call('PUT', `/auto-bots/${bot.id}`, { name: 'Renombrado', alertIds: [2], params: { onOpposite: 'close', trendFilter: true, trendFastLength: 10, trendSlowLength: 55 } });
       assert.equal(ok.status, 200);
       assert.equal(ok.json.data.name, 'Renombrado');
       assert.deepEqual(ok.json.data.params.alertIds, [2]);
       assert.equal(ok.json.data.params.onOpposite, 'close');
       assert.equal(ok.json.data.params.quantity, 0.02);
+      assert.deepEqual([ok.json.data.params.trendFilter, ok.json.data.params.trendFastLength, ok.json.data.params.trendSlowLength], [true, 10, 55]);
 
       assert.equal((await call('PUT', `/auto-bots/${bot.id}`, { alertIds: [5] })).status, 400);
       assert.equal((await call('PUT', `/auto-bots/${bot.id}`, { alertIds: [3] })).status, 400);
@@ -422,7 +424,9 @@ test('POST /options/auto-bots/:id/clone copia en sombra aunque el original sea R
   const { repo, restore } = useFakeServices();
   try {
     await withServer(async (call) => {
-      const created = await call('POST', '/auto-bots', { ...validBot, params: { ...validBot.params, notify: { trades: false, errors: true } }, limits: { maxOrdersPerDay: 3 } });
+      const created = await call('POST', '/auto-bots', { ...validBot, params: { ...validBot.params, trendFilter: false, trendFastLength: 10, trendSlowLength: 55, notify: { trades: false, errors: true } }, limits: { maxOrdersPerDay: 3 } });
+      assert.equal(created.status, 201, JSON.stringify(created.json));
+      assert.equal(created.json.data.params.trendFilter, false);
       const id = created.json.data.id;
       repo.strategies.find((s) => s.id === id).mode = 'live';
       const res = await call('POST', `/auto-bots/${id}/clone`);
