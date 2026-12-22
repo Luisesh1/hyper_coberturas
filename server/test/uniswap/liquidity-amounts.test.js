@@ -7,8 +7,6 @@ const {
   getAmount0Delta,
   getAmount1Delta,
   getAmountsForLiquidity,
-  getLiquidityForAmounts,
-  mintMinimums,
   normalizeSlippageBps,
   slippageBandSqrtPrices,
 } = require('../../src/services/uniswap/liquidity-amounts');
@@ -41,17 +39,6 @@ test('bigintSqrt es la raíz entera de abajo, también para números enormes', (
     const r = bigintSqrt(n);
     assert.ok(r * r <= n && (r + 1n) * (r + 1n) > n, `sqrt(${n})`);
   }
-});
-
-test('getLiquidityForAmounts y getAmountsForLiquidity son inversas (redondeo hacia abajo)', () => {
-  const tickLower = -197000;
-  const tickUpper = -195500;
-  const sqrtPriceX96 = getSqrtPriceX96AtTick(-196256);
-  const liquidity = getLiquidityForAmounts({ sqrtPriceX96, tickLower, tickUpper, amount0: 10n ** 18n, amount1: 3_000_000_000n });
-  const used = getAmountsForLiquidity({ sqrtPriceX96, tickLower, tickUpper, liquidity, roundUp: true });
-  // El lado que limita se usa casi entero; ninguno pasa de lo que hay.
-  assert.ok(used.amount0 <= 10n ** 18n && used.amount1 <= 3_000_000_000n);
-  assert.ok(used.amount0 * 10_000n >= 10n ** 18n * 9_999n || used.amount1 * 10_000n >= 3_000_000_000n * 9_999n);
 });
 
 test('normalizeSlippageBps: sin dato el de por defecto; 0 se respeta; se acota a 5000', () => {
@@ -183,43 +170,4 @@ test('decrease: fuera de rango por encima, el mínimo de token1 es el importe ex
   assert.equal(min.amount0Min, 0n);
   assert.equal(min.amount1Min, exact);
   assert.equal(amountsAtTick(tick - 500, scenario).amount1, exact);
-});
-
-// --- Mint --------------------------------------------------------------------
-
-function mintedAt(tick, scenario, desired) {
-  // Lo que el contrato usa al ejecutar en `tick`: la liquidez que dan los
-  // deseados a ese precio y lo que esa liquidez pide (redondeo hacia arriba).
-  const sqrtPriceX96 = getSqrtPriceX96AtTick(tick);
-  const liquidity = getLiquidityForAmounts({ sqrtPriceX96, tickLower: scenario.tickLower, tickUpper: scenario.tickUpper, ...desired });
-  return getAmountsForLiquidity({ sqrtPriceX96, tickCurrent: tick, tickLower: scenario.tickLower, tickUpper: scenario.tickUpper, liquidity, roundUp: true });
-}
-
-test('mint: con los deseados a la proporción del precio, pasa dentro de ±s y revierte fuera', () => {
-  const scenario = { tickLower: -199000, tickUpper: -193500 };
-  const tick = -196256;
-  const sqrtPriceX96 = getSqrtPriceX96AtTick(tick);
-  // Deseados en la proporción exacta del rango (como los deja el redespliegue).
-  const exact = getAmountsForLiquidity({ sqrtPriceX96, tickCurrent: tick, ...scenario, liquidity: 10n ** 16n, roundUp: true });
-  const desired = { amount0: exact.amount0, amount1: exact.amount1 };
-  const min = mintMinimums({ sqrtPriceX96, ...scenario, amount0Desired: desired.amount0, amount1Desired: desired.amount1, slippageBps: SLIPPAGE });
-  assert.ok(min.amount0Min > 0n && min.amount0Min <= desired.amount0);
-  assert.ok(min.amount1Min > 0n && min.amount1Min <= desired.amount1);
-
-  for (const delta of [-INSIDE_BAND_TICKS, -40, 0, 40, INSIDE_BAND_TICKS]) {
-    const used = mintedAt(tick + delta, scenario, desired);
-    assert.ok(used.amount0 >= min.amount0Min && used.amount1 >= min.amount1Min, `pasa con ${delta} ticks`);
-  }
-  const up = mintedAt(tick + OUTSIDE_BAND_TICKS, scenario, desired);
-  const down = mintedAt(tick - OUTSIDE_BAND_TICKS, scenario, desired);
-  assert.ok(up.amount0 < min.amount0Min || up.amount1 < min.amount1Min, 'revierte por arriba');
-  assert.ok(down.amount0 < min.amount0Min || down.amount1 < min.amount1Min, 'revierte por abajo');
-});
-
-test('mint: un rango por encima del precio solo pide token0 y su mínimo no pasa del deseado', () => {
-  const scenario = { tickLower: -190000, tickUpper: -189000 };
-  const tick = -196256;
-  const min = mintMinimums({ sqrtPriceX96: getSqrtPriceX96AtTick(tick), ...scenario, amount0Desired: 10n ** 18n, amount1Desired: 5_000_000n, slippageBps: SLIPPAGE });
-  assert.equal(min.amount1Min, 0n);
-  assert.ok(min.amount0Min > 0n && min.amount0Min <= 10n ** 18n);
 });

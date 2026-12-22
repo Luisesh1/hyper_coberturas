@@ -3,8 +3,8 @@
  * mínimos que se firman con ellos. Es la misma aritmética que Uniswap v3
  * (SqrtPriceMath / LiquidityAmounts) y v4, que comparten TickMath.
  *
- * Regla de los mínimos, igual que el SDK de Uniswap (burnAmountsWithSlippage /
- * mintAmountsWithSlippage): la tx revierte si y solo si el precio del pool sale
+ * Regla de los mínimos de un decrease, igual que el SDK de Uniswap
+ * (burnAmountsWithSlippage): la tx revierte si y solo si el precio del pool sale
  * de ±s alrededor del precio con el que se construyó. Para eso cada mínimo es
  * el importe de ese token en el borde de la banda que menos le da: token0 en el
  * borde alto (más precio, menos token0) y token1 en el bajo. No es "lo esperado
@@ -88,23 +88,6 @@ function getAmountsForLiquidity({ sqrtPriceX96, tickCurrent = null, tickLower, t
   };
 }
 
-/** LiquidityAmounts.getLiquidityForAmounts: la liquidez que dan unos importes a ese precio. */
-function getLiquidityForAmounts({ sqrtPriceX96, tickLower, tickUpper, amount0, amount1 }) {
-  const [sqrtLower, sqrtUpper] = rangeSqrtPrices(tickLower, tickUpper);
-  const sqrtPrice = BigInt(sqrtPriceX96);
-  const raw0 = BigInt(amount0);
-  const raw1 = BigInt(amount1);
-  const forAmount0 = (sqrtA, sqrtB) => mulDiv(raw0, mulDiv(sqrtA, sqrtB, Q96), sqrtB - sqrtA);
-  const forAmount1 = (sqrtA, sqrtB) => mulDiv(raw1, Q96, sqrtB - sqrtA);
-  if (sqrtPrice <= sqrtLower) return forAmount0(sqrtLower, sqrtUpper);
-  if (sqrtPrice < sqrtUpper) {
-    const liquidity0 = forAmount0(sqrtPrice, sqrtUpper);
-    const liquidity1 = forAmount1(sqrtLower, sqrtPrice);
-    return liquidity0 < liquidity1 ? liquidity0 : liquidity1;
-  }
-  return forAmount1(sqrtLower, sqrtUpper);
-}
-
 function bigintSqrt(value) {
   if (value < 0n) throw new RangeError('raíz de un negativo');
   if (value < 2n) return value;
@@ -159,38 +142,6 @@ function decreaseMinimums({ sqrtPriceX96, tickCurrent, tickLower, tickUpper, liq
   };
 }
 
-/**
- * Mínimos de un mint con `amount0Desired`/`amount1Desired`. En nuestro builder
- * lo fijo son los importes deseados: el contrato calcula la liquidez con ellos
- * al precio de ejecución y usa lo que esa liquidez pide. Lo que usa de token0
- * baja al subir el precio y lo de token1 sube, así que el mínimo de cada token
- * es lo que el contrato usaría en el borde de la banda que menos le pide
- * (token0 arriba, token1 abajo), con la liquidez que los deseados dan en ese
- * borde. El SDK de Uniswap deja fija la liquidez del precio actual; con los
- * deseados fijos eso revertiría un poco antes de salir de la banda.
- * Devuelve { liquidity, amount0Min, amount1Min }.
- */
-function mintMinimums({ sqrtPriceX96, tickLower, tickUpper, amount0Desired, amount1Desired, slippageBps }) {
-  const desired0 = BigInt(amount0Desired);
-  const desired1 = BigInt(amount1Desired);
-  const usedAt = (sqrtPrice) => getAmountsForLiquidity({
-    sqrtPriceX96: sqrtPrice,
-    tickLower,
-    tickUpper,
-    liquidity: getLiquidityForAmounts({ sqrtPriceX96: sqrtPrice, tickLower, tickUpper, amount0: desired0, amount1: desired1 }),
-    roundUp: false,
-  });
-  const band = slippageBandSqrtPrices(sqrtPriceX96, slippageBps);
-  const current = usedAt(BigInt(sqrtPriceX96));
-  const atLower = usedAt(band.lower);
-  const atUpper = usedAt(band.upper);
-  return {
-    liquidity: getLiquidityForAmounts({ sqrtPriceX96, tickLower, tickUpper, amount0: desired0, amount1: desired1 }),
-    amount0Min: minOf(desired0, current.amount0, atLower.amount0, atUpper.amount0),
-    amount1Min: minOf(desired1, current.amount1, atLower.amount1, atUpper.amount1),
-  };
-}
-
 module.exports = {
   MAX_SLIPPAGE_BPS,
   bigintSqrt,
@@ -198,8 +149,6 @@ module.exports = {
   getAmount0Delta,
   getAmount1Delta,
   getAmountsForLiquidity,
-  getLiquidityForAmounts,
-  mintMinimums,
   normalizeSlippageBps,
   slippageBandSqrtPrices,
 };
