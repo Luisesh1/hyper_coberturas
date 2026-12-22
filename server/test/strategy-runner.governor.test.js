@@ -743,7 +743,12 @@ async function strategyLeavesThenFreeze(runner, governor) {
   process.kill(engine, 'SIGSTOP');
   await waitFor(() => processState(engine) === 'T', 'el motor, parado', 60_000);
   process.kill(strategy, 'SIGTERM');
-  while (!['Z', 'muerto'].includes(processState(strategy))); // síncrono: ver arriba
+  // Síncrono (ver arriba), pero con plazo: si la estrategia no se fuera, la prueba falla en
+  // vez de colgar CI (el plazo de node:test no salta con el hilo ocupado).
+  const until = performance.now() + 10_000;
+  while (!['Z', 'muerto'].includes(processState(strategy))) {
+    if (performance.now() > until) throw new Error('La estrategia no terminó con SIGTERM en 10 s');
+  }
   governor.set(0);
 }
 
