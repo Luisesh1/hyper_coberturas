@@ -10,7 +10,7 @@ const WORKFLOW = `# Cómo trabajar con estas herramientas
 1. \`list_strategies\` y \`get_strategy\` para ver lo que hay: código, versiones, pruebas y decisiones.
 2. Cambia una sola cosa cada vez y apunta por qué. \`validate_strategy\` ejecuta el código una vez sin guardar nada: devuelve las intenciones de la última vela (o la señal, en una estrategia anterior).
 3. \`save_version\` guarda una versión, que ya no se puede cambiar. No toca el borrador de la persona.
-4. \`run_experiment\` prueba una versión con datos históricos. Va a una cola: consulta \`get_experiment\` cada 15 segundos o más hasta que \`status\` sea \`completed\`, \`failed\` o \`cancelled\`.
+4. \`run_experiment\` prueba una versión con datos históricos. Va a una cola: consulta \`get_experiment\` cada 15 segundos o más hasta que \`status\` sea \`completed\`, \`failed\` o \`cancelled\`. Con \`config.assets\` prueba una cartera: varios activos con una sola cuenta cross; \`get_experiment\` devuelve el combinado en \`portfolio\`.
 5. Para buscar parámetros, \`get_sweep_params\` y \`run_sweep\`: un barrido prueba cada combinación; un walk-forward elige en cada ventana con el entrenamiento y solo informa la prueba que sigue. Ninguno usa el último 30 % del periodo: compruébalo después con \`run_experiment\` sobre ese tramo antes de quedarte con una combinación.
 6. \`compare_runs\` compara pruebas. Mira \`differences\` antes de sacar conclusiones: con otro periodo u otros datos no son comparables.
 7. \`record_decision\` deja escrito si la versión sigue o se descarta, y con qué pruebas.

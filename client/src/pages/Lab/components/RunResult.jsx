@@ -16,10 +16,15 @@ import styles from './RunResult.module.css';
 
 const BENCHMARKS = [['buyHold', 'Comprar y esperar'], ['noCosts', 'Sin costes']];
 
-/** `run`: el resumen, que ya se tiene. Las operaciones y la curva llegan después. */
-export function RunResult({ run, experiment }) {
-  const detail = useRun(run.id);
+/**
+ * `run`: el resumen, que ya se tiene. Las operaciones y la curva llegan después. Si el
+ * resumen aún no trae las cifras (el aviso de «terminada» solo dice el estado y su
+ * refresco pudo fallar), valen las del detail, que también las lleva.
+ */
+export function RunResult({ run: summary, experiment }) {
+  const detail = useRun(summary.id);
   const full = detail.data;
+  const run = summary.metrics || !full?.metrics ? summary : { ...summary, ...full };
   const [showPrice, setShowPrice] = useState(false);
   const [focused, setFocused] = useState(null);
   const rows = useMemo(() => operationRows(full?.operations || []), [full]);

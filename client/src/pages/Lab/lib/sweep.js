@@ -102,7 +102,7 @@ export function rankRuns(runs = []) {
 /** «period = 14, mode = a». */
 export const describeParams = (params = {}) => Object.entries(params).map(([key, value]) => `${key} = ${JSON.stringify(value)}`).join(', ');
 
-export const KIND_LABELS = { single: 'Prueba', sweep: 'Barrido', walk_forward: 'Walk-forward' };
+export const KIND_LABELS = { single: 'Prueba', sweep: 'Barrido', walk_forward: 'Walk-forward', portfolio: 'Cartera' };
 export const isMultiRun = (experiment) => experiment?.kind === 'sweep' || experiment?.kind === 'walk_forward';
 
 /**

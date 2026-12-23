@@ -119,6 +119,7 @@ jobs:
           test/lab-limits.test.js
           test/lab-funding.test.js
           test/lab-sweeps.test.js
+          test/lab-portfolio-runs.test.js
           test/lab-gates.test.js
           test/shadow-runtime.test.js
           test/live-requests.test.js
@@ -135,6 +136,7 @@ jobs:
           test/mcp.test.js
           test/mcp-cross-user.test.js
           test/mcp-shadow-live.test.js
+          test/mcp-portfolio.test.js
           test/session-version.test.js
           test/pin-legacy-bots.test.js
           test/wallet-usage.sql.test.js

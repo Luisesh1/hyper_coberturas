@@ -554,6 +554,8 @@ export const labApi = {
   // Con operaciones y curva: hasta 16 MB. El servidor corta el envío a los 2 minutos.
   getRun: (id, { signal } = {}) => request('GET', `/lab/runs/${id}`, null, { signal, timeoutMs: 120_000 }),
   compareRuns: (runIds) => request('POST', '/lab/runs/compare', { runIds }),
+  // Cartera: la curva de la cuenta, sus caídas, lo que aportó cada activo y sus operaciones.
+  getPortfolio: (id, { signal } = {}) => request('GET', `/lab/experiments/${id}/portfolio`, null, { signal, timeoutMs: 120_000 }),
   // { contract, params, maxCombinations, reservedPct }: lo que se puede barrer de una versión.
   getSweepParams: (versionId) => request('GET', `/lab/versions/${versionId}/sweep`),
   // «Crear versión»: congela como versión la combinación de esa prueba de un barrido o walk-forward.

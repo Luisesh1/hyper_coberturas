@@ -21,11 +21,14 @@ const {
   RESERVED_PCT, expandSweep, reservePeriod, sweepSchema,
 } = require('./sweeps');
 const walkForward = require('./walk-forward');
+const { PORTFOLIO_ASSETS, planPortfolio, portfolioProblems } = require('./portfolio-plan');
 const KeyedLimiter = require('../../utils/keyed-limiter');
-const { AppError, NotFoundError, ValidationError } = require('../../errors/app-error');
+const {
+  AppError, ConflictError, NotFoundError, ValidationError,
+} = require('../../errors/app-error');
 
 const STATUSES = ['pending', 'running', 'completed', 'failed', 'cancelled'];
-const KINDS = ['single', 'sweep', 'walk_forward'];
+const KINDS = ['single', 'sweep', 'walk_forward', 'portfolio'];
 const MAX_HYPOTHESIS = 2_000;
 const MAX_COMPARED = 5;
 
@@ -50,7 +53,33 @@ const runConfigSchema = z.strictObject({
   slippageBps: optional(z.number().min(0).max(1_000)),
 });
 
-function parseConfig(input) {
+const tradesLimit = optional(z.number().int().min(1).max(PORTFOLIO_ASSETS.max));
+// Una cartera: los activos en `assets`, y su capital y límites (portfolio-plan.js).
+const portfolioConfigSchema = runConfigSchema.omit({ asset: true }).extend({
+  assets: z.array(z.string().trim().regex(/^[A-Za-z0-9:@_./-]{1,40}$/, 'no es un activo válido')).max(PORTFOLIO_ASSETS.max),
+  accountUsd: optional(amount(1e9)),
+  maxOpenTrades: tradesLimit,
+  maxRiskTrades: tradesLimit,
+});
+
+function parsePortfolioConfig(input) {
+  const result = portfolioConfigSchema.safeParse(input);
+  if (!result.success) {
+    throw new ValidationError(result.error.issues.map(({ path, message }) => `config.${path.join('.')}: ${message}`).join('; ').slice(0, 1_000));
+  }
+  const { from, to, timeframe } = result.data;
+  if (from >= to) throw new ValidationError('config.from debe ser menor que config.to');
+  if (from >= Date.now()) throw new ValidationError('El periodo pedido aún no ha empezado');
+  const candles = Math.floor((to - from) / marketData.TIMEFRAME_TO_MS[timeframe]);
+  const problems = portfolioProblems(result.data, { candles, maxCandles: config.lab.maxCandles });
+  if (problems.length) {
+    throw new ValidationError(problems.map(({ field, message }) => `config.${field}: ${message}`).join('; '), { fields: problems.map(({ field, message }) => ({ field: `config.${field}`, message })) });
+  }
+  return result.data;
+}
+
+function parseConfig(input, kind = 'single') {
+  if (kind === 'portfolio') return parsePortfolioConfig(input);
   const result = runConfigSchema.safeParse(input);
   if (!result.success) {
     throw new ValidationError(result.error.issues.map(({ path, message }) => `config.${path.join('.')}: ${message}`).join('; ').slice(0, 1_000));
@@ -130,10 +159,16 @@ async function resolveVersion(userId, { versionId, strategyId }) {
  * máximo de config.lab.maxCombinations ejecuciones de entrenamiento: el cupo
  * limita cuánto trabajo encola alguien, y el tope, cuánto cabe en uno solo.
  */
-async function planRuns(kind, { runConfig, version, ownParams, ranges, windows, trainPct }) {
+async function planRuns(kind, {
+  runConfig, version, ownParams, ranges, windows, trainPct, repeat,
+}) {
   if (kind === 'single') {
     if (ranges != null || windows != null || trainPct != null) throw new ValidationError('ranges, windows y trainPct solo valen en un barrido o un walk-forward');
     return { runs: [{ params: ownParams, from: runConfig.from, to: runConfig.to }], extra: {} };
+  }
+  if (kind === 'portfolio') {
+    if (ranges != null || windows != null || trainPct != null) throw new ValidationError('ranges, windows y trainPct solo valen en un barrido o un walk-forward');
+    return planPortfolio({ runConfig, version, ownParams, repeat });
   }
   const definition = await describeVersion(version);
   const combinations = expandSweep(sweepSchema(definition, version), ranges);
@@ -182,7 +217,7 @@ async function createExperiment(userId, {
 } = {}, { agent } = {}) {
   if (!KINDS.includes(kind)) throw new ValidationError(`kind debe ser uno de: ${KINDS.join(', ')}`);
   if (typeof repeat !== 'boolean') throw new ValidationError('repeat debe ser true o false');
-  const runConfig = parseConfig(input);
+  const runConfig = parseConfig(input, kind);
   const note = parseHypothesis(hypothesis);
   const ownParams = versionsService.normalizeParams(params ?? {}, 'params');
   // Lo de un barrido solo entra si lo es: la huella de una prueba suelta no cambia.
@@ -191,16 +226,16 @@ async function createExperiment(userId, {
     .update(versionsService.canonicalJson({ versionId, strategyId, note, runConfig, ownParams, repeat, ...sweepInput })).digest('hex');
   const repeatedId = agent && await findRepeated(agent, requestHash);
   if (repeatedId) return experimentsRepository.getExperiment(userId, repeatedId);
-  assertListed(runConfig.asset);
+  for (const asset of runConfig.assets ?? [runConfig.asset]) assertListed(asset);
 
   // Guardar la versión puede tardar segundos: antes se mira si hay sitio, y el
   // límite que vale se comprueba después, en la misma transacción que el alta.
   assertRoom(await experimentsRepository.countActive(userId));
   const version = await resolveVersion(userId, { versionId, strategyId });
-  const { runs, extra } = await planRuns(kind, {
-    runConfig, version, ownParams, ranges, windows, trainPct,
+  const { runs, extra, config: portfolio } = await planRuns(kind, {
+    runConfig, version, ownParams, ranges, windows, trainPct, repeat,
   });
-  const resolved = { ...resolveRunConfig(runConfig, version, ownParams), ...extra, ...(repeat && { repeat }) };
+  const resolved = portfolio ?? { ...resolveRunConfig(runConfig, version, ownParams), ...extra, ...(repeat && { repeat }) };
 
   const { experiment, twinId } = await db.transaction(async (client) => {
     const active = await experimentsRepository.lockUserQueue(client, userId);
@@ -275,13 +310,22 @@ function withoutCurves(run) {
   return { ...run, metrics: { ...run.metrics, benchmarks } };
 }
 
+/** Cuántos activos de una cartera han terminado su prueba, y el que falló, si alguno. */
+function portfolioProgress(runs) {
+  return {
+    done: runs.filter(({ status }) => status === 'completed').length,
+    total: runs.length,
+    failedAsset: runs.find(({ status }) => status === 'failed')?.asset ?? null,
+  };
+}
+
 async function withRuns(userId, experiments) {
   const runs = (await experimentsRepository.listRuns(userId, experiments.map(({ id }) => id))).map(withoutCurves);
   return experiments.map((experiment) => {
     const own = runs.filter(({ experimentId }) => experimentId === experiment.id);
     // De un walk-forward solo se informa de las pruebas: el entrenamiento sirve para elegir.
     const summary = experiment.kind === 'walk_forward' && { walkForward: walkForward.summarize(experiment.config.windows, own) };
-    return { ...experiment, runs: own, ...summary };
+    return { ...experiment, runs: own, ...summary, ...(experiment.kind === 'portfolio' && { progress: portfolioProgress(own) }) };
   });
 }
 
@@ -306,6 +350,16 @@ async function listExperiments(userId, { strategyId, status, cursor } = {}) {
     strategyId: parsed(strategyId, 'strategyId'), status: status ?? null, cursor: parsed(cursor, 'cursor'),
   });
   return { items: await withRuns(userId, items), nextCursor };
+}
+
+/**
+ * La curva de la cuenta y las operaciones combinadas de una cartera: { equitySeries,
+ * operations }. NotFoundError si no es suya, no es una cartera o aún no tiene combinado.
+ */
+async function getPortfolioDetail(userId, experimentId) {
+  const detail = await experimentsRepository.getPortfolioDetail(userId, requireId(experimentId, 'Experimento no encontrado'));
+  if (!detail) throw new NotFoundError('Esta prueba no tiene resultado combinado');
+  return detail;
 }
 
 /** Una ejecución con sus operaciones y su curva, que son null si se podaron. */
@@ -366,6 +420,26 @@ async function cancelExperiment(userId, experimentId, { grantId = null } = {}) {
   return experiment;
 }
 
+/**
+ * «Calcular de nuevo» una cartera con todos sus activos terminados: vuelve a combinar lo
+ * guardado, sin repetir ninguna prueba por activo. Si le falta alguno, ConflictError
+ * (PORTFOLIO_LEGS_INCOMPLETE): entonces hay que lanzarla otra vez. Devuelve el experimento.
+ */
+async function recombinePortfolio(userId, experimentId) {
+  const experiment = await getExperiment(userId, experimentId);
+  const { id } = experiment;
+  if (experiment.kind !== 'portfolio') throw new ValidationError('Solo una cartera se puede volver a combinar');
+  if (!await experimentsRepository.reopenPortfolio(userId, id)) {
+    const missing = experiment.runs.filter(({ status }) => status !== 'completed').map(({ asset }) => asset).filter(Boolean);
+    const message = ['pending', 'running'].includes(experiment.status)
+      ? 'La cartera sigue en marcha'
+      : `Faltan activos por terminar (${missing.join(', ') || 'alguno'}): lánzala de nuevo para calcularlos`;
+    throw new ConflictError(message, { code: 'PORTFOLIO_LEGS_INCOMPLETE' });
+  }
+  await require('./portfolio-runs.service').combine(id);
+  return getExperiment(userId, id);
+}
+
 const isDifferent = (values) => new Set(values.map((value) => JSON.stringify(value ?? null))).size > 1;
 
 /**
@@ -397,6 +471,6 @@ async function compareRuns(userId, runIds) {
 }
 
 module.exports = {
-  advanceWalkForward, cancelExperiment, compareRuns, createExperiment, createVersionFromRun, enqueueExperiment, getExperiment, getRun,
-  getSweepParams, listExperiments,
+  advanceWalkForward, cancelExperiment, compareRuns, createExperiment, createVersionFromRun, enqueueExperiment, getExperiment, getPortfolioDetail, getRun,
+  getSweepParams, listExperiments, recombinePortfolio,
 };

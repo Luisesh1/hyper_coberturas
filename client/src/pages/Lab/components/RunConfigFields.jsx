@@ -8,7 +8,6 @@ import { Segment } from './Segment';
 /** Con qué se prueba. `isTrial`: un ensayo admite precios de otros sitios; una prueba, solo Hyperliquid. */
 export function RunConfigFields({ form, onChange, errors = {}, assets = [], isTrial = false }) {
   const set = (key) => (event) => onChange({ ...form, [key]: event.target.value });
-  const period = periodOf(form);
   const number = (key, label, props = {}) => (
     <Field label={label} error={errors[key]} hint={props.hint}>
       <input inputMode="decimal" value={form[key]} onChange={set(key)} placeholder={props.placeholder} />
@@ -28,20 +27,7 @@ export function RunConfigFields({ form, onChange, errors = {}, assets = [], isTr
       </div>
       <datalist id="lab-assets">{[...new Set([...assets, 'BTC', 'ETH', 'SOL', 'ARB'])].map((asset) => <option key={asset} value={asset} />)}</datalist>
 
-      <Field label="Periodo" error={errors.range || (form.range !== 'custom' && (errors.from || errors.to)) || undefined} hint={period && form.range !== 'custom' ? `Del ${formatPeriod(period.from, period.to)}, unos ${formatSpan(period.to - period.from)}.` : undefined}>
-        <select value={form.range} onChange={set('range')}>
-          {RANGES.map(({ id, label, trialLabel }) => <option key={id} value={id}>{(isTrial && trialLabel) || label}</option>)}
-        </select>
-      </Field>
-      {form.range === 'custom' && (
-        <>
-          <div className={ui.fields}>
-            <Field label="Desde" error={errors.from}><input type="datetime-local" value={form.from} onChange={set('from')} /></Field>
-            <Field label="Hasta" error={errors.to}><input type="datetime-local" value={form.to} onChange={set('to')} /></Field>
-          </div>
-          {period && period.to > period.from && <p className={ui.muted}>Son {plural(candlesIn(period, form.timeframe), 'vela', 'velas')}.</p>}
-        </>
-      )}
+      <PeriodFields form={form} onChange={onChange} errors={errors} isTrial={isTrial} />
 
       <div className={ui.fields}>
         <Field label="Tamaño por operación">
@@ -62,14 +48,7 @@ export function RunConfigFields({ form, onChange, errors = {}, assets = [], isTr
 
       <details className={ui.details} open={['stopLossPct', 'takeProfitPct', 'feeBps', 'slippageBps'].some((key) => errors[key]) || undefined}>
         <summary>Protecciones y costes</summary>
-        <div className={ui.detailsBody}>
-          <div className={ui.fields}>
-            {number('stopLossPct', 'Stop loss, %', { placeholder: 'Sin stop' })}
-            {number('takeProfitPct', 'Take profit, %', { placeholder: 'Sin objetivo' })}
-            {number('feeBps', 'Comisión, puntos básicos', { hint: '4.5 es el 0.045 %' })}
-            {number('slippageBps', 'Deslizamiento, puntos básicos', { hint: 'Lo que empeora el precio al ejecutar' })}
-          </div>
-        </div>
+        <div className={ui.detailsBody}><CostFields form={form} onChange={onChange} errors={errors} withProtections /></div>
       </details>
 
       {isTrial && (
@@ -80,6 +59,48 @@ export function RunConfigFields({ form, onChange, errors = {}, assets = [], isTr
         </Field>
       )}
     </>
+  );
+}
+
+/** El periodo: uno de los de siempre o unas fechas, con cuántas velas son. */
+export function PeriodFields({ form, onChange, errors = {}, isTrial = false }) {
+  const set = (key) => (event) => onChange({ ...form, [key]: event.target.value });
+  const period = periodOf(form);
+  return (
+    <>
+      <Field label="Periodo" error={errors.range || (form.range !== 'custom' && (errors.from || errors.to)) || undefined} hint={period && form.range !== 'custom' ? `Del ${formatPeriod(period.from, period.to)}, unos ${formatSpan(period.to - period.from)}.` : undefined}>
+        <select value={form.range} onChange={set('range')}>
+          {RANGES.map(({ id, label, trialLabel }) => <option key={id} value={id}>{(isTrial && trialLabel) || label}</option>)}
+        </select>
+      </Field>
+      {form.range === 'custom' && (
+        <>
+          <div className={ui.fields}>
+            <Field label="Desde" error={errors.from}><input type="datetime-local" value={form.from} onChange={set('from')} /></Field>
+            <Field label="Hasta" error={errors.to}><input type="datetime-local" value={form.to} onChange={set('to')} /></Field>
+          </div>
+          {period && period.to > period.from && <p className={ui.muted}>Son {plural(candlesIn(period, form.timeframe), 'vela', 'velas')}.</p>}
+        </>
+      )}
+    </>
+  );
+}
+
+/** Comisión y deslizamiento; `withProtections`, también el stop loss y el take profit. */
+export function CostFields({ form, onChange, errors = {}, withProtections = false }) {
+  const set = (key) => (event) => onChange({ ...form, [key]: event.target.value });
+  const number = (key, label, props = {}) => (
+    <Field label={label} error={errors[key]} hint={props.hint}>
+      <input inputMode="decimal" value={form[key]} onChange={set(key)} placeholder={props.placeholder} />
+    </Field>
+  );
+  return (
+    <div className={ui.fields}>
+      {withProtections && number('stopLossPct', 'Stop loss, %', { placeholder: 'Sin stop' })}
+      {withProtections && number('takeProfitPct', 'Take profit, %', { placeholder: 'Sin objetivo' })}
+      {number('feeBps', 'Comisión, puntos básicos', { hint: '4.5 es el 0.045 %' })}
+      {number('slippageBps', 'Deslizamiento, puntos básicos', { hint: 'Lo que empeora el precio al ejecutar' })}
+    </div>
   );
 }
 

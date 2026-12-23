@@ -14,11 +14,13 @@ const defaultRepository = require('../../repositories/experiments.repository');
 const defaultVersions = require('./strategy-versions.service');
 const defaultCandleSets = require('./candle-sets.service');
 const defaultSimulation = require('./simulation.service');
-const { hasPartialSeries } = require('./run-inputs.service');
+const runInputs = require('./run-inputs.service');
+
+const { hasPartialSeries } = runInputs;
 const defaultEvents = require('./lab-events');
 const strategyEngine = require('../strategy-engine.service');
 const runnerClient = require('../../strategy-runner/client');
-const { AppError, JobAbortedError } = require('../../errors/app-error');
+const { AppError, JobAbortedError, ValidationError } = require('../../errors/app-error');
 
 const TIMINGS = {
   initialDelayMs: 15_000, // las coberturas usan primero la base y el cupo de la API
@@ -34,6 +36,8 @@ const TIMINGS = {
   maxFreeRetries: 20,
   // También puede ser culpa del script, y cada vez lo ejecuta entero: unos 2 minutos y medio.
   maxOutdatedRetries: 5,
+  // Cada cuánto se miran las carteras sin combinar (tras un reinicio, por ejemplo).
+  combineCheckMs: 30_000,
 };
 const BENCHMARK_POINTS = 200;
 // Velas de las pruebas de un barrido o walk-forward: todas usan las mismas, y se
@@ -106,7 +110,15 @@ function createExperimentWorker({
   timings,
   // Al acabar una prueba de walk-forward, pone las de prueba que ya se puedan hacer.
   advanceWalkForward = (experimentId) => require('./experiments.service').advanceWalkForward(experimentId),
+  // Al acabar el último tramo de una cartera, calcula y guarda el combinado. Por defecto,
+  // con el mismo repositorio, versiones, avisos y registro que el trabajador.
+  portfolios: ownPortfolios,
+  // El apalancamiento máximo de Hyperliquid, que cada tramo de una cartera guarda al correr.
+  loadMaxLeverage = (asset, turn) => runInputs.loadMaxLeverage(asset, turn),
 } = {}) {
+  const portfolios = ownPortfolios ?? require('./portfolio-runs.service').createPortfolioRuns({
+    repository, versions, events, logger,
+  });
   const times = { ...TIMINGS, ...timings };
   const { concurrency, leaseMs, maxAttempts } = config;
   const jobs = new Map(); // reserva -> { run, controller, isStopping, done }
@@ -125,6 +137,7 @@ function createExperimentWorker({
   let runnerBusy = null;
   let frozenReason = 'La máquina está ocupada'; // motivo de la última congelación propia
   let loading = Promise.resolve();
+  let combineCheckedAt = 0;
   const sharedSets = new Map(); // clave -> { set: Promise, until }
 
   const sleep = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });
@@ -168,7 +181,8 @@ function createExperimentWorker({
    * del mismo experimento y periodo. Un periodo sin cerrar (parcial) no: cambia.
    */
   function loadShared(run, request, signal) {
-    if (run.kind === 'single') return loadInTurn(request, signal);
+    // Los tramos de una cartera son de activos distintos: no hay nada que compartir.
+    if (run.kind === 'single' || run.kind === 'portfolio') return loadInTurn(request, signal);
     const now = Date.now();
     for (const [key, entry] of sharedSets) if (entry.until <= now) sharedSets.delete(key);
     const key = JSON.stringify([run.experimentId, request]);
@@ -192,6 +206,11 @@ function createExperimentWorker({
   async function execute(run, signal, onState) {
     const version = await versions.getVersion(run.userId, run.versionId);
     const { asset, timeframe, datasource } = run.config;
+    // Un tramo de cartera guarda el apalancamiento máximo del activo: así el combinado solo
+    // lee la base. Si Hyperliquid no lo da, se guarda null y el combinado dice cuál falta;
+    // si no responde, el tramo se reintenta como cualquier prueba, sin correr nada aún.
+    const legInputs = run.kind === 'portfolio' ? { maxLeverage: await legMaxLeverage(asset, signal) } : null;
+    const withLegInputs = (metrics) => (legInputs ? { ...metrics, inputs: { ...metrics.inputs, ...legInputs } } : metrics);
     const candleSet = await untilAborted(loadShared(run, {
       asset, timeframe, datasource, from: run.from, to: run.to, lane: 'batch', warmupBars: await simulation.getWarmupBars(version),
     }, signal), signal);
@@ -222,7 +241,7 @@ function createExperimentWorker({
         ...data,
         partial: partial || hasPartialSeries(previous.metrics.inputs),
         engineVersion: previous.engineVersion,
-        metrics: { ...previous.metrics, coverage, reusedFromRunId: previous.metrics.reusedFromRunId ?? previous.id },
+        metrics: withLegInputs({ ...previous.metrics, coverage, reusedFromRunId: previous.metrics.reusedFromRunId ?? previous.id }),
         copyDetailFrom: previous.id,
       };
     }
@@ -230,10 +249,19 @@ function createExperimentWorker({
       ...data,
       partial: partial || hasPartialSeries(extra.inputs),
       engineVersion: usedEngine,
-      metrics: { ...extra, ...metrics, coverage, benchmarks: summarizeBenchmarks(benchmarks ?? {}) },
+      metrics: withLegInputs({ ...extra, ...metrics, coverage, benchmarks: summarizeBenchmarks(benchmarks ?? {}) }),
       operations,
       equitySeries,
     };
+  }
+
+  async function legMaxLeverage(asset, signal) {
+    try {
+      return await untilAborted(loadMaxLeverage(asset, { lane: 'batch', signal }), signal);
+    } catch (error) {
+      if (error instanceof ValidationError) return null;
+      throw error;
+    }
   }
 
   const backoff = (retries) => Math.min(times.pauseMinMs * (2 ** retries), times.pauseMaxMs);
@@ -287,11 +315,35 @@ function createExperimentWorker({
    * lo hará la siguiente que acabe; no lanza.
    */
   async function advance(run) {
+    if (run.kind === 'portfolio') {
+      await combine(run.experimentId);
+      return;
+    }
     if (run.kind !== 'walk_forward') return;
     try {
       await advanceWalkForward(run.experimentId);
     } catch (error) {
       logger.warn('lab_walk_forward_advance_failed', { experimentId: run.experimentId, error: error.message });
+    }
+  }
+
+  /** El combinado de una cartera; si falla, lo intenta el sondeo siguiente. No lanza. */
+  async function combine(experimentId) {
+    try {
+      await portfolios.combine(experimentId);
+    } catch (error) {
+      logger.warn('lab_portfolio_combine_failed', { experimentId, error: error.message });
+    }
+  }
+
+  /** Las carteras que quedaron sin combinar, como mucho cada combineCheckMs. No lanza. */
+  async function combinePending() {
+    if (Date.now() - combineCheckedAt < times.combineCheckMs) return;
+    combineCheckedAt = Date.now();
+    try {
+      await portfolios.combinePending();
+    } catch (error) {
+      logger.warn('lab_portfolio_combine_failed', { error: error.message });
     }
   }
 
@@ -433,6 +485,7 @@ function createExperimentWorker({
       // tiene en marcha. Si tampoco puede ahora, lanza y no recupera nada.
       await Promise.all([...jobs.values()].map(renew));
       await recover();
+      await combinePending();
       if (!await waitForRunner() || !started) return;
       if (!await hasRunnerRoom() || !started) return;
       // null también puede ser «todo está bloqueado ahora»: se vuelve a mirar.
@@ -489,6 +542,7 @@ function createExperimentWorker({
     if (started) return;
     started = true;
     stopping = new AbortController();
+    combineCheckedAt = 0;
     idleMs = times.pollMinMs;
     pausedUntil = Date.now() + times.initialDelayMs;
     schedule();

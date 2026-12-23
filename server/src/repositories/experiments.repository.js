@@ -33,7 +33,7 @@ const SLICE_LENGTH = 200;
 // created_by_app / cancelled_by_app: la aplicación, si la lanzó o la canceló un agente.
 // Lo elige ella: texto no fiable.
 const EXPERIMENT_COLUMNS = `e.id, e.user_id, e.strategy_id, e.strategy_version_id, e.hypothesis, e.kind,
-  e.config_json, e.status, e.created_at, e.started_at, e.finished_at,
+  e.config_json, e.status, e.created_at, e.started_at, e.finished_at, e.portfolio_json,
   (SELECT g.client_name FROM agent_experiments a JOIN agent_grants g ON g.id = a.grant_id
     WHERE a.experiment_id = e.id) AS created_by_app,
   (SELECT g.client_name FROM agent_grants g
@@ -41,11 +41,12 @@ const EXPERIMENT_COLUMNS = `e.id, e.user_id, e.strategy_id, e.strategy_version_i
 
 const RUN_COLUMNS = `r.id, r.experiment_id, r.ordinal, r.params_json, r.from_ms, r.to_ms, r.actual_from_ms,
   r.actual_to_ms, r.partial, r.status, r.attempts, r.metrics_json, r.candle_set_id, r.engine_version,
-  r.error_code, r.error_message, r.created_at, r.started_at, r.finished_at, c.fingerprint`;
+  r.error_code, r.error_message, r.created_at, r.started_at, r.finished_at, c.fingerprint, r.run_config_json`;
 
 // Sin operaciones: pueden pesar 16 MB, y leerlas de una vez pararía las coberturas (getRun).
+// La configuración de un tramo de cartera es la suya (run_config_json); la de las demás, la del experimento.
 const RUN_DETAIL = `${RUN_COLUMNS}, r.user_id, r.equity_json,
-  e.strategy_id, e.strategy_version_id, e.kind, e.config_json`;
+  e.strategy_id, e.strategy_version_id, e.kind, COALESCE(r.run_config_json, e.config_json) AS config_json`;
 
 const RUN_FROM = `experiment_runs r
   JOIN experiments e ON e.id = r.experiment_id
@@ -145,6 +146,8 @@ function mapExperiment(row) {
     finishedAt: toMs(row.finished_at),
     createdByApp: row.created_by_app ?? null,
     cancelledByApp: row.cancelled_by_app ?? null,
+    // El combinado de una cartera, o null mientras no esté (las demás no lo llevan).
+    ...(row.kind === 'portfolio' && { portfolio: row.portfolio_json ?? null }),
   };
 }
 
@@ -169,6 +172,8 @@ function mapRunSummary(row) {
     createdAt: Number(row.created_at),
     startedAt: toMs(row.started_at),
     finishedAt: toMs(row.finished_at),
+    // El activo de un tramo de cartera.
+    ...(row.run_config_json && { asset: row.run_config_json.asset }),
   };
 }
 
@@ -229,11 +234,12 @@ async function createExperiment(client, { userId, versionId, hypothesis = null, 
   );
   if (!rows[0]) throw new NotFoundError('Versión no encontrada');
   await client.query(
-    `INSERT INTO experiment_runs (experiment_id, user_id, ordinal, params_json, from_ms, to_ms, created_at)
-     SELECT $1, $2, (item.n - 1)::int, item.value -> 'params', (item.value ->> 'from')::bigint, (item.value ->> 'to')::bigint, $4
+    `INSERT INTO experiment_runs (experiment_id, user_id, ordinal, params_json, from_ms, to_ms, created_at, run_config_json)
+     SELECT $1, $2, (item.n - 1)::int, item.value -> 'params', (item.value ->> 'from')::bigint, (item.value ->> 'to')::bigint, $4,
+            item.value -> 'config'
        FROM jsonb_array_elements($3::jsonb) WITH ORDINALITY AS item(value, n)
       ORDER BY item.n`,
-    [rows[0].id, userId, toCleanJson(items.map(({ params = {}, from, to }) => ({ params, from, to }))), now]
+    [rows[0].id, userId, toCleanJson(items.map(({ params = {}, from, to, config: own }) => ({ params, from, to, ...(own && { config: own }) }))), now]
   );
   await client.query('INSERT INTO experiment_queue_turns (user_id) VALUES ($1) ON CONFLICT DO NOTHING', [userId]);
   return mapExperiment(rows[0]);
@@ -317,7 +323,17 @@ async function getRun(userId, runId) {
  * Con alguna completada acaba como 'completed'; si fallaron todas, como 'failed'.
  */
 async function syncExperiment(client, experimentId, now) {
-  await client.query('SELECT 1 FROM experiments WHERE id = $1 FOR NO KEY UPDATE', [experimentId]);
+  const { rows: [{ kind } = {}] } = await client.query('SELECT kind FROM experiments WHERE id = $1 FOR NO KEY UPDATE', [experimentId]);
+  const isPortfolio = kind === 'portfolio';
+  if (isPortfolio) {
+    // Sin un tramo no hay cartera: lo que faltaba ya no se calcula.
+    await client.query(
+      `UPDATE experiment_runs SET status = 'cancelled', finished_at = $2
+        WHERE experiment_id = $1 AND status = 'pending'
+          AND EXISTS (SELECT 1 FROM experiment_runs WHERE experiment_id = $1 AND status = 'failed')`,
+      [experimentId, now]
+    );
+  }
   await client.query(
     `UPDATE experiments e
         SET status = s.status,
@@ -326,14 +342,17 @@ async function syncExperiment(client, experimentId, now) {
        FROM (
          SELECT CASE
                   WHEN bool_and(status = 'pending') THEN 'pending'
+                  WHEN $3 AND bool_or(status = 'failed') THEN 'failed'
                   WHEN bool_or(status IN ('pending', 'running')) THEN 'running'
+                  -- Una cartera con todos sus tramos termina al guardar el combinado (savePortfolio).
+                  WHEN $3 THEN 'running'
                   WHEN bool_or(status = 'completed') THEN 'completed'
                   ELSE 'failed'
                 END AS status
            FROM experiment_runs WHERE experiment_id = $1
        ) s
       WHERE e.id = $1 AND e.status IN ('pending', 'running') AND e.status <> s.status`,
-    [experimentId, now]
+    [experimentId, now, isPortfolio]
   );
 }
 
@@ -446,7 +465,7 @@ async function findReusableRun(run, {
       WHERE e.user_id = $1 AND e.strategy_id = $2 AND e.strategy_version_id = $3
         AND r.candle_set_id = $4 AND r.engine_version = $5 AND r.status = 'completed' AND r.id <> $6
         AND r.params_json = $7::jsonb
-        AND e.config_json - '{from,to,repeat}'::text[] = $8::jsonb - '{from,to,repeat}'::text[]
+        AND COALESCE(r.run_config_json, e.config_json) - '{from,to,repeat}'::text[] = $8::jsonb - '{from,to,repeat}'::text[]
         AND r.operations_json IS NOT NULL AND r.equity_json IS NOT NULL
         AND r.metrics_json #> '{benchmarks,error}' IS NULL
         AND r.metrics_json #>> '{inputs,fingerprint}' = $9
@@ -602,6 +621,91 @@ async function addRuns(client, experimentId, runs, { now = Date.now() } = {}) {
   return rows.map(({ id }) => id);
 }
 
+// ── Carteras ─────────────────────────────────────────────────────────────────
+
+/** Carteras con todos sus tramos terminados y sin combinado: [{ id, userId }]. */
+async function listPortfoliosToCombine({ limit = 10 } = {}) {
+  const { rows } = await db.query(
+    `SELECT e.id, e.user_id FROM experiments e
+      WHERE e.kind = 'portfolio' AND e.status = 'running' AND e.portfolio_json IS NULL
+        AND NOT EXISTS (SELECT 1 FROM experiment_runs r WHERE r.experiment_id = e.id AND r.status <> 'completed')
+      ORDER BY e.id LIMIT $1`,
+    [limit]
+  );
+  return rows.map((row) => ({ id: row.id, userId: row.user_id }));
+}
+
+/**
+ * Lo que necesita el combinado: el experimento y cada tramo con su configuración,
+ * operaciones y curva. null si no es una cartera.
+ */
+async function getPortfolioInputs(experimentId) {
+  const { rows: [row] } = await db.query(`SELECT ${EXPERIMENT_COLUMNS} FROM experiments e WHERE e.id = $1 AND e.kind = 'portfolio'`, [experimentId]);
+  if (!row) return null;
+  const { rows } = await db.query(
+    `SELECT id, status, run_config_json, operations_json, equity_json, metrics_json #> '{inputs,maxLeverage}' AS max_leverage
+       FROM experiment_runs WHERE experiment_id = $1 ORDER BY ordinal`,
+    [experimentId]
+  );
+  return {
+    experiment: mapExperiment(row),
+    legs: rows.map((leg) => ({
+      runId: leg.id, status: leg.status, config: leg.run_config_json, operations: leg.operations_json, equitySeries: leg.equity_json, maxLeverage: leg.max_leverage ?? null,
+    })),
+  };
+}
+
+/**
+ * Guarda el combinado y da la cartera por terminada, si sigue en marcha con todos sus
+ * tramos terminados. Repetirlo no cambia nada. false si no se guardó.
+ */
+async function savePortfolio(experimentId, { summary, detail, now = Date.now() }) {
+  return db.transaction(async (client) => {
+    const { rowCount } = await client.query(
+      `UPDATE experiments e
+          SET portfolio_json = $2::jsonb, portfolio_detail_json = $3::jsonb, status = 'completed', finished_at = $4
+        WHERE e.id = $1 AND e.kind = 'portfolio' AND e.status = 'running' AND e.portfolio_json IS NULL
+          AND NOT EXISTS (SELECT 1 FROM experiment_runs r WHERE r.experiment_id = e.id AND r.status <> 'completed')`,
+      [experimentId, toCleanJson(summary), toCleanJson(detail), now]
+    );
+    return rowCount === 1;
+  });
+}
+
+/**
+ * «Calcular de nuevo» sin repetir los tramos: una cartera terminada o fallida con todos
+ * sus tramos terminados vuelve a 'running' sin combinado, para combinarla otra vez. false
+ * si no es del usuario, no es una cartera, sigue en marcha o le falta algún tramo.
+ */
+async function reopenPortfolio(userId, experimentId) {
+  const { rowCount } = await db.query(
+    `UPDATE experiments e SET status = 'running', portfolio_json = NULL, portfolio_detail_json = NULL, finished_at = NULL
+      WHERE e.user_id = $1 AND e.id = $2 AND e.kind = 'portfolio' AND e.status IN ('completed', 'failed')
+        AND NOT EXISTS (SELECT 1 FROM experiment_runs r WHERE r.experiment_id = e.id AND r.status <> 'completed')`,
+    [userId, experimentId]
+  );
+  return rowCount === 1;
+}
+
+/** Los tramos terminaron pero no hay combinado posible (sin periodo común...): falla con el motivo. */
+async function failPortfolio(experimentId, { code, message, now = Date.now() }) {
+  const { rowCount } = await db.query(
+    `UPDATE experiments SET status = 'failed', finished_at = $3, portfolio_json = $2::jsonb
+      WHERE id = $1 AND kind = 'portfolio' AND status = 'running' AND portfolio_json IS NULL`,
+    [experimentId, toCleanJson({ error: { code, message: cleanText(message) } }), now]
+  );
+  return rowCount === 1;
+}
+
+/** La curva de la cuenta y sus operaciones, o null (no es suya, no es cartera o aún no está). */
+async function getPortfolioDetail(userId, experimentId) {
+  const { rows: [row] } = await db.query(
+    "SELECT portfolio_detail_json FROM experiments WHERE user_id = $1 AND id = $2 AND kind = 'portfolio'",
+    [userId, experimentId]
+  );
+  return row?.portfolio_detail_json ?? null;
+}
+
 // ── Poda ─────────────────────────────────────────────────────────────────────
 
 /**
@@ -635,6 +739,12 @@ module.exports = {
   claimNextRun,
   countActive,
   createExperiment,
+  failPortfolio,
+  getPortfolioDetail,
+  getPortfolioInputs,
+  listPortfoliosToCombine,
+  reopenPortfolio,
+  savePortfolio,
   findReusableRun,
   finishRun,
   getExperiment,

@@ -350,6 +350,8 @@ async function listHyperliquidAssets() {
       datasource: 'hyperliquid',
       category: 'crypto_perp',
       source: 'exchange',
+      // El tope de la cuenta en ese perpetuo: el de una cartera no lo pasa.
+      ...(Number.isFinite(asset.maxLeverage) && { maxLeverage: asset.maxLeverage }),
     }));
 }
 

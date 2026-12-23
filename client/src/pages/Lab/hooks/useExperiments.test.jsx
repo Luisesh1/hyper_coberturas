@@ -1,5 +1,6 @@
 import { act, renderHook, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { __resetPageActivityForTests } from '../../../lib/pageActivity';
 import { useExperiments } from './useExperiments';
 
 const { labApi, trading, listeners } = vi.hoisted(() => {
@@ -24,7 +25,7 @@ const start = async (id = 7) => {
 const ids = (hook) => hook.result.current.items.map(({ id }) => id);
 
 beforeEach(() => { vi.clearAllMocks(); trading.wsReady = true; });
-afterEach(() => vi.useRealTimers());
+afterEach(() => { vi.useRealTimers(); __resetPageActivityForTests(); });
 
 describe('useExperiments', () => {
   it('un fallo al cargar no es «no hay ninguna»', async () => {
@@ -48,6 +49,113 @@ describe('useExperiments', () => {
     await send({ experiment: { id: 1, strategyId: 7, status: 'completed' }, run: { id: 10, status: 'completed' } });
     expect(hook.result.current.items[0].runs[0].metrics.netPnl).toBe(5);
     expect(labApi.listExperiments).toHaveBeenCalledOnce();
+  });
+
+  it('una cartera vuelve a pedirse con cada aviso de un activo: así su avance está al día', async () => {
+    const runs = [{ id: 10, status: 'running', asset: 'BTC' }, { id: 11, status: 'pending', asset: 'ETH' }];
+    labApi.listExperiments.mockResolvedValue(page([experiment(1, { kind: 'portfolio', status: 'running', runs, progress: { done: 0, total: 2, failedAsset: null } })]));
+    labApi.getExperiment.mockResolvedValue(experiment(1, { kind: 'portfolio', status: 'running', runs: [{ ...runs[0], status: 'completed' }, runs[1]], progress: { done: 1, total: 2, failedAsset: null } }));
+    const hook = await start();
+    await send({ experiment: { id: 1, strategyId: 7, kind: 'portfolio', status: 'running' }, run: { id: 10, status: 'completed' } });
+    await waitFor(() => expect(hook.result.current.items[0].progress.done).toBe(1));
+    expect(labApi.getExperiment).toHaveBeenCalledWith(1);
+  });
+
+  describe('una cartera con muchos avisos seguidos', () => {
+    const deferred = () => { let resolve; let reject; const promise = new Promise((ok, ko) => { resolve = ok; reject = ko; }); return { promise, resolve, reject }; };
+    const running = (extra = {}) => experiment(1, { kind: 'portfolio', status: 'running', portfolio: null, runs: [{ id: 10, status: 'completed' }], progress: { done: 1, total: 1, failedAsset: null }, ...extra });
+    const done = () => experiment(1, { kind: 'portfolio', status: 'completed', portfolio: { metrics: { netPnl: 5 } }, runs: [{ id: 10, status: 'completed' }] });
+
+    it('una sola petición a la vez; los avisos de entretanto se juntan en una más', async () => {
+      labApi.listExperiments.mockResolvedValue(page([running()]));
+      const first = deferred();
+      labApi.getExperiment.mockReturnValueOnce(first.promise).mockResolvedValue(running());
+      await start();
+      for (let i = 0; i < 5; i += 1) await send({ experiment: { id: 1, strategyId: 7, kind: 'portfolio', status: 'running' }, run: { id: 10, status: 'running', waiting: i % 2 ? 'MACHINE_BUSY' : null } });
+      expect(labApi.getExperiment).toHaveBeenCalledTimes(1);
+      await act(async () => { first.resolve(running()); });
+      await waitFor(() => expect(labApi.getExperiment).toHaveBeenCalledTimes(2));
+      await act(async () => {});
+      expect(labApi.getExperiment).toHaveBeenCalledTimes(2);
+    });
+
+    it('una respuesta vieja que llega tarde no devuelve a «Calculando» una cartera terminada', async () => {
+      labApi.listExperiments.mockResolvedValue(page([running()]));
+      const stale = deferred();
+      labApi.getExperiment.mockReturnValueOnce(stale.promise).mockResolvedValue(done());
+      const hook = await start();
+      await send({ experiment: { id: 1, strategyId: 7, kind: 'portfolio', status: 'running' }, run: { id: 10, status: 'completed' } });
+      await send({ experiment: { id: 1, strategyId: 7, kind: 'portfolio', status: 'completed' } });
+      expect(hook.result.current.items[0].status).toBe('completed');
+      await act(async () => { stale.resolve(running()); });
+      await waitFor(() => expect(hook.result.current.items[0].portfolio).toEqual({ metrics: { netPnl: 5 } }));
+      expect(hook.result.current.items[0].status).toBe('completed');
+      // Y aunque la vieja llegara la última, una terminada no retrocede.
+      labApi.getExperiment.mockResolvedValue(running());
+      await act(() => hook.result.current.refresh(1));
+      expect(hook.result.current.items[0]).toMatchObject({ status: 'completed', portfolio: { metrics: { netPnl: 5 } } });
+    });
+
+    it('si falla, una sola cadena de reintentos aunque lleguen más avisos', async () => {
+      labApi.listExperiments.mockResolvedValue(page([running()]));
+      const hook = await start();
+      vi.useFakeTimers();
+      labApi.getExperiment.mockRejectedValue(new Error('ocupado'));
+      for (let i = 0; i < 4; i += 1) await send({ experiment: { id: 1, strategyId: 7, kind: 'portfolio', status: 'running' }, run: { id: 10, status: 'running' } });
+      await act(() => vi.advanceTimersByTimeAsync(10));
+      expect(labApi.getExperiment).toHaveBeenCalledTimes(1);
+      labApi.getExperiment.mockResolvedValue(done());
+      await act(() => vi.advanceTimersByTimeAsync(2_100));
+      expect(labApi.getExperiment).toHaveBeenCalledTimes(2);
+      expect(hook.result.current.items[0].status).toBe('completed');
+      await act(() => vi.advanceTimersByTimeAsync(60_000));
+      expect(labApi.getExperiment).toHaveBeenCalledTimes(2);
+    });
+
+    it('el aviso de «terminada» no espera al reintento en curso', async () => {
+      labApi.listExperiments.mockResolvedValue(page([running()]));
+      const hook = await start();
+      vi.useFakeTimers();
+      labApi.getExperiment.mockRejectedValueOnce(new Error('ocupado')).mockResolvedValue(done());
+      await send({ experiment: { id: 1, strategyId: 7, kind: 'portfolio', status: 'running' }, run: { id: 10, status: 'running' } });
+      await act(() => vi.advanceTimersByTimeAsync(10));
+      expect(labApi.getExperiment).toHaveBeenCalledTimes(1);
+      await send({ experiment: { id: 1, strategyId: 7, kind: 'portfolio', status: 'completed' } });
+      await act(() => vi.advanceTimersByTimeAsync(10));
+      expect(labApi.getExperiment).toHaveBeenCalledTimes(2);
+      expect(hook.result.current.items[0].portfolio).toEqual({ metrics: { netPnl: 5 } });
+    });
+
+    it('un aviso que llega durante el último intento no se pierde', async () => {
+      labApi.listExperiments.mockResolvedValue(page([running()]));
+      const hook = await start();
+      vi.useFakeTimers();
+      let last;
+      labApi.getExperiment.mockRejectedValue(new Error('ocupado'));
+      await send({ experiment: { id: 1, strategyId: 7, kind: 'portfolio', status: 'running' }, run: { id: 10, status: 'running' } });
+      for (const pause of [2_000, 5_000, 15_000]) await act(() => vi.advanceTimersByTimeAsync(pause + 10));
+      // El quinto intento (tras 30 s) se queda colgado; entretanto llega otro aviso.
+      labApi.getExperiment.mockImplementationOnce(() => new Promise((_, reject) => { last = reject; }));
+      await act(() => vi.advanceTimersByTimeAsync(30_010));
+      expect(labApi.getExperiment).toHaveBeenCalledTimes(5);
+      await send({ experiment: { id: 1, strategyId: 7, kind: 'portfolio', status: 'running' }, run: { id: 10, status: 'running' } });
+      labApi.getExperiment.mockResolvedValue(done());
+      await act(async () => { last(new Error('ocupado')); });
+      await act(() => vi.advanceTimersByTimeAsync(10));
+      expect(labApi.getExperiment).toHaveBeenCalledTimes(6);
+      expect(hook.result.current.items[0].status).toBe('completed');
+    });
+
+    it('sin nadie mirando no pide el avance; al terminar sí, y al volver se recarga', async () => {
+      labApi.listExperiments.mockResolvedValue(page([running()]));
+      await start();
+      __resetPageActivityForTests({ lastActivity: Date.now() - 11 * 60_000 });
+      await send({ experiment: { id: 1, strategyId: 7, kind: 'portfolio', status: 'running' }, run: { id: 10, status: 'running' } });
+      expect(labApi.getExperiment).not.toHaveBeenCalled();
+      labApi.getExperiment.mockResolvedValue(done());
+      await send({ experiment: { id: 1, strategyId: 7, kind: 'portfolio', status: 'completed' } });
+      expect(labApi.getExperiment).toHaveBeenCalledTimes(1);
+    });
   });
 
   it('una prueba congelada dice por qué espera, y al seguir deja de decirlo', async () => {

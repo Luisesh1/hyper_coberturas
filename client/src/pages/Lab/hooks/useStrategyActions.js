@@ -44,6 +44,7 @@ export function useStrategyActions({ strategy, draft, base, versions, experiment
     const params = experiment.runs?.[0]?.params;
     open(await labApi.createExperiment({
       versionId: experiment.versionId, hypothesis: experiment.hypothesis || undefined, config: repeatConfig(experiment.config),
+      ...(experiment.kind === 'portfolio' && { kind: 'portfolio' }),
       ...(params && Object.keys(params).length > 0 && { params }),
       ...(repeat && { repeat: true }),
     }));
