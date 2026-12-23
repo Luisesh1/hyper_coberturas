@@ -16,7 +16,8 @@ const T = Date.UTC(2025, 0, 2);
 
 test('run_experiment con assets lanza una cartera y get_experiment devuelve el combinado', { skip }, async (t) => {
   const { ana, connect } = await start(t);
-  t.mock.method(runInputs, 'loadMaxLeverage', async () => 20);
+  // El combinado no pregunta a Hyperliquid: cada tramo guardó su apalancamiento máximo.
+  t.mock.method(runInputs, 'loadMaxLeverage', async () => { throw new Error('el combinado no debe llamar a Hyperliquid'); });
   const { ok, fails } = await connect(ana, ['read', 'research']);
   const config = { ...BASE, assets: ['BTC', 'ETH'], sizingMode: 'usd', sizeUsd: 100, accountUsd: 1_000, leverage: 2, maxOpenTrades: 2, maxRiskTrades: 1 };
   const launched = await ok('run_experiment', { versionId: 1001, idempotencyKey: 'cartera-1', config });
@@ -29,7 +30,7 @@ test('run_experiment con assets lanza una cartera y get_experiment devuelve el c
     const pnl = run.config.asset === 'BTC' ? 10 : -4;
     await experiments.finishRun(run.id, run.leaseToken, {
       status: 'completed',
-      metrics: { netPnl: pnl, trades: 1 },
+      metrics: { netPnl: pnl, trades: 1, inputs: { maxLeverage: 20 } },
       operations: [{
         id: 'p1', side: 'long', entry: { time: T + 3_600_000, price: 100, reason: null }, exits: [{ time: T + 7_200_000, price: 100 + pnl, qty: 1, reason: 's', pnl }],
         qty: 1, stop: [], takeProfit: [], fees: 0, funding: 0, pnl, status: 'closed',

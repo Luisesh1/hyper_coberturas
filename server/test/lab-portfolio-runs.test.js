@@ -67,7 +67,8 @@ function legResult(sizeUsd, gain) {
   const pnl = (gain * sizeUsd) / 100;
   return {
     ...RESULT,
-    metrics: { netPnl: pnl, trades: 1 },
+    // Lo que guarda cada tramo al correr: el apalancamiento máximo con que se combinará.
+    metrics: { netPnl: pnl, trades: 1, inputs: { maxLeverage: 20 } },
     operations: [{
       id: 'pos-1', side: 'long', entry: { time: at(1_001), price: 100, reason: null }, exits: [{ time: at(1_003), price: 100 + gain, qty: sizeUsd / 100, reason: 'signal', pnl }],
       qty: sizeUsd / 100, stop: [], takeProfit: [], fees: 0, funding: 0, pnl, status: 'closed',
@@ -214,7 +215,41 @@ test('tras un reinicio entre el último tramo y el combinado, se calcula al volv
   assert.equal(JSON.stringify(again.portfolio_detail_json), JSON.stringify(first.portfolio_detail_json));
 });
 
-test('si Hyperliquid no responde, el combinado espera al siguiente sondeo; sin periodo común, falla con el activo', { skip }, async (t) => {
+test('cada tramo guarda su apalancamiento máximo y el combinado no llama a Hyperliquid', { skip }, async (t) => {
+  const { api } = await start(t);
+  const caps = { BTC: 40, ETH: 25, SOL: 10 };
+  runInputs.loadMaxLeverage.mock.mockImplementation(async (asset) => caps[asset]);
+  const { worker, sim } = fakeWorker(t);
+  sim.run = async ({ config }) => legResult(config.sizeUsd, GAINS[config.asset]);
+  const { data: { id } } = await api(1, 'POST', '/experiments', PORTFOLIO);
+  worker.start();
+  await untilStatus(1, id, 'completed');
+  // Una vez por tramo, al correrlo; el combinado ya no pregunta (serían 6).
+  assert.equal(runInputs.loadMaxLeverage.mock.callCount(), 3);
+  assert.ok(runInputs.loadMaxLeverage.mock.calls.every(({ arguments: [, turn] }) => turn.lane === 'batch'));
+  const { data } = await api(1, 'GET', `/experiments/${id}`);
+  assert.deepEqual(data.portfolio.assets.map(({ asset, maxLeverage }) => [asset, maxLeverage]), [['BTC', 40], ['ETH', 25], ['SOL', 10]]);
+  const run = await api(1, 'GET', `/runs/${data.runs[0].id}`);
+  assert.equal(run.data.inputs.maxLeverage, 40);
+});
+
+test('un activo sin apalancamiento en Hyperliquid termina su prueba y la cartera falla diciendo cuál', { skip }, async (t) => {
+  const { api } = await start(t);
+  runInputs.loadMaxLeverage.mock.mockImplementation(async (asset) => {
+    if (asset === 'SOL') throw new ValidationError('Hyperliquid no da el apalancamiento máximo de SOL');
+    return 20;
+  });
+  const { worker, sim } = fakeWorker(t);
+  sim.run = async ({ config }) => legResult(config.sizeUsd, 1);
+  const { data: { id } } = await api(1, 'POST', '/experiments', PORTFOLIO);
+  worker.start();
+  await untilStatus(1, id, 'failed');
+  const { data } = await api(1, 'GET', `/experiments/${id}`);
+  assert.deepEqual(data.runs.map(({ status }) => status), ['completed', 'completed', 'completed']);
+  assert.match(data.portfolio.error.message, /apalancamiento máximo de SOL/);
+});
+
+test('sin periodo común, el combinado falla con el activo y sin reintentos', { skip }, async (t) => {
   const { api, pool } = await start(t);
   const { data: { id } } = await api(1, 'POST', '/experiments', PORTFOLIO);
   for (let i = 0; i < 3; i += 1) {
@@ -224,12 +259,7 @@ test('si Hyperliquid no responde, el combinado espera al siguiente sondeo; sin p
     if (run.config.asset === 'SOL') result.equitySeries = [{ time: at(1_100), value: 0 }];
     await repository.finishRun(run.id, run.leaseToken, { ...result, status: 'completed', candleSetId: null, actualFrom: run.from, actualTo: run.to, partial: false });
   }
-  const { ExternalServiceError } = require('../src/errors/app-error');
-  runInputs.loadMaxLeverage.mock.mockImplementation(async () => { throw new ExternalServiceError('Hyperliquid no responde'); });
   const portfolios = createPortfolioRuns({ logger: { warn() {}, info() {}, error() {} }, events: { publish() {} } });
-  assert.equal(await portfolios.combine(id), 'retry');
-  assert.equal((await repository.getExperiment(1, id)).status, 'running');
-  runInputs.loadMaxLeverage.mock.mockImplementation(async () => 20);
   assert.equal(await portfolios.combine(id), 'failed');
   const experiment = await repository.getExperiment(1, id);
   assert.equal(experiment.status, 'failed');
@@ -244,17 +274,62 @@ test('un fallo que se repite no se reintenta para siempre: tras los intentos, la
     const run = await repository.claimNextRun();
     await repository.finishRun(run.id, run.leaseToken, { ...legResult(run.config.sizeUsd, 1), status: 'completed', candleSetId: null, actualFrom: run.from, actualTo: run.to, partial: false });
   }
-  const portfolios = createPortfolioRuns({ logger: { warn() {}, info() {}, error() {} }, events: { publish() {} }, maxRetries: 2 });
-  // Hyperliquid ocupado no gasta intentos: los activos ya están calculados.
   const { ExternalServiceError } = require('../src/errors/app-error');
-  runInputs.loadMaxLeverage.mock.mockImplementation(async () => { throw new ExternalServiceError('Hyperliquid ocupado'); });
-  for (let i = 0; i < 4; i += 1) assert.equal(await portfolios.combine(id), 'retry');
-  runInputs.loadMaxLeverage.mock.mockImplementation(async () => { throw new TypeError('datos rotos'); });
+  let failure = new ExternalServiceError('servicio caído');
+  const versions = { getVersion: async () => { throw failure; } };
+  const portfolios = createPortfolioRuns({ logger: { warn() {}, info() {}, error() {} }, events: { publish() {} }, versions, maxRetries: 3 });
+  // Todo fallo pasajero cuenta, también uno conocido: como mucho 3 intentos.
+  assert.equal(await portfolios.combine(id), 'retry');
+  failure = new TypeError('datos rotos');
   assert.equal(await portfolios.combine(id), 'retry');
   assert.equal(await portfolios.combine(id), 'failed');
   const experiment = await repository.getExperiment(1, id);
   assert.equal(experiment.status, 'failed');
-  assert.match(experiment.portfolio.error.message, /2 intentos.*datos rotos/);
+  assert.match(experiment.portfolio.error.message, /3 intentos.*datos rotos/);
+});
+
+test('«Calcular de nuevo» con todos sus activos terminados vuelve a combinar sin repetir ninguna prueba', { skip }, async (t) => {
+  const { api } = await start(t);
+  const { worker, sim } = fakeWorker(t);
+  sim.run = async ({ config }) => legResult(config.sizeUsd, GAINS[config.asset]);
+  const { data: { id } } = await api(1, 'POST', '/experiments', PORTFOLIO);
+  worker.start();
+  await untilStatus(1, id, 'completed');
+  const runs = sim.calls.length;
+  const { rows: [{ count: legs }] } = await db.query('SELECT count(*)::int FROM experiment_runs WHERE experiment_id = $1', [id]);
+  // Como si el combinado hubiera fallado tras sus intentos.
+  await db.query(`UPDATE experiments SET status = 'failed', portfolio_json = '{"error":{"code":"PORTFOLIO_FAILED","message":"x"}}'::jsonb, portfolio_detail_json = NULL WHERE id = $1`, [id]);
+  const again = await api(1, 'POST', `/experiments/${id}/recombine`);
+  assert.equal(again.status, 200, again.message);
+  assert.equal(again.data.status, 'completed');
+  assert.equal(again.data.portfolio.account.finalUsd, 1_125);
+  assert.equal(sim.calls.length, runs, 'ninguna prueba por activo se repite');
+  const { rows: [{ count: after }] } = await db.query('SELECT count(*)::int FROM experiment_runs WHERE experiment_id = $1', [id]);
+  assert.equal(after, legs);
+  assert.equal((await api(1, 'GET', `/experiments/${id}/portfolio`)).status, 200);
+  // A otro usuario no le existe; repetirlo da lo mismo.
+  assert.equal((await api(2, 'POST', `/experiments/${id}/recombine`)).status, 404);
+  const twice = await api(1, 'POST', `/experiments/${id}/recombine`);
+  assert.equal(JSON.stringify(twice.data.portfolio), JSON.stringify(again.data.portfolio));
+});
+
+test('«Calcular de nuevo» por la vía corta no vale si falta algún activo, ni en otra prueba', { skip }, async (t) => {
+  const { api } = await start(t);
+  const { worker, sim } = fakeWorker(t);
+  sim.run = async ({ config }) => {
+    if (config.asset === 'ETH') throw new ValidationError('La estrategia falló en la vela 3');
+    return legResult(config.sizeUsd, 1);
+  };
+  const { data: { id } } = await api(1, 'POST', '/experiments', PORTFOLIO);
+  worker.start();
+  await untilStatus(1, id, 'failed');
+  const refused = await api(1, 'POST', `/experiments/${id}/recombine`);
+  assert.deepEqual([refused.status, refused.code], [409, 'PORTFOLIO_LEGS_INCOMPLETE']);
+  assert.match(refused.message, /ETH/);
+  assert.equal((await repository.getExperiment(1, id)).status, 'failed');
+  const single = await api(1, 'POST', '/experiments', { versionId: 1001, config: { ...PERIOD, asset: 'BTC' } });
+  const notPortfolio = await api(1, 'POST', `/experiments/${single.data.id}/recombine`);
+  assert.equal(notPortfolio.status, 400);
 });
 
 test('una prueba de un activo sigue igual: termina sola y sin campos de cartera', { skip }, async (t) => {

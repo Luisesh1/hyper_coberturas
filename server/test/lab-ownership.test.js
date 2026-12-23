@@ -106,6 +106,7 @@ const CASES = {
   'PUT /lab/policy': { kind: 'own', body: () => ({ shadowMinDays: 14 }) },
   'GET /lab/gates': { path: ({ version }) => `/lab/gates?versionId=${version}&asset=BTC&timeframe=1h` },
   'POST /lab/experiments/:id/cancel': { path: ({ experiment }) => `/lab/experiments/${experiment}/cancel` },
+  'POST /lab/experiments/:id/recombine': { path: ({ portfolio }) => `/lab/experiments/${portfolio}/recombine` },
   'POST /lab/live-requests': { path: () => '/lab/live-requests', body: ({ shadow }) => ({ shadowId: shadow }) },
   'GET /lab/live-requests': { kind: 'list' },
   'GET /lab/shadows': { kind: 'list' },

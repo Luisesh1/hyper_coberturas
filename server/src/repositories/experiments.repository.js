@@ -643,14 +643,14 @@ async function getPortfolioInputs(experimentId) {
   const { rows: [row] } = await db.query(`SELECT ${EXPERIMENT_COLUMNS} FROM experiments e WHERE e.id = $1 AND e.kind = 'portfolio'`, [experimentId]);
   if (!row) return null;
   const { rows } = await db.query(
-    `SELECT id, status, run_config_json, operations_json, equity_json FROM experiment_runs
-      WHERE experiment_id = $1 ORDER BY ordinal`,
+    `SELECT id, status, run_config_json, operations_json, equity_json, metrics_json #> '{inputs,maxLeverage}' AS max_leverage
+       FROM experiment_runs WHERE experiment_id = $1 ORDER BY ordinal`,
     [experimentId]
   );
   return {
     experiment: mapExperiment(row),
     legs: rows.map((leg) => ({
-      runId: leg.id, status: leg.status, config: leg.run_config_json, operations: leg.operations_json, equitySeries: leg.equity_json,
+      runId: leg.id, status: leg.status, config: leg.run_config_json, operations: leg.operations_json, equitySeries: leg.equity_json, maxLeverage: leg.max_leverage ?? null,
     })),
   };
 }
@@ -670,6 +670,21 @@ async function savePortfolio(experimentId, { summary, detail, now = Date.now() }
     );
     return rowCount === 1;
   });
+}
+
+/**
+ * «Calcular de nuevo» sin repetir los tramos: una cartera terminada o fallida con todos
+ * sus tramos terminados vuelve a 'running' sin combinado, para combinarla otra vez. false
+ * si no es del usuario, no es una cartera, sigue en marcha o le falta algún tramo.
+ */
+async function reopenPortfolio(userId, experimentId) {
+  const { rowCount } = await db.query(
+    `UPDATE experiments e SET status = 'running', portfolio_json = NULL, portfolio_detail_json = NULL, finished_at = NULL
+      WHERE e.user_id = $1 AND e.id = $2 AND e.kind = 'portfolio' AND e.status IN ('completed', 'failed')
+        AND NOT EXISTS (SELECT 1 FROM experiment_runs r WHERE r.experiment_id = e.id AND r.status <> 'completed')`,
+    [userId, experimentId]
+  );
+  return rowCount === 1;
 }
 
 /** Los tramos terminaron pero no hay combinado posible (sin periodo común...): falla con el motivo. */
@@ -728,6 +743,7 @@ module.exports = {
   getPortfolioDetail,
   getPortfolioInputs,
   listPortfoliosToCombine,
+  reopenPortfolio,
   savePortfolio,
   findReusableRun,
   finishRun,

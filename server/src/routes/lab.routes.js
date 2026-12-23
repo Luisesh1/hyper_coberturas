@@ -62,6 +62,12 @@ router.post('/experiments/:id/cancel', asyncHandler(async (req, res) => {
   res.json({ success: true, data: presentExperiment(data) });
 }));
 
+// «Calcular de nuevo» una cartera con todos sus activos terminados: combina lo guardado otra vez.
+router.post('/experiments/:id/recombine', asyncHandler(async (req, res) => {
+  const data = await experimentsService.recombinePortfolio(req.user.userId, req.params.id);
+  res.json({ success: true, data: presentExperiment(data) });
+}));
+
 // Estas dos leen hasta 16 MB: pasan por los turnos de result-reads.js.
 router.get('/runs/:id', abortable(async (req, res, signal) => {
   const { userId } = req.user;
