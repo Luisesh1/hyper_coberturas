@@ -256,7 +256,10 @@
         "…": "como en una prueba suelta"
       },
       "funding": null,
-      "inputs": null,
+      "inputs": {
+        "fingerprint": "…",
+        "maxLeverage": 40
+      },
       "reusedFromRunId": null,
       "asset": "BTC"
     },
@@ -289,7 +292,10 @@
         "…": "como en una prueba suelta"
       },
       "funding": null,
-      "inputs": null,
+      "inputs": {
+        "fingerprint": "…",
+        "maxLeverage": 25
+      },
       "reusedFromRunId": null,
       "asset": "ETH"
     },
@@ -322,7 +328,10 @@
         "…": "como en una prueba suelta"
       },
       "funding": null,
-      "inputs": null,
+      "inputs": {
+        "fingerprint": "…",
+        "maxLeverage": 20
+      },
       "reusedFromRunId": null,
       "asset": "SOL"
     }

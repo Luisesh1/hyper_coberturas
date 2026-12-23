@@ -10,7 +10,7 @@ const api = vi.hoisted(() => {
     strategiesApi: fns('list', 'getById', 'create', 'update', 'remove', 'validateDraft', 'listVersions', 'saveVersion', 'getVersion', 'diffVersions'),
     indicatorsApi: fns('list', 'create', 'update', 'remove'),
     botsApi: fns('list', 'getById', 'getRuns', 'getConfig'),
-    labApi: fns('listExperiments', 'getExperiment', 'createExperiment', 'cancelExperiment', 'getRun', 'getPortfolio', 'compareRuns', 'listDecisions', 'recordDecision', 'getSweepParams', 'createVersionFromRun', 'getGates', 'getPolicy', 'listShadows', 'listLiveRequests'),
+    labApi: fns('listExperiments', 'getExperiment', 'createExperiment', 'cancelExperiment', 'getRun', 'getPortfolio', 'recombineExperiment', 'compareRuns', 'listDecisions', 'recordDecision', 'getSweepParams', 'createVersionFromRun', 'getGates', 'getPolicy', 'listShadows', 'listLiveRequests'),
     backtestingApi: fns('simulate'),
     marketApi: fns('getCandles', 'getCatalog'),
   };
@@ -342,18 +342,56 @@ describe('carteras en la lista', () => {
 });
 
 describe('calcular de nuevo una cartera', () => {
-  it('vuelve a pedirla con kind portfolio, sus activos y límites, sin los vacíos y con repeat', async () => {
-    labApi.listExperiments.mockResolvedValue(page([completed]));
-    labApi.getExperiment.mockResolvedValue(completed);
-    renderLab('/laboratorio/7/experimentos?prueba=412');
+  const relaunched = {
+    versionId: 41, kind: 'portfolio', hypothesis: completed.hypothesis,
+    config: {
+      assets: ['BTC', 'ETH', 'SOL'], timeframe: '4h', datasource: 'hyperliquid', from: completed.config.from, to: completed.config.to,
+      sizingMode: 'pct_equity', sizeUsd: 10000, pctEquity: 25, leverage: 3, marginMode: 'cross', feeBps: 4.5, slippageBps: 2, maxOpenTrades: 2, maxRiskTrades: 2,
+    },
+  };
+  const openCompleted = (experimentItem = completed) => {
+    labApi.listExperiments.mockResolvedValue(page([experimentItem]));
+    labApi.getExperiment.mockResolvedValue(experimentItem);
+    renderLab(`/laboratorio/7/experimentos?prueba=${experimentItem.id}`);
+  };
+
+  it('con todos sus activos terminados, la recombina sin repetir pruebas, y no se puede pedir dos veces', async () => {
+    let answer;
+    labApi.recombineExperiment.mockImplementation(() => new Promise((resolve) => { answer = resolve; }));
+    openCompleted();
+    const button = await screen.findByRole('button', { name: 'Calcular de nuevo' });
+    await userEvent.click(button);
+    expect(button.disabled).toBe(true);
+    await userEvent.click(button);
+    expect(labApi.recombineExperiment).toHaveBeenCalledTimes(1);
+    expect(labApi.recombineExperiment).toHaveBeenCalledWith(412);
+    answer(completed);
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Calcular de nuevo' }).disabled).toBe(false));
+    expect(labApi.createExperiment).not.toHaveBeenCalled();
+  });
+
+  it('si falta algún activo (409 PORTFOLIO_LEGS_INCOMPLETE), la vuelve a lanzar sin repeat: lo terminado se reutiliza', async () => {
+    labApi.recombineExperiment.mockRejectedValue(Object.assign(new Error('Faltan SOL'), { status: 409, code: 'PORTFOLIO_LEGS_INCOMPLETE' }));
+    openCompleted();
     await userEvent.click(await screen.findByRole('button', { name: 'Calcular de nuevo' }));
     await waitFor(() => expect(labApi.createExperiment).toHaveBeenCalledOnce());
-    expect(labApi.createExperiment.mock.calls[0][0]).toEqual({
-      versionId: 41, kind: 'portfolio', hypothesis: completed.hypothesis, repeat: true,
-      config: {
-        assets: ['BTC', 'ETH', 'SOL'], timeframe: '4h', datasource: 'hyperliquid', from: completed.config.from, to: completed.config.to,
-        sizingMode: 'pct_equity', sizeUsd: 10000, pctEquity: 25, leverage: 3, marginMode: 'cross', feeBps: 4.5, slippageBps: 2, maxOpenTrades: 2, maxRiskTrades: 2,
-      },
-    });
+    expect(labApi.createExperiment.mock.calls[0][0]).toEqual(relaunched);
+  });
+
+  it('fallida con un activo sin terminar: «Volver a probar» la lanza otra vez sin repeat y sin recombinar', async () => {
+    const failed = { ...completed, id: 414, status: 'failed', portfolio: { error: { code: 'RUN_FAILED', message: 'falló SOL' } }, runs: completed.runs.map((run, index) => (index === 2 ? { ...run, status: 'failed', metrics: null } : run)) };
+    openCompleted(failed);
+    await userEvent.click(await screen.findByRole('button', { name: 'Volver a probar' }));
+    await waitFor(() => expect(labApi.createExperiment).toHaveBeenCalledOnce());
+    expect(labApi.createExperiment.mock.calls[0][0]).toEqual(relaunched);
+    expect(labApi.recombineExperiment).not.toHaveBeenCalled();
+  });
+
+  it('si recombinar falla por otro motivo, lo dice y no lanza nada', async () => {
+    labApi.recombineExperiment.mockRejectedValue(Object.assign(new Error('No existe esa prueba'), { status: 404, code: 'NOT_FOUND' }));
+    openCompleted();
+    await userEvent.click(await screen.findByRole('button', { name: 'Calcular de nuevo' }));
+    expect(await screen.findByText('Ya no existe o está archivado.')).toBeTruthy();
+    expect(labApi.createExperiment).not.toHaveBeenCalled();
   });
 });

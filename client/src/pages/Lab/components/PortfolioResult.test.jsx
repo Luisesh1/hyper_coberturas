@@ -218,11 +218,21 @@ describe('PortfolioResult terminada', () => {
 
   it('liquidada: lo dice primero y en la cuenta compartida', () => {
     const liquidated = clone(experimentFixture);
-    liquidated.portfolio.account.liquidation = { time: 1774000000000 };
+    liquidated.portfolio.account.liquidation = { time: 1774000000000, fraction: 0.833333, forfeitedUsd: 0 };
     liquidated.portfolio.account.finalUsd = 0;
     show(liquidated);
     expect(screen.getByText(/^La cuenta se habría liquidado el 20 mar 2026\./)).toBeTruthy();
     expect(within(section('La cuenta compartida')).getByText('Liquidación').parentElement.textContent).toBe('LiquidaciónSí, el 20 mar 2026');
+  });
+
+  it('liquidada con comisión de liquidación (rev. 4): dice cuánto se perdió así', () => {
+    const liquidated = clone(experimentFixture);
+    liquidated.portfolio.account.liquidation = { time: 1774000000000, fraction: 1, forfeitedUsd: 42.5 };
+    liquidated.portfolio.account.finalUsd = 0;
+    show(liquidated);
+    const row = within(section('La cuenta compartida')).getByText('Liquidación').parentElement;
+    expect(row.textContent).toContain('Sí, el 20 mar 2026');
+    expect(row.textContent).toContain('Lo que quedaba en la cuenta, $42.50, se perdió como comisión de liquidación.');
   });
 
   it('sin operaciones: cada cifra dice por qué falta, sin romperse', async () => {

@@ -1,5 +1,5 @@
 import { formatNumber } from '../../../utils/formatters';
-import { formatSpan, plural, signedUsd } from './labFormat';
+import { formatSpan, plural, signedUsd, usd } from './labFormat';
 import { candlesIn, checkRunForm, cleanAsset, periodOf } from './runConfig';
 import { METRICS, describeReason, readMetric } from './runView';
 
@@ -321,6 +321,7 @@ export function accountCells(summary) {
   ];
 }
 
+const liquidationFee = (amount) => `Lo que quedaba en la cuenta, ${usd(amount)}, se perdió como comisión de liquidación. Ya está descontado del resultado.`;
 export const RISK_OVER_LIMIT = 'Pasó el límite: solo se comprueba al abrir una operación. Si la estrategia vuelve a alejar un stop que ya protegía, esa operación vuelve a contar como en riesgo, y no se cierra nada.';
 /** «La cuenta compartida»: `[{ label, text, tone, note? }]`. */
 export function sharedAccountRows(summary, config = {}) {
@@ -335,7 +336,11 @@ export function sharedAccountRows(summary, config = {}) {
       label: 'Máximo en riesgo a la vez', text: of(account.maxRiskPositions, config.maxRiskTrades),
       ...(config.maxRiskTrades && account.maxRiskPositions > config.maxRiskTrades && { note: RISK_OVER_LIMIT }),
     },
-    { label: 'Liquidación', text: account.liquidation ? `Sí, el ${utcDay(account.liquidation.time)}` : 'No', tone: account.liquidation ? 'down' : null },
+    {
+      label: 'Liquidación', text: account.liquidation ? `Sí, el ${utcDay(account.liquidation.time)}` : 'No', tone: account.liquidation ? 'down' : null,
+      // Rev. 4: liquidada al mantenimiento, lo que quedaba se pierde como comisión (como en Hyperliquid).
+      ...(account.liquidation?.forfeitedUsd > 0 && { note: liquidationFee(account.liquidation.forfeitedUsd) }),
+    },
     { label: `Suma simple de ${plural(count, 'prueba suelta', 'pruebas sueltas')}`, text: isNumber(simpleSum?.netPnl) ? signedUsd(simpleSum.netPnl) : 'No está en el resultado', tone: isNumber(simpleSum?.netPnl) ? tone(simpleSum.netPnl) : null },
     { label: 'Diferencia por compartir la cuenta', text: difference === null ? 'No se puede calcular' : signedUsd(difference), tone: difference === null ? null : tone(difference) },
   ];

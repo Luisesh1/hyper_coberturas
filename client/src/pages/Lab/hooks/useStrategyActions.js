@@ -39,14 +39,31 @@ export function useStrategyActions({ strategy, draft, base, versions, experiment
     open(await labApi.createExperiment({ versionId, ...payload }));
   }, [saveVersion, open]);
 
-  /** La misma prueba otra vez. `repeat`: calcularla de nuevo aunque ya exista un resultado idéntico. */
+  /**
+   * La misma prueba otra vez. `repeat`: calcularla de nuevo aunque ya exista un resultado idéntico.
+   * Una cartera nunca lleva `repeat`: con todos sus activos terminados se recombina (no repite
+   * ninguna prueba); si falta alguno, se lanza otra vez y el servidor reutiliza las terminadas.
+   */
   const relaunch = useCallback(async (experiment, { repeat }) => {
-    const params = experiment.runs?.[0]?.params;
+    const isPortfolio = experiment.kind === 'portfolio';
+    const runs = experiment.runs || [];
+    const canRecombine = isPortfolio && ['completed', 'failed'].includes(experiment.status)
+      && runs.length > 0 && runs.every(({ status }) => status === 'completed');
+    if (canRecombine) {
+      try {
+        open(await labApi.recombineExperiment(experiment.id));
+        return;
+      } catch (error) {
+        // Algún activo no terminó (o lo sabe el servidor y no la lista): se lanza otra vez.
+        if (error?.code !== 'PORTFOLIO_LEGS_INCOMPLETE') throw error;
+      }
+    }
+    const params = runs[0]?.params;
     open(await labApi.createExperiment({
       versionId: experiment.versionId, hypothesis: experiment.hypothesis || undefined, config: repeatConfig(experiment.config),
-      ...(experiment.kind === 'portfolio' && { kind: 'portfolio' }),
+      ...(isPortfolio && { kind: 'portfolio' }),
       ...(params && Object.keys(params).length > 0 && { params }),
-      ...(repeat && { repeat: true }),
+      ...(repeat && !isPortfolio && { repeat: true }),
     }));
   }, [open]);
 

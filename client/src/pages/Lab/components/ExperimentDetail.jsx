@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { Notice } from '../../../components/shared/Notice';
 import { strategyPath } from '../labRoutes';
@@ -28,10 +28,14 @@ export function ExperimentDetail({ experiment, versionName, versionExists, decis
   const isSweep = isMultiRun(experiment);
   const isPortfolio = experiment.kind === 'portfolio';
   const { label, tone } = statusOf(status);
+  // Un ref, además del estado: dos toques seguidos llegan antes de que se vuelva a pintar el botón.
+  const sending = useRef(false);
   const act = async (action) => {
+    if (sending.current) return;
+    sending.current = true;
     setIsSending(true);
     setError(null);
-    try { await action(); } catch (err) { setError(err); } finally { setIsSending(false); }
+    try { await action(); } catch (err) { setError(err); } finally { sending.current = false; setIsSending(false); }
   };
   const related = decisions.filter(({ experimentIds }) => experimentIds?.includes(id));
 
