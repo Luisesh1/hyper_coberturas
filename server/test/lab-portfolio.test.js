@@ -473,3 +473,29 @@ test('con useFullEquity en la versión, pedir valor fijo dice por qué no se pue
     return true;
   });
 });
+
+test('liquidada con otra abierta: el déficit solo recorta pérdidas, nadie gana lo que no ganó y todo cuadra con la cuenta', () => {
+  // G pierde 12.000 de golpe en una cuenta de 10.000; K sigue abierta y plana.
+  const g = leg('G', { prices: [100, 100, 100, 60, 60, 60], trades: [{ side: 'long', from: 1, to: 3, stops: [[1, 95]] }], ref: 30_000 });
+  const k = leg('K', { prices: flat(6, 10), trades: [{ side: 'long', from: 2, to: 5 }], ref: 30_000, runId: 2 });
+  const { summary, detail } = combinePortfolio([g, k], CONFIG(['G', 'K'], { sizingMode: 'usd', sizeUsd: 30_000, accountUsd: 10_000, leverage: 10 }), META(['G', 'K']));
+  assert.deepEqual(summary.account.liquidation, { time: at(3) });
+  assert.equal(summary.account.finalUsd, 0);
+  const byId = Object.fromEntries(detail.operations.map((operation) => [operation.asset, operation]));
+  close(byId.G.pnl, -10_000, 1e-6);
+  assert.equal(byId.G.exits.at(-1).reason, 'liquidation');
+  close(byId.K.pnl, 0, 1e-6); // su valor en la marca, sin ganancia regalada
+  assert.equal(byId.K.exits.at(-1).reason, 'liquidation');
+  close(detail.operations.reduce((total, { pnl }) => total + pnl, 0), summary.account.finalUsd - summary.account.initialUsd, 1e-6);
+  assert.ok(summary.assets.every(({ netPnl }) => netPnl >= -10_000 - 1e-6));
+  assert.ok(!(summary.extremes.bestTrade?.pnl > 0));
+});
+
+test('una vela con hueco que deja la cuenta justo en 0 también la liquida', () => {
+  const g = leg('G', { prices: [100, 100, 100, 60, 60, 60], trades: [{ side: 'long', from: 1, to: 3 }], ref: 25_000 });
+  const k = leg('K', { prices: flat(6, 10), trades: [{ side: 'long', from: 4, to: 5 }], ref: 25_000, runId: 2 });
+  const { summary } = combinePortfolio([g, k], CONFIG(['G', 'K'], { sizingMode: 'usd', sizeUsd: 25_000, accountUsd: 10_000, leverage: 10 }), META(['G', 'K']));
+  assert.deepEqual(summary.account.liquidation, { time: at(3) });
+  assert.deepEqual(summary.account.rejected, { margin: 0, maxOpen: 0, maxRisk: 0 });
+  assert.equal(summary.account.skippedAfterLiquidation, 1);
+});

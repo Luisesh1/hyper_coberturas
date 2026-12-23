@@ -140,8 +140,10 @@ function replay(legs, marks, settings) {
   const equityNow = () => initial + realized + open.reduce((total, position) => total + openMtm(position), 0);
   const marginInUse = () => open.reduce((total, position) => total + (position.margin * (position.remaining / position.item.qty)), 0);
 
-  function finish(position, exit) {
-    closed.push({ ...position, closingExit: exit });
+  let closedThisMark = []; // lo cerrado en la marca en curso: puede tener que cubrir un déficit
+  function finish(position) {
+    closed.push(position);
+    closedThisMark.push(position);
   }
 
   function realizeExits(position, time) {
@@ -194,39 +196,49 @@ function replay(legs, marks, settings) {
   }
 
   /**
-   * Con nada abierto que liquidar, la cuenta quedó bajo cero en esta marca por lo que
-   * cerró en ella (una vela con hueco): se da por liquidada aquí y la pérdida que pasa
-   * del patrimonio se quita de esos cierres, en proporción a su nocional.
+   * Liquidación en `time`: todo lo abierto se cierra y la cuenta queda en 0.
+   * - Con patrimonio ≥ 0, lo que queda se pierde: lo abierto se cierra con su valor menos
+   *   su parte del patrimonio, por su nocional en la marca.
+   * - Con patrimonio < 0 (una vela con hueco), lo abierto se cierra con su valor, y el
+   *   déficit que la cuenta no puede cubrir recorta solo las pérdidas de lo cerrado en esta
+   *   marca, en proporción a cada pérdida y sin volverla ganancia. Así ninguna operación
+   *   gana lo que no ganó y la suma de los resultados cuadra con la cuenta en 0.
+   * Las salidas de esta marca que absorben parte de la liquidación se rotulan 'liquidation'.
    */
-  function liquidateClosed(time, closedNow) {
-    const equity = equityNow();
-    const total = closedNow.reduce((sum, position) => sum + position.notional, 0);
-    for (const position of closedNow) {
-      const adjust = -equity * (total > 0 ? position.notional / total : 1 / closedNow.length);
-      const last = position.exitsOut.at(-1);
-      last.pnl += adjust;
-      last.reason = 'liquidation';
-      realized += adjust;
-      realizedByLeg[position.item.legIndex] += adjust;
-      position.realized += adjust;
-    }
-    liquidation = { time };
-  }
-
   function liquidate(time) {
     const equity = equityNow();
-    const notionals = open.map((position) => Math.max(0, (position.notional * (position.remaining / position.item.qty)) + (dirOf(position.item.operation.side) * openMtm(position))));
-    const total = notionals.reduce((sum, value) => sum + value, 0);
-    open.forEach((position, i) => {
-      const share = total > 0 ? notionals[i] / total : 1 / open.length;
-      closeAtValue(position, time, 'liquidation', -equity * share);
-    });
+    if (equity >= 0) {
+      const notionals = open.map((position) => Math.max(0, (position.notional * (position.remaining / position.item.qty)) + (dirOf(position.item.operation.side) * openMtm(position))));
+      const total = notionals.reduce((sum, value) => sum + value, 0);
+      [...open].forEach((position, i) => {
+        const share = total > 0 ? notionals[i] / total : 1 / open.length;
+        closeAtValue(position, time, 'liquidation', -equity * share);
+      });
+    } else {
+      for (const position of [...open]) closeAtValue(position, time, 'liquidation');
+      const losers = closedThisMark.filter((position) => position.exitsOut.at(-1)?.time === time && position.exitsOut.at(-1).pnl < 0);
+      const totalLoss = losers.reduce((sum, position) => sum - position.exitsOut.at(-1).pnl, 0);
+      for (const position of losers) {
+        const last = position.exitsOut.at(-1);
+        const give = Math.min(-last.pnl, totalLoss > 0 ? -equity * (-last.pnl / totalLoss) : 0);
+        last.pnl += give;
+        last.reason = 'liquidation';
+        realized += give;
+        realizedByLeg[position.item.legIndex] += give;
+        position.realized += give;
+      }
+    }
     open = [];
     liquidation = { time };
   }
 
+  /** Patrimonio ≤ margen de mantenimiento; sin nada abierto, si lo cerrado en esta marca la dejó en 0 o menos. */
   function checkLiquidation(time) {
-    if (!enforceLimits || !open.length || liquidation) return;
+    if (!enforceLimits || liquidation) return;
+    if (!open.length) {
+      if (closedThisMark.length && equityNow() <= 0) liquidate(time);
+      return;
+    }
     const maintenance = open.reduce((total, position) => {
       const notional = Math.max(0, (position.notional * (position.remaining / position.item.qty)) + (dirOf(position.item.operation.side) * openMtm(position)));
       return total + (notional / (2 * maxLeverageOf(position.item.legIndex)));
@@ -266,6 +278,7 @@ function replay(legs, marks, settings) {
   }
 
   for (const time of marks) {
+    closedThisMark = [];
     // El valor de cada tramo y lo que ya ha realizado, en esta marca.
     legs.forEach((leg, i) => {
       const cursor = cursors[i];
@@ -282,8 +295,7 @@ function replay(legs, marks, settings) {
       const done = new Set(ordered.filter((position) => realizeExits(position, time)));
       for (const position of ordered) if (done.has(position)) finish(position);
       open = open.filter((position) => !done.has(position));
-      // 2. Liquidación con lo que sigue abierto; sin nada abierto, si lo cerrado la dejó bajo cero.
-      if (enforceLimits && !open.length && done.size && equityNow() < 0) liquidateClosed(time, ordered.filter((position) => done.has(position)));
+      // 2. Liquidación con lo que sigue abierto, o si lo cerrado dejó la cuenta en 0 o menos.
       checkLiquidation(time);
     }
     // 3. Entradas, todas con el mismo valor realizado y el mismo patrimonio de la marca.

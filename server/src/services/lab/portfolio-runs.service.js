@@ -20,7 +20,7 @@ const { AppError, ValidationError } = require('../../errors/app-error');
 const MB = 1024 * 1024;
 // Como el detalle de una ejecución (experiments.repository.js).
 const MAX_DETAIL_BYTES = 16 * MB;
-// Con el sondeo cada 30 s, unos 5 minutos de reintentos antes de darla por fallida.
+// Fallos desconocidos seguidos antes de darla por fallida (con el sondeo cada 30 s, unos 5 minutos).
 const MAX_RETRIES = 10;
 
 function createPortfolioRuns({
@@ -79,8 +79,11 @@ function createPortfolioRuns({
     } catch (error) {
       // Un fallo de Hyperliquid o de la base se repite en el siguiente sondeo; uno de los datos, no.
       const isFinal = error instanceof ValidationError || (error instanceof AppError && error.status < 500 && !error.requeue && error.code !== 'EXTERNAL_SERVICE_ERROR');
-      const attempts = (retries.get(experimentId) || 0) + 1;
-      if (!isFinal && attempts < maxRetries) {
+      // Hyperliquid ocupado o caído (AppError pasajero) no cuenta: espera lo que haga falta,
+      // que los activos ya están calculados. Lo que cuenta es un fallo desconocido (datos rotos).
+      const isKnownTransient = !isFinal && error instanceof AppError;
+      const attempts = (retries.get(experimentId) || 0) + (isKnownTransient ? 0 : 1);
+      if (!isFinal && (isKnownTransient || attempts < maxRetries)) {
         retries.set(experimentId, attempts);
         logger.warn('lab_portfolio_combine_retry', { experimentId, attempts, code: error.code, error: error.message });
         return 'retry';

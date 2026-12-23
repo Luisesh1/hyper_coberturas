@@ -244,8 +244,12 @@ test('un fallo que se repite no se reintenta para siempre: tras los intentos, la
     const run = await repository.claimNextRun();
     await repository.finishRun(run.id, run.leaseToken, { ...legResult(run.config.sizeUsd, 1), status: 'completed', candleSetId: null, actualFrom: run.from, actualTo: run.to, partial: false });
   }
-  runInputs.loadMaxLeverage.mock.mockImplementation(async () => { throw new TypeError('datos rotos'); });
   const portfolios = createPortfolioRuns({ logger: { warn() {}, info() {}, error() {} }, events: { publish() {} }, maxRetries: 2 });
+  // Hyperliquid ocupado no gasta intentos: los activos ya están calculados.
+  const { ExternalServiceError } = require('../src/errors/app-error');
+  runInputs.loadMaxLeverage.mock.mockImplementation(async () => { throw new ExternalServiceError('Hyperliquid ocupado'); });
+  for (let i = 0; i < 4; i += 1) assert.equal(await portfolios.combine(id), 'retry');
+  runInputs.loadMaxLeverage.mock.mockImplementation(async () => { throw new TypeError('datos rotos'); });
   assert.equal(await portfolios.combine(id), 'retry');
   assert.equal(await portfolios.combine(id), 'failed');
   const experiment = await repository.getExperiment(1, id);
