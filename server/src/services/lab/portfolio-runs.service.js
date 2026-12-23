@@ -20,6 +20,8 @@ const { AppError, ValidationError } = require('../../errors/app-error');
 const MB = 1024 * 1024;
 // Como el detalle de una ejecución (experiments.repository.js).
 const MAX_DETAIL_BYTES = 16 * MB;
+// Con el sondeo cada 30 s, unos 5 minutos de reintentos antes de darla por fallida.
+const MAX_RETRIES = 10;
 
 function createPortfolioRuns({
   repository = defaultRepository,
@@ -27,7 +29,10 @@ function createPortfolioRuns({
   events = defaultEvents,
   logger = defaultLogger,
   loadMaxLeverage = (asset) => runInputs.loadMaxLeverage(asset, { lane: 'batch' }),
+  maxRetries = MAX_RETRIES,
 } = {}) {
+  // Fallos pasajeros seguidos de cada cartera: uno que no pasa no se reintenta siempre.
+  const retries = new Map();
   async function publish(experiment) {
     try {
       events.publish('updated', await repository.getExperiment(experiment.userId, experiment.id));
@@ -68,16 +73,21 @@ function createPortfolioRuns({
         throw new ValidationError(`El combinado ocupa ${Math.ceil(bytes / MB)} MB y el máximo es ${MAX_DETAIL_BYTES / MB}. Prueba con un periodo más corto o menos activos.`);
       }
       const isSaved = await repository.savePortfolio(experimentId, combined);
+      retries.delete(experimentId);
       if (isSaved) await publish(experiment);
       return isSaved ? 'saved' : 'waiting';
     } catch (error) {
       // Un fallo de Hyperliquid o de la base se repite en el siguiente sondeo; uno de los datos, no.
       const isFinal = error instanceof ValidationError || (error instanceof AppError && error.status < 500 && !error.requeue && error.code !== 'EXTERNAL_SERVICE_ERROR');
-      if (!isFinal) {
-        logger.warn('lab_portfolio_combine_retry', { experimentId, code: error.code, error: error.message });
+      const attempts = (retries.get(experimentId) || 0) + 1;
+      if (!isFinal && attempts < maxRetries) {
+        retries.set(experimentId, attempts);
+        logger.warn('lab_portfolio_combine_retry', { experimentId, attempts, code: error.code, error: error.message });
         return 'retry';
       }
-      const isFailed = await repository.failPortfolio(experimentId, { code: error.code || 'PORTFOLIO_FAILED', message: String(error.message).slice(0, 1_000) });
+      retries.delete(experimentId);
+      const message = isFinal ? String(error.message) : `No se ha podido combinar tras ${attempts} intentos: ${error.message}`;
+      const isFailed = await repository.failPortfolio(experimentId, { code: (isFinal && error.code) || 'PORTFOLIO_FAILED', message: message.slice(0, 1_000) });
       if (isFailed) await publish(experiment);
       return 'failed';
     }

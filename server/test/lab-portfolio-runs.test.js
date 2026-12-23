@@ -237,6 +237,22 @@ test('si Hyperliquid no responde, el combinado espera al siguiente sondeo; sin p
   assert.equal((await pool.query('SELECT count(*)::int AS n FROM experiments WHERE portfolio_detail_json IS NOT NULL')).rows[0].n, 0);
 });
 
+test('un fallo que se repite no se reintenta para siempre: tras los intentos, la cartera falla con el motivo', { skip }, async (t) => {
+  const { api } = await start(t);
+  const { data: { id } } = await api(1, 'POST', '/experiments', PORTFOLIO);
+  for (let i = 0; i < 3; i += 1) {
+    const run = await repository.claimNextRun();
+    await repository.finishRun(run.id, run.leaseToken, { ...legResult(run.config.sizeUsd, 1), status: 'completed', candleSetId: null, actualFrom: run.from, actualTo: run.to, partial: false });
+  }
+  runInputs.loadMaxLeverage.mock.mockImplementation(async () => { throw new TypeError('datos rotos'); });
+  const portfolios = createPortfolioRuns({ logger: { warn() {}, info() {}, error() {} }, events: { publish() {} }, maxRetries: 2 });
+  assert.equal(await portfolios.combine(id), 'retry');
+  assert.equal(await portfolios.combine(id), 'failed');
+  const experiment = await repository.getExperiment(1, id);
+  assert.equal(experiment.status, 'failed');
+  assert.match(experiment.portfolio.error.message, /2 intentos.*datos rotos/);
+});
+
 test('una prueba de un activo sigue igual: termina sola y sin campos de cartera', { skip }, async (t) => {
   const { api } = await start(t);
   const { worker } = fakeWorker(t);
