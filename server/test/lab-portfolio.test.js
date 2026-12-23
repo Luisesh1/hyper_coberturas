@@ -123,6 +123,8 @@ test('el apalancamiento no pasa del máximo del activo en Hyperliquid', () => {
   // ETH a 1x pide todo el patrimonio, y BTC ya usa un cuarto.
   assert.equal(summary.account.rejectedEntries, 1);
   assert.ok(summary.notices.some(({ code, asset }) => code === 'leverage_capped' && asset === 'ETH'));
+  // Queda guardado con qué tope y qué apalancamiento se calculó cada uno.
+  assert.deepEqual(summary.assets.map(({ asset, maxLeverage, leverage }) => [asset, maxLeverage, leverage]), [['BTC', 40, 4], ['ETH', 1, 1]]);
 });
 
 test('varias entradas en la misma marca van en el orden de assets de la petición', () => {
@@ -327,7 +329,10 @@ test('una «cartera» de un activo da lo mismo que la prueba de ese activo, en U
     for (const key of ['netPnl', 'maxDrawdown', 'expectancy', 'grossProfit', 'grossLoss', 'feePaid', 'endingEquity']) {
       close(summary.metrics[key], single[key], 0.01);
     }
-    for (const key of ['trades', 'winRate', 'longTrades', 'shortTrades', 'avgBarsInTrade', 'exposurePct']) assert.equal(summary.metrics[key], single[key], key);
+    for (const key of ['trades', 'winRate', 'longTrades', 'shortTrades', 'avgBarsInTrade']) assert.equal(summary.metrics[key], single[key], key);
+    // La exposición de la cartera es el % de marcas con algo abierto. La de una prueba suelta suma
+    // las velas de cada operación, y la vela en que una cierra y otra abre cuenta dos veces: nunca menos.
+    assert.ok(summary.metrics.exposurePct > 0 && summary.metrics.exposurePct <= single.exposurePct, 'exposurePct');
     close(summary.metrics.profitFactor, single.profitFactor, 1e-3);
     assert.equal(summary.account.rejectedEntries, 0);
   }
@@ -401,4 +406,70 @@ test('con liquidación a mitad: la peor operación es la liquidada y la cuenta n
   close(extremes.worstTrade.pnl, -1_000, 1e-6);
   assert.equal(extremes.longestRecovery.recovered, false);
   assert.equal(detail.drawdownSeries.at(-1).pct, 100);
+});
+
+test('una vela con hueco que cierra la posición bajo cero liquida la cuenta en 0, y lo de después no es un rechazo', () => {
+  // 40.000 de nocional sobre 10.000: el largo sale en 70 de golpe y perdería 12.000.
+  const a = leg('A', { prices: [100, 100, 100, 70, 70, 70], trades: [{ side: 'long', from: 1, to: 3 }], ref: 40_000 });
+  const b = leg('B', { prices: flat(6, 10), trades: [{ side: 'long', from: 4, to: 5 }], ref: 40_000, runId: 2 });
+  const { summary, detail } = combinePortfolio([a, b], CONFIG(['A', 'B'], { sizingMode: 'usd', sizeUsd: 40_000, accountUsd: 10_000, leverage: 10 }), META(['A', 'B']));
+  assert.deepEqual(summary.account.liquidation, { time: at(3) });
+  assert.equal(summary.account.finalUsd, 0);
+  assert.equal(summary.account.returnPct, -100);
+  assert.deepEqual(summary.account.rejected, { margin: 0, maxOpen: 0, maxRisk: 0 });
+  assert.equal(summary.account.skippedAfterLiquidation, 1);
+  assert.ok(detail.equitySeries.every(({ value }) => value >= 0));
+  const [operation] = detail.operations;
+  assert.equal(operation.exits.at(-1).reason, 'liquidation');
+  close(operation.pnl, -10_000, 1e-6);
+});
+
+test('la exposición es el % de marcas con algo abierto, aunque haya varias a la vez', () => {
+  const a = leg('A', { prices: flat(5, 1), trades: [{ side: 'long', from: 0, to: 4 }] });
+  const b = leg('B', { prices: flat(5, 1), trades: [{ side: 'long', from: 0, to: 4 }], runId: 2 });
+  const both = combinePortfolio([a, b], CONFIG(['A', 'B'], { sizingMode: 'usd', sizeUsd: 100, accountUsd: 10_000 }), META(['A', 'B']));
+  assert.equal(both.summary.metrics.exposurePct, 100);
+  const c = leg('A', { prices: flat(5, 1), trades: [{ side: 'long', from: 0, to: 1 }] });
+  const d = leg('B', { prices: flat(5, 1), trades: [], runId: 2 });
+  const some = combinePortfolio([c, d], CONFIG(['A', 'B'], { sizingMode: 'usd', sizeUsd: 100, accountUsd: 10_000 }), META(['A', 'B']));
+  assert.equal(some.summary.metrics.exposurePct, 40); // abierta en las marcas 0 y 1 de 5
+});
+
+test('lo cerrado al final del periodo o por liquidación cuenta sus comisiones y su funding', () => {
+  // Sigue abierta al final: la comisión de entrada (1) ya está en su resultado y debe constar.
+  const a = leg('A', { prices: [100, 100, 110, 110, 110, 110, 120], trades: [{ side: 'long', from: 1, to: 6, funding: -6 }], ref: 1_000, feeRate: 0.001 });
+  const cut = { ...a, equitySeries: a.equitySeries.slice(0, 6) };
+  const { summary, detail } = combinePortfolio([cut], CONFIG(['A'], { sizingMode: 'usd', sizeUsd: 1_000, accountUsd: 10_000, feeBps: 10 }), META(['A']));
+  const [operation] = detail.operations;
+  const [exit] = operation.exits;
+  assert.equal(exit.reason, 'end_of_period');
+  // Su valor en la marca 5: 10 × (110 − 100) − 1 de entrada − 1.1 de salida estimada − 4.8 de funding (4 de 5 velas).
+  close(operation.pnl, 93.1, 1e-4);
+  close(exit.price, 110, 1e-6);
+  close(operation.fees, 2.1, 1e-6);
+  close(operation.funding, -4.8, 1e-6);
+  close(summary.metrics.feePaid, 2.1, 1e-6);
+  close(summary.extremes.feesPaid, 2.1, 1e-6);
+  close(summary.extremes.funding, -4.8, 1e-6);
+  close(summary.assets[0].feePaid, 2.1, 1e-6);
+});
+
+test('un stop que vuelve al lado de la pérdida cuenta otra vez en riesgo, sin cerrar nada: el pico puede pasar del límite', () => {
+  const a = leg('A', { prices: flat(6), trades: [{ side: 'long', from: 0, to: 5, stops: [[0, 95], [2, 101], [4, 95]] }] });
+  const b = leg('B', { prices: flat(6, 10), trades: [{ side: 'long', from: 3, to: 5, stops: [[3, 9]] }], runId: 2 });
+  const { summary } = combinePortfolio([a, b], CONFIG(['A', 'B'], { pctEquity: 30, maxRiskTrades: 1 }), META(['A', 'B']));
+  // En la marca 3 A está protegida y B entra; en la 4 A vuelve a estar en riesgo y son dos.
+  assert.equal(summary.account.rejected.maxRisk, 0);
+  assert.equal(summary.metrics.trades, 2);
+  assert.equal(summary.account.maxRiskPositions, 2);
+});
+
+test('con useFullEquity en la versión, pedir valor fijo dice por qué no se puede', () => {
+  const { planPortfolio } = require('../src/services/lab/portfolio-plan');
+  const runConfig = { assets: ['BTC', 'ETH'], timeframe: '1h', from: 1, to: 2, sizingMode: 'usd', sizeUsd: 100, accountUsd: 1_000 };
+  assert.throws(() => planPortfolio({ runConfig, version: { params: { useFullEquity: true, sizeUsd: 1_000 } }, ownParams: {} }), (error) => {
+    assert.ok(error instanceof ValidationError);
+    assert.match(error.message, /useFullEquity/);
+    return true;
+  });
 });

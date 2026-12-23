@@ -68,7 +68,12 @@ function planPortfolio({ runConfig, version, ownParams, repeat = false }) {
     maxRiskTrades: maxRiskTrades ?? null,
     ...(repeat && { repeat }),
   };
-  if (!isUsd && accountUsd != null) throw new ValidationError('config.accountUsd solo vale con valor fijo por entrada');
+  if (!isUsd && accountUsd != null) {
+    // Lo pidió en valor fijo, pero la versión lo cambia: entra siempre con todo (como en una prueba suelta).
+    throw new ValidationError((base.sizingMode ?? 'usd') === 'usd'
+      ? 'config.accountUsd: esta versión tiene useFullEquity, así que cada entrada usa el 100 % del valor realizado y el capital es sizeUsd. Quita accountUsd o desactiva useFullEquity en los parámetros'
+      : 'config.accountUsd solo vale con valor fijo por entrada');
+  }
   return {
     config,
     runs: legs.map((leg) => ({ params: ownParams, from: base.from, to: base.to, config: { ...leg, ...(repeat && { repeat }) } })),

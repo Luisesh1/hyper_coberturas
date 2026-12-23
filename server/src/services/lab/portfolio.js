@@ -20,10 +20,17 @@
  *   `config.assets`. Cada entrada pasa, en orden, el máximo de abiertas, el de en riesgo
  *   (con su stop inicial) y el margen libre (patrimonio − margen en uso). Si no pasa una,
  *   no existe y se cuenta por motivo. No se reduce el tamaño.
- * - En riesgo: largo con stop < entrada, corto con stop > entrada, o sin stop.
+ * - En riesgo: largo con stop < entrada, corto con stop > entrada, o sin stop. El límite
+ *   solo se mira al entrar: si un stop que ya protegía vuelve al lado de la pérdida, no se
+ *   cierra nada y el pico en riesgo puede pasar del límite.
  * - Liquidación (aproximada con cierres de vela): patrimonio ≤ Σ nocional actual /
  *   (2 × apalancamiento máximo del activo). Todo se cierra con la cuenta en 0 y ya no
- *   entra nada más.
+ *   entra nada más. Si lo que cierra en una vela con hueco deja la cuenta bajo cero sin
+ *   nada abierto, también es liquidación en esa vela.
+ * - Margen en uso: el de la entrada (nocional de entrada / apalancamiento), sin revalorizar;
+ *   el de mantenimiento sí usa el nocional actual. Aproximación: el pico de margen de una
+ *   posición que gana mucho queda por debajo del de Hyperliquid.
+ * - Exposición: % de marcas con algo abierto en la cuenta.
  * - Determinista: mismas entradas, mismo resultado byte a byte. Se redondea solo al final.
  */
 const { buildBacktestMetrics } = require('../strategy-engine.core');
@@ -105,7 +112,7 @@ function isAtRisk(item, time) {
  */
 function replay(legs, marks, settings) {
   const {
-    initial, sizingMode, sizeUsd, pctEquity, leverageOf, maxLeverageOf, maxOpenTrades, maxRiskTrades, enforceLimits,
+    initial, sizingMode, sizeUsd, pctEquity, leverageOf, maxLeverageOf, maxOpenTrades, maxRiskTrades, enforceLimits, feeRate = 0,
   } = settings;
   const cursors = legs.map(() => ({ value: 0, realized: 0, exitIndex: 0 }));
   const pendingEntries = legs.map(() => 0);
@@ -123,6 +130,8 @@ function replay(legs, marks, settings) {
   let peakMarginPct = 0;
   let maxOpenPositions = 0;
   let maxRiskPositions = 0;
+  let exposedMarks = 0;
+  let enteredAt = null; // la marca de la última entrada: una que entra y sale en la misma vela también expone
 
   const openMtm = (position) => {
     const cursor = cursors[position.item.legIndex];
@@ -150,17 +159,58 @@ function replay(legs, marks, settings) {
     return position.exitIndex >= item.exits.length || position.remaining <= QTY_EPSILON * item.qty;
   }
 
+  /**
+   * Cierra lo que queda con su valor de la marca (fin del periodo, liquidación). Ese valor
+   * ya descuenta la comisión de entrada de lo que queda, la de salida estimada y el
+   * funding acumulado: se apuntan aparte para que las comisiones y el funding cuadren
+   * con el resultado. El funding se reparte por el tiempo abierto, como lo acumula el
+   * tramo; el precio de salida sale de despejar ese valor.
+   */
   function closeAtValue(position, time, reason, extra = 0) {
     const { item } = position;
-    const pnl = openMtm(position) + extra;
+    const value = openMtm(position);
+    const pnl = value + extra;
     realized += pnl;
     realizedByLeg[item.legIndex] += pnl;
     position.realized += pnl;
     const refQty = position.remaining;
-    const price = refQty > 0 ? item.operation.entry.price + (dirOf(item.operation.side) * ((pnl - extra) / position.k) / refQty) : null;
-    position.exitsOut.push({ time, price, qty: position.k * refQty, reason, pnl });
+    const qty = position.k * refQty;
+    const entry = Number(item.operation.entry.price);
+    const lastExit = item.exits.at(-1)?.time;
+    const elapsed = lastExit > item.entryTime ? Math.min(1, (time - item.entryTime) / (lastExit - item.entryTime)) : 1;
+    const funding = item.qty > 0 ? position.k * Number(item.operation.funding || 0) * (refQty / item.qty) * elapsed : 0;
+    const trading = value - funding;
+    let price = null;
+    if (qty > 0) {
+      price = item.operation.side === 'long'
+        ? (trading + (qty * entry * (1 + feeRate))) / (qty * (1 - feeRate))
+        : ((qty * entry * (1 - feeRate)) - trading) / (qty * (1 + feeRate));
+    }
+    position.valueFees += qty > 0 ? (qty * entry * feeRate) + (qty * Math.max(0, price) * feeRate) : 0;
+    position.valueFunding += funding;
+    position.exitsOut.push({ time, price, qty, reason, pnl });
     position.remaining = 0;
     finish(position);
+  }
+
+  /**
+   * Con nada abierto que liquidar, la cuenta quedó bajo cero en esta marca por lo que
+   * cerró en ella (una vela con hueco): se da por liquidada aquí y la pérdida que pasa
+   * del patrimonio se quita de esos cierres, en proporción a su nocional.
+   */
+  function liquidateClosed(time, closedNow) {
+    const equity = equityNow();
+    const total = closedNow.reduce((sum, position) => sum + position.notional, 0);
+    for (const position of closedNow) {
+      const adjust = -equity * (total > 0 ? position.notional / total : 1 / closedNow.length);
+      const last = position.exitsOut.at(-1);
+      last.pnl += adjust;
+      last.reason = 'liquidation';
+      realized += adjust;
+      realizedByLeg[position.item.legIndex] += adjust;
+      position.realized += adjust;
+    }
+    liquidation = { time };
   }
 
   function liquidate(time) {
@@ -204,9 +254,10 @@ function replay(legs, marks, settings) {
       if (!(equity > 0) || margin > free * (1 + 1e-12)) { reject('margin'); return; }
     }
     const position = {
-      item, k, remaining: item.qty, notional, margin, exitIndex: 0, exitsOut: [], realized: 0,
+      item, k, remaining: item.qty, notional, margin, exitIndex: 0, exitsOut: [], realized: 0, valueFees: 0, valueFunding: 0,
     };
     open.push(position);
+    enteredAt = time;
     // Una que entra y sale en la misma vela.
     if (realizeExits(position, time)) {
       open = open.filter((other) => other !== position);
@@ -224,13 +275,15 @@ function replay(legs, marks, settings) {
         cursor.exitIndex += 1;
       }
     });
+    let isExposed = open.length > 0;
     if (!liquidation) {
       // 1. Salidas de esta marca (en el orden de assets): liberan margen y huecos.
       const ordered = [...open].sort((a, b) => a.item.legIndex - b.item.legIndex);
       const done = new Set(ordered.filter((position) => realizeExits(position, time)));
       for (const position of ordered) if (done.has(position)) finish(position);
       open = open.filter((position) => !done.has(position));
-      // 2. Liquidación con lo que sigue abierto.
+      // 2. Liquidación con lo que sigue abierto; sin nada abierto, si lo cerrado la dejó bajo cero.
+      if (enforceLimits && !open.length && done.size && equityNow() < 0) liquidateClosed(time, ordered.filter((position) => done.has(position)));
       checkLiquidation(time);
     }
     // 3. Entradas, todas con el mismo valor realizado y el mismo patrimonio de la marca.
@@ -244,6 +297,8 @@ function replay(legs, marks, settings) {
       }
     });
     checkLiquidation(time);
+    if (open.length || enteredAt === time) isExposed = true;
+    if (isExposed) exposedMarks += 1;
     const equity = liquidation ? 0 : equityNow();
     if (equity > 0) peakMarginPct = Math.max(peakMarginPct, (marginInUse() / equity) * 100);
     maxOpenPositions = Math.max(maxOpenPositions, open.length);
@@ -258,6 +313,7 @@ function replay(legs, marks, settings) {
   open = [];
   return {
     closed, curve, contributions, rejected, rejectedByLeg, skippedAfterLiquidation, liquidation, peakMarginPct, maxOpenPositions, maxRiskPositions,
+    exposurePct: marks.length ? (exposedMarks / marks.length) * 100 : 0,
   };
 }
 
@@ -282,8 +338,8 @@ function presentOperations(closed, legs) {
         sizeUsd: roundTo(position.notional),
         stop: item.stops,
         takeProfit: operation.takeProfit ?? [],
-        fees: roundTo(k * Number(operation.fees || 0) * exitedShare, 6),
-        funding: roundTo(k * Number(operation.funding || 0) * exitedShare, 6),
+        fees: roundTo((k * Number(operation.fees || 0) * exitedShare) + position.valueFees, 6),
+        funding: roundTo((k * Number(operation.funding || 0) * exitedShare) + position.valueFunding, 6),
         pnl: roundTo(pnl),
         rawPnl: pnl,
         status: 'closed',
@@ -438,11 +494,13 @@ function combinePortfolio(legs, config, assetsMeta) {
     maxLeverageOf: (i) => maxLeverage[i],
     maxOpenTrades: config.maxOpenTrades ?? null,
     maxRiskTrades: config.maxRiskTrades ?? null,
+    // La comisión por lado, para apuntar la de lo que se cierra con su valor de la marca.
+    feeRate: Math.max(0, Number(config.feeBps) || 0) / 10_000,
   };
 
   const account = replay(prepared, marks, { ...settings, enforceLimits: true });
   const operations = presentOperations(account.closed, prepared);
-  const metrics = accountMetrics(operations, account.curve, initial, config.intervalMs);
+  const metrics = { ...accountMetrics(operations, account.curve, initial, config.intervalMs), exposurePct: roundTo(account.exposurePct, 4) };
   // Cada activo solo, sobre su propio capital: la suma simple, para ver la diferencia.
   const independent = prepared.map((leg) => {
     const solo = replay([{ ...leg, index: 0, operations: leg.operations.map((item) => ({ ...item, legIndex: 0 })) }], marks, {
@@ -459,6 +517,9 @@ function combinePortfolio(legs, config, assetsMeta) {
     return {
       asset: leg.asset,
       runId: leg.runId,
+      // Con qué tope se calculó: Hyperliquid puede cambiarlo y así se sabe qué se usó.
+      maxLeverage: maxLeverage[i],
+      leverage: settings.leverageOf(i),
       trades: own.length,
       wins,
       winRate: own.length ? roundTo((wins / own.length) * 100, 2) : null,
