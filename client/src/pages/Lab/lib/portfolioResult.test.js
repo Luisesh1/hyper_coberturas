@@ -1,9 +1,11 @@
+// Un huso al oeste de UTC: con velas diarias, la hora local caería el día anterior.
+process.env.TZ = 'America/Mexico_City';
 import { describe, expect, it } from 'vitest';
 import detailFixture from '../test/fixtures/portfolio-detail.json';
 import experimentFixture from '../test/fixtures/portfolio-experiment.json';
 import {
-  assetRows, downsample, drawdownCaption, drawdownChart, exitReasonText, failureView, filterOperations, operationRows, referenceSize, runningView, signalBar,
-  utcShortDay, valueChart,
+  OUTCOMES, assetRows, downsample, drawdownCaption, drawdownChart, exitReasonText, failureView, filterOperations, formatPrice, operationRows, outcomeCounts, referenceSize,
+  runningView, signalBar, spreadTicks, utcMoment, utcShortDay, valueChart,
 } from './portfolioResult';
 
 const summary = experimentFixture.portfolio;
@@ -54,6 +56,11 @@ describe('«Qué pasó con las señales»', () => {
     expect(bar.parts).toEqual([]);
     expect(bar.text).toBe('La estrategia no dio ninguna señal en el periodo común.');
   });
+  it('si no se abrió ninguna, la barra no pinta «se abrieron» (la leyenda sí lo dice)', () => {
+    const bar = signalBar({ signals: 3, rejected: { margin: 3, maxOpen: 0, maxRisk: 0 }, rejectedEntries: 3, skippedAfterLiquidation: 0 }, config);
+    expect(bar.parts.map(({ key, count }) => `${key} ${count}`)).toEqual(['opened 0', 'margin 3']);
+    expect(bar.drawn.map(({ key }) => key)).toEqual(['margin']);
+  });
   it('por margen y tras liquidarse: cada motivo con su nombre', () => {
     const bar = signalBar({ signals: 10, rejected: { margin: 2, maxOpen: 0, maxRisk: 1 }, rejectedEntries: 3, skippedAfterLiquidation: 4 }, {});
     expect(bar.parts.map(({ label, count }) => `${count} ${label}`)).toEqual([
@@ -76,6 +83,20 @@ describe('«Desempeño: valor de la cuenta»', () => {
     const { summary: text } = valueChart(detailFixture, summary);
     expect(text).toBe('Del 15 mar 2026 al 23 mar 2026 la cuenta pasó de $10,000 a $9,886 (−$113.83). Lo que aportó cada activo al final: BTC +$129.05, ETH −$64.95, SOL −$177.92.');
   });
+  it('la frase usa las cifras del resumen aunque la primera marca no sea el capital inicial', () => {
+    const shifted = clone(detailFixture);
+    shifted.equitySeries[0].value = 9_990;
+    const liquidated = { ...summary, account: { ...summary.account, finalUsd: 0 }, metrics: { ...summary.metrics, netPnl: -10_000 } };
+    expect(valueChart(shifted, liquidated).summary).toMatch(/^Del 15 mar 2026 al 23 mar 2026 la cuenta pasó de \$10,000 a \$0 \(−\$10,000\.00\)\./);
+  });
+  it('un activo con menos de dos puntos sigue en la leyenda y en el texto, «sin curva»', () => {
+    const thin = clone(detailFixture);
+    thin.assetSeries[1].points = thin.assetSeries[1].points.slice(0, 1);
+    const chart = valueChart(thin, summary);
+    expect(chart.series.map(({ label, noCurve }) => `${label}${noCurve ? ' sin curva' : ''}`)).toEqual(['Cuenta', 'BTC', 'ETH sin curva', 'SOL']);
+    expect(chart.series[2]).toMatchObject({ points: [], end: 'sin curva' });
+    expect(chart.summary).toMatch(/ETH sin curva, SOL −\$177\.92\.$/);
+  });
   it('recorta las series largas', () => {
     const long = { ...detailFixture, equitySeries: line(5000, (i) => 10_000 + i), assetSeries: [{ asset: 'BTC', points: line(5000) }] };
     const chart = valueChart(long, summary, 200);
@@ -88,10 +109,24 @@ describe('«Desempeño: valor de la cuenta»', () => {
   });
 });
 
+describe('las marcas del eje', () => {
+  it('se salta la que quedaría encima de otra', () => {
+    const y = (value) => 100 - value;
+    expect(spreadTicks([500, 0, -3], y, 12)).toEqual([500, 0]);
+    expect(spreadTicks([500, 0, -300], y, 12)).toEqual([500, 0, -300]);
+    expect(spreadTicks([0, 0, 0], y, 12)).toEqual([0]);
+  });
+});
+
 describe('las fechas de las gráficas', () => {
   it('en UTC, como los días del servidor', () => {
     expect(utcShortDay(Date.UTC(2026, 2, 15))).toBe('15 mar');
     expect(utcShortDay(null)).toBe('—');
+  });
+  it('las horas de las operaciones también en UTC, aunque el huso local sea otro', () => {
+    expect(utcMoment(Date.UTC(2026, 2, 18, 0, 0))).toBe('18 mar 2026, 00:00');
+    expect(utcMoment(Date.UTC(2026, 2, 18, 20, 5))).toBe('18 mar 2026, 20:05');
+    expect(utcMoment(null)).toBe('—');
   });
 });
 
@@ -210,6 +245,20 @@ describe('las operaciones de la cuenta', () => {
     expect(filterOperations(rows, { asset: 'SOL', outcome: 'all' }).every(({ asset }) => asset === 'SOL')).toBe(true);
     expect(filterOperations(rows, { asset: 'all', outcome: 'loss' }).every(({ pnl }) => pnl < 0)).toBe(true);
     expect(filterOperations(rows, { asset: 'all', outcome: 'all' })).toHaveLength(rows.length);
+  });
+  it('gana con resultado ≥ 0, como las cifras de la cuenta', () => {
+    const rows = [{ pnl: 0, side: 'long' }, { pnl: 5, side: 'short' }, { pnl: -2, side: 'long' }];
+    expect(outcomeCounts(rows)).toEqual({ win: 2, loss: 1 });
+    expect(filterOperations(rows, { outcome: 'win' })).toHaveLength(2);
+    expect(filterOperations(rows, { outcome: 'loss' })).toHaveLength(1);
+    expect(OUTCOMES.map(({ id }) => id)).toEqual(['all', 'long', 'short', 'win', 'loss']);
+  });
+  it('los precios con cifras significativas: los muy pequeños no salen como 0', () => {
+    expect(formatPrice(134.48)).toBe('134.48');
+    expect(formatPrice(65_432.1)).toBe('65,432.1');
+    expect(formatPrice(0.00004567)).toBe('0.00004567');
+    expect(formatPrice(0.123456789)).toBe('0.123457');
+    expect(formatPrice(null)).toBe('—');
   });
   it('el motivo de salida, dicho para personas', () => {
     expect(exitReasonText('signal')).toBe('Señal de la estrategia');

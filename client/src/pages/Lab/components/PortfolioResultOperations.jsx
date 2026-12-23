@@ -1,17 +1,15 @@
 import { useId, useMemo, useState } from 'react';
-import { formatNumber } from '../../../utils/formatters';
-import { formatMoment, plural, signedUsd, toneOf, usd } from '../lib/labFormat';
-import { exitReasonText, filterOperations, operationRows } from '../lib/portfolioResult';
-import { FILTERS, outcome, sideLabel } from '../lib/runView';
+import { plural, signedUsd, toneOf, usd } from '../lib/labFormat';
+import { OUTCOMES, exitReasonText, filterOperations, formatPrice, operationRows, outcomeCounts, utcMoment } from '../lib/portfolioResult';
+import { outcome, sideLabel } from '../lib/runView';
 import ui from '../Lab.module.css';
 import { Segment } from './Segment';
 import styles from './PortfolioResult.module.css';
 
 // Una cartera larga puede traer miles: se pintan de 25 en 25.
 const PAGE = 25;
-const price = (value) => formatNumber(value, 4);
 
-/** Las operaciones de la cuenta, con su activo. `operations`: las del detalle; `assets`: los de la cartera. */
+/** Las operaciones de la cuenta, con su activo. `operations`: las del detalle (null: no vienen); `assets`: los de la cartera. Horas en UTC. */
 export function PortfolioOperations({ operations, assets }) {
   const titleId = useId();
   const selectId = useId();
@@ -21,13 +19,14 @@ export function PortfolioOperations({ operations, assets }) {
   const [shown, setShown] = useState(PAGE);
   const matching = useMemo(() => filterOperations(rows, { asset, outcome: filter }), [rows, asset, filter]);
   const reset = (change) => (value) => { change(value); setShown(PAGE); };
-  const counts = { win: rows.filter(({ pnl }) => pnl > 0).length, loss: rows.filter(({ pnl }) => pnl < 0).length };
+  const counts = outcomeCounts(rows);
+  const isMissing = !Array.isArray(operations);
 
   return (
     <section className={ui.stack} aria-labelledby={titleId}>
       <div className={ui.spread}>
         <h3 id={titleId} className={ui.cardTitle}>Operaciones de la cuenta</h3>
-        {rows.length > 0 && <span className={ui.muted}>{plural(counts.win, 'ganada', 'ganadas')} y {plural(counts.loss, 'perdida', 'perdidas')}</span>}
+        {rows.length > 0 && <span className={ui.muted}>{plural(counts.win, 'ganada', 'ganadas')} y {plural(counts.loss, 'perdida', 'perdidas')} · horas en UTC</span>}
       </div>
       {rows.length > 0 && (
         <div className={styles.filters}>
@@ -38,27 +37,28 @@ export function PortfolioOperations({ operations, assets }) {
               {assets.map((name) => <option key={name} value={name}>{name}</option>)}
             </select>
           </label>
-          <Segment label="Qué operaciones ver" options={FILTERS} value={filter} onChange={reset(setFilter)} />
+          <Segment label="Qué operaciones ver" options={OUTCOMES} value={filter} onChange={reset(setFilter)} />
         </div>
       )}
-      {!matching.length && <p className={ui.muted}>{rows.length ? 'No hay ninguna de este tipo.' : 'No hubo operaciones.'}</p>}
+      {isMissing && <p className={ui.muted}>El detalle de las operaciones no está en el resultado; las cifras de arriba sí.</p>}
+      {!isMissing && !matching.length && <p className={ui.muted}>{rows.length ? 'No hay ninguna de este tipo.' : 'No hubo operaciones.'}</p>}
       <ul className={styles.operations}>
         {matching.slice(0, shown).map((row) => {
           const tone = toneOf(row.pnl);
           return (
             <li key={row.id} className={styles.operation}>
-              <span><strong>{row.asset}</strong> · {sideLabel(row.side)} · {formatMoment(row.entryTime)}</span>
+              <span><strong>{row.asset}</strong> · {sideLabel(row.side)} · {utcMoment(row.entryTime)}</span>
               <strong className={tone ? ui[tone] : undefined}>{outcome(row.pnl)} {signedUsd(row.pnl)}</strong>
-              <span className={styles.detail}>{price(row.entryPrice)}{row.exitTime !== null && ` → ${price(row.exitPrice)} · ${formatMoment(row.exitTime)}`}</span>
+              <span className={styles.detail}>{formatPrice(row.entryPrice)}{row.exitTime !== null && ` → ${formatPrice(row.exitPrice)} · ${utcMoment(row.exitTime)}`}</span>
               <span className={styles.detail}>
-                {[`${usd(row.sizeUsd)} de tamaño`, exitReasonText(row.reason), row.parts > 1 && `${row.parts} salidas`, `comisiones ${usd(row.fees)}`, Number(row.funding) && `funding ${signedUsd(row.funding)}`].filter(Boolean).join(' · ')}
+                {[`${usd(row.sizeUsd)} de tamaño`, exitReasonText(row.reason), row.parts > 1 && `${row.parts} salidas`, `comisiones ${usd(-Math.abs(Number(row.fees) || 0))}`, Number(row.funding) && `funding ${signedUsd(row.funding)}`].filter(Boolean).join(' · ')}
               </span>
             </li>
           );
         })}
       </ul>
       {matching.length > shown && (
-        <button type="button" className="btn btn-ghost" onClick={() => setShown((count) => count + PAGE)}>Ver más (quedan {matching.length - shown})</button>
+        <button type="button" className={`btn btn-ghost ${styles.more}`} onClick={() => setShown((count) => count + PAGE)}>Ver más (quedan {matching.length - shown})</button>
       )}
     </section>
   );

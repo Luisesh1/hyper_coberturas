@@ -14,6 +14,30 @@ import { FILTERS } from './runView';
 const isNumber = (value) => value !== null && value !== undefined && Number.isFinite(Number(value));
 /** «15 mar», en UTC como las marcas de la cuenta. */
 export const utcShortDay = (ms) => (ms ? new Date(Number(ms)).toLocaleDateString('es-MX', { day: 'numeric', month: 'short', timeZone: 'UTC' }) : '—');
+/**
+ * «18 mar 2026, 00:00», en UTC. En esta pantalla todas las fechas van en UTC: el servidor
+ * define los días así (mejor y peor día, avisos), y con velas diarias la hora local caería
+ * en el día anterior.
+ */
+export function utcMoment(ms) {
+  if (!ms) return '—';
+  const date = new Date(Number(ms));
+  const day = date.toLocaleDateString('es-MX', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' });
+  return `${day}, ${String(date.getUTCHours()).padStart(2, '0')}:${String(date.getUTCMinutes()).padStart(2, '0')}`;
+}
+
+/** Un precio legible a cualquier escala: de 2 a 4 decimales desde 1, y 6 cifras significativas por debajo. */
+export function formatPrice(value) {
+  if (!isNumber(value)) return '—';
+  const number = Number(value);
+  if (Math.abs(number) >= 1) return new Intl.NumberFormat('es-MX', { maximumFractionDigits: Math.abs(number) >= 1000 ? 2 : 4 }).format(number);
+  return new Intl.NumberFormat('es-MX', { maximumSignificantDigits: 6 }).format(number);
+}
+
+/** De las marcas del eje (en orden), las que no se pisan: a menos de `gap` píxeles de una ya puesta, se salta. */
+export function spreadTicks(values, y, gap = 12) {
+  return values.reduce((kept, value) => (kept.some((other) => Math.abs(y(other) - y(value)) < gap) ? kept : [...kept, value]), []);
+}
 
 /**
  * Como mucho `max` puntos, en orden. Por tramo se quedan el más alto y el más bajo, para que
@@ -45,11 +69,14 @@ export function downsample(points, max = 500) {
 export function signalBar(account = {}, config = {}) {
   const parts = signalParts(account, config);
   const total = parts.reduce((sum, { count }) => sum + count, 0);
-  return {
+  const bar = {
     total,
     parts: total ? parts.map((part) => ({ ...part, share: (part.count / total) * 100 })) : [],
     text: describeSignals(account, config),
   };
+  // En la barra solo lo que tiene alguna: «0 se abrieron» no pinta una franja verde.
+  bar.drawn = bar.parts.filter(({ count }) => count > 0);
+  return bar;
 }
 
 /**
@@ -61,12 +88,14 @@ export function valueChart(detail, summary, max = 500) {
   const equity = detail?.equitySeries || [];
   if (equity.length < 2) return { base, series: [], summary: 'No hay curva que dibujar.' };
   const account = { label: 'Cuenta', isAccount: true, points: downsample(equity.map(({ time, value }) => ({ time, value: value - base })), max) };
-  const assets = (detail.assetSeries || []).filter(({ points }) => points?.length > 1).map(({ asset, points }) => ({
-    label: asset, isAccount: false, points: downsample(points, max), end: signedUsd(points.at(-1).value), tone: toneOf(points.at(-1).value),
-  }));
-  const [first, last] = [equity[0], equity.at(-1)];
-  const change = last.value - first.value;
-  const text = `Del ${utcDay(first.time)} al ${utcDay(last.time)} la cuenta pasó de ${wholeUsd(first.value)} a ${wholeUsd(last.value)} (${signedUsd(change)}).`;
+  const assets = (detail.assetSeries || []).map(({ asset, points = [] }) => (points.length > 1
+    ? { label: asset, isAccount: false, points: downsample(points, max), end: signedUsd(points.at(-1).value), tone: toneOf(points.at(-1).value) }
+    : { label: asset, isAccount: false, points: [], end: 'sin curva', tone: null, noCurve: true }));
+  // Las cifras, del resumen (las mismas que «En pocas palabras»); la curva solo si faltan.
+  const { initialUsd, finalUsd } = summary?.account || {};
+  const [start, end] = [isNumber(initialUsd) ? Number(initialUsd) : equity[0].value, isNumber(finalUsd) ? Number(finalUsd) : equity.at(-1).value];
+  const change = isNumber(summary?.metrics?.netPnl) ? Number(summary.metrics.netPnl) : end - start;
+  const text = `Del ${utcDay(equity[0].time)} al ${utcDay(equity.at(-1).time)} la cuenta pasó de ${wholeUsd(start)} a ${wholeUsd(end)} (${signedUsd(change)}).`;
   const parts = assets.length ? ` Lo que aportó cada activo al final: ${assets.map(({ label, end }) => `${label} ${end}`).join(', ')}.` : '';
   return { base, series: [account, ...assets], summary: `${text}${parts}` };
 }
@@ -163,8 +192,14 @@ export function operationRows(operations = []) {
   }).sort((a, b) => b.entryTime - a.entryTime);
 }
 
-/** `asset`: 'all' o el símbolo. `outcome`: un id de FILTERS (todas, largos, cortos, ganadas, perdidas). */
+// Como las cifras de la cuenta (contrato): gana con resultado ≥ 0. Los filtros de una prueba suelta usan > 0.
+const isWin = ({ pnl }) => Number(pnl) >= 0;
+const isLoss = ({ pnl }) => Number(pnl) < 0;
+export const OUTCOMES = FILTERS.map((filter) => ({ ...filter, match: { win: isWin, loss: isLoss }[filter.id] || filter.match }));
+export const outcomeCounts = (rows) => ({ win: rows.filter(isWin).length, loss: rows.filter(isLoss).length });
+
+/** `asset`: 'all' o el símbolo. `outcome`: un id de OUTCOMES (todas, largos, cortos, ganadas, perdidas). */
 export function filterOperations(rows, { asset = 'all', outcome = 'all' } = {}) {
-  const match = (FILTERS.find(({ id }) => id === outcome) || FILTERS[0]).match;
+  const match = (OUTCOMES.find(({ id }) => id === outcome) || OUTCOMES[0]).match;
   return rows.filter((row) => (asset === 'all' || row.asset === asset) && match(row));
 }
