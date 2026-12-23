@@ -170,7 +170,7 @@ function presentPortfolio(portfolio) {
   const { metrics, account, period, coverage, assets, simpleSum, approximate, extremes, notices } = portfolio;
   return {
     metrics: fit(metrics, 4 * KB),
-    account: { ...account, liquidation: account.liquidation && { time: iso(account.liquidation.time) }, maxDrawdownAt: iso(account.maxDrawdownAt) },
+    account: { ...account, liquidation: account.liquidation && { ...account.liquidation, time: iso(account.liquidation.time) }, maxDrawdownAt: iso(account.maxDrawdownAt) },
     period: { from: iso(period.from), to: iso(period.to) },
     coverage: coverage.map(({ asset, from, to }) => ({ asset, from: iso(from), to: iso(to) })),
     assets: fit(assets, 6 * KB),

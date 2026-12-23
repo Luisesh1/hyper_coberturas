@@ -238,8 +238,8 @@ test('liquidación: con el patrimonio bajo el margen de mantenimiento se cierra 
   const eth = leg('ETH', { prices: flat(6), trades: [{ side: 'long', from: 4, to: 5 }] });
   const config = CONFIG(['BTC', 'ETH'], { sizingMode: 'usd', sizeUsd: 5_000, accountUsd: 1_000, leverage: 10 });
   const { summary, detail } = combinePortfolio([btc, eth], config, META(['BTC', 'ETH'], 10));
-  // A 84: -800 sobre 1.000; el mantenimiento es 5.000 × 0,84 / 20 = 210.
-  assert.deepEqual(summary.account.liquidation, { time: at(2) });
+  // A 84: -800 sobre 1.000; el mantenimiento es 5.000 × 0,84 / 20 = 210. Los 200 que quedan se pierden.
+  assert.deepEqual(summary.account.liquidation, { time: at(2), fraction: 1, forfeitedUsd: 200 });
   assert.equal(summary.account.finalUsd, 0);
   assert.equal(detail.equitySeries.find(({ time }) => time === at(2)).value, 0);
   assert.ok(detail.equitySeries.filter(({ time }) => time > at(2)).every(({ value }) => value === 0));
@@ -413,7 +413,8 @@ test('una vela con hueco que cierra la posición bajo cero liquida la cuenta en 
   const a = leg('A', { prices: [100, 100, 100, 70, 70, 70], trades: [{ side: 'long', from: 1, to: 3 }], ref: 40_000 });
   const b = leg('B', { prices: flat(6, 10), trades: [{ side: 'long', from: 4, to: 5 }], ref: 40_000, runId: 2 });
   const { summary, detail } = combinePortfolio([a, b], CONFIG(['A', 'B'], { sizingMode: 'usd', sizeUsd: 40_000, accountUsd: 10_000, leverage: 10 }), META(['A', 'B']));
-  assert.deepEqual(summary.account.liquidation, { time: at(3) });
+  // Llega a 0 a 10.000/12.000 del hueco: a 75, entre 100 y 70.
+  assert.deepEqual(summary.account.liquidation, { time: at(3), fraction: 0.833333, forfeitedUsd: 0 });
   assert.equal(summary.account.finalUsd, 0);
   assert.equal(summary.account.returnPct, -100);
   assert.deepEqual(summary.account.rejected, { margin: 0, maxOpen: 0, maxRisk: 0 });
@@ -421,6 +422,7 @@ test('una vela con hueco que cierra la posición bajo cero liquida la cuenta en 
   assert.ok(detail.equitySeries.every(({ value }) => value >= 0));
   const [operation] = detail.operations;
   assert.equal(operation.exits.at(-1).reason, 'liquidation');
+  close(operation.exits.at(-1).price, 75, 1e-6);
   close(operation.pnl, -10_000, 1e-6);
 });
 
@@ -474,12 +476,13 @@ test('con useFullEquity en la versión, pedir valor fijo dice por qué no se pue
   });
 });
 
-test('liquidada con otra abierta: el déficit solo recorta pérdidas, nadie gana lo que no ganó y todo cuadra con la cuenta', () => {
+test('liquidada con otra abierta: todo se cierra donde la cuenta llega a 0, nadie gana lo que no ganó y todo cuadra con la cuenta', () => {
   // G pierde 12.000 de golpe en una cuenta de 10.000; K sigue abierta y plana.
   const g = leg('G', { prices: [100, 100, 100, 60, 60, 60], trades: [{ side: 'long', from: 1, to: 3, stops: [[1, 95]] }], ref: 30_000 });
   const k = leg('K', { prices: flat(6, 10), trades: [{ side: 'long', from: 2, to: 5 }], ref: 30_000, runId: 2 });
   const { summary, detail } = combinePortfolio([g, k], CONFIG(['G', 'K'], { sizingMode: 'usd', sizeUsd: 30_000, accountUsd: 10_000, leverage: 10 }), META(['G', 'K']));
-  assert.deepEqual(summary.account.liquidation, { time: at(3) });
+  assert.deepEqual(summary.account.liquidation, { time: at(3), fraction: 0.833333, forfeitedUsd: 0 });
+  close(detail.operations.find(({ asset }) => asset === 'G').exits.at(-1).price, 66.666667, 1e-6);
   assert.equal(summary.account.finalUsd, 0);
   const byId = Object.fromEntries(detail.operations.map((operation) => [operation.asset, operation]));
   close(byId.G.pnl, -10_000, 1e-6);
@@ -495,7 +498,159 @@ test('una vela con hueco que deja la cuenta justo en 0 también la liquida', () 
   const g = leg('G', { prices: [100, 100, 100, 60, 60, 60], trades: [{ side: 'long', from: 1, to: 3 }], ref: 25_000 });
   const k = leg('K', { prices: flat(6, 10), trades: [{ side: 'long', from: 4, to: 5 }], ref: 25_000, runId: 2 });
   const { summary } = combinePortfolio([g, k], CONFIG(['G', 'K'], { sizingMode: 'usd', sizeUsd: 25_000, accountUsd: 10_000, leverage: 10 }), META(['G', 'K']));
-  assert.deepEqual(summary.account.liquidation, { time: at(3) });
+  assert.deepEqual(summary.account.liquidation, { time: at(3), fraction: 1, forfeitedUsd: 0 });
   assert.deepEqual(summary.account.rejected, { margin: 0, maxOpen: 0, maxRisk: 0 });
   assert.equal(summary.account.skippedAfterLiquidation, 1);
+});
+
+test('una vela con hueco liquida donde la cuenta llega a 0: se cierra todo a ese precio y la suma cuadra', () => {
+  // C pierde 4.000 en la marca 2, cubierto por lo que gana B abierta (+5.000). En la 3 B cae de 150
+  // a 95: la cuenta pasa de 2.000 a −3.500. Llega a 0 a 2.000/5.500 del movimiento: B a 130.
+  const c = leg('C', { prices: [100, 100, 60, 60, 60], trades: [{ side: 'long', from: 1, to: 2 }], ref: 10_000 });
+  const config = CONFIG(['B', 'C'], { sizingMode: 'usd', sizeUsd: 10_000, accountUsd: 1_000, leverage: 50 });
+  for (const exitPrice of [95, 101]) { // 101: B aún sale ganando, pero la cuenta queda bajo 0
+    const b = leg('B', { prices: [100, 100, 150, exitPrice, exitPrice], trades: [{ side: 'long', from: 1, to: 3 }], ref: 10_000, runId: 2 });
+    const { summary, detail } = combinePortfolio([b, c], config, META(['B', 'C']));
+    assert.equal(summary.account.liquidation.time, at(3));
+    close(summary.account.liquidation.fraction, 2_000 / (2_000 - (1_000 - 4_000 + (100 * (exitPrice - 100)))), 1e-6);
+    assert.equal(summary.account.liquidation.forfeitedUsd, 0);
+    assert.equal(summary.account.finalUsd, 0);
+    const byAsset = Object.fromEntries(detail.operations.map((operation) => [operation.asset, operation]));
+    close(byAsset.B.exits.at(-1).price, 130, 1e-6);
+    assert.equal(byAsset.B.exits.at(-1).reason, 'liquidation');
+    close(byAsset.B.pnl, 3_000, 1e-4);
+    close(byAsset.C.pnl, -4_000, 1e-4);
+    assert.equal(byAsset.C.exits.at(-1).reason, 'signal');
+    close(detail.operations.reduce((total, { pnl }) => total + pnl, 0), summary.account.finalUsd - summary.account.initialUsd, 1e-4);
+    close(summary.metrics.netPnl, -1_000, 1e-4);
+    close(detail.assetSeries.reduce((total, { points }) => total + points.at(-1).value, 0), -1_000, 1e-4);
+  }
+});
+
+test('liquidación por mantenimiento: se cierra al precio de la marca y lo que queda se pierde como comisión de liquidación', () => {
+  const btc = leg('BTC', { prices: [100, 95, 84, 90, 100, 100], ref: 1_000, trades: [{ side: 'long', from: 0, to: 3 }] });
+  const config = CONFIG(['BTC'], { sizingMode: 'usd', sizeUsd: 5_000, accountUsd: 1_000, leverage: 10 });
+  const { summary, detail } = combinePortfolio([btc], config, META(['BTC'], 10));
+  // A 84 la cuenta tiene 200 y el mantenimiento es 210: se cierra a 84 y esos 200 se pierden.
+  assert.deepEqual(summary.account.liquidation, { time: at(2), fraction: 1, forfeitedUsd: 200 });
+  const [operation] = detail.operations;
+  close(operation.exits.at(-1).price, 84, 1e-6);
+  close(operation.pnl, -1_000, 1e-6);
+  close(operation.fees, 200, 1e-6);
+});
+
+/** Generador con semilla (mulberry32): mismos números para la misma semilla. */
+function seeded(seed) {
+  let state = seed >>> 0;
+  return () => {
+    state = (state + 0x6D2B79F5) >>> 0;
+    let t = state;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4_294_967_296;
+  };
+}
+
+function scenario(seed) {
+  const random = seeded(seed);
+  const pick = (list) => list[Math.floor(random() * list.length)];
+  const between = (low, high) => low + (random() * (high - low));
+  const count = 1 + Math.floor(random() * 4);
+  const assets = ['A', 'B', 'C', 'D'].slice(0, count);
+  const length = 6 + Math.floor(random() * 35);
+  const feeRate = pick([0, 0.00045, 0.001]);
+  const ref = pick([1_000, 5_000, 20_000]);
+  const series = {};
+  const trap = count >= 2 && random() < 0.35;
+  const gapAt = 3 + Math.floor(random() * (length - 4));
+  const lossAt = 1 + Math.floor(random() * (gapAt - 1));
+  const legs = assets.map((asset, index) => {
+    const prices = [between(20, 200)];
+    // Tendencias que dan ganancias grandes abiertas, y huecos que las deshacen.
+    const drift = pick([0, 0, 0.1, -0.1]);
+    for (let i = 1; i < length; i += 1) {
+      const gap = random() < 0.2 ? between(-0.6, 0.6) : between(-0.05, 0.05);
+      prices.push(Math.max(1, prices[i - 1] * (1 + gap + drift)));
+    }
+    const trades = [];
+    for (let i = 0; i < length;) {
+      if (random() < 0.45) {
+        const to = Math.min(length - 1, i + Math.floor(random() * 10));
+        const side = random() < 0.5 ? 'long' : 'short';
+        const entry = prices[i];
+        const stops = random() < 0.7 ? [[i, entry * (side === 'long' ? pick([0.95, 1.01]) : pick([1.05, 0.99]))]] : [];
+        trades.push({ side, from: i, to, funding: random() < 0.5 ? between(-0.01, 0.01) * ref : 0, stops });
+        i = random() < 0.3 ? to : to + 1;
+        if (i === to && to === length - 1) break;
+      } else i += 1;
+    }
+    if (trap && index < 2) {
+      // Una cae y sale con pérdida cubierta por lo que gana la otra abierta; luego un hueco
+      // se lleva esa ganancia (el caso que una vez dejó la suma sin cuadrar).
+      const rise = between(0.05, 0.2);
+      const fall = between(0.3, 0.95);
+      for (let i = 1; i < length; i += 1) {
+        if (index === 0) prices[i] = i < gapAt ? prices[i - 1] * (1 + rise) : (i === gapAt ? prices[i - 1] * (1 - fall) : prices[i - 1]);
+        else prices[i] = i === lossAt ? prices[i - 1] * (1 - between(0.2, 0.6)) : prices[i - 1];
+      }
+      trades.length = 0;
+      trades.push(index === 0 ? { side: 'long', from: 0, to: Math.min(length - 1, gapAt + (random() < 0.5 ? 0 : 1)) } : { side: 'long', from: 0, to: lossAt });
+    }
+    series[asset] = prices;
+    return leg(asset, { prices, trades, ref, feeRate, start: random() < 0.2 ? 1 : 0, runId: index + 1 });
+  });
+  const usd = random() < 0.5;
+  const config = CONFIG(assets, {
+    sizingMode: usd ? 'usd' : 'pct_equity',
+    sizeUsd: usd ? pick([1_000, 5_000, 20_000]) : pick([1_000, 10_000]),
+    accountUsd: usd ? pick([1_000, 2_000, 5_000]) : undefined,
+    pctEquity: pick([25, 100, 500, 2_000]),
+    leverage: pick([1, 5, 20, 50, 50]),
+    maxOpenTrades: random() < 0.3 ? 2 : null,
+    maxRiskTrades: random() < 0.3 ? 1 : null,
+    feeBps: feeRate * 10_000,
+  });
+  const meta = Object.fromEntries(assets.map((asset) => [asset, { maxLeverage: pick([3, 10, 50, 50]) }]));
+  if (trap) {
+    Object.assign(config, { sizingMode: 'usd', sizeUsd: pick([5_000, 20_000]), accountUsd: 1_000, leverage: 50, maxOpenTrades: null, maxRiskTrades: null });
+    meta.A.maxLeverage = 50;
+    meta.B.maxLeverage = 50;
+  }
+  return { legs, config, meta, series };
+}
+
+test('propiedad: en muchas carteras generadas la suma cuadra, la cuenta no baja de 0 y lo liquidado sale entre dos marcas', () => {
+  let liquidated = 0;
+  let midCandle = 0;
+  for (let seed = 1; seed <= 600; seed += 1) {
+    const { legs, config, meta, series } = scenario(seed);
+    const first = combinePortfolio(legs, config, meta);
+    const again = combinePortfolio(legs, config, meta);
+    assert.equal(JSON.stringify(again), JSON.stringify(first), `semilla ${seed}: no es determinista`);
+    const { summary, detail } = first;
+    const where = `semilla ${seed}`;
+    const sum = detail.operations.reduce((total, { pnl }) => total + pnl, 0);
+    const tolerance = 1e-3 + (detail.operations.length * 1e-4);
+    assert.ok(Math.abs(sum - (summary.account.finalUsd - summary.account.initialUsd)) <= tolerance, `${where}: Σ ${sum} ≠ ${summary.account.finalUsd - summary.account.initialUsd}`);
+    assert.ok(summary.account.finalUsd >= 0, `${where}: final ${summary.account.finalUsd}`);
+    assert.ok(detail.equitySeries.every(({ value }) => value >= 0), `${where}: curva bajo 0`);
+    if (!summary.account.liquidation) continue;
+    liquidated += 1;
+    if (summary.account.liquidation.fraction < 1) midCandle += 1;
+    assert.equal(summary.account.finalUsd, 0, where);
+    const markIndex = Math.round((summary.account.liquidation.time - at(0)) / H);
+    for (const operation of detail.operations) {
+      const exit = operation.exits.at(-1);
+      if (exit.reason !== 'liquidation') continue;
+      const prices = series[operation.asset];
+      const entered = operation.entry.time === summary.account.liquidation.time;
+      const ends = [prices[markIndex], entered ? prices[markIndex] : prices[markIndex - 1]];
+      const [low, high] = [Math.min(...ends), Math.max(...ends)];
+      const slack = 1e-6 * high;
+      assert.ok(exit.price >= low - slack && exit.price <= high + slack, `${where}: ${operation.asset} a ${exit.price}, fuera de [${low}, ${high}]`);
+    }
+  }
+  // Que el generador de verdad pruebe la liquidación, también a mitad de vela.
+  assert.ok(liquidated >= 50, `solo ${liquidated} liquidadas`);
+  assert.ok(midCandle >= 20, `solo ${midCandle} a mitad de vela`);
 });

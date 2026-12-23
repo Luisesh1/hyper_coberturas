@@ -24,9 +24,10 @@
  *   solo se mira al entrar: si un stop que ya protegía vuelve al lado de la pérdida, no se
  *   cierra nada y el pico en riesgo puede pasar del límite.
  * - Liquidación (aproximada con cierres de vela): patrimonio ≤ Σ nocional actual /
- *   (2 × apalancamiento máximo del activo). Todo se cierra con la cuenta en 0 y ya no
- *   entra nada más. Si lo que cierra en una vela con hueco deja la cuenta bajo cero sin
- *   nada abierto, también es liquidación en esa vela.
+ *   (2 × apalancamiento máximo del activo), o lo cerrado en la vela deja la cuenta en 0 o
+ *   menos. Todo se cierra con la cuenta en 0 y ya no entra nada más. Si la vela la deja
+ *   bajo cero, se liquida en el punto del movimiento donde llega a 0 (ver `liquidate`); si
+ *   no, al precio de la marca y lo que queda se pierde como comisión de liquidación.
  * - Margen en uso: el de la entrada (nocional de entrada / apalancamiento), sin revalorizar;
  *   el de mantenimiento sí usa el nocional actual. Aproximación: el pico de margen de una
  *   posición que gana mucho queda por debajo del de Hyperliquid.
@@ -140,6 +141,12 @@ function replay(legs, marks, settings) {
   const equityNow = () => initial + realized + open.reduce((total, position) => total + openMtm(position), 0);
   const marginInUse = () => open.reduce((total, position) => total + (position.margin * (position.remaining / position.item.qty)), 0);
 
+  // El de mantenimiento de una posición: su nocional actual / (2 × apalancamiento máximo).
+  const maintenanceOf = (position) => {
+    const notional = Math.max(0, (position.notional * (position.remaining / position.item.qty)) + (dirOf(position.item.operation.side) * openMtm(position)));
+    return notional / (2 * maxLeverageOf(position.item.legIndex));
+  };
+
   let closedThisMark = []; // lo cerrado en la marca en curso: puede tener que cubrir un déficit
   function finish(position) {
     closed.push(position);
@@ -161,89 +168,153 @@ function replay(legs, marks, settings) {
     return position.exitIndex >= item.exits.length || position.remaining <= QTY_EPSILON * item.qty;
   }
 
-  /**
-   * Cierra lo que queda con su valor de la marca (fin del periodo, liquidación). Ese valor
-   * ya descuenta la comisión de entrada de lo que queda, la de salida estimada y el
-   * funding acumulado: se apuntan aparte para que las comisiones y el funding cuadren
-   * con el resultado. El funding se reparte por el tiempo abierto, como lo acumula el
-   * tramo; el precio de salida sale de despejar ese valor.
-   */
-  function closeAtValue(position, time, reason, extra = 0) {
+  /** El funding de `refQty` de la posición hasta `time`, repartido por el tiempo abierto, como lo acumula el tramo. */
+  function fundingAt(position, refQty, time) {
     const { item } = position;
-    const value = openMtm(position);
-    const pnl = value + extra;
+    if (!(item.qty > 0)) return 0;
+    const lastExit = item.exits.at(-1)?.time;
+    const elapsed = lastExit > item.entryTime ? Math.min(1, Math.max(0, (time - item.entryTime) / (lastExit - item.entryTime))) : 1;
+    return position.k * Number(item.operation.funding || 0) * (refQty / item.qty) * elapsed;
+  }
+
+  /**
+   * El precio al que `refQty` vale `value` en `time`: el valor descuenta la comisión de
+   * entrada, la de salida estimada (a ese precio) y el funding acumulado, así que se despeja.
+   */
+  function priceOf(position, refQty, value, time) {
+    const qty = position.k * refQty;
+    if (!(qty > 0)) return null;
+    const entry = Number(position.item.operation.entry.price);
+    const trading = value - fundingAt(position, refQty, time);
+    return position.item.operation.side === 'long'
+      ? (trading + (qty * entry * (1 + feeRate))) / (qty * (1 - feeRate))
+      : ((qty * entry * (1 - feeRate)) - trading) / (qty * (1 + feeRate));
+  }
+
+  /**
+   * Cierra lo que queda con un valor y un precio dados (fin del periodo, liquidación). Las
+   * comisiones de ese cierre (la de entrada de lo que queda y la de salida a ese precio) y
+   * el funding hasta `fundingTime` ya van dentro del valor: se apuntan aparte para que
+   * cuadren con el resultado. `charge`: lo que se pierde además en una liquidación, como
+   * comisión.
+   */
+  function closeAt(position, {
+    time, value, price, fundingTime = time, reason, charge = 0,
+  }) {
+    const { item } = position;
+    const pnl = value - charge;
     realized += pnl;
     realizedByLeg[item.legIndex] += pnl;
     position.realized += pnl;
     const refQty = position.remaining;
     const qty = position.k * refQty;
     const entry = Number(item.operation.entry.price);
-    const lastExit = item.exits.at(-1)?.time;
-    const elapsed = lastExit > item.entryTime ? Math.min(1, (time - item.entryTime) / (lastExit - item.entryTime)) : 1;
-    const funding = item.qty > 0 ? position.k * Number(item.operation.funding || 0) * (refQty / item.qty) * elapsed : 0;
-    const trading = value - funding;
-    let price = null;
-    if (qty > 0) {
-      price = item.operation.side === 'long'
-        ? (trading + (qty * entry * (1 + feeRate))) / (qty * (1 - feeRate))
-        : ((qty * entry * (1 - feeRate)) - trading) / (qty * (1 + feeRate));
-    }
-    position.valueFees += qty > 0 ? (qty * entry * feeRate) + (qty * Math.max(0, price) * feeRate) : 0;
-    position.valueFunding += funding;
+    position.valueFees += (qty > 0 ? (qty * entry * feeRate) + (qty * Math.max(0, price ?? 0) * feeRate) : 0) + charge;
+    position.valueFunding += fundingAt(position, refQty, fundingTime);
     position.exitsOut.push({ time, price, qty, reason, pnl });
     position.remaining = 0;
     finish(position);
   }
 
+  /** Cierra lo que queda con su valor de la marca y el precio que da ese valor. */
+  function closeAtValue(position, time, reason, charge = 0) {
+    const value = openMtm(position);
+    closeAt(position, {
+      time, value, price: priceOf(position, position.remaining, value, time), reason, charge,
+    });
+  }
+
+  /** Deshace lo realizado por la posición en la marca en curso: vuelve a como estaba al empezarla. */
+  function rewind(position) {
+    const { start } = position;
+    const undo = position.realized - start.realized;
+    realized -= undo;
+    realizedByLeg[position.item.legIndex] -= undo;
+    position.realized = start.realized;
+    position.exitIndex = start.exitIndex;
+    position.remaining = start.remaining;
+    position.exitsOut.length = start.exitsOut;
+  }
+
   /**
-   * Liquidación en `time`: todo lo abierto se cierra y la cuenta queda en 0.
-   * - Con patrimonio ≥ 0, lo que queda se pierde: lo abierto se cierra con su valor menos
-   *   su parte del patrimonio, por su nocional en la marca.
-   * - Con patrimonio < 0 (una vela con hueco), lo abierto se cierra con su valor, y el
-   *   déficit que la cuenta no puede cubrir recorta solo las pérdidas de lo cerrado en esta
-   *   marca, en proporción a cada pérdida y sin volverla ganancia. Así ninguna operación
-   *   gana lo que no ganó y la suma de los resultados cuadra con la cuenta en 0.
-   * Las salidas de esta marca que absorben parte de la liquidación se rotulan 'liquidation'.
+   * Liquidación en la marca `time` (la anterior es `prevTime`). Todo lo abierto se cierra y
+   * la cuenta queda en 0, sin repartir nada:
+   * - Si la marca deja la cuenta bajo cero (una vela con hueco), la liquidación ocurre en el
+   *   punto del movimiento donde llega a 0. Todo lo que se movió en contra en esta vela
+   *   (lo abierto y lo cerrado en ella con pérdida frente a la marca anterior) se mueve en
+   *   línea recta de su valor de la marca anterior al de ahora: v(λ) = v₀ + λ·(v₁ − v₀).
+   *   El valor de la cuenta es lineal en λ y se despeja el λ que lo deja en 0. Cada una se
+   *   cierra a su precio p₀ + λ·(p₁ − p₀), siempre entre dos marcas reales; el valor ya
+   *   lleva sus comisiones y su funding (hasta el mismo punto de la vela), así que cuadra.
+   *   Lo que se movió a favor en la vela y ya cerró se queda como está.
+   * - Si no (patrimonio ≥ 0 pero ≤ mantenimiento), lo abierto se cierra a su precio de la
+   *   marca y lo que queda en la cuenta se pierde como comisión de liquidación de cada
+   *   posición, según su margen de mantenimiento (como el respaldo de Hyperliquid, que no
+   *   devuelve el de mantenimiento). Nadie gana nada que no tuviera.
    */
-  function liquidate(time) {
+  function liquidate(time, prevTime) {
     const equity = equityNow();
+    let fraction = 1;
+    let forfeited = 0;
     if (equity >= 0) {
-      const notionals = open.map((position) => Math.max(0, (position.notional * (position.remaining / position.item.qty)) + (dirOf(position.item.operation.side) * openMtm(position))));
-      const total = notionals.reduce((sum, value) => sum + value, 0);
+      const needs = open.map((position) => maintenanceOf(position));
+      const total = needs.reduce((sum, value) => sum + value, 0);
+      forfeited = open.length ? equity : 0;
       [...open].forEach((position, i) => {
-        const share = total > 0 ? notionals[i] / total : 1 / open.length;
-        closeAtValue(position, time, 'liquidation', -equity * share);
+        const share = total > 0 ? needs[i] / total : 1 / open.length;
+        closeAtValue(position, time, 'liquidation', forfeited * share);
       });
     } else {
-      for (const position of [...open]) closeAtValue(position, time, 'liquidation');
-      const losers = closedThisMark.filter((position) => position.exitsOut.at(-1)?.time === time && position.exitsOut.at(-1).pnl < 0);
-      const totalLoss = losers.reduce((sum, position) => sum - position.exitsOut.at(-1).pnl, 0);
-      for (const position of losers) {
-        const last = position.exitsOut.at(-1);
-        const give = Math.min(-last.pnl, totalLoss > 0 ? -equity * (-last.pnl / totalLoss) : 0);
-        last.pnl += give;
-        last.reason = 'liquidation';
-        realized += give;
-        realizedByLeg[position.item.legIndex] += give;
-        position.realized += give;
+      const contribution = (position) => position.realized + (open.includes(position) ? openMtm(position) : 0);
+      const moved = [...open, ...closedThisMark.filter((position) => !open.includes(position))]
+        .filter((position) => position.start)
+        .map((position) => {
+          const before = position.start.realized + position.start.mtm;
+          return { position, delta: contribution(position) - before };
+        })
+        .filter(({ position, delta }) => open.includes(position) || delta < 0);
+      const after = equity;
+      const before = after - moved.reduce((sum, { delta }) => sum + delta, 0);
+      fraction = before > 0 ? Math.min(1, before / (before - after)) : 0;
+      const fundingTime = prevTime + (fraction * (time - prevTime));
+      for (const { position, delta } of moved) {
+        const { start } = position;
+        // El precio de ahora: el de sus salidas en esta marca y, de lo que siga abierto, el de su valor.
+        const isOpen = open.includes(position);
+        const exitsNow = position.exitsOut.slice(start.exitsOut);
+        const legs = exitsNow.map((exit) => ({ qty: exit.qty, price: exit.price }));
+        if (isOpen && position.remaining > QTY_EPSILON * position.item.qty) {
+          legs.push({ qty: position.k * position.remaining, price: priceOf(position, position.remaining, openMtm(position), time) });
+        }
+        const priceBefore = priceOf(position, start.remaining, start.mtm, prevTime);
+        const qtyNow = legs.reduce((sum, { qty }) => sum + qty, 0);
+        const priceNow = legs.every(({ price }) => Number.isFinite(price)) && qtyNow > 0
+          ? legs.reduce((sum, { qty, price }) => sum + (qty * price), 0) / qtyNow
+          : priceBefore;
+        rewind(position);
+        const price = priceBefore == null ? priceNow : priceBefore + (fraction * (priceNow - priceBefore));
+        if (!isOpen) closedThisMark = closedThisMark.filter((other) => other !== position);
+        if (!isOpen) closed.splice(closed.indexOf(position), 1);
+        closeAt(position, {
+          time, value: start.mtm + (fraction * delta), price, fundingTime, reason: 'liquidation',
+        });
       }
+      // Lo que entró en esta misma marca no se movió desde la anterior: con su valor de ahora.
+      for (const position of open.filter((other) => !other.start)) closeAtValue(position, time, 'liquidation');
     }
     open = [];
-    liquidation = { time };
+    liquidation = { time, fraction, forfeitedUsd: forfeited };
   }
 
   /** Patrimonio ≤ margen de mantenimiento; sin nada abierto, si lo cerrado en esta marca la dejó en 0 o menos. */
-  function checkLiquidation(time) {
+  function checkLiquidation(time, prevTime) {
     if (!enforceLimits || liquidation) return;
     if (!open.length) {
-      if (closedThisMark.length && equityNow() <= 0) liquidate(time);
+      if (closedThisMark.length && equityNow() <= 0) liquidate(time, prevTime);
       return;
     }
-    const maintenance = open.reduce((total, position) => {
-      const notional = Math.max(0, (position.notional * (position.remaining / position.item.qty)) + (dirOf(position.item.operation.side) * openMtm(position)));
-      return total + (notional / (2 * maxLeverageOf(position.item.legIndex)));
-    }, 0);
-    if (equityNow() <= maintenance) liquidate(time);
+    const maintenance = open.reduce((total, position) => total + maintenanceOf(position), 0);
+    if (equityNow() <= maintenance) liquidate(time, prevTime);
   }
 
   function tryEnter(item, time, entryRealized, equity) {
@@ -266,7 +337,7 @@ function replay(legs, marks, settings) {
       if (!(equity > 0) || margin > free * (1 + 1e-12)) { reject('margin'); return; }
     }
     const position = {
-      item, k, remaining: item.qty, notional, margin, exitIndex: 0, exitsOut: [], realized: 0, valueFees: 0, valueFunding: 0,
+      item, k, remaining: item.qty, notional, margin, exitIndex: 0, exitsOut: [], realized: 0, valueFees: 0, valueFunding: 0, start: null,
     };
     open.push(position);
     enteredAt = time;
@@ -277,8 +348,15 @@ function replay(legs, marks, settings) {
     }
   }
 
-  for (const time of marks) {
+  marks.forEach((time, markIndex) => {
+    const prevTime = markIndex ? marks[markIndex - 1] : time;
     closedThisMark = [];
+    // Cómo estaba cada posición al acabar la marca anterior: de ahí parte una liquidación a mitad de vela.
+    for (const position of open) {
+      position.start = {
+        realized: position.realized, mtm: openMtm(position), exitIndex: position.exitIndex, remaining: position.remaining, exitsOut: position.exitsOut.length,
+      };
+    }
     // El valor de cada tramo y lo que ya ha realizado, en esta marca.
     legs.forEach((leg, i) => {
       const cursor = cursors[i];
@@ -296,7 +374,7 @@ function replay(legs, marks, settings) {
       for (const position of ordered) if (done.has(position)) finish(position);
       open = open.filter((position) => !done.has(position));
       // 2. Liquidación con lo que sigue abierto, o si lo cerrado dejó la cuenta en 0 o menos.
-      checkLiquidation(time);
+      checkLiquidation(time, prevTime);
     }
     // 3. Entradas, todas con el mismo valor realizado y el mismo patrimonio de la marca.
     const entryRealized = realized;
@@ -308,7 +386,7 @@ function replay(legs, marks, settings) {
         pendingEntries[i] += 1;
       }
     });
-    checkLiquidation(time);
+    checkLiquidation(time, prevTime);
     if (open.length || enteredAt === time) isExposed = true;
     if (isExposed) exposedMarks += 1;
     const equity = liquidation ? 0 : equityNow();
@@ -319,7 +397,7 @@ function replay(legs, marks, settings) {
     const byLeg = [...realizedByLeg];
     if (!liquidation) for (const position of open) byLeg[position.item.legIndex] += openMtm(position);
     contributions.push(byLeg);
-  }
+  });
   const end = marks.at(-1);
   for (const position of open) closeAtValue(position, end, 'end_of_period');
   open = [];
@@ -600,7 +678,10 @@ function combinePortfolio(legs, config, assetsMeta) {
       skippedAfterLiquidation: account.skippedAfterLiquidation,
       maxOpenPositions: account.maxOpenPositions,
       maxRiskPositions: account.maxRiskPositions,
-      liquidation: account.liquidation,
+      // fraction: en qué punto de la vela (0 la marca anterior, 1 esta); forfeitedUsd: lo que quedaba y se perdió.
+      liquidation: account.liquidation && {
+        time: account.liquidation.time, fraction: roundTo(account.liquidation.fraction, 6), forfeitedUsd: roundTo(account.liquidation.forfeitedUsd),
+      },
     },
     period: { from, to },
     coverage: prepared.map((leg) => ({ asset: leg.asset, from: leg.from, to: leg.to })),
