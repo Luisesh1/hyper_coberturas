@@ -161,9 +161,11 @@ export function toTrial(form, draftStrategy, now = Date.now()) {
 }
 
 const CONFIG_KEYS = ['asset', 'timeframe', 'datasource', 'from', 'to', 'sizingMode', 'sizeUsd', 'pctEquity', 'leverage', 'marginMode', 'stopLossPct', 'takeProfitPct', 'feeBps', 'slippageBps'];
+// Lo propio de una cartera: sus activos, el capital con valor fijo y los límites.
+const PORTFOLIO_KEYS = ['assets', 'accountUsd', 'maxOpenTrades', 'maxRiskTrades'];
 /** La `config` guardada de una prueba, tal como la acepta el alta de otra. */
 export const repeatConfig = (config = {}) => Object.fromEntries(
-  Object.entries(pick(config, CONFIG_KEYS)).filter(([, value]) => value !== null),
+  Object.entries(pick(config, Array.isArray(config.assets) ? [...CONFIG_KEYS, ...PORTFOLIO_KEYS] : CONFIG_KEYS)).filter(([, value]) => value !== null),
 );
 
 const LABELS = {
