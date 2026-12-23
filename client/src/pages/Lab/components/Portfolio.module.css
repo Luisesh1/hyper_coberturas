@@ -49,6 +49,10 @@
 .missing ul { display: flex; flex-direction: column; gap: 2px; padding-left: 18px !important; list-style: disc !important; }
 .facts { display: flex; flex-direction: column; gap: 6px; padding-left: 18px !important; color: var(--text-secondary); font-size: 0.8rem; list-style: disc !important; }
 
+/* El monto: en un teléfono estrecho las dos opciones bajan de línea en vez de esconderse. */
+.wrapSegment > div { display: flex; flex-wrap: wrap; overflow-x: visible; }
+.wrapSegment > div > button { flex: 1 1 auto; white-space: normal; }
+
 /* ── Lista ──────────────────────────────────────────────────────────────── */
 .progress { display: block; overflow: hidden; height: 6px; margin-top: 2px; background: var(--bg-input); border-radius: var(--radius-pill); }
 .progress > span { display: block; height: 100%; background: var(--teal); border-radius: var(--radius-pill); }

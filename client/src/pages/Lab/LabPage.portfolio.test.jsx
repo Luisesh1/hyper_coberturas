@@ -98,7 +98,8 @@ describe('nueva prueba de cartera', () => {
     expect(dialog().getByText(/^La estrategia operará/).textContent)
       .toBe('La estrategia operará 3 activos con una sola cuenta de $10,000. Cada entrada usa el 25% de lo ya realizado, con 3x. Nunca habrá más de 2 operaciones abiertas ni más de 1 en riesgo.');
     expect(dialog().getByText('Cruzado')).toBeTruthy();
-    expect(dialog().getByText(/Ocupa uno de los 1 cupos/)).toBeTruthy();
+    expect(dialog().getByText(/Ocupa el único cupo\. Sin stop loss, siempre cuenta como en riesgo\./)).toBeTruthy();
+    expect(dialog().getByText('Todo listo para lanzar.')).toBeTruthy();
     expect(launchButton().disabled).toBe(false);
 
     await userEvent.click(launchButton());
@@ -154,6 +155,45 @@ describe('nueva prueba de cartera', () => {
     await type('Apalancamiento', '30');
     expect(dialog().getByText('ETH admite hasta 25x: en ese activo se usará su máximo.')).toBeTruthy();
     expect(launchButton().disabled).toBe(false);
+  });
+
+  it('las cifras se escriben como se leen: «10,000» y la coma decimal valen; lo ambiguo dice el formato', async () => {
+    await openPortfolio();
+    await userEvent.click(dialog().getByRole('button', { name: /ETH/ }));
+    await type('Capital inicial, USD', '10.000,5');
+    expect(dialog().getAllByText('Escribe solo cifras, como 10000, 10,000 o 2.5').length).toBeGreaterThan(0);
+    expect(launchButton().disabled).toBe(true);
+    await type('Capital inicial, USD', '20,000');
+    await type('Por operación, %', '2,5');
+    expect(dialog().getByText('Ejemplo de hoy:', { exact: false }).textContent).toBe('Ejemplo de hoy: cada entrada sería de $500 y apartaría $167 de margen.');
+    await userEvent.click(launchButton());
+    await waitFor(() => expect(labApi.createExperiment).toHaveBeenCalledOnce());
+    expect(labApi.createExperiment.mock.calls[0][0].config).toMatchObject({ sizeUsd: 20_000, pctEquity: 2.5 });
+  });
+
+  it('lo escrito que no puede ser un activo no se ofrece, y otras mayúsculas no duplican uno', async () => {
+    await openPortfolio();
+    const search = dialog().getByLabelText('Buscar en Hyperliquid');
+    await userEvent.type(search, 'BTC ETH');
+    expect(dialog().queryByRole('button', { name: /BTC ETH/ })).toBeNull();
+    expect(dialog().getByText(/no puede ser un activo: solo letras, cifras/)).toBeTruthy();
+    await userEvent.clear(search);
+    await userEvent.type(search, 'Eth');
+    expect(dialog().getAllByRole('button', { name: /eth/i }).map((button) => button.textContent)).toEqual([expect.stringContaining('ETH')]);
+  });
+
+  it('como mucho 12 activos: el resto se desactiva', async () => {
+    await openPortfolio();
+    const search = dialog().getByLabelText('Buscar en Hyperliquid');
+    for (let i = 1; i <= 11; i += 1) {
+      await userEvent.clear(search);
+      await userEvent.type(search, `A${i}`);
+      await userEvent.click(dialog().getByRole('button', { name: new RegExp(`A${i}\\b`) }));
+    }
+    expect(dialog().getByText(/12 elegidos · de 2 a 12\. Para elegir otro, quita uno\./)).toBeTruthy();
+    await userEvent.clear(search);
+    await userEvent.type(search, 'ETH');
+    expect(dialog().getByRole('button', { name: /ETH/ }).disabled).toBe(true);
   });
 
   it('más velas que el máximo: lo dice con lo que cabe', async () => {
@@ -213,9 +253,10 @@ describe('carteras en la lista', () => {
     expect(item.textContent).toContain('Calculando');
     expect(item.textContent).toContain('BTC, ETH, SOL, HYPE · 1d');
     expect(item.textContent).toContain('2 de 4 activos');
-    const bar = within(item).getByRole('progressbar', { name: 'Activos calculados' });
-    expect(bar.getAttribute('aria-valuetext')).toBe('2 de 4 activos');
-    expect(bar.getAttribute('aria-valuenow')).toBe('2');
+    // La barra es solo dibujo: dentro del botón su papel se perdería, y el texto ya lo dice.
+    const bar = item.querySelector('[data-done]');
+    expect(bar.getAttribute('aria-hidden')).toBe('true');
+    expect(bar.firstChild.style.width).toBe('50%');
   });
 
   it('todos los activos hechos pero aún sin resultado: lo dice', async () => {
@@ -241,8 +282,18 @@ describe('carteras en la lista', () => {
     renderLab('/laboratorio/7/experimentos');
     const item = await card('Cartera 413 · v1');
     expect(item.textContent).toContain('Falló');
-    expect(item.textContent).toContain('Falló en ETH: No se pudieron pedir los precios a Hyperliquid, y se agotaron los intentos.');
-    expect(within(item).queryByRole('progressbar')).toBeNull();
+    expect(item.textContent).toContain('Falló en ETH. No se pudieron pedir los precios a Hyperliquid, y se agotaron los intentos.');
+    expect(item.querySelector('[data-done]')).toBeNull();
+  });
+
+  it('cancelada: dice hasta dónde llegó; un fallo sin más datos lo dice igual', async () => {
+    labApi.listExperiments.mockResolvedValue(page([
+      pending('cancelled', ['completed', 'completed', 'cancelled', 'cancelled'], { progress: { done: 2, total: 4, failedAsset: null } }),
+      { ...pending('failed', ['completed', 'completed', 'completed', 'completed']), id: 414 },
+    ]));
+    renderLab('/laboratorio/7/experimentos');
+    expect((await card('Cartera 413 · v1')).textContent).toContain('cancelada con 2 de 4 activos');
+    expect((await card('Cartera 414 · v1')).textContent).toContain('Falló antes de combinar los activos.');
   });
 
   it('falló al combinar: dice el motivo del servidor', async () => {

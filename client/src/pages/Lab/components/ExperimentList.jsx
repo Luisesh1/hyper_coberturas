@@ -99,8 +99,8 @@ function PortfolioCard({ experiment, versionName, isSelected, onSelect }) {
   const isRunning = isActive(experiment);
   const tag = status === 'running' ? { label: 'Calculando', tone: 'info' } : statusOf(status);
   const failure = status === 'failed' && (failedAsset
-    ? `Falló en ${failedAsset}${failedRun?.error ? `: ${describeRunError(failedRun.error)}` : ''}`
-    : combineError(experiment) ? `No se pudo combinar: ${combineError(experiment).message}` : null);
+    ? `Falló en ${failedAsset}.${failedRun?.error ? ` ${describeRunError(failedRun.error)}` : ''}`
+    : combineError(experiment) ? `No se pudo combinar: ${combineError(experiment).message}` : 'Falló antes de combinar los activos.');
   return (
     <li className={`${styles.card} ${isSelected ? styles.selected : ''}`}>
       <button type="button" className={styles.body} aria-current={isSelected || undefined} onClick={() => onSelect(id)}>
@@ -114,9 +114,11 @@ function PortfolioCard({ experiment, versionName, isSelected, onSelect }) {
         <span className={ui.muted}>
           {(config?.assets || []).join(', ')} · {config?.timeframe} · {formatShortDay(createdAt)}
           {result ? ` · ${plural(result.metrics.trades, 'operación', 'operaciones')}` : isRunning && ` · ${done} de ${total} activos`}
+          {status === 'cancelled' && total > 0 && ` · cancelada con ${done} de ${total} activos`}
         </span>
         {isRunning && (
-          <span className={portfolioStyles.progress} role="progressbar" aria-label="Activos calculados" aria-valuemin={0} aria-valuemax={total} aria-valuenow={done} aria-valuetext={`${done} de ${total} activos`}>
+          // Dentro de un botón el papel de barra se pierde: el avance ya va en el texto («2 de 4 activos»).
+          <span className={portfolioStyles.progress} aria-hidden="true" data-done={done} data-total={total}>
             <span style={{ width: `${total ? (done / total) * 100 : 0}%` }} />
           </span>
         )}

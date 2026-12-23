@@ -5,6 +5,8 @@ import styles from './Portfolio.module.css';
 
 const POPULAR = ['BTC', 'ETH', 'SOL', 'HYPE', 'XRP', 'DOGE', 'BNB', 'AVAX'];
 const SHOWN = 8;
+// La misma regla que el servidor para el nombre de un activo.
+const ASSET_NAME = /^[A-Za-z0-9:@_./-]{1,40}$/;
 
 /** Los perpetuos de Hyperliquid del catálogo, por símbolo. Los `dex:ACTIVO` no están: se escriben. */
 export const hyperliquidAssets = (catalog) => new Map((catalog?.assets || [])
@@ -36,9 +38,14 @@ export function AssetPicker({ value, onChange, catalog, suggested = [], error })
       .sort((a, b) => Number(!a.symbol.toLowerCase().startsWith(needle)) - Number(!b.symbol.toLowerCase().startsWith(needle)))
       .map(({ symbol }) => symbol)
       .slice(0, 12);
+    // Lo escrito se ofrece tal cual solo si puede ser un activo y no es ya uno de la lista
+    // con otras mayúsculas («Btc» es BTC; «kpepe», kPEPE).
     const typed = cleanPortfolioAsset(text);
-    return matches.includes(typed) ? matches : [...matches, typed];
+    const same = (symbol) => symbol.toLowerCase() === typed.toLowerCase();
+    if (!ASSET_NAME.test(typed) || matches.some(same) || value.some(same)) return matches.length ? matches : value.filter(same);
+    return [...matches, typed];
   }, [text, value, suggested, known]);
+  const typedIsInvalid = Boolean(text) && !ASSET_NAME.test(cleanPortfolioAsset(text));
 
   const toggle = (asset) => {
     if (value.includes(asset)) onChange(value.filter((item) => item !== asset));
@@ -79,6 +86,7 @@ export function AssetPicker({ value, onChange, catalog, suggested = [], error })
         {error ? `${error}. ` : ''}{value.length} {value.length === 1 ? 'elegido' : 'elegidos'} · de {PORTFOLIO_ASSETS.min} a {PORTFOLIO_ASSETS.max}
         {isFull && '. Para elegir otro, quita uno.'}
       </p>
+      {typedIsInvalid && <p className={ui.muted}>«{text}» no puede ser un activo: solo letras, cifras y : @ _ . / -, sin espacios.</p>}
       {catalog.error && <p className={ui.muted}>No se ha podido leer la lista de Hyperliquid: escribe el activo y elígelo igual.</p>}
     </div>
   );
