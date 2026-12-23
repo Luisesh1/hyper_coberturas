@@ -15,6 +15,7 @@ it.each([
   [() => labApi.listExperiments({ strategyId: 3, status: 'pending', cursor: 9 }), 'GET', '/lab/experiments?strategyId=3&status=pending&cursor=9'],
   [() => labApi.getExperiment(4), 'GET', '/lab/experiments/4'],
   [() => labApi.cancelExperiment(4), 'POST', '/lab/experiments/4/cancel', {}],
+  [() => labApi.recombineExperiment(4), 'POST', '/lab/experiments/4/recombine', {}],
   [() => labApi.getRun(5), 'GET', '/lab/runs/5'],
   [() => labApi.compareRuns([5, 6]), 'POST', '/lab/runs/compare', { runIds: [5, 6] }],
   [() => labApi.listDecisions(3, { cursor: 8 }), 'GET', '/lab/strategies/3/decisions?cursor=8'],

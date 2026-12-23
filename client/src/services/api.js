@@ -553,7 +553,8 @@ export const labApi = {
   cancelExperiment: (id) => request('POST', `/lab/experiments/${id}/cancel`, {}),
   // Cartera con todos sus activos terminados: la combina otra vez sin repetir ninguna prueba.
   // 409 PORTFOLIO_LEGS_INCOMPLETE si falta alguno. Devuelve la prueba, ya combinada.
-  recombineExperiment: (id) => request('POST', `/lab/experiments/${id}/recombine`, {}),
+  // Combina en la misma petición hasta 12 activos y un detalle de hasta 16 MB: como getPortfolio, 2 min.
+  recombineExperiment: (id) => request('POST', `/lab/experiments/${id}/recombine`, {}, { timeoutMs: 120_000 }),
   // Con operaciones y curva: hasta 16 MB. El servidor corta el envío a los 2 minutos.
   getRun: (id, { signal } = {}) => request('GET', `/lab/runs/${id}`, null, { signal, timeoutMs: 120_000 }),
   compareRuns: (runIds) => request('POST', '/lab/runs/compare', { runIds }),

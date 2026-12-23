@@ -57,7 +57,10 @@ function CompletedOrWaiting({ experiment, onFresh }) {
       setState({ isLoading: false, error });
     }
   }, [experiment.id, onFresh]);
-  if (summary) return <Completed experiment={current} summary={summary} />;
+  // Recombinada («Calcular de nuevo») guarda otro finishedAt: se monta de nuevo y vuelve a pedir las
+  // curvas y las operaciones, sin enseñar las de antes bajo el resumen nuevo. Los avisos de la misma
+  // prueba no lo cambian, así que no piden nada más.
+  if (summary) return <Completed key={current.finishedAt ?? 'sin-fecha'} experiment={current} summary={summary} />;
   return (
     <div className={ui.stack}>
       <p role="status" className={ui.muted}>

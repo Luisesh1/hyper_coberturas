@@ -4,6 +4,7 @@ import { labApi, strategiesApi } from '../../../services/api';
 import { DRAFT } from '../components/NewExperimentDialog';
 import { LAB, strategyPath } from '../labRoutes';
 import { draftToApi } from '../lib/draft';
+import { portfolioResult } from '../lib/portfolio';
 import { repeatConfig } from '../lib/runConfig';
 
 /** Guardar versiones, probar y archivar. Todas lanzan si fallan: el motivo se enseña donde se pidieron. */
@@ -51,7 +52,14 @@ export function useStrategyActions({ strategy, draft, base, versions, experiment
       && runs.length > 0 && runs.every(({ status }) => status === 'completed');
     if (canRecombine) {
       try {
-        open(await labApi.recombineExperiment(experiment.id));
+        const fresh = await labApi.recombineExperiment(experiment.id);
+        open(fresh);
+        // Con el mismo código sale lo mismo y la pantalla no cambia: se dice qué ha pasado.
+        // Si falló, ya lo explica la propia prueba.
+        if (portfolioResult(fresh)) {
+          const isSame = JSON.stringify(portfolioResult(experiment)) === JSON.stringify(portfolioResult(fresh));
+          addNotification(isSame ? 'info' : 'success', isSame ? 'Cartera combinada de nuevo: el resultado no cambia.' : 'Cartera combinada de nuevo, con un resultado distinto.');
+        }
         return;
       } catch (error) {
         // Algún activo no terminó (o lo sabe el servidor y no la lista): se lanza otra vez.
@@ -65,7 +73,7 @@ export function useStrategyActions({ strategy, draft, base, versions, experiment
       ...(params && Object.keys(params).length > 0 && { params }),
       ...(repeat && !isPortfolio && { repeat: true }),
     }));
-  }, [open]);
+  }, [open, addNotification]);
 
   const archive = useCallback(async () => {
     await strategiesApi.remove(strategy.id);

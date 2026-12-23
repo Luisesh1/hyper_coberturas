@@ -368,6 +368,16 @@ describe('calcular de nuevo una cartera', () => {
     answer(completed);
     await waitFor(() => expect(screen.getByRole('button', { name: 'Calcular de nuevo' }).disabled).toBe(false));
     expect(labApi.createExperiment).not.toHaveBeenCalled();
+    // Con el mismo código sale lo mismo: se dice, que si no la pantalla parece no haber hecho nada.
+    expect(trading.addNotification).toHaveBeenCalledWith('info', 'Cartera combinada de nuevo: el resultado no cambia.');
+  });
+
+  it('recombinada con otro resultado: lo avisa', async () => {
+    const changed = { ...completed, finishedAt: completed.finishedAt + 60_000, portfolio: { ...completed.portfolio, metrics: { ...completed.portfolio.metrics, netPnl: 1 } } };
+    labApi.recombineExperiment.mockResolvedValue(changed);
+    openCompleted();
+    await userEvent.click(await screen.findByRole('button', { name: 'Calcular de nuevo' }));
+    await waitFor(() => expect(trading.addNotification).toHaveBeenCalledWith('success', 'Cartera combinada de nuevo, con un resultado distinto.'));
   });
 
   it('si falta algún activo (409 PORTFOLIO_LEGS_INCOMPLETE), la vuelve a lanzar sin repeat: lo terminado se reutiliza', async () => {
