@@ -41,6 +41,8 @@ export function readNumber(value, { money = false } = {}) {
   if (!/^-?[\d.,]+$/.test(text) || !/\d/.test(text)) return NaN;
   if (text.includes(',')) {
     if (money && /^-?\d{1,3}(,\d{3})+(\.\d+)?$/.test(text)) text = text.replace(/,/g, '');
+    // Fuera de un importe, «1,000» puede ser 1 o 1000: no se adivina.
+    else if (!money && /^-?\d{1,3},\d{3}$/.test(text)) return NaN;
     else if (/^-?\d*,\d+$/.test(text)) text = text.replace(',', '.');
     else return NaN;
   }
@@ -198,7 +200,10 @@ export const combineError = (experiment) => experiment?.portfolio?.error || null
 // Las marcas de la cuenta son velas en UTC, y los avisos del servidor dicen los días en UTC:
 // aquí también, para que «desde el 15 mar» no se lea «14 mar» en otro huso.
 export const utcDay = (ms) => (ms ? new Date(Number(ms)).toLocaleDateString('es-MX', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' }) : '—');
-const utcPeriod = (from, to) => `${utcDay(from)} a ${utcDay(to)}`;
+const utcShort = (ms) => new Date(Number(ms)).toLocaleDateString('es-MX', { day: 'numeric', month: 'short', timeZone: 'UTC' });
+const sameUtcYear = (from, to) => new Date(Number(from)).getUTCFullYear() === new Date(Number(to)).getUTCFullYear();
+/** «14 mar al 22 dic 2026»; con años distintos, los dos. */
+const utcPeriod = (from, to) => `${sameUtcYear(from, to) ? utcShort(from) : utcDay(from)} al ${utcDay(to)}`;
 const MONTH = 30.44 * 86_400_000;
 const spanOf = (ms) => (ms >= 2 * MONTH ? `${Math.round(ms / MONTH)} meses` : formatSpan(ms));
 const isNumber = (value) => value !== null && value !== undefined && Number.isFinite(Number(value));
@@ -307,7 +312,8 @@ export function accountCells(summary) {
   return [
     cell('Resultado neto', byKey('netPnl'), metrics, isNumber(account.returnPct) && isNumber(account.initialUsd)
       ? `${account.returnPct > 0 ? '+' : account.returnPct < 0 ? '−' : ''}${pctText(Math.abs(account.returnPct))} sobre ${wholeUsd(account.initialUsd)}` : null),
-    cell('Peor caída', byKey('maxDrawdown'), metrics, isNumber(account.maxDrawdownPct) && account.maxDrawdownPct > 0 ? `−${pctText(account.maxDrawdownPct)}${at}` : 'nunca bajó de su máximo'),
+    cell('Peor caída', byKey('maxDrawdown'), metrics, !isNumber(account.maxDrawdownPct) ? null
+      : account.maxDrawdownPct > 0 ? `−${pctText(account.maxDrawdownPct)}${at}` : 'nunca bajó de su máximo'),
     cell('Ganadas', byKey('winRate'), metrics, trades ? `${formatNumber(wins, 0)} de ${formatNumber(trades, 0)}` : null),
     cell('Operaciones', byKey('trades'), metrics, isNumber(account.signals) ? `de ${plural(account.signals, 'señal', 'señales')}` : null),
     cell('Ganado por dólar perdido', byKey('profitFactor'), metrics, 'sobre la cuenta'),
@@ -315,7 +321,8 @@ export function accountCells(summary) {
   ];
 }
 
-/** «La cuenta compartida»: `[{ label, text, tone }]`. */
+export const RISK_OVER_LIMIT = 'Pasó el límite: solo se comprueba al abrir una operación. Si la estrategia vuelve a alejar un stop que ya protegía, esa operación vuelve a contar como en riesgo, y no se cierra nada.';
+/** «La cuenta compartida»: `[{ label, text, tone, note? }]`. */
 export function sharedAccountRows(summary, config = {}) {
   const { account = {}, metrics, simpleSum } = summary;
   const of = (value, max) => (!isNumber(value) ? '—' : max ? `${formatNumber(value, 0)} de ${formatNumber(max, 0)}` : `${formatNumber(value, 0)} (sin límite)`);
@@ -324,7 +331,10 @@ export function sharedAccountRows(summary, config = {}) {
   return [
     { label: 'Pico de uso de margen', text: isNumber(account.peakMarginPct) ? `${pctText(account.peakMarginPct)} del patrimonio` : 'No está en el resultado' },
     { label: 'Máximo de abiertas a la vez', text: of(account.maxOpenPositions, config.maxOpenTrades) },
-    { label: 'Máximo en riesgo a la vez', text: of(account.maxRiskPositions, config.maxRiskTrades) },
+    {
+      label: 'Máximo en riesgo a la vez', text: of(account.maxRiskPositions, config.maxRiskTrades),
+      ...(config.maxRiskTrades && account.maxRiskPositions > config.maxRiskTrades && { note: RISK_OVER_LIMIT }),
+    },
     { label: 'Liquidación', text: account.liquidation ? `Sí, el ${utcDay(account.liquidation.time)}` : 'No', tone: account.liquidation ? 'down' : null },
     { label: `Suma simple de ${plural(count, 'prueba suelta', 'pruebas sueltas')}`, text: isNumber(simpleSum?.netPnl) ? signedUsd(simpleSum.netPnl) : 'No está en el resultado', tone: isNumber(simpleSum?.netPnl) ? tone(simpleSum.netPnl) : null },
     { label: 'Diferencia por compartir la cuenta', text: difference === null ? 'No se puede calcular' : signedUsd(difference), tone: difference === null ? null : tone(difference) },

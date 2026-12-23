@@ -205,8 +205,11 @@ function Completed({ experiment, summary }) {
 
       <Section title="La cuenta compartida">
         <dl className={styles.rows}>
-          {sharedAccountRows(summary, config).map(({ label, text, tone }) => (
-            <div key={label}><dt>{label}</dt><dd className={tone ? ui[tone] : undefined}>{text}</dd></div>
+          {sharedAccountRows(summary, config).map(({ label, text, tone, note }) => (
+            <div key={label}>
+              <dt>{label}</dt><dd className={tone ? ui[tone] : undefined}>{text}</dd>
+              {note && <dd className={styles.rowNote}>{note}</dd>}
+            </div>
           ))}
         </dl>
         <p className={ui.muted}>La suma simple es lo que habrían dado las pruebas de cada activo por separado, con el mismo monto y sin límites ni margen compartido.</p>

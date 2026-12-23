@@ -92,7 +92,7 @@ export function PortfolioForm({ form, onForm, portfolio, onPortfolio, catalog, e
         <ul className={styles.riskCards}>
           <li className={styles.atRisk}>
             <strong>En riesgo</strong>
-            <span>El stop todavía está del lado de la pérdida: si salta, pierdes. {risk === 1 ? 'Ocupa el único cupo.' : risk ? `Ocupa uno de los ${risk} cupos.` : 'Ocupa un cupo, si pones un máximo.'} Sin stop loss, siempre cuenta como en riesgo.</span>
+            <span>El stop todavía está del lado de la pérdida: si salta, pierdes. {risk === 1 ? 'Ocupa el único cupo.' : risk ? `Ocupa uno de los ${risk} cupos.` : 'Ocupa un cupo, si pones un máximo.'} Sin stop loss, siempre cuenta como en riesgo. El máximo se mira al abrir: si la estrategia vuelve a alejar un stop que ya protegía, esa operación cuenta otra vez como en riesgo y no se cierra nada.</span>
           </li>
           <li className={styles.protected}>
             <strong>Ya protegida</strong>

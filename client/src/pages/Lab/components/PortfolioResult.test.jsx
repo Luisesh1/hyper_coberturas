@@ -37,7 +37,7 @@ describe('PortfolioResult terminada', () => {
     expect(cells.getByText('Resultado neto').parentElement.textContent).toBe('Resultado neto−$113.83−1.1% sobre $10,000');
     expect(cells.getByText('Peor caída').parentElement.textContent).toBe('Peor caída−$442.48−4.4% · 19 mar 2026');
     expect(cells.getByText('Operaciones').parentElement.textContent).toBe('Operaciones8de 9 señales');
-    expect(screen.getByText(/^Periodo común: del 15 mar 2026 a 23 mar 2026\. SOL solo tiene datos desde el 2026-03-15/)).toBeTruthy();
+    expect(screen.getByText(/^Periodo común: del 15 mar al 23 mar 2026\. SOL solo tiene datos desde el 2026-03-15/)).toBeTruthy();
     await waitFor(() => expect(labApi.getPortfolio).toHaveBeenCalledWith(412, expect.anything()));
   });
 
@@ -205,6 +205,15 @@ describe('PortfolioResult terminada', () => {
     await userEvent.click(card);
     expect(card.closest('li').querySelector('section').getAttribute('aria-labelledby')).toBeTruthy();
     expect(within(card.closest('li')).getByRole('region', { name: 'BTC por su cuenta' })).toBeTruthy();
+  });
+
+  it('más en riesgo que el límite: la cuenta compartida explica por qué', () => {
+    const over = clone(experimentFixture);
+    over.portfolio.account.maxRiskPositions = 3;
+    show(over);
+    const row = within(section('La cuenta compartida')).getByText('Máximo en riesgo a la vez').parentElement;
+    expect(row.textContent).toContain('3 de 2');
+    expect(row.textContent).toContain('Pasó el límite: solo se comprueba al abrir una operación.');
   });
 
   it('liquidada: lo dice primero y en la cuenta compartida', () => {

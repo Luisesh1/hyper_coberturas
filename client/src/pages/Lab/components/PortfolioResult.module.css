@@ -71,6 +71,8 @@ button.card[aria-expanded='true'] { border-color: var(--uni-cyan); box-shadow: i
 .rows > div { display: flex; justify-content: space-between; gap: 12px; padding: 9px 0; border-bottom: 1px solid var(--border-subtle); font-size: 0.86rem; }
 .rows dt { min-width: 0; color: var(--text-secondary); }
 .rows dd { font-weight: 700; text-align: right; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.rows > div { flex-wrap: wrap; }
+.rows .rowNote { flex-basis: 100%; color: var(--text-secondary); font-size: 0.8rem; font-weight: 500; text-align: left; }
 
 .filters { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 10px 16px; }
 .filters select { min-width: 140px; }

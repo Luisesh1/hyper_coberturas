@@ -99,6 +99,7 @@ describe('nueva prueba de cartera', () => {
       .toBe('La estrategia operará 3 activos con una sola cuenta de $10,000. Cada entrada usa el 25% de lo ya realizado, con 3x. Nunca habrá más de 2 operaciones abiertas ni más de 1 en riesgo.');
     expect(dialog().getByText('Cruzado')).toBeTruthy();
     expect(dialog().getByText(/Ocupa el único cupo\. Sin stop loss, siempre cuenta como en riesgo\./)).toBeTruthy();
+    expect(dialog().getByText(/El máximo se mira al abrir: si la estrategia vuelve a alejar un stop que ya protegía/)).toBeTruthy();
     expect(dialog().getByText('Todo listo para lanzar.')).toBeTruthy();
     expect(launchButton().disabled).toBe(false);
 

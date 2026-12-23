@@ -56,8 +56,10 @@ describe('cómo se escriben las cifras de una cartera', () => {
     expect(readNumber('$10,000.50', { money: true })).toBe(10_000.5);
     expect(readNumber('1,234,567', { money: true })).toBe(1_234_567);
     expect(readNumber('10,5', { money: true })).toBe(10.5);
-    // Fuera de un importe, «2,500» es 2.5: un porcentaje o un apalancamiento no lleva miles.
-    expect(readNumber('2,500')).toBe(2.5);
+    // Fuera de un importe, «2,500» o «1,000» no se sabe si es 2.5 o 2500: se pregunta, no se adivina.
+    expect(readNumber('2,500')).toBeNaN();
+    expect(readNumber('1,000')).toBeNaN();
+    expect(readNumber('2,50')).toBe(2.5);
   });
   it('lo que no se entiende no es un número, ni Infinity', () => {
     for (const text of ['10.000,5', '1,2,3', 'abc', '', '1e400', 'Infinity', '$']) expect(readNumber(text, { money: true })).toBeNaN();
@@ -252,6 +254,17 @@ describe('el resultado de la prueba de ejemplo', () => {
       ['Media por operación', '−$14.23', 'con comisiones'],
     ]);
   });
+  it('una caída sin porcentaje no se lee como «nunca bajó»', () => {
+    const cells = Object.fromEntries(accountCells({ ...summary, account: { ...summary.account, maxDrawdownPct: null } }).map(({ label, note }) => [label, note]));
+    expect(cells['Peor caída']).toBeNull();
+    const flat = Object.fromEntries(accountCells({ ...summary, metrics: { ...summary.metrics, maxDrawdown: 0 }, account: { ...summary.account, maxDrawdownPct: 0 } }).map(({ label, note }) => [label, note]));
+    expect(flat['Peor caída']).toBe('nunca bajó de su máximo');
+  });
+  it('el periodo con «al», y el año una vez si es el mismo', () => {
+    const notice = (from, to) => portfolioNotices({ ...summary, period: { from, to } })[0].text;
+    expect(notice(Date.UTC(2026, 2, 14), Date.UTC(2026, 11, 22))).toMatch(/^Periodo común: del 14 mar al 22 dic 2026\./);
+    expect(notice(Date.UTC(2025, 11, 22), Date.UTC(2026, 11, 22))).toMatch(/^Periodo común: del 22 dic 2025 al 22 dic 2026\./);
+  });
   it('una cifra que falta dice por qué', () => {
     const empty = { ...summary, metrics: { trades: 0, netPnl: 0, maxDrawdown: 0, winRate: null, profitFactor: null, expectancy: null, undefinedMetrics: { winRate: 'no_trades', profitFactor: 'no_trades', expectancy: 'no_trades' } }, assets: [] };
     const cells = Object.fromEntries(accountCells(empty).map(({ label, text, note }) => [label, [text, note]]));
@@ -269,13 +282,18 @@ describe('el resultado de la prueba de ejemplo', () => {
       ['Suma simple de 3 pruebas sueltas', '−$311.44'],
       ['Diferencia por compartir la cuenta', '+$197.61'],
     ]);
+    // Rev. 2: el pico en riesgo puede pasar el límite (solo se mira al abrir). Se explica, no se calla.
+    const over = sharedAccountRows({ ...summary, account: { ...summary.account, maxRiskPositions: 3 } }, config);
+    expect(over[2]).toMatchObject({ label: 'Máximo en riesgo a la vez', text: '3 de 2' });
+    expect(over[2].note).toBe('Pasó el límite: solo se comprueba al abrir una operación. Si la estrategia vuelve a alejar un stop que ya protegía, esa operación vuelve a contar como en riesgo, y no se cierra nada.');
+    expect(sharedAccountRows(summary, config)[2].note).toBeUndefined();
     const unlimited = sharedAccountRows({ ...summary, simpleSum: null }, { ...config, maxOpenTrades: null, maxRiskTrades: null });
     expect(unlimited[1].text).toBe('2 (sin límite)');
     expect(unlimited[5].text).toBe('No se puede calcular');
   });
   it('los avisos: el periodo común primero; los rechazos y la liquidación ya se dicen en otro sitio', () => {
     expect(portfolioNotices(summary)).toEqual([
-      { id: 'period', tone: 'warn', text: 'Periodo común: del 15 mar 2026 a 23 mar 2026. SOL solo tiene datos desde el 2026-03-15: el combinado empieza ahí.' },
+      { id: 'period', tone: 'warn', text: 'Periodo común: del 15 mar al 23 mar 2026. SOL solo tiene datos desde el 2026-03-15: el combinado empieza ahí.' },
     ]);
     const approx = { ...summary, notices: [{ code: 'approximate', message: 'Esta estrategia decide según su tamaño: el combinado es aproximado.' }], coverage: [] };
     expect(portfolioNotices(approx)).toEqual([{ id: 'approximate-0', tone: 'warn', text: 'Esta estrategia decide según su tamaño: el combinado es aproximado.' }]);
