@@ -112,6 +112,40 @@ describe('useExperiments', () => {
       expect(labApi.getExperiment).toHaveBeenCalledTimes(2);
     });
 
+    it('el aviso de «terminada» no espera al reintento en curso', async () => {
+      labApi.listExperiments.mockResolvedValue(page([running()]));
+      const hook = await start();
+      vi.useFakeTimers();
+      labApi.getExperiment.mockRejectedValueOnce(new Error('ocupado')).mockResolvedValue(done());
+      await send({ experiment: { id: 1, strategyId: 7, kind: 'portfolio', status: 'running' }, run: { id: 10, status: 'running' } });
+      await act(() => vi.advanceTimersByTimeAsync(10));
+      expect(labApi.getExperiment).toHaveBeenCalledTimes(1);
+      await send({ experiment: { id: 1, strategyId: 7, kind: 'portfolio', status: 'completed' } });
+      await act(() => vi.advanceTimersByTimeAsync(10));
+      expect(labApi.getExperiment).toHaveBeenCalledTimes(2);
+      expect(hook.result.current.items[0].portfolio).toEqual({ metrics: { netPnl: 5 } });
+    });
+
+    it('un aviso que llega durante el último intento no se pierde', async () => {
+      labApi.listExperiments.mockResolvedValue(page([running()]));
+      const hook = await start();
+      vi.useFakeTimers();
+      let last;
+      labApi.getExperiment.mockRejectedValue(new Error('ocupado'));
+      await send({ experiment: { id: 1, strategyId: 7, kind: 'portfolio', status: 'running' }, run: { id: 10, status: 'running' } });
+      for (const pause of [2_000, 5_000, 15_000]) await act(() => vi.advanceTimersByTimeAsync(pause + 10));
+      // El quinto intento (tras 30 s) se queda colgado; entretanto llega otro aviso.
+      labApi.getExperiment.mockImplementationOnce(() => new Promise((_, reject) => { last = reject; }));
+      await act(() => vi.advanceTimersByTimeAsync(30_010));
+      expect(labApi.getExperiment).toHaveBeenCalledTimes(5);
+      await send({ experiment: { id: 1, strategyId: 7, kind: 'portfolio', status: 'running' }, run: { id: 10, status: 'running' } });
+      labApi.getExperiment.mockResolvedValue(done());
+      await act(async () => { last(new Error('ocupado')); });
+      await act(() => vi.advanceTimersByTimeAsync(10));
+      expect(labApi.getExperiment).toHaveBeenCalledTimes(6);
+      expect(hook.result.current.items[0].status).toBe('completed');
+    });
+
     it('sin nadie mirando no pide el avance; al terminar sí, y al volver se recarga', async () => {
       labApi.listExperiments.mockResolvedValue(page([running()]));
       await start();

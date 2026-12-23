@@ -81,7 +81,8 @@ export function useExperiments(strategyId = null) {
 
   useEffect(() => {
     const timers = retries.current;
-    return () => { timers.forEach(clearTimeout); timers.clear(); };
+    const pending = flights.current;
+    return () => { timers.forEach(clearTimeout); timers.clear(); pending.clear(); };
   }, []);
 
   const put = useCallback((experiment) => {
@@ -92,16 +93,22 @@ export function useExperiments(strategyId = null) {
    * Vuelve a pedir una prueba. Si ya se está pidiendo, se apunta y se repite una vez al
    * acabar: diez avisos seguidos son como mucho dos peticiones, y nunca dos a la vez, así
    * que una respuesta vieja no puede llegar después de una nueva. Si falla, una sola
-   * cadena de reintentos por prueba.
+   * cadena de reintentos por prueba. `urgent` (una prueba que acaba de terminar) corta la
+   * espera del reintento en curso: su resultado no debe tardar 30 s.
    */
-  const refresh = useCallback((id) => {
+  const refresh = useCallback((id, { urgent = false } = {}) => {
     const current = flights.current.get(id);
-    if (current) { current.dirty = true; return current.promise; }
-    const flight = { dirty: false };
+    if (current) {
+      current.dirty = true;
+      if (urgent) current.wake?.();
+      return current.promise;
+    }
+    const flight = { dirty: false, wake: null };
     flights.current.set(id, flight);
     const wait = (ms) => new Promise((resolve) => {
-      const timer = setTimeout(() => { retries.current.delete(timer); resolve(); }, ms);
+      const timer = setTimeout(() => { retries.current.delete(timer); flight.wake = null; resolve(); }, ms);
       retries.current.add(timer);
+      flight.wake = () => { clearTimeout(timer); retries.current.delete(timer); flight.wake = null; resolve(); };
     });
     const run = async (attempt) => {
       flight.dirty = false;
@@ -109,7 +116,7 @@ export function useExperiments(strategyId = null) {
         const experiment = await labApi.getExperiment(id);
         if (!isMounted.current) return;
         put(experiment);
-        if (flight.dirty) { await run(0); return; }
+        if (flight.dirty) await run(0);
       } catch {
         if (!isMounted.current) return;
         reload();
@@ -117,12 +124,13 @@ export function useExperiments(strategyId = null) {
         if (pause !== undefined) {
           await wait(pause);
           if (isMounted.current) await run(attempt + 1);
-          return;
+        } else if (flight.dirty) {
+          // Un aviso llegó durante el último intento: no se pierde, empieza otra cadena.
+          await run(0);
         }
       }
-      flights.current.delete(id);
     };
-    flight.promise = run(0);
+    flight.promise = run(0).finally(() => { if (flights.current.get(id) === flight) flights.current.delete(id); });
     return flight.promise;
   }, [put, reload]);
 
@@ -142,7 +150,7 @@ export function useExperiments(strategyId = null) {
     // Una cartera trae su avance («2 de 4 activos») en el detalle: se pide con cada aviso.
     // Sin nadie mirando no: al volver se recarga todo.
     const isPortfolio = experiment.kind === 'portfolio' || known.current.find(({ id }) => id === experiment.id)?.kind === 'portfolio';
-    if (FINAL.has(experiment.status) || (isPortfolio && isPageActive())) refresh(experiment.id);
+    if (FINAL.has(experiment.status) || (isPortfolio && isPageActive())) refresh(experiment.id, { urgent: FINAL.has(experiment.status) });
   }), [addWsListener, strategyId, reload, refresh]);
 
   // Mientras no hubo conexión, o nadie miraba, se pudo perder algún aviso.
