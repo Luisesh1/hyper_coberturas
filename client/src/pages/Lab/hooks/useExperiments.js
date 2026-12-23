@@ -111,7 +111,9 @@ export function useExperiments(strategyId = null) {
         runs: (item.runs || []).map((old) => (run && old.id === run.id ? { ...old, status: run.status } : old)),
       })),
     }));
-    if (FINAL.has(experiment.status)) refresh(experiment.id);
+    // Una cartera trae su avance («2 de 4 activos») en el detalle: se pide con cada aviso.
+    const isPortfolio = experiment.kind === 'portfolio' || known.current.find(({ id }) => id === experiment.id)?.kind === 'portfolio';
+    if (FINAL.has(experiment.status) || isPortfolio) refresh(experiment.id);
   }), [addWsListener, strategyId, reload, refresh]);
 
   // Mientras no hubo conexión, o nadie miraba, se pudo perder algún aviso.

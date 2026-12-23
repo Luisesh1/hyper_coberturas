@@ -50,6 +50,16 @@ describe('useExperiments', () => {
     expect(labApi.listExperiments).toHaveBeenCalledOnce();
   });
 
+  it('una cartera vuelve a pedirse con cada aviso de un activo: así su avance está al día', async () => {
+    const runs = [{ id: 10, status: 'running', asset: 'BTC' }, { id: 11, status: 'pending', asset: 'ETH' }];
+    labApi.listExperiments.mockResolvedValue(page([experiment(1, { kind: 'portfolio', status: 'running', runs, progress: { done: 0, total: 2, failedAsset: null } })]));
+    labApi.getExperiment.mockResolvedValue(experiment(1, { kind: 'portfolio', status: 'running', runs: [{ ...runs[0], status: 'completed' }, runs[1]], progress: { done: 1, total: 2, failedAsset: null } }));
+    const hook = await start();
+    await send({ experiment: { id: 1, strategyId: 7, kind: 'portfolio', status: 'running' }, run: { id: 10, status: 'completed' } });
+    await waitFor(() => expect(hook.result.current.items[0].progress.done).toBe(1));
+    expect(labApi.getExperiment).toHaveBeenCalledWith(1);
+  });
+
   it('una prueba congelada dice por qué espera, y al seguir deja de decirlo', async () => {
     labApi.listExperiments.mockResolvedValue(page([experiment(1, { status: 'running', runs: [{ id: 10, status: 'running' }] })]));
     const hook = await start();
