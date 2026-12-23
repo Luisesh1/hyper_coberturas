@@ -77,6 +77,9 @@ export function AssetPicker({ value, onChange, catalog, suggested = [], error })
               onClick={() => toggle(asset)}
             >
               <span className={styles.assetName}><span aria-hidden="true">{isOn ? '✓' : '+'}</span> {asset}</span>
+              {/* Un espacio de verdad: sin él, el nombre accesible junta «A1» y «Se comprueba…» («A1Se…») */}
+              {/* donde el lector no toma las dos líneas como bloques (jsdom 27, algunos lectores). */}
+              {' '}
               <span className={styles.assetSub}>{subtitle(asset)}</span>
             </button>
           );

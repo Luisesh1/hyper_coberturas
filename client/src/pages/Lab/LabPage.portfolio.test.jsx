@@ -209,6 +209,15 @@ describe('nueva prueba de cartera', () => {
     expect(dialog().getAllByRole('button', { name: /eth/i }).map((button) => button.textContent)).toEqual([expect.stringContaining('ETH')]);
   });
 
+  it('cada activo se nombra con un espacio entre el nombre y lo que es, sin depender del CSS', async () => {
+    await openPortfolio();
+    await userEvent.type(dialog().getByLabelText('Buscar en Hyperliquid'), 'A1');
+    // Con jsdom 27 (el del CI) el nombre accesible no separa dos <span> en línea: sin un espacio de
+    // verdad se leía «A1Se comprueba al lanzar». textContent no mira el CSS, así que lo comprueba en cualquier versión.
+    const button = dialog().getByRole('button', { name: 'A1 Se comprueba al lanzar' });
+    expect(button.textContent).toBe('+ A1 Se comprueba al lanzar');
+  });
+
   it('como mucho 12 activos: el resto se desactiva', async () => {
     await openPortfolio();
     const search = dialog().getByLabelText('Buscar en Hyperliquid');
