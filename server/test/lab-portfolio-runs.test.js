@@ -332,6 +332,54 @@ test('«Calcular de nuevo» por la vía corta no vale si falta algún activo, ni
   assert.equal(notPortfolio.status, 400);
 });
 
+test('«Calcular de nuevo» con un activo podado por la retención no toca el resultado, y relanzarla repite solo ese activo', { skip }, async (t) => {
+  const { api } = await start(t);
+  const { worker, sim } = fakeWorker(t);
+  // Como el motor de verdad: sin `inputs` en las métricas (los pone el trabajador, con la huella que permite reutilizar).
+  sim.run = async ({ config }) => {
+    const { metrics: { inputs: _inputs, ...metrics }, ...result } = legResult(config.sizeUsd, GAINS[config.asset]);
+    return { ...result, metrics };
+  };
+  const { data: { id } } = await api(1, 'POST', '/experiments', PORTFOLIO);
+  worker.start();
+  await untilStatus(1, id, 'completed');
+  const read = async () => (await db.query('SELECT status, portfolio_json, portfolio_detail_json, finished_at FROM experiments WHERE id = $1', [id])).rows[0];
+  const stored = await read();
+  // La retención vacía las operaciones y la curva de BTC; la prueba sigue «completed».
+  await db.query("UPDATE experiment_runs SET operations_json = NULL, equity_json = NULL WHERE experiment_id = $1 AND run_config_json->>'asset' = 'BTC'", [id]);
+  const refused = await api(1, 'POST', `/experiments/${id}/recombine`);
+  assert.deepEqual([refused.status, refused.code], [409, 'PORTFOLIO_LEGS_INCOMPLETE']);
+  assert.match(refused.message, /BTC: su prueba ya no tiene detalle guardado/);
+  assert.deepEqual(await read(), stored, 'el resultado guardado sigue intacto');
+  // Lo que hace el cliente entonces: lanzarla otra vez sin repeat. BTC se repite (no se reutiliza vacía); los demás, no.
+  const before = sim.calls.length;
+  const { data: experiment } = await api(1, 'GET', `/experiments/${id}`);
+  const again = await api(1, 'POST', '/experiments', { ...PORTFOLIO, params: experiment.runs[0].params });
+  assert.equal(again.status, 201, again.message);
+  await untilStatus(1, again.data.id, 'completed');
+  assert.deepEqual(sim.calls.slice(before).map(({ config }) => config.asset), ['BTC']);
+  const { data: relaunched } = await api(1, 'GET', `/experiments/${again.data.id}`);
+  assert.equal(relaunched.portfolio.account.finalUsd, 1_125);
+});
+
+test('«Calcular de nuevo» que no puede combinar deja el resultado anterior como estaba', { skip }, async (t) => {
+  const { api } = await start(t);
+  const { worker, sim } = fakeWorker(t);
+  sim.run = async ({ config }) => legResult(config.sizeUsd, GAINS[config.asset]);
+  const { data: { id } } = await api(1, 'POST', '/experiments', PORTFOLIO);
+  worker.start();
+  await untilStatus(1, id, 'completed');
+  const read = async () => (await db.query('SELECT status, portfolio_json, portfolio_detail_json, finished_at FROM experiments WHERE id = $1', [id])).rows[0];
+  const stored = await read();
+  // Un dato que hace fallar el combinado: falta el apalancamiento máximo guardado de SOL.
+  await db.query("UPDATE experiment_runs SET metrics_json = metrics_json #- '{inputs,maxLeverage}' WHERE experiment_id = $1 AND run_config_json->>'asset' = 'SOL'", [id]);
+  const failed = await api(1, 'POST', `/experiments/${id}/recombine`);
+  assert.deepEqual([failed.status, failed.code], [400, 'VALIDATION_ERROR']);
+  assert.match(failed.message, /apalancamiento máximo de SOL/);
+  assert.deepEqual(await read(), stored);
+  assert.equal((await api(1, 'GET', `/experiments/${id}/portfolio`)).status, 200);
+});
+
 test('una prueba de un activo sigue igual: termina sola y sin campos de cartera', { skip }, async (t) => {
   const { api } = await start(t);
   const { worker } = fakeWorker(t);

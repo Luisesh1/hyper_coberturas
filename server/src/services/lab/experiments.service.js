@@ -23,9 +23,7 @@ const {
 const walkForward = require('./walk-forward');
 const { PORTFOLIO_ASSETS, planPortfolio, portfolioProblems } = require('./portfolio-plan');
 const KeyedLimiter = require('../../utils/keyed-limiter');
-const {
-  AppError, ConflictError, NotFoundError, ValidationError,
-} = require('../../errors/app-error');
+const { AppError, NotFoundError, ValidationError } = require('../../errors/app-error');
 
 const STATUSES = ['pending', 'running', 'completed', 'failed', 'cancelled'];
 const KINDS = ['single', 'sweep', 'walk_forward', 'portfolio'];
@@ -422,22 +420,15 @@ async function cancelExperiment(userId, experimentId, { grantId = null } = {}) {
 
 /**
  * «Calcular de nuevo» una cartera con todos sus activos terminados: vuelve a combinar lo
- * guardado, sin repetir ninguna prueba por activo. Si le falta alguno, ConflictError
+ * guardado, sin repetir ninguna prueba por activo, y sustituye el resultado solo con el
+ * nuevo ya calculado. Si le falta algún activo o su detalle, ConflictError
  * (PORTFOLIO_LEGS_INCOMPLETE): entonces hay que lanzarla otra vez. Devuelve el experimento.
  */
 async function recombinePortfolio(userId, experimentId) {
   const experiment = await getExperiment(userId, experimentId);
-  const { id } = experiment;
   if (experiment.kind !== 'portfolio') throw new ValidationError('Solo una cartera se puede volver a combinar');
-  if (!await experimentsRepository.reopenPortfolio(userId, id)) {
-    const missing = experiment.runs.filter(({ status }) => status !== 'completed').map(({ asset }) => asset).filter(Boolean);
-    const message = ['pending', 'running'].includes(experiment.status)
-      ? 'La cartera sigue en marcha'
-      : `Faltan activos por terminar (${missing.join(', ') || 'alguno'}): lánzala de nuevo para calcularlos`;
-    throw new ConflictError(message, { code: 'PORTFOLIO_LEGS_INCOMPLETE' });
-  }
-  await require('./portfolio-runs.service').combine(id);
-  return getExperiment(userId, id);
+  await require('./portfolio-runs.service').recombine(experiment.id);
+  return getExperiment(userId, experiment.id);
 }
 
 const isDifferent = (values) => new Set(values.map((value) => JSON.stringify(value ?? null))).size > 1;
