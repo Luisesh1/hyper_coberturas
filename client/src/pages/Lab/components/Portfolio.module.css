@@ -50,9 +50,8 @@
 .facts { display: flex; flex-direction: column; gap: 6px; padding-left: 18px !important; color: var(--text-secondary); font-size: 0.8rem; list-style: disc !important; }
 
 /* ── Lista ──────────────────────────────────────────────────────────────── */
-.progress { overflow: hidden; height: 6px; margin-top: 2px; background: var(--bg-input); border-radius: var(--radius-pill); }
-.progress { display: block; }
-.progress > span { background: var(--teal); border-radius: var(--radius-pill); }
+.progress { display: block; overflow: hidden; height: 6px; margin-top: 2px; background: var(--bg-input); border-radius: var(--radius-pill); }
+.progress > span { display: block; height: 100%; background: var(--teal); border-radius: var(--radius-pill); }
 
 /* ── Resultado ──────────────────────────────────────────────────────────── */
 .signals { display: flex; overflow: hidden; height: 14px; background: var(--bg-input); border-radius: var(--radius-pill); }

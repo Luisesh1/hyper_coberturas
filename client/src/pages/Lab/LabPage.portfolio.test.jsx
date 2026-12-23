@@ -1,7 +1,8 @@
 import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { answerDefaults, experiment, renderLab } from './test/mocks';
+import { answerDefaults, experiment, page, renderLab } from './test/mocks';
+import completed from './test/fixtures/portfolio-experiment.json';
 
 const api = vi.hoisted(() => {
   const fns = (...names) => Object.fromEntries(names.map((name) => [name, vi.fn()]));
@@ -182,5 +183,73 @@ describe('nueva prueba de cartera', () => {
     await userEvent.click(dialog().getByRole('button', { name: /ETH/ }));
     await userEvent.click(launchButton());
     expect(await dialog().findByText(/ETHX no está en Hyperliquid\. ¿Querías decir ETH\?/)).toBeTruthy();
+  });
+});
+
+describe('carteras en la lista', () => {
+  const pending = (status, runs, extra = {}) => ({
+    ...completed, id: 413, status, portfolio: null, finishedAt: null,
+    config: { ...completed.config, assets: ['BTC', 'ETH', 'SOL', 'HYPE'], timeframe: '1d' },
+    runs: runs.map((runStatus, ordinal) => ({ ...completed.runs[0], id: 9200 + ordinal, ordinal, asset: ['BTC', 'ETH', 'SOL', 'HYPE'][ordinal], status: runStatus, metrics: null })),
+    progress: { done: runs.filter((item) => item === 'completed').length, total: 4, failedAsset: null }, ...extra,
+  });
+  const card = (name) => screen.findByRole('button', { name: new RegExp(`^${name}`) });
+
+  it('terminada: «Cartera N · vX» con sus activos, la temporalidad y el resultado combinado', async () => {
+    labApi.listExperiments.mockResolvedValue(page([completed]));
+    renderLab('/laboratorio/7/experimentos');
+    const item = await card('Cartera 412 · v1');
+    expect(item.textContent).toContain('−$113.83');
+    expect(item.textContent).toContain('BTC, ETH, SOL · 4h');
+    expect(item.textContent).toContain('8 operaciones');
+    // Una cartera no se marca para comparar: su primera ejecución es solo uno de sus activos.
+    expect(screen.queryByRole('checkbox', { name: 'Comparar la prueba 412' })).toBeNull();
+  });
+
+  it('en marcha: barra de avance «2 de 4 activos», y al terminar los activos, que se combinan', async () => {
+    labApi.listExperiments.mockResolvedValue(page([pending('running', ['completed', 'completed', 'running', 'pending'])]));
+    renderLab('/laboratorio/7/experimentos');
+    const item = await card('Cartera 413 · v1');
+    expect(item.textContent).toContain('Calculando');
+    expect(item.textContent).toContain('BTC, ETH, SOL, HYPE · 1d');
+    expect(item.textContent).toContain('2 de 4 activos');
+    const bar = within(item).getByRole('progressbar', { name: 'Activos calculados' });
+    expect(bar.getAttribute('aria-valuetext')).toBe('2 de 4 activos');
+    expect(bar.getAttribute('aria-valuenow')).toBe('2');
+  });
+
+  it('todos los activos hechos pero aún sin resultado: lo dice', async () => {
+    labApi.listExperiments.mockResolvedValue(page([pending('running', ['completed', 'completed', 'completed', 'completed'])]));
+    renderLab('/laboratorio/7/experimentos');
+    const item = await card('Cartera 413 · v1');
+    expect(item.textContent).toContain('4 de 4 activos');
+    expect(item.textContent).toContain('Combinando los activos en una sola cuenta…');
+  });
+
+  it('en cola: 0 de N', async () => {
+    labApi.listExperiments.mockResolvedValue(page([pending('pending', ['pending', 'pending', 'pending', 'pending'])]));
+    renderLab('/laboratorio/7/experimentos');
+    const item = await card('Cartera 413 · v1');
+    expect(item.textContent).toContain('En cola');
+    expect(item.textContent).toContain('0 de 4 activos');
+  });
+
+  it('falló un activo: dice cuál y por qué', async () => {
+    const failed = pending('failed', ['completed', 'failed', 'cancelled', 'cancelled'], { progress: { done: 1, total: 4, failedAsset: 'ETH' } });
+    failed.runs[1].error = { code: 'EXTERNAL_SERVICE_ERROR', message: 'sin precios' };
+    labApi.listExperiments.mockResolvedValue(page([failed]));
+    renderLab('/laboratorio/7/experimentos');
+    const item = await card('Cartera 413 · v1');
+    expect(item.textContent).toContain('Falló');
+    expect(item.textContent).toContain('Falló en ETH: No se pudieron pedir los precios a Hyperliquid, y se agotaron los intentos.');
+    expect(within(item).queryByRole('progressbar')).toBeNull();
+  });
+
+  it('falló al combinar: dice el motivo del servidor', async () => {
+    const message = 'SOL no tiene datos en el periodo común con los demás activos (empieza el 2026-03-15)';
+    labApi.listExperiments.mockResolvedValue(page([pending('failed', ['completed', 'completed', 'completed', 'completed'], { portfolio: { error: { code: 'VALIDATION_ERROR', message } } })]));
+    renderLab('/laboratorio/7/experimentos');
+    const item = await card('Cartera 413 · v1');
+    expect(item.textContent).toContain(`No se pudo combinar: ${message}`);
   });
 });
