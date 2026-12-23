@@ -171,6 +171,32 @@ describe('nueva prueba de cartera', () => {
     expect(labApi.createExperiment.mock.calls[0][0].config).toMatchObject({ sizeUsd: 20_000, pctEquity: 2.5 });
   });
 
+  it('una comisión con coma en una cartera no deja bloqueado el siguiente formulario de un activo', async () => {
+    await openPortfolio();
+    await userEvent.click(dialog().getByRole('button', { name: /ETH/ }));
+    await type('Comisión, puntos básicos', '4,5');
+    await type('Deslizamiento, puntos básicos', '2,5');
+    await userEvent.click(launchButton());
+    await waitFor(() => expect(labApi.createExperiment).toHaveBeenCalledOnce());
+    expect(labApi.createExperiment.mock.calls[0][0].config).toMatchObject({ feeBps: 4.5, slippageBps: 2.5 });
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    await userEvent.click(await screen.findByRole('button', { name: '+ Nueva prueba' }));
+    await userEvent.click(dialog().getByText('Protecciones y costes'));
+    expect(dialog().getByLabelText('Comisión, puntos básicos', { exact: false }).value).toBe('4.5');
+    await userEvent.click(dialog().getByRole('button', { name: 'Probar' }));
+    await waitFor(() => expect(labApi.createExperiment).toHaveBeenCalledTimes(2));
+    expect(labApi.createExperiment.mock.calls[1][0].config).toMatchObject({ asset: 'BTC', feeBps: 4.5, slippageBps: 2.5 });
+  });
+
+  it('pasar de cartera a un activo en el mismo diálogo lleva las cifras ya leídas', async () => {
+    await openPortfolio();
+    await type('Comisión, puntos básicos', '4,5');
+    await userEvent.click(dialog().getByRole('button', { name: 'Un activo' }));
+    await userEvent.click(dialog().getByRole('button', { name: 'Probar' }));
+    await waitFor(() => expect(labApi.createExperiment).toHaveBeenCalledOnce());
+    expect(labApi.createExperiment.mock.calls[0][0].config).toMatchObject({ feeBps: 4.5 });
+  });
+
   it('lo escrito que no puede ser un activo no se ofrece, y otras mayúsculas no duplican uno', async () => {
     await openPortfolio();
     const search = dialog().getByLabelText('Buscar en Hyperliquid');

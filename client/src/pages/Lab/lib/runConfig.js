@@ -51,11 +51,19 @@ function readLegacy(strategy) {
 // Si la estrategia cambia de activo o de temporalidad, lo recordado deja de valer.
 const basisOf = (strategy) => `${strategy?.assetUniverse}|${strategy?.timeframe}`;
 
+// Una cartera admite la coma decimal y pudo guardar «4,5»: aquí vuelve como «4.5», o el campo
+// lo rechazaría sin decir por qué. Solo la coma decimal clara; lo demás se deja como estaba.
+const DECIMAL_COMMA = /^-?\d*,\d+$/;
+const NUMERIC = ['sizeUsd', 'pctEquity', 'leverage', 'stopLossPct', 'takeProfitPct', 'feeBps', 'slippageBps'];
+const withDecimalPoint = (form) => Object.fromEntries(Object.entries(form).map(([key, value]) => (
+  [key, NUMERIC.includes(key) && typeof value === 'string' && DECIMAL_COMMA.test(value.trim()) ? value.trim().replace(',', '.') : value]
+)));
+
 function readStored(strategy) {
   const stored = readStorage();
   if (!stored) return readLegacy(strategy);
   const own = stored.byStrategy?.[strategy?.id];
-  return { ...pick(stored, SHARED), ...(own?.basis === basisOf(strategy) && pick(own, OWN)) };
+  return withDecimalPoint({ ...pick(stored, SHARED), ...(own?.basis === basisOf(strategy) && pick(own, OWN)) });
 }
 
 export function initialRunForm(strategy) {

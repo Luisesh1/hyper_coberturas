@@ -49,6 +49,17 @@ export function readNumber(value, { money = false } = {}) {
   return Number.isFinite(parsed) ? parsed : NaN;
 }
 const isBlank = (value) => String(value ?? '').trim() === '';
+// Las cifras del formulario compartido con una prueba de un activo.
+const SHARED_NUMBERS = ['feeBps', 'slippageBps', 'stopLossPct', 'takeProfitPct'];
+/** El formulario compartido con cada cifra ya leída («4,5» → «4.5»); lo que no se entiende se deja como está. */
+export function readFormNumbers(form) {
+  const next = { ...form };
+  for (const key of SHARED_NUMBERS) {
+    const value = isBlank(form[key]) ? NaN : readNumber(form[key]);
+    if (Number.isFinite(value)) next[key] = String(value);
+  }
+  return next;
+}
 const number = (value, money = false) => (isBlank(value) ? NaN : readNumber(value, { money }));
 const limit = (value) => (isBlank(value) ? undefined : readNumber(value));
 /** «$10,000»: sin céntimos, para frases. */

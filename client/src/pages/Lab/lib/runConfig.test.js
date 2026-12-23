@@ -4,6 +4,19 @@ import { checkRunForm, initialRunForm, periodOf, rememberRunForm, repeatConfig, 
 const NOW = 1_800_000_000_000;
 const strategy = { assetUniverse: ['eth'], timeframe: '1h' };
 
+describe('lo recordado con coma decimal', () => {
+  it('una comisión o un stop guardados como «4,5» (de una cartera) vuelven como 4.5 y no bloquean', () => {
+    localStorage.setItem('hl_lab_run_config', JSON.stringify({ feeBps: '4,5', slippageBps: '2', stopLossPct: '1,5', takeProfitPct: '', byStrategy: {} }));
+    const form = initialRunForm(strategy);
+    expect(form).toMatchObject({ feeBps: '4.5', stopLossPct: '1.5', takeProfitPct: '' });
+    expect(checkRunForm(form, NOW)).toEqual({});
+    // Lo que no es una coma decimal clara se deja como estaba: el campo dirá qué falla.
+    localStorage.setItem('hl_lab_run_config', JSON.stringify({ feeBps: '1,2,3', byStrategy: {} }));
+    expect(initialRunForm(strategy).feeBps).toBe('1,2,3');
+    localStorage.clear();
+  });
+});
+
 describe('con qué se prueba', () => {
   it('parte del activo y la temporalidad de la estrategia, con costes', () => {
     expect(initialRunForm(strategy)).toMatchObject({ asset: 'ETH', timeframe: '1h', feeBps: '4.5', slippageBps: '2' });

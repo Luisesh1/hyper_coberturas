@@ -10,7 +10,7 @@ import { describeLabError, fieldErrors } from '../lib/labErrors';
 import { useStrategyDefinition } from '../hooks/useStrategyDefinition';
 import { checkRunForm, initialRunForm, periodOf, rememberRunForm, toConfig } from '../lib/runConfig';
 import { blankSweep, countCombinations, reservedSplit, sweepProblems, toRanges } from '../lib/sweep';
-import { blankPortfolio, checkPortfolio, cleanPortfolioAsset, toPortfolioConfig } from '../lib/portfolio';
+import { blankPortfolio, checkPortfolio, cleanPortfolioAsset, readFormNumbers, toPortfolioConfig } from '../lib/portfolio';
 import ui from '../Lab.module.css';
 import { Field } from './Field';
 import { ParamsPanel } from './ParamsPanel';
@@ -80,6 +80,8 @@ export function NewExperimentDialog({ strategy, versions, source: initialSource,
     setParams(null);
   };
   const chooseKind = (next) => {
+    // Lo escrito en una cartera («4,5») pasa ya leído («4.5») a los demás tipos, que no aceptan la coma.
+    if (kind === 'portfolio' && next !== 'portfolio') setForm(readFormNumbers(form));
     setKind(next);
     setErrors({});
     setError(null);
@@ -117,7 +119,8 @@ export function NewExperimentDialog({ strategy, versions, source: initialSource,
     setIsSending(true);
     setError(null);
     try {
-      rememberRunForm(form, strategy);
+      // Se recuerda ya leído: el formulario de un activo, que lo hereda, no acepta «4,5».
+      rememberRunForm(isPortfolio ? readFormNumbers(form) : form, strategy);
       await onLaunch({
         source: isDraft ? DRAFT : Number(source), note: note.trim() || undefined, hypothesis: hypothesis.trim() || undefined,
         config: isPortfolio ? toPortfolioConfig(form, portfolio) : toConfig(form),
