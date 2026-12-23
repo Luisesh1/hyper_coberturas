@@ -19,6 +19,12 @@ export function useRun(id) {
   return useBusyRequest(id ? load : null);
 }
 
+/** La cuenta de una cartera terminada: curva, caídas, aporte de cada activo y operaciones. */
+export function usePortfolio(id) {
+  const load = useCallback(({ signal }) => labApi.getPortfolio(id, { signal }), [id]);
+  return useBusyRequest(id ? load : null);
+}
+
 /** `ids`: texto «30,31» de 2 a 3 ejecuciones. */
 export function useComparison(ids) {
   const load = useCallback(() => labApi.compareRuns(ids.split(',').map(Number)), [ids]);

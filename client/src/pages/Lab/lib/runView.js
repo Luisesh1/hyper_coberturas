@@ -19,7 +19,10 @@ const REASONS = {
   no_long_trades: 'No hubo operaciones en largo',
   no_short_trades: 'No hubo operaciones en corto',
   not_finite: 'No se puede calcular con estos datos',
+  not_tracked: 'En una cartera va dentro del resultado de cada operación',
 };
+/** Por qué falta una cifra, dicho en una frase. */
+export const describeReason = (code) => REASONS[code] || 'No está en el resultado';
 
 const percent = (value) => `${formatNumber(value, 1)}%`;
 /** `better`: hacia dónde es mejor. Sin él, la cifra no se compara. */
@@ -38,7 +41,7 @@ export const METRICS = [
 export function readMetric(metrics, { key, format, tone }) {
   const value = metrics?.[key];
   if (value === null || value === undefined) {
-    return { text: '—', tone: null, reason: REASONS[metrics?.undefinedMetrics?.[key]] || 'No está en el resultado' };
+    return { text: '—', tone: null, reason: describeReason(metrics?.undefinedMetrics?.[key]) };
   }
   return { text: format(value), tone: tone?.(value) || null, reason: null };
 }

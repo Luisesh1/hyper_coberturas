@@ -1,25 +1,39 @@
 import { useEffect, useMemo, useState } from 'react';
+import { useMediaQuery } from '../../../hooks/useMediaQuery';
 import ModalShell from '../../../components/shared/ModalShell/ModalShell';
 import { Notice } from '../../../components/shared/Notice';
 import { safeJsonParse, stringifyJson } from '../../../utils/json';
 import { useRequest } from '../../../hooks/useRequest';
-import { labApi, strategiesApi } from '../../../services/api';
+import { labApi, marketApi, strategiesApi } from '../../../services/api';
 import { sameJson } from '../lib/draft';
 import { describeLabError, fieldErrors } from '../lib/labErrors';
 import { useStrategyDefinition } from '../hooks/useStrategyDefinition';
 import { checkRunForm, initialRunForm, periodOf, rememberRunForm, toConfig } from '../lib/runConfig';
 import { blankSweep, countCombinations, reservedSplit, sweepProblems, toRanges } from '../lib/sweep';
+import { blankPortfolio, checkPortfolio, cleanPortfolioAsset, readFormNumbers, toPortfolioConfig } from '../lib/portfolio';
 import ui from '../Lab.module.css';
 import { Field } from './Field';
 import { ParamsPanel } from './ParamsPanel';
+import { MISSING_ID, PortfolioForm, PortfolioSummary } from './PortfolioForm';
 import { PresetButtons, RunConfigFields } from './RunConfigFields';
 import { Segment } from './Segment';
 import { SweepForm } from './SweepForm';
+import styles from './Portfolio.module.css';
 
 export const DRAFT = 'draft';
 const FORM_FIELDS = new Set(['versionId', 'strategyId', 'asset', 'timeframe', 'range', 'from', 'to', 'sizeUsd', 'pctEquity', 'leverage', 'stopLossPct', 'takeProfitPct', 'feeBps', 'slippageBps', 'windows', 'trainPct', 'sweep']);
+const PORTFOLIO_FIELDS = new Set(['versionId', 'strategyId', 'assets', 'timeframe', 'range', 'from', 'to', 'entryUsd', 'pctEquity', 'capitalUsd', 'leverage', 'maxOpenTrades', 'maxRiskTrades', 'stopLossPct', 'takeProfitPct', 'feeBps', 'slippageBps']);
+const MODES = [{ id: 'one', label: 'Un activo' }, { id: 'portfolio', label: 'Varios activos (cartera)' }];
+const SHORT_MODES = [MODES[0], { id: 'portfolio', label: 'Cartera' }];
+// Cómo se llama cada campo de la cartera en pantalla, para decir qué falta antes de lanzar.
+const PORTFOLIO_LABELS = {
+  assets: 'Activos', timeframe: 'Velas', range: 'Periodo', from: 'Periodo', to: 'Periodo', pctEquity: 'Por operación', entryUsd: 'Por operación',
+  leverage: 'Apalancamiento', capitalUsd: 'Capital inicial', maxOpenTrades: 'Abiertas a la vez', maxRiskTrades: 'En riesgo a la vez',
+  feeBps: 'Comisión', slippageBps: 'Deslizamiento', stopLossPct: 'Stop loss', takeProfitPct: 'Take profit',
+};
+const loadCatalog = () => marketApi.getCatalog();
 const KINDS = [{ id: 'single', label: 'Una prueba' }, { id: 'sweep', label: 'Barrido' }, { id: 'walk_forward', label: 'Walk-forward' }];
-const SUBMIT = { single: 'Probar', sweep: 'Lanzar el barrido', walk_forward: 'Lanzar el walk-forward' };
+const SUBMIT = { single: 'Probar', sweep: 'Lanzar el barrido', walk_forward: 'Lanzar el walk-forward', portfolio: 'Lanzar prueba de cartera' };
 
 /**
  * Una prueba nueva. `source`: el id de una versión, o `DRAFT` para guardar antes lo
@@ -36,13 +50,19 @@ export function NewExperimentDialog({ strategy, versions, source: initialSource,
   const [error, setError] = useState(null);
   const [isSending, setIsSending] = useState(false);
   const [kind, setKind] = useState('single');
+  // Se empieza con el activo de siempre ya elegido (si es de Hyperliquid): falta uno más.
+  const [portfolio, setPortfolio] = useState(() => ({ ...blankPortfolio(), assets: form.asset?.trim() && form.datasource === 'hyperliquid' ? [cleanPortfolioAsset(form.asset)] : [] }));
+  const isNarrow = useMediaQuery('(max-width: 640px)');
   const [sweep, setSweep] = useState(null); // el formulario de blankSweep, o null hasta saber los parámetros
   const [windows, setWindows] = useState('4');
   const [trainPct, setTrainPct] = useState('70');
   const isDraft = source === DRAFT;
-  const isSweep = kind !== 'single';
+  const isPortfolio = kind === 'portfolio';
+  const isSweep = kind === 'sweep' || kind === 'walk_forward';
   const [load, setLoad] = useState(() => loader(source));
   const version = useRequest(load);
+  // El catálogo de Hyperliquid solo hace falta para elegir los activos de una cartera.
+  const catalog = useRequest(isPortfolio ? loadCatalog : null);
   const original = version.data?.params;
   // Una versión v2 declara sus parámetros: el formulario sale de ahí, como en el código.
   const declared = useStrategyDefinition(isDraft ? null : version.data?.scriptSource, { delay: 0 });
@@ -60,11 +80,13 @@ export function NewExperimentDialog({ strategy, versions, source: initialSource,
     setParams(null);
   };
   const chooseKind = (next) => {
+    // Lo escrito en una cartera («4,5») pasa ya leído («4.5») a los demás tipos, que no aceptan la coma.
+    if (kind === 'portfolio' && next !== 'portfolio') setForm(readFormNumbers(form));
     setKind(next);
     setErrors({});
     setError(null);
     // Un barrido necesita una versión guardada: sus parámetros salen de ella.
-    if (next !== 'single' && isDraft && versions.length) chooseSource({ target: { value: String(versions[0].id) } });
+    if ((next === 'sweep' || next === 'walk_forward') && isDraft && versions.length) chooseSource({ target: { value: String(versions[0].id) } });
   };
   const checkSweep = () => {
     if (isDraft) return { versionId: 'Para un barrido, elige una versión guardada' };
@@ -83,9 +105,11 @@ export function NewExperimentDialog({ strategy, versions, source: initialSource,
     return problems;
   };
 
+  const chooseMode = (mode) => chooseKind(mode === 'portfolio' ? 'portfolio' : 'single');
+
   const handleSubmit = async (event) => {
     event.preventDefault();
-    const problems = { ...checkRunForm(form), ...(isSweep && checkSweep()) };
+    const problems = isPortfolio ? checkPortfolio(form, portfolio) : { ...checkRunForm(form), ...(isSweep && checkSweep()) };
     const typed = isSweep || params === null ? null : safeJsonParse(params, null);
     if (params !== null && (typed === null || typeof typed !== 'object' || Array.isArray(typed))) problems.params = 'El JSON no es válido';
     setErrors(problems);
@@ -95,36 +119,50 @@ export function NewExperimentDialog({ strategy, versions, source: initialSource,
     setIsSending(true);
     setError(null);
     try {
-      rememberRunForm(form, strategy);
+      // Se recuerda ya leído: el formulario de un activo, que lo hereda, no acepta «4,5».
+      rememberRunForm(isPortfolio ? readFormNumbers(form) : form, strategy);
       await onLaunch({
-        source: isDraft ? DRAFT : Number(source), note: note.trim() || undefined, hypothesis: hypothesis.trim() || undefined, config: toConfig(form),
+        source: isDraft ? DRAFT : Number(source), note: note.trim() || undefined, hypothesis: hypothesis.trim() || undefined,
+        config: isPortfolio ? toPortfolioConfig(form, portfolio) : toConfig(form),
+        ...(isPortfolio && { kind }),
         ...(changed && Object.keys(changed).length > 0 && { params: changed }),
         ...(isSweep && { kind, ranges: toRanges(sweep) }),
         ...(kind === 'walk_forward' && { windows: Number(windows), trainPct: Number(trainPct) }),
       });
     } catch (err) {
-      setErrors(placeErrors(fieldErrors(err), !isDraft && Boolean(version.data)));
+      const fields = fieldErrors(err);
+      setErrors(placeErrors(isPortfolio ? portfolioFields(fields, portfolio) : fields, !isDraft && Boolean(version.data)));
       setError(err);
       setIsSending(false);
     }
   };
+  // Una cartera se comprueba mientras se escribe: el motivo sale junto a su campo y no se
+  // puede lanzar hasta que todo vale. Los del servidor, tras enviar, van encima.
+  const live = isPortfolio ? checkPortfolio(form, portfolio) : {};
+  const shownErrors = isPortfolio ? { ...live, ...errors } : errors;
+  const missing = isPortfolio ? [...new Set(Object.entries(live).map(([key, text]) => `${PORTFOLIO_LABELS[key] || key}: ${text}`))] : [];
+  const isBlocked = missing.length > 0;
   // Los motivos de campos que no están en pantalla no se pueden callar.
-  const unseen = Object.entries(errors).filter(([key]) => !FORM_FIELDS.has(key) && key !== 'params' && key !== 'hypothesis' && !(isSweep && key.startsWith('ranges.'))).map(([, message]) => message);
+  const shown = isPortfolio ? PORTFOLIO_FIELDS : FORM_FIELDS;
+  const unseen = Object.entries(errors).filter(([key]) => !shown.has(key) && key !== 'params' && key !== 'hypothesis' && !(isSweep && key.startsWith('ranges.'))).map(([, message]) => message);
 
   return (
     <ModalShell
-      title="Nueva prueba" onClose={onClose} closeDisabled={isSending}
+      title="Nueva prueba" onClose={onClose} closeDisabled={isSending} size={isPortfolio ? 'lg' : 'md'}
       footer={(
         <>
           <button type="button" className="btn btn-ghost" onClick={onClose} disabled={isSending}>Cancelar</button>
-          <button type="submit" form="new-experiment" className="btn btn-primary" disabled={isSending}>
+          <button type="submit" form="new-experiment" className="btn btn-primary" disabled={isSending || isBlocked} aria-describedby={isBlocked ? MISSING_ID : undefined}>
             {isSending ? (isDraft ? 'Guardando la versión…' : 'Enviando…') : error ? 'Reintentar' : SUBMIT[kind]}
           </button>
         </>
       )}
     >
       <form id="new-experiment" className={ui.stack} onSubmit={handleSubmit} noValidate>
-        <Segment label="Qué tipo de prueba" options={KINDS} value={kind} onChange={chooseKind} />
+        <Segment label="Tipo de prueba" options={isNarrow ? SHORT_MODES : MODES} value={isPortfolio ? 'portfolio' : 'one'} onChange={chooseMode} />
+        {isPortfolio
+          ? <p className={ui.muted}>La misma estrategia en varios activos a la vez, con una sola cuenta: el margen, las pérdidas y los límites se comparten.</p>
+          : <Segment label="Qué tipo de prueba" options={KINDS} value={kind} onChange={chooseKind} />}
         {kind === 'sweep' && <p className={ui.muted}>Prueba muchas combinaciones de parámetros (hasta 200) de una vez, en la cola y de una en una.</p>}
         {kind === 'walk_forward' && <p className={ui.muted}>Elige la mejor combinación en un tramo y la prueba en el siguiente, ventana a ventana, para ver si aguanta con precios que no ha visto.</p>}
         <Field label="Qué se prueba" error={errors.versionId || errors.strategyId} hint={isDraft && !isSweep ? 'Antes se guardará como versión, para saber siempre qué código dio el resultado.' : undefined}>
@@ -141,8 +179,20 @@ export function NewExperimentDialog({ strategy, versions, source: initialSource,
         <Field label="¿Qué quieres comprobar? (opcional)" error={errors.hypothesis}>
           <textarea rows={2} maxLength={2000} value={hypothesis} onChange={(event) => setHypothesis(event.target.value)} placeholder="Un stop más amplio reduce la caída" />
         </Field>
-        <PresetButtons form={form} onChange={change} />
-        <RunConfigFields form={form} onChange={change} errors={errors} assets={strategy.assetUniverse} />
+        {isPortfolio ? (
+          <div className={styles.layout}>
+            <PortfolioForm
+              form={form} onForm={change} portfolio={portfolio} onPortfolio={(next) => { setPortfolio(next); setErrors({}); }}
+              catalog={catalog} errors={shownErrors} suggested={strategy.assetUniverse || []}
+            />
+            <PortfolioSummary form={form} portfolio={portfolio} catalog={catalog} missing={missing} />
+          </div>
+        ) : (
+          <>
+            <PresetButtons form={form} onChange={change} />
+            <RunConfigFields form={form} onChange={change} errors={errors} assets={strategy.assetUniverse} />
+          </>
+        )}
         {isSweep && sweepInfo.error && <Notice tone="error" role="alert">No se han podido leer los parámetros de la versión: {describeLabError(sweepInfo.error)}</Notice>}
         {isSweep && !isDraft && !sweepInfo.error && (!sweep || !sweepInfo.data ? <p className={ui.muted} role="status">Leyendo los parámetros de la versión…</p> : (
           <SweepForm
@@ -166,6 +216,17 @@ export function NewExperimentDialog({ strategy, versions, source: initialSource,
       </form>
     </ModalShell>
   );
+}
+
+/** Los motivos del servidor, en los campos de la cartera: el capital y el monto se llaman distinto allí. */
+function portfolioFields(fields, portfolio) {
+  const named = { accountUsd: 'capitalUsd', sizeUsd: portfolio.sizingMode === 'usd' ? 'entryUsd' : 'capitalUsd', asset: 'assets' };
+  return Object.fromEntries(Object.entries(fields).map(([key, text]) => {
+    const index = /^assets\.(\d+)$/.exec(key)?.[1];
+    // «config.assets.2: no es un activo válido» dice cuál.
+    if (index !== undefined) return ['assets', `${portfolio.assets[Number(index)] ?? `El activo ${Number(index) + 1}`}: ${text}`];
+    return [named[key] || key, text];
+  }));
 }
 
 /** Los de un parámetro (`params.sizeUsd`) van junto a su editor, si está a la vista. */

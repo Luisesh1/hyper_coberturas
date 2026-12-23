@@ -4,12 +4,14 @@ import { Notice } from '../../../components/shared/Notice';
 import { strategyPath } from '../labRoutes';
 import { describeLabError, describeRunError } from '../lib/labErrors';
 import { formatMoment } from '../lib/labFormat';
+import { describePortfolioConfig } from '../lib/portfolio';
 import { describeConfig } from '../lib/runConfig';
 import { statusOf } from '../lib/runView';
 import { isActive } from '../hooks/useExperiments';
 import { KIND_LABELS, isMultiRun } from '../lib/sweep';
 import ui from '../Lab.module.css';
 import { ByApp } from './ByApp';
+import { PortfolioResult } from './PortfolioResult';
 import { RunResult } from './RunResult';
 import { SweepResults } from './SweepResults';
 import { Tag } from './Tag';
@@ -18,12 +20,13 @@ import { Tag } from './Tag';
  * Una prueba: en qué punto está, qué salió y qué se puede hacer con ella. Un barrido o
  * walk-forward enseña sus combinaciones (SweepResults); `onCreateVersion(run)` congela una.
  */
-export function ExperimentDetail({ experiment, versionName, versionExists, decisions, onRelaunch, onCancel, onDecide, onCreateVersion }) {
+export function ExperimentDetail({ experiment, versionName, versionExists, decisions, onRelaunch, onCancel, onDecide, onCreateVersion, onFresh }) {
   const [isSending, setIsSending] = useState(false);
   const [error, setError] = useState(null);
   const { id, status, hypothesis, config, versionId, strategyId } = experiment;
   const run = experiment.runs?.[0];
   const isSweep = isMultiRun(experiment);
+  const isPortfolio = experiment.kind === 'portfolio';
   const { label, tone } = statusOf(status);
   const act = async (action) => {
     setIsSending(true);
@@ -43,7 +46,7 @@ export function ExperimentDetail({ experiment, versionName, versionExists, decis
             </div>
             <Tag tone={tone}>{label}</Tag>
           </div>
-          <p className={ui.muted}>{describeConfig(config)}</p>
+          <p className={ui.muted}>{isPortfolio ? describePortfolioConfig(config) : describeConfig(config)}</p>
           {experiment.createdByApp && <p className={ui.muted}><ByApp verb="Lanzada" name={experiment.createdByApp} /></p>}
           {!isSweep && run && Object.keys(run.params || {}).length > 0 && (
             <p className={ui.muted}>Parámetros cambiados: {Object.entries(run.params).map(([key, value]) => `${key} = ${JSON.stringify(value)}`).join(', ')}</p>
@@ -55,7 +58,7 @@ export function ExperimentDetail({ experiment, versionName, versionExists, decis
             </Notice>
           )}
           {isSweep && experiment.runs?.length > 0 && <SweepResults experiment={experiment} onCreateVersion={onCreateVersion} />}
-          {status === 'failed' && <Notice tone="error" role="alert"><strong>La prueba falló.</strong> {describeRunError(run?.error)}</Notice>}
+          {status === 'failed' && !isPortfolio && <Notice tone="error" role="alert"><strong>La prueba falló.</strong> {describeRunError(run?.error)}</Notice>}
           {status === 'cancelled' && (
             <p className={ui.muted}>
               {experiment.cancelledByApp ? <ByApp verb="Cancelada" name={experiment.cancelledByApp} /> : 'La cancelaste'} antes de que terminara{isSweep ? '. Se conservan las que ya habían terminado.' : ', así que no hay resultado.'}
@@ -64,7 +67,8 @@ export function ExperimentDetail({ experiment, versionName, versionExists, decis
           {related.map((decision) => (
             <Notice key={decision.id} tone="info"><strong>{decision.decision === 'descartar' ? 'Descartada' : 'Se sigue con ella'}</strong> el {formatMoment(decision.createdAt)}: {decision.reason}{decision.createdByApp && <> (<ByApp verb="anotada" name={decision.createdByApp} />)</>}</Notice>
           ))}
-          {!isSweep && status === 'completed' && run && <RunResult key={run.id} run={run} experiment={experiment} />}
+          {isPortfolio && <PortfolioResult experiment={experiment} onFresh={onFresh} />}
+          {!isSweep && !isPortfolio && status === 'completed' && run && <RunResult key={run.id} run={run} experiment={experiment} />}
           {error && <Notice tone="error" role="alert">{describeLabError(error)}</Notice>}
           {!isActive(experiment) && (
             <div className={ui.actions}>
