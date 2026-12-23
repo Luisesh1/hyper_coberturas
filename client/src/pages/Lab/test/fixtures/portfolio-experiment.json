@@ -1,0 +1,329 @@
+{
+  "id": 412,
+  "strategyId": 7,
+  "versionId": 41,
+  "hypothesis": "Repartir entre BTC, ETH y SOL baja la caída",
+  "kind": "portfolio",
+  "config": {
+    "assets": [
+      "BTC",
+      "ETH",
+      "SOL"
+    ],
+    "timeframe": "4h",
+    "datasource": "hyperliquid",
+    "from": 1773446400000,
+    "to": 1774296000000,
+    "sizingMode": "pct_equity",
+    "sizeUsd": 10000,
+    "pctEquity": 25,
+    "leverage": 3,
+    "marginMode": "cross",
+    "stopLossPct": null,
+    "takeProfitPct": null,
+    "feeBps": 4.5,
+    "slippageBps": 2,
+    "maxOpenTrades": 2,
+    "maxRiskTrades": 2
+  },
+  "status": "completed",
+  "createdAt": 1774300000000,
+  "startedAt": 1774300001000,
+  "finishedAt": 1774300090000,
+  "createdByApp": null,
+  "cancelledByApp": null,
+  "portfolio": {
+    "version": 1,
+    "metrics": {
+      "trades": 8,
+      "winRate": 37.5,
+      "netPnl": -113.8287,
+      "maxDrawdown": 442.4841,
+      "profitFactor": 0.7595,
+      "expectancy": -14.2286,
+      "avgTrade": -14.2286,
+      "grossProfit": 359.4193,
+      "grossLoss": 473.248,
+      "avgWin": 119.8064,
+      "avgLoss": 94.6496,
+      "bestTrade": 168.1961,
+      "worstTrade": -232.7505,
+      "longTrades": 5,
+      "shortTrades": 3,
+      "winRateLong": 40,
+      "winRateShort": 33.33,
+      "feePaid": 17.7086,
+      "slippagePaid": null,
+      "exposurePct": 118.5185,
+      "avgBarsInTrade": 8,
+      "endingEquity": -113.8287,
+      "undefinedMetrics": {
+        "slippagePaid": "not_tracked"
+      }
+    },
+    "account": {
+      "initialUsd": 10000,
+      "finalUsd": 9886.1713,
+      "returnPct": -1.14,
+      "peakMarginPct": 16.81,
+      "maxDrawdownPct": 4.42,
+      "maxDrawdownAt": 1773878400000,
+      "signals": 9,
+      "rejected": {
+        "margin": 0,
+        "maxOpen": 1,
+        "maxRisk": 0
+      },
+      "rejectedEntries": 1,
+      "skippedAfterLiquidation": 0,
+      "maxOpenPositions": 2,
+      "maxRiskPositions": 2,
+      "liquidation": null
+    },
+    "period": {
+      "from": 1773532800000,
+      "to": 1774296000000
+    },
+    "coverage": [
+      {
+        "asset": "BTC",
+        "from": 1773446400000,
+        "to": 1774296000000
+      },
+      {
+        "asset": "ETH",
+        "from": 1773446400000,
+        "to": 1774296000000
+      },
+      {
+        "asset": "SOL",
+        "from": 1773532800000,
+        "to": 1774296000000
+      }
+    ],
+    "assets": [
+      {
+        "asset": "BTC",
+        "runId": 9101,
+        "trades": 3,
+        "wins": 2,
+        "winRate": 66.67,
+        "netPnl": 129.0493,
+        "feePaid": 6.5669,
+        "rejected": {
+          "margin": 0,
+          "maxOpen": 0,
+          "maxRisk": 0
+        },
+        "rejectedEntries": 0,
+        "independent": {
+          "netPnl": 136.0598,
+          "trades": 3
+        }
+      },
+      {
+        "asset": "ETH",
+        "runId": 9102,
+        "trades": 2,
+        "wins": 0,
+        "winRate": 0,
+        "netPnl": -64.9547,
+        "feePaid": 4.3753,
+        "rejected": {
+          "margin": 0,
+          "maxOpen": 0,
+          "maxRisk": 0
+        },
+        "rejectedEntries": 0,
+        "independent": {
+          "netPnl": -66.7266,
+          "trades": 2
+        }
+      },
+      {
+        "asset": "SOL",
+        "runId": 9103,
+        "trades": 3,
+        "wins": 1,
+        "winRate": 33.33,
+        "netPnl": -177.9233,
+        "feePaid": 6.7664,
+        "rejected": {
+          "margin": 0,
+          "maxOpen": 1,
+          "maxRisk": 0
+        },
+        "rejectedEntries": 1,
+        "independent": {
+          "netPnl": -380.7708,
+          "trades": 4
+        }
+      }
+    ],
+    "simpleSum": {
+      "netPnl": -311.4376,
+      "trades": 9
+    },
+    "approximate": {
+      "sizesVary": false,
+      "seesOwnEquity": false
+    },
+    "extremes": {
+      "bestTrade": {
+        "pnl": 168.1961,
+        "asset": "SOL",
+        "time": 1774195200000
+      },
+      "worstTrade": {
+        "pnl": -232.7505,
+        "asset": "SOL",
+        "time": 1773835200000
+      },
+      "avgWin": 119.8064,
+      "avgLoss": 94.6496,
+      "maxWinStreak": 3,
+      "maxLossStreak": 5,
+      "bestDay": {
+        "day": 1774137600000,
+        "pnl": 204.5314
+      },
+      "worstDay": {
+        "day": 1773705600000,
+        "pnl": -172.4644
+      },
+      "longestRecovery": {
+        "ms": 748800000,
+        "from": 1773547200000,
+        "to": null,
+        "recovered": false
+      },
+      "avgTimeOpenMs": 100800000,
+      "feesPaid": 17.7086,
+      "funding": -1.2166,
+      "undefinedMetrics": {}
+    },
+    "notices": [
+      {
+        "code": "common_period",
+        "message": "SOL solo tiene datos desde el 2026-03-15: el combinado empieza ahí.",
+        "asset": "SOL",
+        "from": 1773532800000
+      },
+      {
+        "code": "margin_rejections",
+        "message": "1 entradas no se abrieron: 0 por falta de margen, 1 por el límite de operaciones abiertas y 0 por el de operaciones en riesgo.",
+        "rejected": {
+          "margin": 0,
+          "maxOpen": 1,
+          "maxRisk": 0
+        }
+      }
+    ]
+  },
+  "runs": [
+    {
+      "id": 9101,
+      "experimentId": 412,
+      "ordinal": 0,
+      "params": {},
+      "from": 1773446400000,
+      "to": 1774296000000,
+      "actualFrom": 1773446400000,
+      "actualTo": 1774296000000,
+      "partial": false,
+      "status": "completed",
+      "attempts": 1,
+      "metrics": {
+        "trades": 3,
+        "winRate": 66.67,
+        "netPnl": 136.06,
+        "…": "las métricas de una prueba suelta (tamaño de referencia)"
+      },
+      "fingerprint": "…",
+      "engineVersion": "…",
+      "error": null,
+      "createdAt": 1774300000000,
+      "startedAt": 1774300001000,
+      "finishedAt": 1774300020000,
+      "benchmarks": null,
+      "coverage": {
+        "…": "como en una prueba suelta"
+      },
+      "funding": null,
+      "inputs": null,
+      "reusedFromRunId": null,
+      "asset": "BTC"
+    },
+    {
+      "id": 9102,
+      "experimentId": 412,
+      "ordinal": 1,
+      "params": {},
+      "from": 1773446400000,
+      "to": 1774296000000,
+      "actualFrom": 1773446400000,
+      "actualTo": 1774296000000,
+      "partial": false,
+      "status": "completed",
+      "attempts": 1,
+      "metrics": {
+        "trades": 3,
+        "winRate": 66.67,
+        "netPnl": -66.73,
+        "…": "las métricas de una prueba suelta (tamaño de referencia)"
+      },
+      "fingerprint": "…",
+      "engineVersion": "…",
+      "error": null,
+      "createdAt": 1774300000000,
+      "startedAt": 1774300021000,
+      "finishedAt": 1774300040000,
+      "benchmarks": null,
+      "coverage": {
+        "…": "como en una prueba suelta"
+      },
+      "funding": null,
+      "inputs": null,
+      "reusedFromRunId": null,
+      "asset": "ETH"
+    },
+    {
+      "id": 9103,
+      "experimentId": 412,
+      "ordinal": 2,
+      "params": {},
+      "from": 1773446400000,
+      "to": 1774296000000,
+      "actualFrom": 1773446400000,
+      "actualTo": 1774296000000,
+      "partial": false,
+      "status": "completed",
+      "attempts": 1,
+      "metrics": {
+        "trades": 3,
+        "winRate": 66.67,
+        "netPnl": -380.77,
+        "…": "las métricas de una prueba suelta (tamaño de referencia)"
+      },
+      "fingerprint": "…",
+      "engineVersion": "…",
+      "error": null,
+      "createdAt": 1774300000000,
+      "startedAt": 1774300041000,
+      "finishedAt": 1774300060000,
+      "benchmarks": null,
+      "coverage": {
+        "…": "como en una prueba suelta"
+      },
+      "funding": null,
+      "inputs": null,
+      "reusedFromRunId": null,
+      "asset": "SOL"
+    }
+  ],
+  "progress": {
+    "done": 3,
+    "total": 3,
+    "failedAsset": null
+  }
+}
