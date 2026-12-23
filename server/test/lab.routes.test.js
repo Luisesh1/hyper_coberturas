@@ -277,7 +277,7 @@ const INVALID = {
   'campo desconocido': ['/experiments', { ...EXPERIMENT, versionID: 3 }, ''],
   'sin config': ['/experiments', { versionId: 1001 }, 'config'],
   'campo de config desconocido': ['/experiments', { ...EXPERIMENT, config: { ...BASE, sizeUSD: 5 } }, 'config'],
-  'experimento con binance': ['/experiments', { ...EXPERIMENT, config: { ...BASE, datasource: 'binance' } }, 'config.datasource'],
+  'experimento con una fuente inventada': ['/experiments', { ...EXPERIMENT, config: { ...BASE, datasource: 'kraken' } }, 'config.datasource'],
   'activo larguísimo': ['/experiments', { ...EXPERIMENT, config: { ...BASE, asset: 'A'.repeat(41) } }, 'config.asset'],
   'temporalidad': ['/experiments', { ...EXPERIMENT, config: { ...BASE, timeframe: '3m' } }, 'config.timeframe'],
   'fecha en texto': ['/experiments', { ...EXPERIMENT, config: { ...BASE, from: 'ayer' } }, 'config.from'],

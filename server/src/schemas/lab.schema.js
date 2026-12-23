@@ -166,9 +166,10 @@ const createExperimentSchema = z.strictObject({
   ranges: z.record(z.string().max(40), z.unknown(), 'debe ser un objeto').optional(),
   windows: z.number().int().min(1).max(12).optional(),
   trainPct: z.number().int().min(50).max(90).optional(),
+  // Cualquier fuente de velas. Yahoo usa ^ y = en sus símbolos.
   config: runConfig({
-    asset: /^[A-Za-z0-9:@_./-]{1,40}$/,
-    datasource: z.literal('hyperliquid', 'los experimentos solo usan velas de hyperliquid').optional(),
+    asset: /^[A-Za-z0-9:@_./^=-]{1,40}$/,
+    datasource: oneOf(Object.keys(PROVIDERS)).optional(),
     portfolio: true,
   }),
   params,

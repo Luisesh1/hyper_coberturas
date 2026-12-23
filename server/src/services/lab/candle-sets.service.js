@@ -205,10 +205,11 @@ async function loadCandleSet({
   }
 
   const before = countBefore();
-  if (before === candles.length) throw new ValidationError(`No hay velas cerradas de ${asset} en el periodo pedido`);
+  // `reason`: la fuente no tiene historia del periodo; otra puede tenerla (best-candles.service.js).
+  if (before === candles.length) throw new ValidationError(`No hay velas cerradas de ${asset} en el periodo pedido`, { reason: 'no_history' });
   const start = Math.max(before, warmupBars);
   if (start >= candles.length) {
-    throw new ValidationError(`No hay historia suficiente de ${asset} en ${timeframe}: hay ${candles.length} velas y ${warmupBars} son de calentamiento`);
+    throw new ValidationError(`No hay historia suficiente de ${asset} en ${timeframe}: hay ${candles.length} velas y ${warmupBars} son de calentamiento`, { reason: 'no_history' });
   }
   candles = withoutOverlaps(candles);
   const periodCandles = candles.slice(before);
@@ -234,6 +235,15 @@ async function loadCandleSet({
     fingerprint, asset, timeframe, datasource, from: actualFrom, to: actualTo, candles,
   });
   return { id, fingerprint, ...set };
+}
+
+/** Guarda un conjunto cargado con `save: false` y devuelve su id. `meta`: { asset, timeframe, datasource }. */
+async function saveCandleSet({ fingerprint, candles, actualFrom, actualTo }, { asset, timeframe, datasource }) {
+  await yieldLoop();
+  const { id } = await candleSetsRepository.save({
+    fingerprint, asset, timeframe, datasource, from: actualFrom, to: actualTo, candles,
+  });
+  return id;
 }
 
 /**
@@ -263,6 +273,7 @@ module.exports = {
   WARMUP_BARS,
   getCandleSet,
   loadCandleSet,
+  saveCandleSet,
   // Solo para tests.
   _limits: limits,
 };

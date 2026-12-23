@@ -8,6 +8,7 @@ const hyperliquid = require('../marketdata-providers/hyperliquid.provider');
 const candleSets = require('./candle-sets.service');
 const { loadFunding } = require('./funding.service');
 const { assertListed } = require('./listed-assets');
+const { loadBestCandleSet } = require('./best-candles.service');
 const { AppError, ExternalServiceError, JobAbortedError, ValidationError } = require('../../errors/app-error');
 
 const MINUTE = 60_000;
@@ -84,7 +85,7 @@ function countExtraCandles({ data: { extra, warmup } }, { actualFrom, actualTo }
 
 /**
  * Las series de `data.extra`, en su orden y de una en una, con el calentamiento
- * delante. Sin `asset`, el del activo principal. `partial`: faltan velas del periodo
+ * delante. Sin `asset`, el del activo principal. `source`: si salen de otra fuente. `partial`: faltan velas del periodo
  * evaluado; de 5m Hyperliquid solo conserva 17 días. Que falte calentamiento no cuenta.
  */
 async function loadExtraSeries({ data: { extra, warmup } }, { asset: mainAsset, datasource }, { actualFrom, actualTo }, { signal, ...turn }, { save }) {
@@ -93,12 +94,15 @@ async function loadExtraSeries({ data: { extra, warmup } }, { asset: mainAsset, 
     if (signal?.aborted) throw new JobAbortedError();
     if (datasource === 'hyperliquid' && asset) assertListed(asset);
     const from = Math.max(0, candleSets.addBars(actualFrom, -warmup, timeframe));
-    const { id, fingerprint, candles, missingCandles } = await candleSets.loadCandleSet({
+    // Como las del activo: si a la fuente le falta historia, las del mismo par en otra.
+    const { id, fingerprint, candles, missingCandles, source } = await loadBestCandleSet({
       asset: asset ?? mainAsset, timeframe, datasource, from, to: actualTo, warmupBars: 0, isExtra: true, save, ...turn,
-    });
+    }, { load: candleSets.loadCandleSet, persist: candleSets.saveCandleSet, signal });
     const [first] = candles;
     const missingInside = missingCandles - candleSets.barsBetween(from, first.time, timeframe);
-    sets.push({ asset, timeframe, candles, candleSetId: id, fingerprint, partial: first.time > actualFrom || missingInside > 0 });
+    sets.push({
+      asset, timeframe, candles, candleSetId: id, fingerprint, partial: first.time > actualFrom || missingInside > 0, ...(source && { source }),
+    });
   }
   return sets;
 }

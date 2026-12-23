@@ -3,7 +3,7 @@ import { Skeleton } from '../../../components/shared/Skeleton';
 import { useRequest } from '../../../hooks/useRequest';
 import { marketApi } from '../../../services/api';
 import { candlesIn } from '../lib/runConfig';
-import { chartResult } from '../lib/runView';
+import { chartResult, usedSource } from '../lib/runView';
 import ui from '../Lab.module.css';
 import { LoadError } from './LoadError';
 import styles from './BacktestResult.module.css';
@@ -12,7 +12,9 @@ const BacktestChartPanel = lazy(() => import('../../../components/Backtesting/Ba
 
 /** La prueba sobre el precio. Las velas se piden ahora al mercado: no se guardan con el resultado. */
 export function RunPrice({ run, focused }) {
-  const { asset, timeframe, datasource } = run.config;
+  // Las velas con las que se calculó: las de otra fuente si a la pedida le faltaba historia.
+  const { timeframe } = run.config;
+  const { asset, datasource } = usedSource(run);
   const [startTime, endTime] = [run.actualFrom || run.from, run.actualTo || run.to];
   const candles = useRequest(useCallback(() => marketApi.getCandles({
     asset, timeframe, datasource: datasource || 'hyperliquid', startTime, endTime, limit: candlesIn({ from: startTime, to: endTime }, timeframe) + 2,

@@ -568,7 +568,7 @@ test('argumentos mal escritos, de más o con caracteres que la base no admite se
   assert.match(await codeOf('get_strategy', {}), /strategyId/);
   assert.match(await codeOf('run_experiment', { versionId: 1001, config: PERIOD }), /idempotencyKey/);
   assert.match(await codeOf('run_experiment', { versionId: 1001, idempotencyKey: 'f', config: { ...PERIOD, from: 'ayer' } }), /config\.from/);
-  assert.match(await codeOf('run_experiment', { versionId: 1001, idempotencyKey: 'f', config: { ...PERIOD, datasource: 'binance' } }), /datasource/);
+  assert.match(await codeOf('run_experiment', { versionId: 1001, idempotencyKey: 'f', config: { ...PERIOD, datasource: 'kraken' } }), /datasource/);
   await codeOf('create_strategy', { name: 'con \0 nulo', code: HOLD });
   await codeOf('create_strategy', { name: 'vacía', code: '   ' });
   await assert.rejects(client.callTool({ name: 'activate_bot', arguments: { botId: 1 } }), /activate_bot/);

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { signedUsd } from './labFormat';
-import { chartResult, historyWarning, lastStretch, METRICS, operationRows, outcome, readMetric, runNotices } from './runView';
+import { chartResult, historyWarning, lastStretch, METRICS, operationRows, outcome, readMetric, runNotices, usedSource } from './runView';
 
 const DAY = 86_400_000;
 const metric = (key) => METRICS.find((item) => item.key === key);
@@ -16,6 +16,23 @@ describe('cómo se cuenta una prueba', () => {
     const metrics = { profitFactor: null, undefinedMetrics: { profitFactor: 'no_losses' } };
     expect(readMetric(metrics, metric('profitFactor'))).toEqual({ text: '—', tone: null, reason: 'No hubo pérdidas con las que comparar' });
     expect(readMetric(metrics, metric('winRate')).reason).toBeTruthy();
+  });
+  it('si las velas salieron de otra fuente por falta de historia, lo dice y con cuál se calculó', () => {
+    const config = { asset: 'BTC', datasource: 'hyperliquid', feeBps: 4 };
+    const source = { datasource: 'binance', asset: 'BTCUSDT', requested: { datasource: 'hyperliquid', asset: 'BTC' }, requestedMissing: 7300 };
+    const run = { config, from: 0, to: 9 * DAY, actualFrom: 0, actualTo: 9 * DAY, partial: false, coverage: { missingCandles: 0, source }, metrics: { trades: 50 } };
+    expect(usedSource(run)).toEqual({ datasource: 'binance', asset: 'BTCUSDT', label: 'Binance Spot', replaced: true });
+    expect(runNotices(run, config)).toEqual([{
+      id: 'source', tone: 'warn', title: 'Velas de Binance Spot, no de Hyperliquid.',
+      text: 'Como a Hyperliquid le faltaban 7,300 velas de BTC en ese periodo, se usaron las de BTCUSDT en Binance Spot: es el mismo par (sus precios recientes coinciden), con más historia. No vale para pasar a sombra o a real: eso pide velas de Hyperliquid.',
+    }]);
+    const none = runNotices({ ...run, coverage: { missingCandles: 2, source: { ...source, requestedMissing: null } } }, config);
+    expect(none[0].text).toMatch(/^Como Hyperliquid no tiene velas de BTC en ese periodo, se usaron las de BTCUSDT/);
+    // Los huecos que queden son de la fuente con la que se calculó.
+    expect(none[1].text).toMatch(/^Binance Spot no las tiene/);
+    // Sin sustitución, la de la configuración: Hyperliquid si no dice otra.
+    expect(usedSource({ config: { asset: '^NDX', datasource: 'yahoo' } })).toEqual({ datasource: 'yahoo', asset: '^NDX', label: 'Yahoo', replaced: false });
+    expect(usedSource({ config: { asset: 'BTC' }, coverage: { missingCandles: 0 } }).datasource).toBe('hyperliquid');
   });
   it('avisa del periodo real, de los huecos y de los costes a cero', () => {
     const run = { from: 0 + DAY, to: 101 * DAY, actualFrom: 51 * DAY, actualTo: 101 * DAY, partial: true, coverage: { warmupBars: 300, missingCandles: 3 }, metrics: { trades: 50 } };

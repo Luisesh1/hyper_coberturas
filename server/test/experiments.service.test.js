@@ -91,6 +91,12 @@ test('un activo que no está en Hyperliquid se rechaza al crear; sin lista recie
   await assert.rejects(withAsset('NOEXISTE'), { status: 400, message: /NOEXISTE no está en Hyperliquid/ });
   await assert.rejects(withAsset('KPEPE'), { status: 400, message: /kPEPE/ });
   await assert.rejects(withAsset('constructor'), { status: 400 });
+  // Los de otra fuente no están en esa lista: si no existen, lo dice la prueba al pedir sus velas.
+  const elsewhere = [['binance', 'btcusdt', 'BTCUSDT'], ['yahoo', '^NDX', '^NDX'], ['yahoo', 'GC=F', 'GC=F']];
+  for (const [datasource, asset, saved] of elsewhere) {
+    const { config } = await create(1, { config: { ...BASE, asset, datasource } });
+    assert.deepEqual([config.datasource, config.asset], [datasource, saved]);
+  }
   t.mock.timers.enable({ apis: ['Date'], now: Date.now() + (3_600_000) });
   await withAsset('NOEXISTE');
 });
@@ -129,7 +135,7 @@ test('rechaza lo que no se puede probar, sin crear nada', { skip }, async (t) =>
   await setup(t, DATABASE_URL);
   const bad = (config) => ({ config: { ...BASE, ...config } });
   const cases = {
-    'binance': bad({ datasource: 'binance' }),
+    'fuente inventada': bad({ datasource: 'kraken' }),
     'sin activo': bad({ asset: undefined }),
     'activo raro': bad({ asset: 'BTC\0' }),
     'temporalidad': bad({ timeframe: '3m' }),

@@ -6,7 +6,7 @@ import { formatNumber } from '../../../utils/formatters';
 import { labApi } from '../../../services/api';
 import { usePortfolio } from '../hooks/useRun';
 import {
-  accountCells, extremeCells, portfolioNotices, portfolioResult, resultSentence, sharedAccountRows, winsOf,
+  accountCells, extremeCells, portfolioNotices, portfolioResult, resultSentence, sharedAccountRows, sourceNotices, winsOf,
 } from '../lib/portfolio';
 import {
   assetRows, drawdownCaption, drawdownChart, failureView, referenceSize, runningView, signalBar, valueChart,
@@ -163,7 +163,7 @@ function Completed({ experiment, summary }) {
         <p>{resultSentence(summary)}</p>
       </div>
       <Cells cells={accountCells(summary)} label="Cifras de la cuenta" className={styles.cells} />
-      {portfolioNotices(summary).map(({ id, tone, text }) => <Notice key={id} tone={tone}>{text}</Notice>)}
+      {[...sourceNotices(experiment.runs), ...portfolioNotices(summary)].map(({ id, tone, text }) => <Notice key={id} tone={tone}>{text}</Notice>)}
 
       <Section title="Qué pasó con las señales">
         {bar.total > 0 ? (

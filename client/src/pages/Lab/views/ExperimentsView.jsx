@@ -105,7 +105,7 @@ export function ExperimentsView({ strategy, versions, experiments, decisions, on
     <>
       {!isDetailOnly && (
         <div className={ui.spread}>
-          <p className={ui.muted}>Con precios de Hyperliquid, comisiones y deslizamiento.</p>
+          <p className={ui.muted}>Con precios pasados de Hyperliquid o de otra fuente, comisiones y deslizamiento.</p>
           {!isEmpty && <button type="button" className="btn btn-primary" onClick={start}>+ Nueva prueba</button>}
         </div>
       )}

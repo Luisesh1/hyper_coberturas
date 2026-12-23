@@ -215,6 +215,32 @@ test('tras un reinicio entre el último tramo y el combinado, se calcula al volv
   assert.equal(JSON.stringify(again.portfolio_detail_json), JSON.stringify(first.portfolio_detail_json));
 });
 
+test('una cartera con velas de otra fuente: el tope es el del mismo par en Hyperliquid o, sin él, el apalancamiento pedido', { skip }, async (t) => {
+  const { api } = await start(t);
+  const caps = { BTC: 40, ETH: 25 };
+  runInputs.loadMaxLeverage.mock.mockImplementation(async (asset) => caps[asset]);
+  const { worker, sim } = fakeWorker(t);
+  sim.run = async ({ config }) => legResult(config.sizeUsd, 10);
+  worker.start();
+  const launch = async (config) => {
+    const { status, data, message } = await api(1, 'POST', '/experiments', { ...PORTFOLIO, config: { ...PORTFOLIO.config, ...config } });
+    assert.equal(status, 201, message);
+    await untilStatus(1, data.id, 'completed');
+    return (await api(1, 'GET', `/experiments/${data.id}`)).data;
+  };
+  // Binance no distingue mayúsculas: se guardan siempre igual. Su tope, el del perpetuo del mismo par.
+  const binance = await launch({ datasource: 'binance', assets: ['btcusdt', 'ETHUSDT'] });
+  assert.equal(binance.config.datasource, 'binance');
+  assert.deepEqual(binance.portfolio.assets.map(({ asset, maxLeverage }) => [asset, maxLeverage]), [['BTCUSDT', 40], ['ETHUSDT', 25]]);
+  assert.deepEqual(binance.runs.map(({ asset }) => asset), ['BTCUSDT', 'ETHUSDT']);
+  assert.deepEqual(runInputs.loadMaxLeverage.mock.calls.map(({ arguments: [asset] }) => asset), ['BTC', 'ETH']);
+  // Un índice y un futuro de Yahoo no tienen perpetuo: no se pregunta a Hyperliquid y vale el apalancamiento pedido (2x).
+  const yahoo = await launch({ datasource: 'yahoo', assets: ['^NDX', 'GC=F'] });
+  assert.deepEqual(yahoo.portfolio.assets.map(({ asset, maxLeverage }) => [asset, maxLeverage]), [['^NDX', 2], ['GC=F', 2]]);
+  assert.equal(runInputs.loadMaxLeverage.mock.callCount(), 2);
+  assert.equal(yahoo.portfolio.notices.some(({ code }) => code === 'leverage_capped'), false);
+});
+
 test('cada tramo guarda su apalancamiento máximo y el combinado no llama a Hyperliquid', { skip }, async (t) => {
   const { api } = await start(t);
   const caps = { BTC: 40, ETH: 25, SOL: 10 };

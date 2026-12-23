@@ -1,12 +1,31 @@
 import { TIMEFRAMES } from '../../../config/timeframes';
 import ui from '../Lab.module.css';
-import { PRESETS, RANGES, SOURCE_LABELS, candlesIn, periodOf } from '../lib/runConfig';
+import { PRESETS, RANGES, SOURCE_EXAMPLES, SOURCE_LABELS, candlesIn, periodOf, sourceOf } from '../lib/runConfig';
 import { formatPeriod, formatSpan, plural } from '../lib/labFormat';
 import { Field } from './Field';
 import { Segment } from './Segment';
 
-/** Con qué se prueba. `isTrial`: un ensayo admite precios de otros sitios; una prueba, solo Hyperliquid. */
+/** Lo que hay que saber de la fuente elegida. `isTrial`: un ensayo, que solo orienta. */
+export function sourceHint(datasource, isTrial = false) {
+  if (isTrial) return datasource === 'hyperliquid' ? undefined : 'Son precios de otro mercado: sirven para orientarse.';
+  if (datasource === 'hyperliquid') return 'Si a Hyperliquid le falta historia del periodo y el mismo par está en otra fuente con más, se usa esa y el resultado lo dice.';
+  return 'Precios de otro mercado, sin funding. Una prueba con ellos no vale para pasar a sombra o a real: eso pide velas de Hyperliquid.';
+}
+
+/** El origen de los precios de una prueba, un ensayo o una cartera. */
+export function SourceField({ value, onChange, isTrial = false, error }) {
+  return (
+    <Field label="Origen de los precios" error={error} hint={sourceHint(value, isTrial)}>
+      <select value={value} onChange={(event) => onChange(event.target.value)}>
+        {Object.entries(SOURCE_LABELS).map(([id, label]) => <option key={id} value={id}>{label}</option>)}
+      </select>
+    </Field>
+  );
+}
+
+/** Con qué se prueba. `isTrial`: un ensayo. El origen de los precios se elige en los dos. */
 export function RunConfigFields({ form, onChange, errors = {}, assets = [], isTrial = false }) {
+  const datasource = sourceOf(form);
   const set = (key) => (event) => onChange({ ...form, [key]: event.target.value });
   const number = (key, label, props = {}) => (
     <Field label={label} error={errors[key]} hint={props.hint}>
@@ -16,8 +35,8 @@ export function RunConfigFields({ form, onChange, errors = {}, assets = [], isTr
   return (
     <>
       <div className={ui.fields}>
-        <Field label="Activo" error={errors.asset}>
-          <input list="lab-assets" autoCapitalize="characters" autoComplete="off" value={form.asset} onChange={set('asset')} />
+        <Field label="Activo" error={errors.asset} hint={datasource === 'hyperliquid' ? undefined : `Como lo nombra ${SOURCE_LABELS[datasource]}: ${SOURCE_EXAMPLES[datasource]}`}>
+          <input list={datasource === 'hyperliquid' ? 'lab-assets' : undefined} autoCapitalize="characters" autoComplete="off" value={form.asset} onChange={set('asset')} />
         </Field>
         <Field label="Temporalidad" error={errors.timeframe}>
           <select value={form.timeframe} onChange={set('timeframe')}>
@@ -51,13 +70,7 @@ export function RunConfigFields({ form, onChange, errors = {}, assets = [], isTr
         <div className={ui.detailsBody}><CostFields form={form} onChange={onChange} errors={errors} withProtections /></div>
       </details>
 
-      {isTrial && (
-        <Field label="Origen de los precios" hint={form.datasource === 'hyperliquid' ? undefined : 'Son precios de otro mercado: sirven para orientarse. Las pruebas usan los de Hyperliquid.'}>
-          <select value={form.datasource} onChange={set('datasource')}>
-            {Object.entries(SOURCE_LABELS).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
-          </select>
-        </Field>
-      )}
+      <SourceField value={datasource} isTrial={isTrial} error={errors.datasource} onChange={(value) => onChange({ ...form, datasource: value })} />
     </>
   );
 }

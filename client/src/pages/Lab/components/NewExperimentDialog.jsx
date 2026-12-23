@@ -8,7 +8,7 @@ import { labApi, marketApi, strategiesApi } from '../../../services/api';
 import { sameJson } from '../lib/draft';
 import { describeLabError, fieldErrors } from '../lib/labErrors';
 import { useStrategyDefinition } from '../hooks/useStrategyDefinition';
-import { checkRunForm, initialRunForm, periodOf, rememberRunForm, toConfig } from '../lib/runConfig';
+import { checkRunForm, cleanAsset, initialRunForm, periodOf, rememberRunForm, toConfig } from '../lib/runConfig';
 import { blankSweep, countCombinations, reservedSplit, sweepProblems, toRanges } from '../lib/sweep';
 import { blankPortfolio, checkPortfolio, cleanPortfolioAsset, readFormNumbers, toPortfolioConfig } from '../lib/portfolio';
 import ui from '../Lab.module.css';
@@ -50,8 +50,11 @@ export function NewExperimentDialog({ strategy, versions, source: initialSource,
   const [error, setError] = useState(null);
   const [isSending, setIsSending] = useState(false);
   const [kind, setKind] = useState('single');
-  // Se empieza con el activo de siempre ya elegido (si es de Hyperliquid): falta uno más.
-  const [portfolio, setPortfolio] = useState(() => ({ ...blankPortfolio(), assets: form.asset?.trim() && form.datasource === 'hyperliquid' ? [cleanPortfolioAsset(form.asset)] : [] }));
+  // Se empieza con el activo de siempre ya elegido, que es de la fuente del formulario: falta uno más.
+  const [portfolio, setPortfolio] = useState(() => ({
+    ...blankPortfolio(),
+    assets: form.asset?.trim() ? [form.datasource && form.datasource !== 'hyperliquid' ? cleanAsset(form.asset) : cleanPortfolioAsset(form.asset)] : [],
+  }));
   const isNarrow = useMediaQuery('(max-width: 640px)');
   const [sweep, setSweep] = useState(null); // el formulario de blankSweep, o null hasta saber los parámetros
   const [windows, setWindows] = useState('4');
@@ -61,7 +64,7 @@ export function NewExperimentDialog({ strategy, versions, source: initialSource,
   const isSweep = kind === 'sweep' || kind === 'walk_forward';
   const [load, setLoad] = useState(() => loader(source));
   const version = useRequest(load);
-  // El catálogo de Hyperliquid solo hace falta para elegir los activos de una cartera.
+  // El catálogo (los activos de cada fuente) solo hace falta para elegir los de una cartera.
   const catalog = useRequest(isPortfolio ? loadCatalog : null);
   const original = version.data?.params;
   // Una versión v2 declara sus parámetros: el formulario sale de ahí, como en el código.

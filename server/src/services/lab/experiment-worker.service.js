@@ -15,6 +15,7 @@ const defaultVersions = require('./strategy-versions.service');
 const defaultCandleSets = require('./candle-sets.service');
 const defaultSimulation = require('./simulation.service');
 const runInputs = require('./run-inputs.service');
+const { hyperliquidPairOf, loadBestCandleSet } = require('./best-candles.service');
 
 const { hasPartialSeries } = runInputs;
 const defaultEvents = require('./lab-events');
@@ -170,7 +171,7 @@ function createExperimentWorker({
   function loadInTurn(request, signal) {
     const result = loading.then(() => {
       if (signal.aborted) throw new JobAbortedError();
-      return candleSets.loadCandleSet(request);
+      return loadBestCandleSet(request, { load: candleSets.loadCandleSet, persist: candleSets.saveCandleSet, signal });
     });
     loading = result.catch(() => {});
     return result;
@@ -209,7 +210,7 @@ function createExperimentWorker({
     // Un tramo de cartera guarda el apalancamiento máximo del activo: así el combinado solo
     // lee la base. Si Hyperliquid no lo da, se guarda null y el combinado dice cuál falta;
     // si no responde, el tramo se reintenta como cualquier prueba, sin correr nada aún.
-    const legInputs = run.kind === 'portfolio' ? { maxLeverage: await legMaxLeverage(asset, signal) } : null;
+    const legInputs = run.kind === 'portfolio' ? { maxLeverage: await legMaxLeverage(run.config, signal) } : null;
     const withLegInputs = (metrics) => (legInputs ? { ...metrics, inputs: { ...metrics.inputs, ...legInputs } } : metrics);
     const candleSet = await untilAborted(loadShared(run, {
       asset, timeframe, datasource, from: run.from, to: run.to, lane: 'batch', warmupBars: await simulation.getWarmupBars(version),
@@ -255,13 +256,22 @@ function createExperimentWorker({
     };
   }
 
-  async function legMaxLeverage(asset, signal) {
+  /**
+   * Con velas de otra fuente no hay un mercado que lo fije: vale el del mismo par en
+   * Hyperliquid y, si no lo hay o no responde, el apalancamiento pedido (el margen de
+   * mantenimiento es entonces la mitad del inicial, como al usar el máximo en Hyperliquid).
+   */
+  async function legMaxLeverage({ asset, datasource = 'hyperliquid', leverage }, signal) {
+    const isOwn = datasource === 'hyperliquid';
+    const perp = hyperliquidPairOf({ datasource, asset });
     try {
-      return await untilAborted(loadMaxLeverage(asset, { lane: 'batch', signal }), signal);
+      if (perp) return await untilAborted(loadMaxLeverage(perp, { lane: 'batch', signal }), signal);
     } catch (error) {
-      if (error instanceof ValidationError) return null;
-      throw error;
+      if (signal.aborted || error instanceof JobAbortedError) throw error;
+      if (isOwn && !(error instanceof ValidationError)) throw error;
+      if (isOwn) return null;
     }
+    return Math.max(1, Math.floor(Number(leverage) || 1));
   }
 
   const backoff = (retries) => Math.min(times.pauseMinMs * (2 ** retries), times.pauseMaxMs);

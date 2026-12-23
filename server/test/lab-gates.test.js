@@ -58,13 +58,13 @@ function operations(count, { reserved = 5, reservedPnl = 1, pnl = -1 } = {}) {
 let nextExperiment = 1;
 async function backtest(pool, {
   userId = 1, versionId = 1, strategyId = 1, asset = 'BTC', timeframe = '1h', costs = COSTS, fundingComplete = true,
-  ops = operations(30), kind = 'single', params = {}, partial = false, from = FROM, to = TO, createdAt = 1,
+  ops = operations(30), kind = 'single', params = {}, partial = false, from = FROM, to = TO, createdAt = 1, datasource = 'hyperliquid', coverage = null,
 } = {}) {
   const id = nextExperiment++;
-  const config = { asset, timeframe, datasource: 'hyperliquid', from, to, sizingMode: 'usd', sizeUsd: 100, leverage: 1, marginMode: 'cross', ...costs };
+  const config = { asset, timeframe, datasource, from, to, sizingMode: 'usd', sizeUsd: 100, leverage: 1, marginMode: 'cross', ...costs };
   await pool.query(`INSERT INTO experiments(id,user_id,strategy_id,strategy_version_id,kind,config_json,status,created_at)
     VALUES ($1,$2,$3,$4,$5,$6,'completed',1)`, [id, userId, strategyId, versionId, kind, config]);
-  const metrics = { trades: ops.length, netPnl: ops.reduce((total, op) => total + op.pnl, 0), funding: { total: 0, complete: fundingComplete } };
+  const metrics = { trades: ops.length, netPnl: ops.reduce((total, op) => total + op.pnl, 0), funding: { total: 0, complete: fundingComplete }, ...(coverage && { coverage }) };
   await pool.query(`INSERT INTO experiment_runs(experiment_id,user_id,ordinal,params_json,from_ms,to_ms,actual_from_ms,actual_to_ms,partial,status,metrics_json,operations_json,created_at,finished_at)
     VALUES ($1,$2,1,$3,$4,$5,$4,$5,$6,'completed',$7,$8,$9,$9)`, [id, userId, params, from, to, partial, metrics, JSON.stringify(ops), createdAt]);
   return id;
@@ -225,6 +225,22 @@ test('backtest: otro activo, temporalidad o versión, sin costes, funding incomp
   assert.match(gate.detail, /costes por debajo de los del Laboratorio \(4,5 bps de comisión y 2 de deslizamiento\)/);
   // La de otro activo sí vale para ese activo.
   assert.equal(gateOf(await evaluate(gates, { asset: 'ETH' }), 'backtest').passed, true);
+});
+
+test('backtest: con velas de otra fuente no vale, ni pedidas así ni usadas porque a Hyperliquid le faltaba historia', { skip }, async (t) => {
+  const { pool, gates } = await setup(t);
+  await backtest(pool, { datasource: 'binance' });
+  let gate = gateOf(await evaluate(gates), 'backtest');
+  assert.equal(gate.passed, false);
+  assert.match(gate.detail, /con velas que no son de Hyperliquid/);
+  const source = { datasource: 'binance', asset: 'BTCUSDT', requested: { datasource: 'hyperliquid', asset: 'BTC' }, requestedMissing: 7_300 };
+  await backtest(pool, { coverage: { missingCandles: 0, source } });
+  gate = gateOf(await evaluate(gates), 'backtest');
+  assert.equal(gate.passed, false);
+  assert.match(gate.detail, /con velas que no son de Hyperliquid/);
+  // La misma prueba con las velas pedidas sí vale: lo que la descarta es la fuente.
+  await backtest(pool, { coverage: { missingCandles: 0 } });
+  assert.equal(gateOf(await evaluate(gates), 'backtest').passed, true);
 });
 
 test('sombra: 13 días y 23 horas no bastan, 14 días sí; 9 operaciones cerradas no, 10 sí', { skip }, async (t) => {
