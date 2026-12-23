@@ -5,7 +5,7 @@ import detailFixture from '../test/fixtures/portfolio-detail.json';
 import experimentFixture from '../test/fixtures/portfolio-experiment.json';
 import {
   OUTCOMES, assetRows, downsample, drawdownCaption, drawdownChart, exitReasonText, failureView, filterOperations, formatPrice, operationRows, outcomeCounts, referenceSize,
-  runningView, signalBar, spreadTicks, utcMoment, utcShortDay, valueChart,
+  runningView, signalBar, axisTicks, spreadTicks, utcMoment, utcShortDay, valueChart,
 } from './portfolioResult';
 
 const summary = experimentFixture.portfolio;
@@ -115,6 +115,11 @@ describe('las marcas del eje', () => {
     expect(spreadTicks([500, 0, -3], y, 12)).toEqual([500, 0]);
     expect(spreadTicks([500, 0, -300], y, 12)).toEqual([500, 0, -300]);
     expect(spreadTicks([0, 0, 0], y, 12)).toEqual([0]);
+  });
+  it('el $0 (el capital inicial) se queda aunque el máximo esté pegado a él', () => {
+    const y = (value) => 100 - value;
+    expect(axisTicks(3, -300, y, 12)).toEqual([0, -300]);
+    expect(axisTicks(500, -300, y, 12)).toEqual([0, 500, -300]);
   });
 });
 

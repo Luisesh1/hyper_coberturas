@@ -20,7 +20,7 @@ import { Tag } from './Tag';
  * Una prueba: en qué punto está, qué salió y qué se puede hacer con ella. Un barrido o
  * walk-forward enseña sus combinaciones (SweepResults); `onCreateVersion(run)` congela una.
  */
-export function ExperimentDetail({ experiment, versionName, versionExists, decisions, onRelaunch, onCancel, onDecide, onCreateVersion }) {
+export function ExperimentDetail({ experiment, versionName, versionExists, decisions, onRelaunch, onCancel, onDecide, onCreateVersion, onFresh }) {
   const [isSending, setIsSending] = useState(false);
   const [error, setError] = useState(null);
   const { id, status, hypothesis, config, versionId, strategyId } = experiment;
@@ -67,7 +67,7 @@ export function ExperimentDetail({ experiment, versionName, versionExists, decis
           {related.map((decision) => (
             <Notice key={decision.id} tone="info"><strong>{decision.decision === 'descartar' ? 'Descartada' : 'Se sigue con ella'}</strong> el {formatMoment(decision.createdAt)}: {decision.reason}{decision.createdByApp && <> (<ByApp verb="anotada" name={decision.createdByApp} />)</>}</Notice>
           ))}
-          {isPortfolio && <PortfolioResult experiment={experiment} />}
+          {isPortfolio && <PortfolioResult experiment={experiment} onFresh={onFresh} />}
           {!isSweep && !isPortfolio && status === 'completed' && run && <RunResult key={run.id} run={run} experiment={experiment} />}
           {error && <Notice tone="error" role="alert">{describeLabError(error)}</Notice>}
           {!isActive(experiment) && (

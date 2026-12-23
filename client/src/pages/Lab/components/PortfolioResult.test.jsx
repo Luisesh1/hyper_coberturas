@@ -284,6 +284,15 @@ describe('PortfolioResult sin resultado todavía', () => {
     expect(await screen.findByText(/^En 9 días la cuenta habría pasado/)).toBeTruthy();
   });
 
+  it('lo pedido con «Reintentar» llega también a la lista', async () => {
+    const fresh = clone(experimentFixture);
+    labApi.getExperiment.mockResolvedValue(fresh);
+    const onFresh = vi.fn();
+    render(<MemoryRouter><PortfolioResult experiment={{ ...clone(experimentFixture), portfolio: null }} onFresh={onFresh} /></MemoryRouter>);
+    await userEvent.click(screen.getByRole('button', { name: 'Reintentar' }));
+    await waitFor(() => expect(onFresh).toHaveBeenCalledWith(fresh));
+  });
+
   it('cancelada: no enseña resultado (lo dice el detalle de la prueba)', () => {
     const { container } = show(running({ status: 'cancelled' }));
     expect(container.textContent).toBe('');

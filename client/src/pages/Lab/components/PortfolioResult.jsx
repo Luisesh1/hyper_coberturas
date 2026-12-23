@@ -28,19 +28,19 @@ const DISCLAIMER = 'Cálculo con precios pasados: no dice lo que pasará. El mar
  * resultado de la cuenta compartida (el resumen ya llega con la prueba; las curvas y las
  * operaciones se piden aparte porque pesan).
  */
-export function PortfolioResult({ experiment }) {
+export function PortfolioResult({ experiment, onFresh }) {
   const { status } = experiment;
   if (status === 'pending' || status === 'running') return <Progress experiment={experiment} />;
   if (status === 'failed') return <Failure experiment={experiment} />;
   if (status !== 'completed') return null;
-  return <CompletedOrWaiting experiment={experiment} />;
+  return <CompletedOrWaiting experiment={experiment} onFresh={onFresh} />;
 }
 
 /**
  * Terminada, pero el resumen puede no haber llegado (el aviso de «terminada» solo trae el
  * estado y su refresco pudo fallar): se puede volver a pedir la prueba desde aquí.
  */
-function CompletedOrWaiting({ experiment }) {
+function CompletedOrWaiting({ experiment, onFresh }) {
   const [fresh, setFresh] = useState(null);
   const [state, setState] = useState({ isLoading: false, error: null });
   const current = fresh?.id === experiment.id && portfolioResult(fresh) && !portfolioResult(experiment) ? fresh : experiment;
@@ -48,12 +48,15 @@ function CompletedOrWaiting({ experiment }) {
   const reload = useCallback(async () => {
     setState({ isLoading: true, error: null });
     try {
-      setFresh(await labApi.getExperiment(experiment.id));
+      const next = await labApi.getExperiment(experiment.id);
+      setFresh(next);
+      // Que la lista también lo tenga: si no, su tarjeta seguiría sin resultado.
+      onFresh?.(next);
       setState({ isLoading: false, error: null });
     } catch (error) {
       setState({ isLoading: false, error });
     }
-  }, [experiment.id]);
+  }, [experiment.id, onFresh]);
   if (summary) return <Completed experiment={current} summary={summary} />;
   return (
     <div className={ui.stack}>

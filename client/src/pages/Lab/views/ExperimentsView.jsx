@@ -138,7 +138,7 @@ export function ExperimentsView({ strategy, versions, experiments, decisions, on
                   {selected && (
                     <ExperimentDetail
                       key={selected.id} experiment={selected} versionName={versionName} versionExists={Boolean(versions.data?.some(({ id }) => id === selected.versionId))}
-                      decisions={decisions.items} onRelaunch={onRelaunch} onCancel={cancel} onDecide={setDeciding} onCreateVersion={createVersion}
+                      decisions={decisions.items} onRelaunch={onRelaunch} onCancel={cancel} onDecide={setDeciding} onCreateVersion={createVersion} onFresh={experiments.put}
                     />
                   )}
                 </>

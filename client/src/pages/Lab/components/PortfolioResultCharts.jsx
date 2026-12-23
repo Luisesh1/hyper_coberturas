@@ -2,7 +2,7 @@ import { useId, useState } from 'react';
 import { useMediaQuery } from '../../../hooks/useMediaQuery';
 import { usd } from '../lib/labFormat';
 import { wholeUsd } from '../lib/portfolio';
-import { spreadTicks, utcShortDay } from '../lib/portfolioResult';
+import { axisTicks, utcShortDay } from '../lib/portfolioResult';
 import ui from '../Lab.module.css';
 import styles from './PortfolioResult.module.css';
 
@@ -45,7 +45,7 @@ export function ValueChart({ chart }) {
     if (item.isAccount || !focused) return { style, opacity: item.isAccount ? 1 : 0.85 };
     return item.label === focused ? { style: { ...style, strokeWidth: 3 }, opacity: 1 } : { style, opacity: 0.18 };
   };
-  const ticks = spreadTicks([high, 0, low], y, 12);
+  const ticks = axisTicks(high, low, y, 12);
 
   return (
     <div className={ui.stack}>

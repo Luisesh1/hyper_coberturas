@@ -39,6 +39,9 @@ export function spreadTicks(values, y, gap = 12) {
   return values.reduce((kept, value) => (kept.some((other) => Math.abs(y(other) - y(value)) < gap) ? kept : [...kept, value]), []);
 }
 
+/** Las marcas del eje de dinero: el $0 (el capital inicial) primero, para que nunca sea el que se salta. */
+export const axisTicks = (high, low, y, gap = 12) => spreadTicks([0, high, low], y, gap);
+
 /**
  * Como mucho `max` puntos, en orden. Por tramo se quedan el más alto y el más bajo, para que
  * una caída o un pico no desaparezcan al recortar. El primero y el último, siempre.
