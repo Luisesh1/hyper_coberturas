@@ -56,4 +56,13 @@ describe('con qué se prueba', () => {
     expect(initialRunForm({ assetUniverse: ['*'] }).asset).toBe('BTC');
     expect(repeatConfig({ asset: 'BTC', repeat: true, stopLossPct: null, from: 1 })).toEqual({ asset: 'BTC', from: 1 });
   });
+  it('una cartera conserva sus activos, su capital y sus límites; los vacíos no van', () => {
+    expect(repeatConfig({
+      assets: ['BTC', 'ETH'], timeframe: '1d', from: 1, to: 2, sizingMode: 'usd', sizeUsd: 500, accountUsd: 5000, pctEquity: 10, leverage: 2,
+      marginMode: 'cross', stopLossPct: null, feeBps: 4.5, slippageBps: 2, maxOpenTrades: 2, maxRiskTrades: null, repeat: true,
+    })).toEqual({
+      assets: ['BTC', 'ETH'], timeframe: '1d', from: 1, to: 2, sizingMode: 'usd', sizeUsd: 500, accountUsd: 5000, pctEquity: 10, leverage: 2,
+      marginMode: 'cross', feeBps: 4.5, slippageBps: 2, maxOpenTrades: 2,
+    });
+  });
 });

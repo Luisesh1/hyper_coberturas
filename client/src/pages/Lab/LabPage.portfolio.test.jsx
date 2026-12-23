@@ -253,3 +253,20 @@ describe('carteras en la lista', () => {
     expect(item.textContent).toContain(`No se pudo combinar: ${message}`);
   });
 });
+
+describe('calcular de nuevo una cartera', () => {
+  it('vuelve a pedirla con kind portfolio, sus activos y límites, sin los vacíos y con repeat', async () => {
+    labApi.listExperiments.mockResolvedValue(page([completed]));
+    labApi.getExperiment.mockResolvedValue(completed);
+    renderLab('/laboratorio/7/experimentos?prueba=412');
+    await userEvent.click(await screen.findByRole('button', { name: 'Calcular de nuevo' }));
+    await waitFor(() => expect(labApi.createExperiment).toHaveBeenCalledOnce());
+    expect(labApi.createExperiment.mock.calls[0][0]).toEqual({
+      versionId: 41, kind: 'portfolio', hypothesis: completed.hypothesis, repeat: true,
+      config: {
+        assets: ['BTC', 'ETH', 'SOL'], timeframe: '4h', datasource: 'hyperliquid', from: completed.config.from, to: completed.config.to,
+        sizingMode: 'pct_equity', sizeUsd: 10000, pctEquity: 25, leverage: 3, marginMode: 'cross', feeBps: 4.5, slippageBps: 2, maxOpenTrades: 2, maxRiskTrades: 2,
+      },
+    });
+  });
+});
