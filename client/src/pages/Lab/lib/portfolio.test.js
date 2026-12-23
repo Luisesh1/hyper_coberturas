@@ -291,6 +291,15 @@ describe('el resultado de la prueba de ejemplo', () => {
     expect(unlimited[1].text).toBe('2 (sin límite)');
     expect(unlimited[5].text).toBe('No se puede calcular');
   });
+  it('liquidada (rev. 4): lo que se perdió como comisión de liquidación va junto a la liquidación', () => {
+    const at = Date.UTC(2026, 5, 3, 12);
+    const fee = sharedAccountRows({ ...summary, account: { ...summary.account, finalUsd: 0, liquidation: { time: at, fraction: 1, forfeitedUsd: 42.5 } } }, config)[3];
+    expect(fee).toMatchObject({ label: 'Liquidación', text: 'Sí, el 3 jun 2026', tone: 'down' });
+    expect(fee.note).toBe('Lo que quedaba en la cuenta, $42.50, se perdió como comisión de liquidación. Ya está descontado del resultado.');
+    // Tras un salto de precio no queda nada que perder: sin nota.
+    const gap = sharedAccountRows({ ...summary, account: { ...summary.account, finalUsd: 0, liquidation: { time: at, fraction: 0.833333, forfeitedUsd: 0 } } }, config)[3];
+    expect(gap.note).toBeUndefined();
+  });
   it('los avisos: el periodo común primero; los rechazos y la liquidación ya se dicen en otro sitio', () => {
     expect(portfolioNotices(summary)).toEqual([
       { id: 'period', tone: 'warn', text: 'Periodo común: del 15 mar al 23 mar 2026. SOL solo tiene datos desde el 2026-03-15: el combinado empieza ahí.' },

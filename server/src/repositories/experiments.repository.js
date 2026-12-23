@@ -673,16 +673,17 @@ async function savePortfolio(experimentId, { summary, detail, now = Date.now() }
 }
 
 /**
- * «Calcular de nuevo» sin repetir los tramos: una cartera terminada o fallida con todos
- * sus tramos terminados vuelve a 'running' sin combinado, para combinarla otra vez. false
- * si no es del usuario, no es una cartera, sigue en marcha o le falta algún tramo.
+ * «Calcular de nuevo» sin repetir los tramos: sustituye de una vez el resultado de una
+ * cartera terminada o fallida por uno ya calculado, si todos sus tramos siguen terminados
+ * y con su detalle. false si no (otro proceso la cambió): entonces no se toca nada.
  */
-async function reopenPortfolio(userId, experimentId) {
+async function replacePortfolio(experimentId, { summary, detail, now = Date.now() }) {
   const { rowCount } = await db.query(
-    `UPDATE experiments e SET status = 'running', portfolio_json = NULL, portfolio_detail_json = NULL, finished_at = NULL
-      WHERE e.user_id = $1 AND e.id = $2 AND e.kind = 'portfolio' AND e.status IN ('completed', 'failed')
-        AND NOT EXISTS (SELECT 1 FROM experiment_runs r WHERE r.experiment_id = e.id AND r.status <> 'completed')`,
-    [userId, experimentId]
+    `UPDATE experiments e SET portfolio_json = $2::jsonb, portfolio_detail_json = $3::jsonb, status = 'completed', finished_at = $4
+      WHERE e.id = $1 AND e.kind = 'portfolio' AND e.status IN ('completed', 'failed')
+        AND NOT EXISTS (SELECT 1 FROM experiment_runs r WHERE r.experiment_id = e.id
+          AND (r.status <> 'completed' OR r.operations_json IS NULL OR r.equity_json IS NULL))`,
+    [experimentId, toCleanJson(summary), toCleanJson(detail), now]
   );
   return rowCount === 1;
 }
@@ -743,7 +744,7 @@ module.exports = {
   getPortfolioDetail,
   getPortfolioInputs,
   listPortfoliosToCombine,
-  reopenPortfolio,
+  replacePortfolio,
   savePortfolio,
   findReusableRun,
   finishRun,

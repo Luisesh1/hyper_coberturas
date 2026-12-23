@@ -49,6 +49,28 @@ describe('PortfolioResult terminada', () => {
     ]);
   });
 
+  it('recombinada con otro resultado: vuelve a pedir las curvas y no enseña las viejas mientras llegan', async () => {
+    const chart = /^Del 15 mar 2026 al 23 mar 2026 la cuenta pasó/;
+    const page = (experiment) => <MemoryRouter><PortfolioResult experiment={experiment} /></MemoryRouter>;
+    const { rerender } = render(page(experimentFixture));
+    await screen.findByRole('img', { name: chart });
+    // Un aviso más de la misma prueba (mismo resultado): no se vuelve a pedir nada.
+    rerender(page(clone(experimentFixture)));
+    expect(labApi.getPortfolio).toHaveBeenCalledTimes(1);
+    // «Calcular de nuevo» la recombina: el servidor guarda otro finishedAt y otro resumen.
+    let answer;
+    labApi.getPortfolio.mockImplementationOnce(() => new Promise((resolve) => { answer = resolve; }));
+    const recombined = clone(experimentFixture);
+    recombined.finishedAt += 60_000;
+    recombined.portfolio.account.liquidation = { time: 1774000000000, fraction: 1, forfeitedUsd: 42.5 };
+    rerender(page(recombined));
+    await waitFor(() => expect(labApi.getPortfolio).toHaveBeenCalledTimes(2));
+    expect(screen.queryByRole('img', { name: chart })).toBeNull();
+    expect(screen.getByText('Cargando las curvas y las operaciones…')).toBeTruthy();
+    answer(clone(detailFixture));
+    expect(await screen.findByRole('img', { name: chart })).toBeTruthy();
+  });
+
   it('las señales: la barra se explica en texto y cada motivo lleva su número', () => {
     show();
     const signals = section('Qué pasó con las señales');
@@ -218,11 +240,21 @@ describe('PortfolioResult terminada', () => {
 
   it('liquidada: lo dice primero y en la cuenta compartida', () => {
     const liquidated = clone(experimentFixture);
-    liquidated.portfolio.account.liquidation = { time: 1774000000000 };
+    liquidated.portfolio.account.liquidation = { time: 1774000000000, fraction: 0.833333, forfeitedUsd: 0 };
     liquidated.portfolio.account.finalUsd = 0;
     show(liquidated);
     expect(screen.getByText(/^La cuenta se habría liquidado el 20 mar 2026\./)).toBeTruthy();
     expect(within(section('La cuenta compartida')).getByText('Liquidación').parentElement.textContent).toBe('LiquidaciónSí, el 20 mar 2026');
+  });
+
+  it('liquidada con comisión de liquidación (rev. 4): dice cuánto se perdió así', () => {
+    const liquidated = clone(experimentFixture);
+    liquidated.portfolio.account.liquidation = { time: 1774000000000, fraction: 1, forfeitedUsd: 42.5 };
+    liquidated.portfolio.account.finalUsd = 0;
+    show(liquidated);
+    const row = within(section('La cuenta compartida')).getByText('Liquidación').parentElement;
+    expect(row.textContent).toContain('Sí, el 20 mar 2026');
+    expect(row.textContent).toContain('Lo que quedaba en la cuenta, $42.50, se perdió como comisión de liquidación.');
   });
 
   it('sin operaciones: cada cifra dice por qué falta, sin romperse', async () => {
