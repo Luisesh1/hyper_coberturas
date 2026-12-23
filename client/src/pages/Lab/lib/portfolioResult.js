@@ -12,6 +12,8 @@ import { FILTERS } from './runView';
  */
 
 const isNumber = (value) => value !== null && value !== undefined && Number.isFinite(Number(value));
+/** «15 mar», en UTC como las marcas de la cuenta. */
+export const utcShortDay = (ms) => (ms ? new Date(Number(ms)).toLocaleDateString('es-MX', { day: 'numeric', month: 'short', timeZone: 'UTC' }) : '—');
 
 /**
  * Como mucho `max` puntos, en orden. Por tramo se quedan el más alto y el más bajo, para que
@@ -96,10 +98,12 @@ export function assetRows(summary) {
       runId: item.runId ?? null,
       result: signedUsd(item.netPnl),
       tone: toneOf(item.netPnl),
+      tradeCount: formatNumber(trades, 0),
+      winPct: trades && isNumber(item.winRate) ? `${formatNumber(item.winRate, 0)}%` : '—',
       trades: trades ? plural(trades, 'operación', 'operaciones') : 'Sin operaciones',
       wins: trades && isNumber(item.winRate) ? `${formatNumber(item.winRate, 0)}% ganadas` : null,
       rejected: refused ? `${plural(refused, 'entrada', 'entradas')} no se ${refused === 1 ? 'abrió' : 'abrieron'}` : null,
-      alone: !alone ? null : Number(alone.trades) ? `Sola: ${signedUsd(alone.netPnl)} en ${plural(alone.trades, 'operación', 'operaciones')}` : 'Sola: sin operaciones',
+      alone: !alone ? null : `Sola, con el mismo monto y sin límites ni margen compartido: ${Number(alone.trades) ? `${signedUsd(alone.netPnl)} en ${plural(alone.trades, 'operación', 'operaciones')}` : 'sin operaciones'}.`,
     };
   });
 }

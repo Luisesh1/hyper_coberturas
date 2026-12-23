@@ -3,7 +3,7 @@ import detailFixture from '../test/fixtures/portfolio-detail.json';
 import experimentFixture from '../test/fixtures/portfolio-experiment.json';
 import {
   assetRows, downsample, drawdownCaption, drawdownChart, exitReasonText, failureView, filterOperations, operationRows, referenceSize, runningView, signalBar,
-  valueChart,
+  utcShortDay, valueChart,
 } from './portfolioResult';
 
 const summary = experimentFixture.portfolio;
@@ -88,6 +88,13 @@ describe('«Desempeño: valor de la cuenta»', () => {
   });
 });
 
+describe('las fechas de las gráficas', () => {
+  it('en UTC, como los días del servidor', () => {
+    expect(utcShortDay(Date.UTC(2026, 2, 15))).toBe('15 mar');
+    expect(utcShortDay(null)).toBe('—');
+  });
+});
+
 describe('«Caídas desde el máximo»', () => {
   it('la profundidad hacia abajo, en dólares, con la más honda', () => {
     const chart = drawdownChart(detailFixture);
@@ -112,9 +119,10 @@ describe('«Aporte de cada activo»', () => {
       ['SOL', '−$177.92', 'down', '3 operaciones', '33% ganadas'],
     ]);
     expect(rows[2].rejected).toBe('1 entrada no se abrió');
+    expect(rows.map(({ tradeCount, winPct }) => `${tradeCount} ${winPct}`)).toEqual(['3 67%', '2 0%', '3 33%']);
     expect(rows[0].rejected).toBeNull();
     expect(rows[0].runId).toBe(9101);
-    expect(rows[0].alone).toBe('Sola: +$136.06 en 3 operaciones');
+    expect(rows[0].alone).toBe('Sola, con el mismo monto y sin límites ni margen compartido: +$136.06 en 3 operaciones.');
   });
   it('un activo sin operaciones y otro que lo aporta todo', () => {
     const only = clone(summary);
@@ -124,7 +132,7 @@ describe('«Aporte de cada activo»', () => {
     ];
     const rows = assetRows(only);
     expect(rows[0]).toMatchObject({ result: '+$500.00', tone: 'up', trades: '5 operaciones', wins: '100% ganadas' });
-    expect(rows[1]).toMatchObject({ result: '$0.00', tone: null, trades: 'Sin operaciones', wins: null, alone: 'Sola: sin operaciones' });
+    expect(rows[1]).toMatchObject({ result: '$0.00', tone: null, trades: 'Sin operaciones', wins: null, tradeCount: '0', winPct: '—', alone: 'Sola, con el mismo monto y sin límites ni margen compartido: sin operaciones.' });
   });
 });
 
