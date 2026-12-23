@@ -2,7 +2,7 @@ import { useMemo } from 'react';
 import { TIMEFRAMES } from '../../../config/timeframes';
 import { formatNumber } from '../../../utils/formatters';
 import ui from '../Lab.module.css';
-import { PORTFOLIO_ASSETS, candleLoad, cappedLeverage, entryExample, marginLoad, plainSentence, wholeUsd } from '../lib/portfolio';
+import { PORTFOLIO_ASSETS, readNumber, candleLoad, cappedLeverage, entryExample, marginLoad, plainSentence, wholeUsd } from '../lib/portfolio';
 import { AssetPicker, hyperliquidAssets } from './AssetPicker';
 import { Field } from './Field';
 import { CostFields, PeriodFields } from './RunConfigFields';
@@ -36,7 +36,7 @@ export function PortfolioForm({ form, onForm, portfolio, onPortfolio, catalog, e
   const setForm = (key) => (event) => onForm({ ...form, [key]: event.target.value });
   const isUsd = portfolio.sizingMode === 'usd';
   const example = entryExample(portfolio);
-  const risk = Number(portfolio.maxRiskTrades) || null;
+  const risk = readNumber(portfolio.maxRiskTrades) || null;
   const number = (key, label, props = {}) => (
     <Field label={label} error={errors[key]} hint={props.hint}>
       <input inputMode={props.integer ? 'numeric' : 'decimal'} value={portfolio[key]} onChange={set(key)} placeholder={props.placeholder} />
@@ -46,7 +46,7 @@ export function PortfolioForm({ form, onForm, portfolio, onPortfolio, catalog, e
     <div className={styles.steps}>
       <Step number={1} title="Activos">
         <AssetPicker value={portfolio.assets} onChange={(assets) => onPortfolio({ ...portfolio, assets })} catalog={catalog} suggested={suggested} error={errors.assets} />
-        <p className={ui.muted}>Si algún activo tiene datos desde más tarde, el resultado usa solo el periodo en que todos tienen y lo dice.</p>
+        <p className={ui.muted}>Si algún activo tiene datos desde más tarde, el resultado usa solo el periodo en que todos tienen datos, y lo dice.</p>
       </Step>
 
       <Step number={2} title="Periodo">
@@ -59,7 +59,9 @@ export function PortfolioForm({ form, onForm, portfolio, onPortfolio, catalog, e
       </Step>
 
       <Step number={3} title="Monto de la entrada">
-        <Segment label="Cómo se define el monto" options={MODES} value={portfolio.sizingMode} onChange={(sizingMode) => onPortfolio({ ...portfolio, sizingMode })} />
+        <div className={styles.wrapSegment}>
+          <Segment label="Cómo se define el monto" options={MODES} value={portfolio.sizingMode} onChange={(sizingMode) => onPortfolio({ ...portfolio, sizingMode })} />
+        </div>
         <div className={ui.fields}>
           {isUsd ? number('entryUsd', 'Por operación, USD') : number('pctEquity', 'Por operación, %')}
           {number('leverage', 'Apalancamiento')}
@@ -69,7 +71,7 @@ export function PortfolioForm({ form, onForm, portfolio, onPortfolio, catalog, e
             <p className={styles.fixed}>Cruzado</p>
           </div>
         </div>
-        <p className={styles.example} aria-live="polite">
+        <p className={styles.example}>
           {example
             ? <>Ejemplo de hoy: cada entrada sería de <strong>{wholeUsd(example.entryUsd)}</strong> y apartaría <strong>{wholeUsd(example.marginUsd)}</strong> de margen.</>
             : 'Escribe el monto, el apalancamiento y el capital para ver un ejemplo.'}
@@ -90,7 +92,7 @@ export function PortfolioForm({ form, onForm, portfolio, onPortfolio, catalog, e
         <ul className={styles.riskCards}>
           <li className={styles.atRisk}>
             <strong>En riesgo</strong>
-            <span>El stop todavía está del lado de la pérdida: si salta, pierdes. {risk ? `Ocupa uno de los ${risk} cupos.` : 'Ocupa un cupo, si pones un máximo.'}</span>
+            <span>El stop todavía está del lado de la pérdida: si salta, pierdes. {risk === 1 ? 'Ocupa el único cupo.' : risk ? `Ocupa uno de los ${risk} cupos.` : 'Ocupa un cupo, si pones un máximo.'} Sin stop loss, siempre cuenta como en riesgo.</span>
           </li>
           <li className={styles.protected}>
             <strong>Ya protegida</strong>
@@ -133,7 +135,7 @@ export function PortfolioSummary({ form, portfolio, catalog, missing = [] }) {
       <h3 id="portfolio-summary" className={ui.cardTitle}>Antes de lanzar</h3>
       <div className={styles.plain}>
         <span className={styles.kicker}>En pocas palabras</span>
-        <p aria-live="polite">{plainSentence(portfolio)}</p>
+        <p>{plainSentence(portfolio)}</p>
       </div>
       <div className={styles.block}>
         <span className={styles.kicker}>Se va a calcular</span>
@@ -168,12 +170,15 @@ export function PortfolioSummary({ form, portfolio, catalog, missing = [] }) {
         <li>Si el patrimonio cae bajo el margen de mantenimiento, la cuenta se da por liquidada y se muestra la fecha.</li>
         <li>Cálculo con precios pasados; aproxima el margen con cierres de vela.</li>
       </ul>
-      {missing.length > 0 && (
-        <div id={MISSING_ID} className={styles.missing}>
-          <strong>Para poder lanzar:</strong>
-          <ul>{missing.map((text) => <li key={text}>{text}</li>)}</ul>
-        </div>
-      )}
+      {/* Siempre montada: así se anuncia cuando cambia lo que falta, no cada letra. */}
+      <div aria-live="polite">
+        {missing.length > 0 ? (
+          <div id={MISSING_ID} className={styles.missing}>
+            <strong>Para poder lanzar:</strong>
+            <ul>{missing.map((text) => <li key={text}>{text}</li>)}</ul>
+          </div>
+        ) : <p className={ui.muted}>Todo listo para lanzar.</p>}
+      </div>
     </aside>
   );
 }

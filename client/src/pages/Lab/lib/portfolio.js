@@ -28,15 +28,36 @@ export function cleanPortfolioAsset(value) {
   return `${text.slice(0, at).toLowerCase()}:${cleanAsset(text.slice(at + 1))}`;
 }
 
-const number = (value) => (String(value ?? '').trim() === '' ? NaN : Number(value));
-const limit = (value) => (String(value ?? '').trim() === '' ? undefined : Number(value));
+/**
+ * Cómo se leen las cifras de una cartera (solo aquí: el formulario de un activo sigue como
+ * estaba). Se aceptan los símbolos que la propia pantalla escribe («$10,000», «25%», «3x»).
+ * La coma es decimal cuando no hay duda («2,5»: así escribe un teclado con coma); en un
+ * importe, «10,000» o «1,234,567.50» llevan separador de miles. Lo que no encaja (como
+ * «10.000,5») no es un número y el motivo dice el formato. Nunca Infinity.
+ */
+export const NUMBER_FORMAT = 'Escribe solo cifras, como 10000, 10,000 o 2.5';
+export function readNumber(value, { money = false } = {}) {
+  let text = String(value ?? '').replace(/\s+/g, '').replace(/^\$/, '').replace(/[%x×]$/i, '');
+  if (!/^-?[\d.,]+$/.test(text) || !/\d/.test(text)) return NaN;
+  if (text.includes(',')) {
+    if (money && /^-?\d{1,3}(,\d{3})+(\.\d+)?$/.test(text)) text = text.replace(/,/g, '');
+    else if (/^-?\d*,\d+$/.test(text)) text = text.replace(',', '.');
+    else return NaN;
+  }
+  if (!/^-?(\d+\.?\d*|\.\d+)$/.test(text)) return NaN;
+  const parsed = Number(text);
+  return Number.isFinite(parsed) ? parsed : NaN;
+}
+const isBlank = (value) => String(value ?? '').trim() === '';
+const number = (value, money = false) => (isBlank(value) ? NaN : readNumber(value, { money }));
+const limit = (value) => (isBlank(value) ? undefined : readNumber(value));
 /** «$10,000»: sin céntimos, para frases. */
 export const wholeUsd = (value) => `${value < 0 ? '−' : ''}$${formatNumber(Math.round(Math.abs(value)), 0)}`;
 
 /** El ejemplo de hoy: cuánto sería una entrada y cuánto margen apartaría. null si faltan datos. */
 export function entryExample({ sizingMode, pctEquity, entryUsd, capitalUsd, leverage }) {
-  const [capital, lev] = [number(capitalUsd), number(leverage)];
-  const entry = sizingMode === 'usd' ? number(entryUsd) : (capital * number(pctEquity)) / 100;
+  const [capital, lev] = [number(capitalUsd, true), number(leverage)];
+  const entry = sizingMode === 'usd' ? number(entryUsd, true) : (capital * number(pctEquity)) / 100;
   if (!(capital > 0) || !(lev >= 1) || !(entry > 0)) return null;
   return { entryUsd: entry, marginUsd: entry / lev, marginPct: (entry / lev / capital) * 100 };
 }
@@ -62,9 +83,9 @@ export function plainSentence(portfolio) {
   const count = portfolio.assets.length;
   if (count < PORTFOLIO_ASSETS.min) return 'Elige al menos 2 activos para armar la cartera.';
   const shown = (value, format) => (Number.isFinite(value) && value > 0 ? format(value) : '…');
-  const capital = shown(number(portfolio.capitalUsd), wholeUsd);
+  const capital = shown(number(portfolio.capitalUsd, true), wholeUsd);
   const entry = portfolio.sizingMode === 'usd'
-    ? `Cada entrada es de ${shown(number(portfolio.entryUsd), wholeUsd)}`
+    ? `Cada entrada es de ${shown(number(portfolio.entryUsd, true), wholeUsd)}`
     : `Cada entrada usa el ${shown(number(portfolio.pctEquity), (value) => `${formatNumber(value, 2)}%`)} de lo ya realizado`;
   const [open, risk] = [limit(portfolio.maxOpenTrades), limit(portfolio.maxRiskTrades)];
   const limits = open && risk ? `Nunca habrá más de ${plural(open, 'operación abierta', 'operaciones abiertas')} ni más de ${formatNumber(risk, 0)} en riesgo.`
@@ -75,19 +96,32 @@ export function plainSentence(portfolio) {
 }
 
 const INTEGER_LIMIT = 'Un número entero de 1 a 12, o vacío';
+// El máximo del servidor para el capital y para el monto fijo de cada entrada.
+const MAX_USD = 1e9;
+const MAX_USD_TEXT = 'Como mucho $1,000,000,000';
 const isLimit = (value) => value === undefined || (Number.isInteger(value) && value >= 1 && value <= PORTFOLIO_ASSETS.max);
 
 /** Motivos por campo; `range` si las velas no caben. */
 export function checkPortfolio(form, portfolio, now = Date.now()) {
-  const own = checkRunForm({
-    ...form, asset: '-', sizingMode: portfolio.sizingMode, sizeUsd: portfolio.entryUsd, pctEquity: portfolio.pctEquity, leverage: portfolio.leverage,
-  }, now);
+  // Las reglas de una prueba, sobre las cifras ya leídas; lo que no se entiende dice el formato.
+  const texts = {
+    sizeUsd: [portfolio.entryUsd, true], pctEquity: [portfolio.pctEquity], leverage: [portfolio.leverage],
+    feeBps: [form.feeBps], slippageBps: [form.slippageBps], stopLossPct: [form.stopLossPct], takeProfitPct: [form.takeProfitPct],
+  };
+  const read = Object.fromEntries(Object.entries(texts).map(([key, [text, money]]) => [key, isBlank(text) ? '' : readNumber(text, { money })]));
+  const canonical = Object.fromEntries(Object.entries(read).map(([key, value]) => [key, Number.isNaN(value) ? texts[key][0] : String(value)]));
+  const own = checkRunForm({ ...form, ...canonical, asset: '-', sizingMode: portfolio.sizingMode }, now);
+  for (const key of Object.keys(own)) if (Number.isNaN(read[key])) own[key] = NUMBER_FORMAT;
   const { sizeUsd, ...errors } = own;
   if (sizeUsd) errors.entryUsd = sizeUsd;
+  else if (portfolio.sizingMode === 'usd' && read.sizeUsd > MAX_USD) errors.entryUsd = MAX_USD_TEXT;
   const count = portfolio.assets.length;
   if (count < PORTFOLIO_ASSETS.min) errors.assets = 'Elige al menos 2 activos';
   else if (count > PORTFOLIO_ASSETS.max) errors.assets = 'Como mucho 12 activos';
-  if (!(number(portfolio.capitalUsd) >= 1)) errors.capitalUsd = 'Escribe un importe de 1 dólar o más';
+  const capital = number(portfolio.capitalUsd, true);
+  if (!isBlank(portfolio.capitalUsd) && Number.isNaN(capital)) errors.capitalUsd = NUMBER_FORMAT;
+  else if (!(capital >= 1)) errors.capitalUsd = 'Escribe un importe de 1 dólar o más';
+  else if (capital > MAX_USD) errors.capitalUsd = MAX_USD_TEXT;
   const [open, risk] = [limit(portfolio.maxOpenTrades), limit(portfolio.maxRiskTrades)];
   if (!isLimit(open)) errors.maxOpenTrades = INTEGER_LIMIT;
   if (!isLimit(risk)) errors.maxRiskTrades = INTEGER_LIMIT;
@@ -100,7 +134,7 @@ export function checkPortfolio(form, portfolio, now = Date.now()) {
   return errors;
 }
 
-const optional = (value) => (String(value ?? '').trim() === '' ? undefined : Number(value));
+const optional = (value) => (isBlank(value) ? undefined : readNumber(value));
 const defined = (object) => Object.fromEntries(Object.entries(object).filter(([, value]) => value !== undefined));
 
 /** `config` de una cartera. En % el capital va en sizeUsd, como en una prueba suelta; con valor fijo, en accountUsd. */
@@ -110,10 +144,10 @@ export function toPortfolioConfig(form, portfolio, now = Date.now()) {
     assets: portfolio.assets, timeframe: form.timeframe, ...periodOf(form, now),
     sizingMode: portfolio.sizingMode,
     ...(isUsd
-      ? { sizeUsd: Number(portfolio.entryUsd), accountUsd: Number(portfolio.capitalUsd) }
-      : { pctEquity: Number(portfolio.pctEquity), sizeUsd: Number(portfolio.capitalUsd) }),
-    leverage: Number(portfolio.leverage), marginMode: 'cross',
-    feeBps: Number(form.feeBps), slippageBps: Number(form.slippageBps),
+      ? { sizeUsd: number(portfolio.entryUsd, true), accountUsd: number(portfolio.capitalUsd, true) }
+      : { pctEquity: number(portfolio.pctEquity), sizeUsd: number(portfolio.capitalUsd, true) }),
+    leverage: number(portfolio.leverage), marginMode: 'cross',
+    feeBps: number(form.feeBps), slippageBps: number(form.slippageBps),
     stopLossPct: optional(form.stopLossPct), takeProfitPct: optional(form.takeProfitPct),
     maxOpenTrades: limit(portfolio.maxOpenTrades), maxRiskTrades: limit(portfolio.maxRiskTrades),
   });

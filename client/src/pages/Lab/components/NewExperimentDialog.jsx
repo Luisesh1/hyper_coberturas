@@ -50,8 +50,8 @@ export function NewExperimentDialog({ strategy, versions, source: initialSource,
   const [error, setError] = useState(null);
   const [isSending, setIsSending] = useState(false);
   const [kind, setKind] = useState('single');
-  // Se empieza con el activo de siempre ya elegido: falta uno más.
-  const [portfolio, setPortfolio] = useState(() => ({ ...blankPortfolio(), assets: form.asset?.trim() ? [cleanPortfolioAsset(form.asset)] : [] }));
+  // Se empieza con el activo de siempre ya elegido (si es de Hyperliquid): falta uno más.
+  const [portfolio, setPortfolio] = useState(() => ({ ...blankPortfolio(), assets: form.asset?.trim() && form.datasource === 'hyperliquid' ? [cleanPortfolioAsset(form.asset)] : [] }));
   const isNarrow = useMediaQuery('(max-width: 640px)');
   const [sweep, setSweep] = useState(null); // el formulario de blankSweep, o null hasta saber los parámetros
   const [windows, setWindows] = useState('4');
