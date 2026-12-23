@@ -1,6 +1,6 @@
 import { formatNumber } from '../../../utils/formatters';
 import { formatSpan, plural, signedUsd } from './labFormat';
-import { candlesIn, checkRunForm, periodOf } from './runConfig';
+import { candlesIn, checkRunForm, cleanAsset, periodOf } from './runConfig';
 import { METRICS, describeReason, readMetric } from './runView';
 
 /**
@@ -19,6 +19,14 @@ export const blankPortfolio = () => ({
   assets: [], sizingMode: 'pct_equity', pctEquity: '25', entryUsd: '250', capitalUsd: '10000', leverage: '3',
   maxOpenTrades: '', maxRiskTrades: '',
 });
+
+/** Como en una prueba suelta («btc» es BTC), salvo el mercado de un `dex:ACTIVO`, que va en minúsculas. */
+export function cleanPortfolioAsset(value) {
+  const text = String(value).trim();
+  const at = text.indexOf(':');
+  if (at <= 0) return cleanAsset(text);
+  return `${text.slice(0, at).toLowerCase()}:${cleanAsset(text.slice(at + 1))}`;
+}
 
 const number = (value) => (String(value ?? '').trim() === '' ? NaN : Number(value));
 const limit = (value) => (String(value ?? '').trim() === '' ? undefined : Number(value));
@@ -294,4 +302,12 @@ export function portfolioNotices(summary) {
     notices.push({ id: `${code}-${index}`, tone: code === 'approximate' || code === 'leverage_capped' ? 'warn' : 'info', text: message });
   });
   return notices;
+}
+
+/** Los activos que no admiten el apalancamiento elegido: allí se usa su máximo. `known`: Map símbolo → { maxLeverage }. */
+export function cappedLeverage(assets, leverage, known) {
+  const wanted = Number(leverage);
+  if (!Number.isFinite(wanted)) return [];
+  return assets.map((asset) => ({ asset, maxLeverage: Number(known.get(asset)?.maxLeverage) }))
+    .filter(({ maxLeverage }) => Number.isFinite(maxLeverage) && maxLeverage > 0 && wanted > maxLeverage);
 }

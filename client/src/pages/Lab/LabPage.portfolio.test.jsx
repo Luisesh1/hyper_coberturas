@@ -1,0 +1,186 @@
+import { screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { answerDefaults, experiment, renderLab } from './test/mocks';
+
+const api = vi.hoisted(() => {
+  const fns = (...names) => Object.fromEntries(names.map((name) => [name, vi.fn()]));
+  return {
+    strategiesApi: fns('list', 'getById', 'create', 'update', 'remove', 'validateDraft', 'listVersions', 'saveVersion', 'getVersion', 'diffVersions'),
+    indicatorsApi: fns('list', 'create', 'update', 'remove'),
+    botsApi: fns('list', 'getById', 'getRuns', 'getConfig'),
+    labApi: fns('listExperiments', 'getExperiment', 'createExperiment', 'cancelExperiment', 'getRun', 'getPortfolio', 'compareRuns', 'listDecisions', 'recordDecision', 'getSweepParams', 'createVersionFromRun', 'getGates', 'getPolicy', 'listShadows', 'listLiveRequests'),
+    backtestingApi: fns('simulate'),
+    marketApi: fns('getCandles', 'getCatalog'),
+  };
+});
+const trading = vi.hoisted(() => ({ listeners: new Set(), addNotification: vi.fn(), accounts: [] }));
+vi.mock('../../services/api', () => api);
+vi.mock('../../context/TradingContext', () => ({
+  useTradingContext: () => ({
+    ...trading, wsReady: true, isLoadingAccounts: false, accountsError: '', refreshAccounts: vi.fn(), lastBotEvent: null, defaultAccountId: null,
+    addWsListener: trading.add,
+  }),
+}));
+trading.add = (fn) => { trading.listeners.add(fn); return () => trading.listeners.delete(fn); };
+vi.mock('../../components/shared/CodeEditor', () => ({
+  CodeEditor: ({ label, value, onChange }) => <textarea aria-label={label} value={value} onChange={(event) => onChange?.(event.target.value)} />,
+}));
+vi.mock('../../components/Backtesting/BacktestChartPanel', () => ({ default: () => <div data-testid="chart" /> }));
+
+const { labApi, marketApi } = api;
+const HOUR = 3_600_000;
+const CATALOG = {
+  categories: [],
+  assets: [
+    { symbol: 'BTC', name: 'Bitcoin', datasource: 'hyperliquid', category: 'crypto_perp', maxLeverage: 40 },
+    { symbol: 'ETH', name: 'Ethereum', datasource: 'hyperliquid', category: 'crypto_perp', maxLeverage: 25 },
+    { symbol: 'ADA', name: 'Cardano', datasource: 'hyperliquid', category: 'crypto_perp', maxLeverage: 10 },
+    { symbol: 'BTCUSDT', name: 'Bitcoin/USDT', datasource: 'binance', category: 'crypto_spot' },
+  ],
+};
+const dialog = () => within(screen.getByRole('dialog'));
+const launchButton = () => dialog().getByRole('button', { name: /^Lanzar prueba de cartera$|^Reintentar$/ });
+const type = async (label, text) => {
+  const input = dialog().getByLabelText(label, { exact: false });
+  await userEvent.clear(input);
+  if (text) await userEvent.type(input, text);
+};
+
+beforeEach(() => {
+  Object.values(api).forEach((group) => Object.values(group).forEach((fn) => fn.mockReset()));
+  trading.addNotification.mockClear();
+  localStorage.clear();
+  answerDefaults(api);
+  marketApi.getCatalog.mockResolvedValue(CATALOG);
+  labApi.createExperiment.mockImplementation(async (payload) => experiment(60, { kind: payload.kind, status: 'pending', config: payload.config, runs: [], portfolio: null }));
+});
+
+async function openPortfolio() {
+  renderLab('/laboratorio/7/experimentos');
+  await userEvent.click(await screen.findByRole('button', { name: 'Nueva prueba' }));
+  expect(dialog().getByRole('button', { name: 'Un activo' }).getAttribute('aria-pressed')).toBe('true');
+  await userEvent.click(dialog().getByRole('button', { name: 'Varios activos (cartera)' }));
+  await dialog().findByRole('button', { name: /ETH/ });
+}
+
+describe('nueva prueba de cartera', () => {
+  it('«Un activo» sigue siendo lo de siempre y no pide el catálogo', async () => {
+    renderLab('/laboratorio/7/experimentos');
+    await userEvent.click(await screen.findByRole('button', { name: 'Nueva prueba' }));
+    expect(dialog().getByRole('group', { name: 'Qué tipo de prueba' })).toBeTruthy();
+    expect(dialog().getByLabelText('Activo')).toBeTruthy();
+    expect(dialog().getByRole('button', { name: 'Probar' })).toBeTruthy();
+    expect(dialog().queryByText('Antes de lanzar')).toBeNull();
+    expect(marketApi.getCatalog).not.toHaveBeenCalled();
+  });
+
+  it('en pasos numerados, elige activos y lanza el cuerpo exacto del contrato', async () => {
+    await openPortfolio();
+    for (const title of ['Activos', 'Periodo', 'Monto de la entrada', 'Límites', 'Costes']) expect(dialog().getByRole('heading', { name: title })).toBeTruthy();
+    // El activo de la estrategia ya viene elegido: falta otro, y no se puede lanzar todavía.
+    expect(dialog().getByRole('button', { name: /BTC/ }).getAttribute('aria-pressed')).toBe('true');
+    expect(launchButton().disabled).toBe(true);
+    expect(dialog().getByText('Para poder lanzar:')).toBeTruthy();
+    expect(dialog().getByText('Activos: Elige al menos 2 activos')).toBeTruthy();
+    expect(dialog().getByText('Elige al menos 2 activos para armar la cartera.')).toBeTruthy();
+
+    await userEvent.click(dialog().getByRole('button', { name: /ETH/ }));
+    // Un mercado dex: no está en el catálogo: se escribe y se elige. Su prefijo va en minúsculas.
+    await userEvent.type(dialog().getByLabelText('Buscar en Hyperliquid'), 'xyz:sp500');
+    await userEvent.click(dialog().getByRole('button', { name: /xyz:SP500/ }));
+    expect(dialog().getByText(/3 elegidos · de 2 a 12/)).toBeTruthy();
+
+    await type('Abiertas a la vez, como máximo', '2');
+    await type('En riesgo a la vez, como máximo', '1');
+    expect(dialog().getByText('Ejemplo de hoy:', { exact: false }).textContent).toBe('Ejemplo de hoy: cada entrada sería de $2,500 y apartaría $833 de margen.');
+    expect(dialog().getByText(/^La estrategia operará/).textContent)
+      .toBe('La estrategia operará 3 activos con una sola cuenta de $10,000. Cada entrada usa el 25% de lo ya realizado, con 3x. Nunca habrá más de 2 operaciones abiertas ni más de 1 en riesgo.');
+    expect(dialog().getByText('Cruzado')).toBeTruthy();
+    expect(dialog().getByText(/Ocupa uno de los 1 cupos/)).toBeTruthy();
+    expect(launchButton().disabled).toBe(false);
+
+    await userEvent.click(launchButton());
+    await waitFor(() => expect(labApi.createExperiment).toHaveBeenCalledOnce());
+    const body = labApi.createExperiment.mock.calls[0][0];
+    expect(body).toEqual({
+      versionId: 42, kind: 'portfolio',
+      config: {
+        assets: ['BTC', 'ETH', 'xyz:SP500'], timeframe: '1h', from: expect.any(Number), to: expect.any(Number),
+        sizingMode: 'pct_equity', pctEquity: 25, sizeUsd: 10_000, leverage: 3, marginMode: 'cross', feeBps: 4.5, slippageBps: 2,
+        maxOpenTrades: 2, maxRiskTrades: 1,
+      },
+    });
+    expect(body.config.to - body.config.from).toBe(1000 * HOUR);
+  });
+
+  it('con valor fijo: el ejemplo, la frase y el cuerpo cambian; el capital va en accountUsd', async () => {
+    await openPortfolio();
+    await userEvent.click(dialog().getByRole('button', { name: /ETH/ }));
+    await userEvent.click(dialog().getByRole('button', { name: 'Valor fijo (USD)' }));
+    await type('Por operación, USD', '600');
+    await type('Apalancamiento', '2');
+    await type('Capital inicial, USD', '5000');
+    expect(dialog().getByText('Ejemplo de hoy:', { exact: false }).textContent).toBe('Ejemplo de hoy: cada entrada sería de $600 y apartaría $300 de margen.');
+    expect(dialog().getByText(/^La estrategia operará/).textContent)
+      .toBe('La estrategia operará 2 activos con una sola cuenta de $5,000. Cada entrada es de $600, con 2x. Sin más límite que el margen y una posición por activo.');
+    expect(dialog().getByText('6% de la cuenta')).toBeTruthy(); // margen por entrada
+    expect(dialog().getByText('12% de la cuenta')).toBeTruthy(); // con los dos abiertos
+    await userEvent.click(launchButton());
+    await waitFor(() => expect(labApi.createExperiment).toHaveBeenCalledOnce());
+    const { config } = labApi.createExperiment.mock.calls[0][0];
+    expect(config).toMatchObject({ assets: ['BTC', 'ETH'], sizingMode: 'usd', sizeUsd: 600, accountUsd: 5000, leverage: 2, marginMode: 'cross' });
+    expect(config).not.toHaveProperty('pctEquity');
+    expect(config).not.toHaveProperty('maxOpenTrades');
+    expect(config).not.toHaveProperty('maxRiskTrades');
+  });
+
+  it('valida junto a cada campo, en español llano, y no deja lanzar hasta que todo vale', async () => {
+    await openPortfolio();
+    await userEvent.click(dialog().getByRole('button', { name: /ETH/ }));
+    await type('Abiertas a la vez, como máximo', '1');
+    await type('En riesgo a la vez, como máximo', '2');
+    const risk = dialog().getByLabelText('En riesgo a la vez, como máximo', { exact: false });
+    expect(risk.getAttribute('aria-invalid')).toBe('true');
+    expect(dialog().getAllByText('No puede ser mayor que las abiertas').length).toBeGreaterThan(0);
+    expect(launchButton().disabled).toBe(true);
+    expect(launchButton().getAttribute('aria-describedby')).toBeTruthy();
+    await type('En riesgo a la vez, como máximo', '1');
+    await type('Apalancamiento', '0');
+    expect(dialog().getByText('Apalancamiento: Entre 1 y 100')).toBeTruthy();
+    expect(launchButton().disabled).toBe(true);
+    // El apalancamiento que un activo no admite se avisa antes: allí se usará su máximo.
+    await type('Apalancamiento', '30');
+    expect(dialog().getByText('ETH admite hasta 25x: en ese activo se usará su máximo.')).toBeTruthy();
+    expect(launchButton().disabled).toBe(false);
+  });
+
+  it('más velas que el máximo: lo dice con lo que cabe', async () => {
+    await openPortfolio();
+    for (const name of [/ETH/, /SOL/, /HYPE/, /XRP/, /DOGE/]) await userEvent.click(dialog().getByRole('button', { name }));
+    await userEvent.selectOptions(dialog().getByRole('combobox', { name: /^Periodo/ }), 'max');
+    expect(dialog().getByText('27,900 de 20,000')).toBeTruthy();
+    expect(dialog().getAllByText(/La cartera suma 27,900 velas \(6 activos × 4,650\) y el máximo es 20,000/).length).toBeGreaterThan(0);
+    expect(launchButton().disabled).toBe(true);
+  });
+
+  it('los motivos del servidor van junto a su campo, con el activo que falla', async () => {
+    labApi.createExperiment.mockRejectedValueOnce(Object.assign(new Error('Datos no válidos'), {
+      code: 'VALIDATION_ERROR', details: { fields: [{ field: 'config.assets.1', message: 'no es un activo válido' }] },
+    }));
+    await openPortfolio();
+    await userEvent.type(dialog().getByLabelText('Buscar en Hyperliquid'), 'xyz:FOO');
+    await userEvent.click(dialog().getByRole('button', { name: /xyz:FOO/ }));
+    await userEvent.click(launchButton());
+    expect(await dialog().findByText(/xyz:FOO: no es un activo válido/)).toBeTruthy();
+    expect(dialog().getByText('Revisa los datos marcados.')).toBeTruthy();
+  });
+
+  it('un error sin campo (activo que no existe) se lee en el diálogo', async () => {
+    labApi.createExperiment.mockRejectedValueOnce(Object.assign(new Error('ETHX no está en Hyperliquid. ¿Querías decir ETH?'), { code: 'VALIDATION_ERROR', details: {} }));
+    await openPortfolio();
+    await userEvent.click(dialog().getByRole('button', { name: /ETH/ }));
+    await userEvent.click(launchButton());
+    expect(await dialog().findByText(/ETHX no está en Hyperliquid\. ¿Querías decir ETH\?/)).toBeTruthy();
+  });
+});

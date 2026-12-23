@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import experimentFixture from '../test/fixtures/portfolio-experiment.json';
 import {
-  accountCells, blankPortfolio, candleLoad, checkPortfolio, describePortfolioConfig, describeSignals, entryExample, extremeCells, marginLoad, plainSentence,
+  accountCells, blankPortfolio, cappedLeverage, cleanPortfolioAsset, candleLoad, checkPortfolio, describePortfolioConfig, describeSignals, entryExample, extremeCells, marginLoad, plainSentence,
   portfolioNotices, portfolioProgress, resultSentence, sharedAccountRows, signalParts, toPortfolioConfig, winsOf,
 } from './portfolio';
 
@@ -43,6 +43,24 @@ describe('antes de lanzar', () => {
   });
   it('las velas: las del periodo por cada activo, contra el máximo', () => {
     expect(candleLoad(form, four, NOW)).toEqual({ candles: 4000, max: 20_000, perAsset: 1000 });
+  });
+});
+
+describe('el nombre de un activo', () => {
+  it('como en una prueba suelta, con el mercado de un dex en minúsculas', () => {
+    expect(cleanPortfolioAsset(' btc ')).toBe('BTC');
+    expect(cleanPortfolioAsset('kPEPE')).toBe('kPEPE');
+    expect(cleanPortfolioAsset('xyz:sp500')).toBe('xyz:SP500');
+    expect(cleanPortfolioAsset('XYZ:SP500')).toBe('xyz:SP500');
+  });
+});
+
+describe('el apalancamiento de cada activo', () => {
+  it('los que no admiten el elegido, con su máximo; los que no se conocen no cuentan', () => {
+    const known = new Map([['BTC', { maxLeverage: 40 }], ['ADA', { maxLeverage: 10 }], ['ETH', {}]]);
+    expect(cappedLeverage(['BTC', 'ADA', 'ETH', 'xyz:SP500'], '20', known)).toEqual([{ asset: 'ADA', maxLeverage: 10 }]);
+    expect(cappedLeverage(['BTC', 'ADA'], '3', known)).toEqual([]);
+    expect(cappedLeverage(['BTC'], '', known)).toEqual([]);
   });
 });
 
