@@ -3,9 +3,10 @@ import { TIMEFRAMES } from '../../../config/timeframes';
 import { formatNumber } from '../../../utils/formatters';
 import ui from '../Lab.module.css';
 import { PORTFOLIO_ASSETS, readNumber, candleLoad, cappedLeverage, entryExample, marginLoad, plainSentence, wholeUsd } from '../lib/portfolio';
+import { sourceOf } from '../lib/runConfig';
 import { AssetPicker, hyperliquidAssets } from './AssetPicker';
 import { Field } from './Field';
-import { CostFields, PeriodFields } from './RunConfigFields';
+import { CostFields, PeriodFields, SourceField } from './RunConfigFields';
 import { Segment } from './Segment';
 import styles from './Portfolio.module.css';
 
@@ -35,6 +36,7 @@ export function PortfolioForm({ form, onForm, portfolio, onPortfolio, catalog, e
   const set = (key) => (event) => onPortfolio({ ...portfolio, [key]: event.target.value });
   const setForm = (key) => (event) => onForm({ ...form, [key]: event.target.value });
   const isUsd = portfolio.sizingMode === 'usd';
+  const datasource = sourceOf(form);
   const example = entryExample(portfolio);
   const risk = readNumber(portfolio.maxRiskTrades) || null;
   const number = (key, label, props = {}) => (
@@ -45,7 +47,12 @@ export function PortfolioForm({ form, onForm, portfolio, onPortfolio, catalog, e
   return (
     <div className={styles.steps}>
       <Step number={1} title="Activos">
-        <AssetPicker value={portfolio.assets} onChange={(assets) => onPortfolio({ ...portfolio, assets })} catalog={catalog} suggested={suggested} error={errors.assets} />
+        {/* Cada fuente nombra los activos a su manera: al cambiarla, los elegidos ya no valen. */}
+        <SourceField
+          value={datasource} error={errors.datasource}
+          onChange={(value) => { if (value === datasource) return; onForm({ ...form, datasource: value }); onPortfolio({ ...portfolio, assets: [] }); }}
+        />
+        <AssetPicker value={portfolio.assets} onChange={(assets) => onPortfolio({ ...portfolio, assets })} catalog={catalog} suggested={suggested} error={errors.assets} datasource={datasource} />
         <p className={ui.muted}>Si algún activo tiene datos desde más tarde, el resultado usa solo el periodo en que todos tienen datos, y lo dice.</p>
       </Step>
 
@@ -127,7 +134,9 @@ export function PortfolioSummary({ form, portfolio, catalog, missing = [] }) {
   const example = entryExample(portfolio);
   const load = marginLoad(portfolio);
   const { candles, max } = candleLoad(form, portfolio);
-  const known = useMemo(() => hyperliquidAssets(catalog?.data), [catalog?.data]);
+  // El tope de apalancamiento es el de Hyperliquid: con otra fuente no hay con qué compararlo aquí.
+  const isOwn = sourceOf(form) === 'hyperliquid';
+  const known = useMemo(() => (isOwn ? hyperliquidAssets(catalog?.data) : new Map()), [catalog?.data, isOwn]);
   const capped = cappedLeverage(portfolio.assets, portfolio.leverage, known);
   const isOver = candles > max;
   return (

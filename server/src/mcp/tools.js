@@ -54,7 +54,9 @@ const idempotencyKey = z.string().regex(/^[\w.:-]{1,100}$/, 'debe tener de 1 a 1
   .describe('Una distinta por prueba. Repetir la misma petición con la misma clave devuelve el experimento ya creado.');
 /** El periodo y el tamaño de una prueba, de run_experiment y run_sweep. */
 const experimentConfig = z.strictObject({
-  asset: z.string().max(40).optional().describe('Como en Hyperliquid, por ejemplo BTC. En una cartera, usa assets.'),
+  asset: z.string().max(40).optional().describe('Como lo nombra la fuente: BTC en hyperliquid, BTCUSDT en binance, BTC-USD o ^NDX en yahoo. En una cartera, usa assets.'),
+  datasource: z.enum(['hyperliquid', 'binance', 'yahoo']).optional()
+    .describe('De dónde salen las velas; por defecto, hyperliquid. Si a la fuente le falta historia del periodo y el mismo par está en otra con más, se usa esa y metrics.coverage.source lo dice. Solo una prueba con velas de hyperliquid sirve para pasar a sombra o a real.'),
   assets: z.array(z.string().max(40)).max(12).optional()
     .describe('Cartera: de 2 a 12 activos que opera la misma estrategia con UNA cuenta cross compartida (una posición por activo a la vez). get_experiment da el resultado combinado en portfolio.'),
   accountUsd: z.number().optional().describe('Cartera con sizingMode usd: capital inicial de la cuenta (sizeUsd es entonces el valor fijo de cada entrada).'),
@@ -645,7 +647,7 @@ const TOOLS = {
   },
   run_experiment: {
     title: 'Probar una versión', scope: 'research', hints: { ...WRITE, idempotentHint: true }, audited: true,
-    description: 'Pone en cola una prueba de una versión con velas históricas de Hyperliquid. Con config.assets (2 a 12) es una cartera: la misma estrategia en varios activos con una sola cuenta cross; cuenta como una prueba. Devuelve enlaces para que la persona la vea en el Laboratorio y en la gráfica.',
+    description: 'Pone en cola una prueba de una versión con velas históricas (de Hyperliquid, o de la fuente de config.datasource). Con config.assets (2 a 12) es una cartera: la misma estrategia en varios activos con una sola cuenta cross; cuenta como una prueba. Devuelve enlaces para que la persona la vea en el Laboratorio y en la gráfica.',
     input: z.strictObject({
       versionId: id('La versión que se prueba.'),
       idempotencyKey,

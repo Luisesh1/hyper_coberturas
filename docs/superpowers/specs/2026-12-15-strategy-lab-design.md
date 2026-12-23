@@ -199,8 +199,14 @@ del diseño.
 - La cola vive en Postgres. El servidor reclama trabajos con
   `FOR UPDATE SKIP LOCKED` y una reserva temporal renovable: tras un reinicio,
   el trabajo se recupera hasta 3 intentos. Se puede cancelar.
-- Los experimentos usan solo velas de Hyperliquid, porque es donde operará el
-  bot. Otras fuentes quedan para simulaciones en la gráfica.
+- **Fuente de las velas (pedido del usuario, 2026-12-23):** un experimento usa
+  la fuente que se elija (Hyperliquid por defecto, Binance o Yahoo), también en
+  una cartera. Si a la fuente pedida le falta historia del periodo, se usa el
+  mismo par en la fuente que menos velas deje sin evaluar. Que es el mismo par
+  se comprueba comparando sus últimos cierres diarios, no por el nombre. El
+  resultado dice con qué fuente se calculó (`coverage.source`). Solo una prueba
+  con velas de Hyperliquid vale para pasar a sombra o a real, porque es donde
+  operará el bot. Un corte de la fuente no cambia de fuente: se reintenta.
 - Reparto por turnos entre usuarios. Límites iniciales configurables: 20
   experimentos pendientes por usuario, 200 combinaciones por barrido, 20.000
   velas por prueba y 2 trabajos simultáneos en total, más un hueco reservado para

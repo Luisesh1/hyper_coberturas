@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import experimentFixture from '../test/fixtures/portfolio-experiment.json';
 import {
   accountCells, blankPortfolio, cappedLeverage, cleanPortfolioAsset, readNumber, NUMBER_FORMAT, candleLoad, checkPortfolio, describePortfolioConfig, describeSignals, entryExample, extremeCells, marginLoad, plainSentence,
-  portfolioNotices, portfolioProgress, resultSentence, sharedAccountRows, signalParts, toPortfolioConfig, winsOf,
+  portfolioNotices, portfolioProgress, resultSentence, sharedAccountRows, signalParts, sourceNotices, toPortfolioConfig, winsOf,
 } from './portfolio';
 
 const NOW = 1_800_000_000_000;
@@ -306,5 +306,17 @@ describe('el resultado de la prueba de ejemplo', () => {
     ]);
     const approx = { ...summary, notices: [{ code: 'approximate', message: 'Esta estrategia decide según su tamaño: el combinado es aproximado.' }], coverage: [] };
     expect(portfolioNotices(approx)).toEqual([{ id: 'approximate-0', tone: 'warn', text: 'Esta estrategia decide según su tamaño: el combinado es aproximado.' }]);
+  });
+});
+
+describe('velas de otra fuente en una cartera', () => {
+  it('dice qué activos se calcularon con el mismo par de otra fuente, y calla si ninguno', () => {
+    const leg = (asset, source) => ({ config: { asset, datasource: 'hyperliquid' }, coverage: { missingCandles: 0, ...(source && { source: { ...source, requested: { datasource: 'hyperliquid', asset }, requestedMissing: 9 } }) } });
+    expect(sourceNotices([leg('HYPE'), leg('SOL')])).toEqual([]);
+    expect(sourceNotices(undefined)).toEqual([]);
+    expect(sourceNotices([leg('BTC', { datasource: 'binance', asset: 'BTCUSDT' }), leg('HYPE'), leg('ETH', { datasource: 'yahoo', asset: 'ETH-USD' })])).toEqual([{
+      id: 'source', tone: 'warn',
+      text: 'A Hyperliquid le faltaba historia del periodo en 2 activos, y se usaron las velas del mismo par en otra fuente: BTC (BTCUSDT en Binance Spot), ETH (ETH-USD en Yahoo). Ábrelo abajo para ver el detalle.',
+    }]);
   });
 });

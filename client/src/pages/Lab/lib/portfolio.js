@@ -1,7 +1,7 @@
 import { formatNumber } from '../../../utils/formatters';
 import { formatSpan, plural, signedUsd, usd } from './labFormat';
-import { candlesIn, checkRunForm, cleanAsset, periodOf } from './runConfig';
-import { METRICS, describeReason, readMetric } from './runView';
+import { SOURCE_LABELS, candlesIn, checkRunForm, cleanAsset, periodOf, sourceField } from './runConfig';
+import { METRICS, describeReason, readMetric, usedSource } from './runView';
 
 /**
  * Una cartera: la misma estrategia en varios activos con una sola cuenta. Lo que se
@@ -154,7 +154,7 @@ const defined = (object) => Object.fromEntries(Object.entries(object).filter(([,
 export function toPortfolioConfig(form, portfolio, now = Date.now()) {
   const isUsd = portfolio.sizingMode === 'usd';
   return defined({
-    assets: portfolio.assets, timeframe: form.timeframe, ...periodOf(form, now),
+    assets: portfolio.assets, timeframe: form.timeframe, ...sourceField(form), ...periodOf(form, now),
     sizingMode: portfolio.sizingMode,
     ...(isUsd
       ? { sizeUsd: number(portfolio.entryUsd, true), accountUsd: number(portfolio.capitalUsd, true) }
@@ -344,6 +344,22 @@ export function sharedAccountRows(summary, config = {}) {
     { label: `Suma simple de ${plural(count, 'prueba suelta', 'pruebas sueltas')}`, text: isNumber(simpleSum?.netPnl) ? signedUsd(simpleSum.netPnl) : 'No está en el resultado', tone: isNumber(simpleSum?.netPnl) ? tone(simpleSum.netPnl) : null },
     { label: 'Diferencia por compartir la cuenta', text: difference === null ? 'No se puede calcular' : signedUsd(difference), tone: difference === null ? null : tone(difference) },
   ];
+}
+
+/**
+ * Los activos de la cartera cuyas velas salieron de otra fuente porque a la pedida le
+ * faltaba historia: un aviso con todos. `runs`: las pruebas por activo del experimento.
+ */
+export function sourceNotices(runs = []) {
+  const replaced = runs.filter((run) => run?.coverage?.source)
+    .map((run) => { const used = usedSource(run); return `${run.coverage.source.requested.asset} (${used.asset} en ${used.label})`; });
+  if (!replaced.length) return [];
+  const [{ coverage: { source } }] = runs.filter((run) => run?.coverage?.source);
+  const wanted = SOURCE_LABELS[source.requested.datasource] || source.requested.datasource;
+  return [{
+    id: 'source', tone: 'warn',
+    text: `A ${wanted} le faltaba historia del periodo en ${plural(replaced.length, 'activo', 'activos')}, y se usaron las velas del mismo par en otra fuente: ${replaced.join(', ')}. Ábrelo abajo para ver el detalle.`,
+  }];
 }
 
 // La liquidación ya se dice arriba, y los rechazos, en «Qué pasó con las señales».

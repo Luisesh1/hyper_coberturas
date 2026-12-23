@@ -45,6 +45,12 @@ describe('con qué se prueba', () => {
     expect(initialRunForm({ ...strategy, id: 7 })).toMatchObject({ asset: 'SOL', timeframe: '5m', range: 'custom', from: '2026-01-01T00:00' });
     expect(initialRunForm({ ...strategy, id: 8 })).toMatchObject({ asset: 'ETH', timeframe: '1h', range: '1000' });
   });
+  it('el origen de los precios viaja con la prueba, salvo el de siempre', () => {
+    expect(toConfig(initialRunForm(strategy), NOW)).not.toHaveProperty('datasource');
+    expect(toConfig({ ...initialRunForm(strategy), datasource: 'yahoo', asset: '^ndx' }, NOW)).toMatchObject({ datasource: 'yahoo', asset: '^NDX' });
+    expect(toConfig({ ...initialRunForm(strategy), datasource: 'binance', asset: 'btcusdt' }, NOW)).toMatchObject({ datasource: 'binance', asset: 'BTCUSDT' });
+    expect(toConfig({ ...initialRunForm(strategy), datasource: 'kraken' }, NOW)).not.toHaveProperty('datasource');
+  });
   it('envía el periodo en ms y solo el tamaño elegido', () => {
     const config = toConfig({ ...initialRunForm(strategy), range: '500', sizingMode: 'pct_equity', stopLossPct: '1.5' }, NOW);
     expect(config).toMatchObject({ asset: 'ETH', from: NOW - 500 * 3_600_000, to: NOW, pctEquity: 10, stopLossPct: 1.5 });

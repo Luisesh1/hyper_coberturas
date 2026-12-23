@@ -1,5 +1,6 @@
 import { formatNumber } from '../../../utils/formatters';
 import { formatPeriod, formatSpan, plural, signedUsd, toneOf, usd } from './labFormat';
+import { SOURCE_LABELS } from './runConfig';
 
 /** Cómo se cuenta una prueba: estado, cifras que faltan y avisos. */
 
@@ -69,6 +70,18 @@ export function describeHistoryWarning({ checked, differing, window }) {
   return `Usa más velas del pasado de las que tendrá un bot (${formatNumber(window, 0)} velas): repetida con esas, decidió otra cosa en ${formatNumber(differing, 0)} de ${formatNumber(checked, 0)} velas. El resultado en vivo puede no parecerse a este.`;
 }
 
+/**
+ * De dónde salieron las velas de una prueba: { datasource, asset, label, replaced }. Si a la
+ * fuente pedida le faltaba historia, el servidor usa el mismo par en otra y lo deja en
+ * `coverage.source`; sin él, son las de su configuración.
+ */
+export function usedSource(run, config = {}) {
+  const source = run?.coverage?.source;
+  const own = run?.config || config;
+  const datasource = source?.datasource || own.datasource || 'hyperliquid';
+  return { datasource, asset: source?.asset || own.asset, label: SOURCE_LABELS[datasource] || datasource, replaced: Boolean(source) };
+}
+
 /** Lo que hay que saber antes de fiarse de las cifras: `[{ id, tone, title, text }]`. */
 export function runNotices(run, config = {}) {
   const notices = [];
@@ -80,11 +93,22 @@ export function runNotices(run, config = {}) {
       text: `Pediste ${formatPeriod(from, to)} y cubre ${formatPeriod(actualFrom, actualTo)}: ${formatSpan(actualTo - actualFrom)} de ${formatSpan(to - from)}.${warmup}`,
     });
   }
+  const used = usedSource(run, config);
+  if (used.replaced) {
+    const { requested, requestedMissing } = coverage.source;
+    const why = requestedMissing == null
+      ? `${SOURCE_LABELS[requested.datasource] || requested.datasource} no tiene velas de ${requested.asset} en ese periodo`
+      : `a ${SOURCE_LABELS[requested.datasource] || requested.datasource} le faltaban ${plural(requestedMissing, 'vela', 'velas')} de ${requested.asset} en ese periodo`;
+    notices.push({
+      id: 'source', tone: 'warn', title: `Velas de ${used.label}, no de ${SOURCE_LABELS[requested.datasource] || requested.datasource}.`,
+      text: `Como ${why}, se usaron las de ${used.asset} en ${used.label}: es el mismo par (sus precios recientes coinciden), con más historia.${used.datasource === 'hyperliquid' ? '' : ' No vale para pasar a sombra o a real: eso pide velas de Hyperliquid.'}`,
+    });
+  }
   if (coverage?.missingCandles > 0) {
     const many = coverage.missingCandles !== 1;
     notices.push({
       id: 'missing', tone: 'warn', title: `Faltan ${plural(coverage.missingCandles, 'vela', 'velas')}.`,
-      text: `Hyperliquid no ${many ? 'las' : 'la'} tiene, y en ${many ? 'esos huecos' : 'ese hueco'} la estrategia no pudo operar.`,
+      text: `${used.label} no ${many ? 'las' : 'la'} tiene, y en ${many ? 'esos huecos' : 'ese hueco'} la estrategia no pudo operar.`,
     });
   }
   if (metrics && metrics.trades > 0 && metrics.trades < 30) {

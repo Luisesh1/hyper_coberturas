@@ -73,7 +73,8 @@ function parseInput({ versionId, asset, timeframe, accountId } = {}) {
 /** Por qué una prueba no vale, o null. */
 function backtestFlaw(run) {
   const { config_json: config, metrics_json: metrics } = run;
-  if (config.datasource !== 'hyperliquid') return 'datasource';
+  // También si se pidieron de Hyperliquid y, por falta de historia, salieron de otra fuente.
+  if (config.datasource !== 'hyperliquid' || (metrics?.coverage?.source && metrics.coverage.source.datasource !== 'hyperliquid')) return 'datasource';
   if (Object.keys(run.params_json ?? {}).length) return 'params';
   if (run.partial) return 'partial';
   if (!hasCosts(config)) return 'costs';

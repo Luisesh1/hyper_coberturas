@@ -30,14 +30,16 @@ const KINDS = ['single', 'sweep', 'walk_forward', 'portfolio'];
 const MAX_HYPOTHESIS = 2_000;
 const MAX_COMPARED = 5;
 
+// Yahoo usa ^ y = (^NDX, GC=F, EURUSD=X).
+const ASSET_NAME = /^[A-Za-z0-9:@_./^=-]{1,40}$/;
 const amount = (max) => z.number().positive().max(max);
 const optional = (schema) => schema.nullish();
 
 // Estricto: un campo mal escrito o fuera de rango se rechaza, en vez de probar otra cosa en silencio.
 const runConfigSchema = z.strictObject({
-  asset: z.string().trim().regex(/^[A-Za-z0-9:@_./-]{1,40}$/, 'no es un activo válido'),
+  asset: z.string().trim().regex(ASSET_NAME, 'no es un activo válido'),
   timeframe: z.enum(Object.keys(marketData.TIMEFRAME_TO_MS)),
-  datasource: z.literal('hyperliquid', 'los experimentos solo usan velas de hyperliquid').default('hyperliquid'),
+  datasource: z.enum(Object.keys(marketData.PROVIDERS), `debe ser una de: ${Object.keys(marketData.PROVIDERS).join(', ')}`).default(marketData.DEFAULT_DATASOURCE),
   from: z.number().int().nonnegative(),
   to: z.number().int().nonnegative(),
   sizingMode: optional(z.enum(['usd', 'pct_equity'])),
@@ -54,17 +56,28 @@ const runConfigSchema = z.strictObject({
 const tradesLimit = optional(z.number().int().min(1).max(PORTFOLIO_ASSETS.max));
 // Una cartera: los activos en `assets`, y su capital y límites (portfolio-plan.js).
 const portfolioConfigSchema = runConfigSchema.omit({ asset: true }).extend({
-  assets: z.array(z.string().trim().regex(/^[A-Za-z0-9:@_./-]{1,40}$/, 'no es un activo válido')).max(PORTFOLIO_ASSETS.max),
+  assets: z.array(z.string().trim().regex(ASSET_NAME, 'no es un activo válido')).max(PORTFOLIO_ASSETS.max),
   accountUsd: optional(amount(1e9)),
   maxOpenTrades: tradesLimit,
   maxRiskTrades: tradesLimit,
 });
+
+/** Binance no distingue mayúsculas y las demás fuentes sí: sus símbolos se guardan siempre igual. */
+function withSourceNames(config) {
+  if (config.datasource !== 'binance') return config;
+  return {
+    ...config,
+    ...(config.asset != null && { asset: config.asset.toUpperCase() }),
+    ...(config.assets && { assets: config.assets.map((asset) => asset.toUpperCase()) }),
+  };
+}
 
 function parsePortfolioConfig(input) {
   const result = portfolioConfigSchema.safeParse(input);
   if (!result.success) {
     throw new ValidationError(result.error.issues.map(({ path, message }) => `config.${path.join('.')}: ${message}`).join('; ').slice(0, 1_000));
   }
+  result.data = withSourceNames(result.data);
   const { from, to, timeframe } = result.data;
   if (from >= to) throw new ValidationError('config.from debe ser menor que config.to');
   if (from >= Date.now()) throw new ValidationError('El periodo pedido aún no ha empezado');
@@ -82,6 +95,7 @@ function parseConfig(input, kind = 'single') {
   if (!result.success) {
     throw new ValidationError(result.error.issues.map(({ path, message }) => `config.${path.join('.')}: ${message}`).join('; ').slice(0, 1_000));
   }
+  result.data = withSourceNames(result.data);
   const { from, to, timeframe } = result.data;
   if (from >= to) throw new ValidationError('config.from debe ser menor que config.to');
   if (from >= Date.now()) throw new ValidationError('El periodo pedido aún no ha empezado');
@@ -224,7 +238,8 @@ async function createExperiment(userId, {
     .update(versionsService.canonicalJson({ versionId, strategyId, note, runConfig, ownParams, repeat, ...sweepInput })).digest('hex');
   const repeatedId = agent && await findRepeated(agent, requestHash);
   if (repeatedId) return experimentsRepository.getExperiment(userId, repeatedId);
-  for (const asset of runConfig.assets ?? [runConfig.asset]) assertListed(asset);
+  // Lo de otras fuentes no está en la lista de Hyperliquid: si no existe, lo dice la prueba al pedir sus velas.
+  if (runConfig.datasource === 'hyperliquid') for (const asset of runConfig.assets ?? [runConfig.asset]) assertListed(asset);
 
   // Guardar la versión puede tardar segundos: antes se mira si hay sitio, y el
   // límite que vale se comprueba después, en la misma transacción que el alta.

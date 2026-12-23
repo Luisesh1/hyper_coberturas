@@ -20,6 +20,12 @@ export const RANGES = [
   { id: 'custom', label: 'Elegir fechas', candles: null },
 ];
 export const SOURCE_LABELS = { hyperliquid: 'Hyperliquid', binance: 'Binance Spot', yahoo: 'Yahoo' };
+/** Cómo nombra cada fuente sus activos, para quien los escribe. */
+export const SOURCE_EXAMPLES = { hyperliquid: 'BTC, ETH, xyz:SP500…', binance: 'BTCUSDT, ETHUSDT…', yahoo: 'BTC-USD, ^NDX, GC=F, NVDA…' };
+/** La fuente de un formulario o de una configuración guardada: sin ella, Hyperliquid. */
+export const sourceOf = ({ datasource } = {}) => (Object.hasOwn(SOURCE_LABELS, datasource) ? datasource : 'hyperliquid');
+/** Solo se envía si no es la de siempre: una prueba con Hyperliquid se pide igual que antes. */
+export const sourceField = (form) => (sourceOf(form) === 'hyperliquid' ? {} : { datasource: sourceOf(form) });
 export const PRESETS = {
   rapido: { range: '250', stopLossPct: '', takeProfitPct: '' },
   completo: { range: 'max', stopLossPct: '1.5', takeProfitPct: '3', feeBps: '4.5', slippageBps: '2' },
@@ -147,7 +153,7 @@ const defined = (object) => Object.fromEntries(Object.entries(object).filter(([,
 /** `config` de una prueba. */
 export function toConfig(form, now = Date.now()) {
   return defined({
-    asset: cleanAsset(form.asset), timeframe: form.timeframe, ...periodOf(form, now), ...money(form),
+    asset: cleanAsset(form.asset), timeframe: form.timeframe, ...sourceField(form), ...periodOf(form, now), ...money(form),
     stopLossPct: optional(form.stopLossPct), takeProfitPct: optional(form.takeProfitPct),
   });
 }

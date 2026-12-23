@@ -38,6 +38,9 @@ const CATALOG = {
     { symbol: 'ETH', name: 'Ethereum', datasource: 'hyperliquid', category: 'crypto_perp', maxLeverage: 25 },
     { symbol: 'ADA', name: 'Cardano', datasource: 'hyperliquid', category: 'crypto_perp', maxLeverage: 10 },
     { symbol: 'BTCUSDT', name: 'Bitcoin/USDT', datasource: 'binance', category: 'crypto_spot' },
+    { symbol: '^NDX', name: 'Nasdaq 100', datasource: 'yahoo', category: 'index' },
+    { symbol: 'GC=F', name: 'Oro', datasource: 'yahoo', category: 'commodity' },
+    { symbol: 'NVDA', name: 'NVIDIA', datasource: 'yahoo', category: 'stock_us_top' },
   ],
 };
 const dialog = () => within(screen.getByRole('dialog'));
@@ -74,6 +77,29 @@ describe('nueva prueba de cartera', () => {
     expect(dialog().getByRole('button', { name: 'Probar' })).toBeTruthy();
     expect(dialog().queryByText('Antes de lanzar')).toBeNull();
     expect(marketApi.getCatalog).not.toHaveBeenCalled();
+  });
+
+  it('con otro origen de los precios, busca en esa fuente y la cartera se lanza con ella', async () => {
+    await openPortfolio();
+    expect(dialog().getByLabelText('Buscar en Hyperliquid')).toBeTruthy();
+    await userEvent.selectOptions(dialog().getByLabelText('Origen de los precios', { exact: false }), 'yahoo');
+    // Cada fuente nombra los activos a su manera: los elegidos de Hyperliquid ya no valen.
+    expect(dialog().getByText(/0 elegidos · de 2 a 12/)).toBeTruthy();
+    expect(dialog().queryByRole('button', { name: /^\+ BTC / })).toBeNull();
+    expect(dialog().getByText(/Una prueba con ellos no vale para pasar a sombra o a real/)).toBeTruthy();
+    // Los conocidos de Yahoo, con su nombre; y lo que no está en la lista se escribe tal cual.
+    await userEvent.click(dialog().getByRole('button', { name: /\^NDX Nasdaq 100/ }));
+    await userEvent.type(dialog().getByLabelText('Buscar en Yahoo'), 'oro');
+    await userEvent.click(dialog().getByRole('button', { name: /GC=F Oro/ }));
+    await userEvent.clear(dialog().getByLabelText('Buscar en Yahoo'));
+    await userEvent.type(dialog().getByLabelText('Buscar en Yahoo'), 'eurusd=x');
+    await userEvent.click(dialog().getByRole('button', { name: /EURUSD=X Se comprueba al pedir sus velas/ }));
+    expect(dialog().getByText(/3 elegidos · de 2 a 12/)).toBeTruthy();
+    await userEvent.click(launchButton());
+    await waitFor(() => expect(labApi.createExperiment).toHaveBeenCalledOnce());
+    const { config } = labApi.createExperiment.mock.calls[0][0];
+    expect(config.datasource).toBe('yahoo');
+    expect(config.assets).toEqual(['^NDX', 'GC=F', 'EURUSD=X']);
   });
 
   it('en pasos numerados, elige activos y lanza el cuerpo exacto del contrato', async () => {
@@ -318,7 +344,7 @@ describe('carteras en la lista', () => {
     renderLab('/laboratorio/7/experimentos');
     const item = await card('Cartera 413 · v1');
     expect(item.textContent).toContain('Falló');
-    expect(item.textContent).toContain('Falló en ETH. No se pudieron pedir los precios a Hyperliquid, y se agotaron los intentos.');
+    expect(item.textContent).toContain('Falló en ETH. No se pudieron pedir los precios a su fuente, y se agotaron los intentos.');
     expect(item.querySelector('[data-done]')).toBeNull();
   });
 

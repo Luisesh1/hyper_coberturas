@@ -54,7 +54,7 @@ export function describeWaiting(waiting) {
 
 const RUN_ERRORS = {
   RUNNER_UNAVAILABLE: 'El servicio que ejecuta las pruebas no respondió, y se agotaron los intentos.',
-  EXTERNAL_SERVICE_ERROR: 'No se pudieron pedir los precios a Hyperliquid, y se agotaron los intentos.',
+  EXTERNAL_SERVICE_ERROR: 'No se pudieron pedir los precios a su fuente, y se agotaron los intentos.',
   INTERNAL_ERROR: 'Falló algo en el servidor.',
 };
 export const describeRunError = (error) => (error ? RUN_ERRORS[error.code] || error.message || 'No se sabe por qué falló.' : null);
