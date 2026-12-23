@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import experimentFixture from '../test/fixtures/portfolio-experiment.json';
 import {
-  accountCells, blankPortfolio, cappedLeverage, cleanPortfolioAsset, candleLoad, checkPortfolio, describePortfolioConfig, describeSignals, entryExample, extremeCells, marginLoad, plainSentence,
+  accountCells, blankPortfolio, cappedLeverage, cleanPortfolioAsset, readNumber, NUMBER_FORMAT, candleLoad, checkPortfolio, describePortfolioConfig, describeSignals, entryExample, extremeCells, marginLoad, plainSentence,
   portfolioNotices, portfolioProgress, resultSentence, sharedAccountRows, signalParts, toPortfolioConfig, winsOf,
 } from './portfolio';
 
@@ -43,6 +43,40 @@ describe('antes de lanzar', () => {
   });
   it('las velas: las del periodo por cada activo, contra el máximo', () => {
     expect(candleLoad(form, four, NOW)).toEqual({ candles: 4000, max: 20_000, perAsset: 1000 });
+  });
+});
+
+describe('cómo se escriben las cifras de una cartera', () => {
+  it('coma decimal cuando no hay duda; separador de miles en importes; símbolos de la pantalla', () => {
+    expect(readNumber('2,5')).toBe(2.5);
+    expect(readNumber('2.5')).toBe(2.5);
+    expect(readNumber(' 25% ')).toBe(25);
+    expect(readNumber('3x')).toBe(3);
+    expect(readNumber('10,000', { money: true })).toBe(10_000);
+    expect(readNumber('$10,000.50', { money: true })).toBe(10_000.5);
+    expect(readNumber('1,234,567', { money: true })).toBe(1_234_567);
+    expect(readNumber('10,5', { money: true })).toBe(10.5);
+    // Fuera de un importe, «2,500» es 2.5: un porcentaje o un apalancamiento no lleva miles.
+    expect(readNumber('2,500')).toBe(2.5);
+  });
+  it('lo que no se entiende no es un número, ni Infinity', () => {
+    for (const text of ['10.000,5', '1,2,3', 'abc', '', '1e400', 'Infinity', '$']) expect(readNumber(text, { money: true })).toBeNaN();
+  });
+  it('el motivo dice el formato, y los importes tienen un máximo', () => {
+    const base = { ...four };
+    expect(checkPortfolio(form, { ...base, capitalUsd: '10,000' }, NOW)).toEqual({});
+    expect(checkPortfolio(form, { ...base, pctEquity: '2,5' }, NOW)).toEqual({});
+    expect(checkPortfolio({ ...form, feeBps: '4,5' }, base, NOW)).toEqual({});
+    expect(checkPortfolio(form, { ...base, capitalUsd: '10.000,5' }, NOW).capitalUsd).toBe(NUMBER_FORMAT);
+    expect(checkPortfolio(form, { ...base, leverage: '3,,' }, NOW).leverage).toBe(NUMBER_FORMAT);
+    expect(checkPortfolio(form, { ...base, capitalUsd: '2000000000' }, NOW).capitalUsd).toBe('Como mucho $1,000,000,000');
+    expect(checkPortfolio(form, { ...base, sizingMode: 'usd', entryUsd: '1e400' }, NOW).entryUsd).toBe(NUMBER_FORMAT);
+    expect(checkPortfolio(form, { ...base, sizingMode: 'usd', entryUsd: '5000000000' }, NOW).entryUsd).toBe('Como mucho $1,000,000,000');
+  });
+  it('se envía lo que se entendió', () => {
+    expect(toPortfolioConfig({ ...form, feeBps: '4,5', stopLossPct: '1,5' }, { ...four, capitalUsd: '10,000', pctEquity: '2,5', leverage: '3' }, NOW))
+      .toMatchObject({ sizeUsd: 10_000, pctEquity: 2.5, feeBps: 4.5, stopLossPct: 1.5 });
+    expect(entryExample({ ...four, capitalUsd: '$10,000' })).toMatchObject({ entryUsd: 2500 });
   });
 });
 
