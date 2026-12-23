@@ -14,11 +14,13 @@ const defaultRepository = require('../../repositories/experiments.repository');
 const defaultVersions = require('./strategy-versions.service');
 const defaultCandleSets = require('./candle-sets.service');
 const defaultSimulation = require('./simulation.service');
-const { hasPartialSeries } = require('./run-inputs.service');
+const runInputs = require('./run-inputs.service');
+
+const { hasPartialSeries } = runInputs;
 const defaultEvents = require('./lab-events');
 const strategyEngine = require('../strategy-engine.service');
 const runnerClient = require('../../strategy-runner/client');
-const { AppError, JobAbortedError } = require('../../errors/app-error');
+const { AppError, JobAbortedError, ValidationError } = require('../../errors/app-error');
 
 const TIMINGS = {
   initialDelayMs: 15_000, // las coberturas usan primero la base y el cupo de la API
@@ -111,6 +113,8 @@ function createExperimentWorker({
   // Al acabar el último tramo de una cartera, calcula y guarda el combinado. Por defecto,
   // con el mismo repositorio, versiones, avisos y registro que el trabajador.
   portfolios: ownPortfolios,
+  // El apalancamiento máximo de Hyperliquid, que cada tramo de una cartera guarda al correr.
+  loadMaxLeverage = (asset, turn) => runInputs.loadMaxLeverage(asset, turn),
 } = {}) {
   const portfolios = ownPortfolios ?? require('./portfolio-runs.service').createPortfolioRuns({
     repository, versions, events, logger,
@@ -202,6 +206,11 @@ function createExperimentWorker({
   async function execute(run, signal, onState) {
     const version = await versions.getVersion(run.userId, run.versionId);
     const { asset, timeframe, datasource } = run.config;
+    // Un tramo de cartera guarda el apalancamiento máximo del activo: así el combinado solo
+    // lee la base. Si Hyperliquid no lo da, se guarda null y el combinado dice cuál falta;
+    // si no responde, el tramo se reintenta como cualquier prueba, sin correr nada aún.
+    const legInputs = run.kind === 'portfolio' ? { maxLeverage: await legMaxLeverage(asset, signal) } : null;
+    const withLegInputs = (metrics) => (legInputs ? { ...metrics, inputs: { ...metrics.inputs, ...legInputs } } : metrics);
     const candleSet = await untilAborted(loadShared(run, {
       asset, timeframe, datasource, from: run.from, to: run.to, lane: 'batch', warmupBars: await simulation.getWarmupBars(version),
     }, signal), signal);
@@ -232,7 +241,7 @@ function createExperimentWorker({
         ...data,
         partial: partial || hasPartialSeries(previous.metrics.inputs),
         engineVersion: previous.engineVersion,
-        metrics: { ...previous.metrics, coverage, reusedFromRunId: previous.metrics.reusedFromRunId ?? previous.id },
+        metrics: withLegInputs({ ...previous.metrics, coverage, reusedFromRunId: previous.metrics.reusedFromRunId ?? previous.id }),
         copyDetailFrom: previous.id,
       };
     }
@@ -240,10 +249,19 @@ function createExperimentWorker({
       ...data,
       partial: partial || hasPartialSeries(extra.inputs),
       engineVersion: usedEngine,
-      metrics: { ...extra, ...metrics, coverage, benchmarks: summarizeBenchmarks(benchmarks ?? {}) },
+      metrics: withLegInputs({ ...extra, ...metrics, coverage, benchmarks: summarizeBenchmarks(benchmarks ?? {}) }),
       operations,
       equitySeries,
     };
+  }
+
+  async function legMaxLeverage(asset, signal) {
+    try {
+      return await untilAborted(loadMaxLeverage(asset, { lane: 'batch', signal }), signal);
+    } catch (error) {
+      if (error instanceof ValidationError) return null;
+      throw error;
+    }
   }
 
   const backoff = (retries) => Math.min(times.pauseMinMs * (2 ** retries), times.pauseMaxMs);

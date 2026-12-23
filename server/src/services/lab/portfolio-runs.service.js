@@ -6,13 +6,14 @@
  * solo se guarda una vez (savePortfolio).
  *
  * Corre en el proceso del servidor, no en el ejecutor: es una pasada por las marcas de
- * los tramos, acotada por el límite de velas del experimento.
+ * los tramos, acotada por el límite de velas del experimento. Solo lee la base: lo que
+ * hace falta de Hyperliquid (el apalancamiento máximo de cada activo) lo guarda cada
+ * tramo al correr, así que no espera a nadie con el hueco ocupado ni antes de reclamar.
  */
 const defaultRepository = require('../../repositories/experiments.repository');
 const defaultVersions = require('./strategy-versions.service');
 const defaultEvents = require('./lab-events');
 const defaultLogger = require('../logger.service');
-const runInputs = require('./run-inputs.service');
 const { TIMEFRAME_TO_MS } = require('../market-data.service');
 const { combinePortfolio } = require('./portfolio');
 const { AppError, ValidationError } = require('../../errors/app-error');
@@ -20,18 +21,20 @@ const { AppError, ValidationError } = require('../../errors/app-error');
 const MB = 1024 * 1024;
 // Como el detalle de una ejecución (experiments.repository.js).
 const MAX_DETAIL_BYTES = 16 * MB;
-// Fallos desconocidos seguidos antes de darla por fallida (con el sondeo cada 30 s, unos 5 minutos).
-const MAX_RETRIES = 10;
+// Fallos pasajeros seguidos (la base) antes de darla por fallida; uno por sondeo, cada 30 s.
+const MAX_RETRIES = 3;
 
 function createPortfolioRuns({
   repository = defaultRepository,
   versions = defaultVersions,
   events = defaultEvents,
   logger = defaultLogger,
-  loadMaxLeverage = (asset) => runInputs.loadMaxLeverage(asset, { lane: 'batch' }),
   maxRetries = MAX_RETRIES,
 } = {}) {
   // Fallos pasajeros seguidos de cada cartera: uno que no pasa no se reintenta siempre.
+  // Está en memoria, en cada proceso: un reinicio la pone a 0 (como mucho, unos intentos
+  // más) y una cartera cancelada deja su entrada hasta que el proceso acaba (no vuelve a
+  // combinarse: solo se combinan las que siguen en marcha).
   const retries = new Map();
   async function publish(experiment) {
     try {
@@ -44,7 +47,7 @@ function createPortfolioRuns({
   /**
    * Calcula y guarda el combinado de `experimentId` si toca. Devuelve 'saved', 'failed'
    * (sin combinado posible: queda fallida con el motivo), 'waiting' (algún tramo sin
-   * terminar, o ya guardado) o 'retry' (falló algo pasajero: Hyperliquid, la base).
+   * terminar, o ya guardado) o 'retry' (falló algo pasajero, como la base).
    */
   async function combine(experimentId) {
     const inputs = await repository.getPortfolioInputs(experimentId);
@@ -53,8 +56,8 @@ function createPortfolioRuns({
     if (experiment.status !== 'running' || experiment.portfolio || legs.some(({ status }) => status !== 'completed')) return 'waiting';
     try {
       const version = await versions.getVersion(experiment.userId, experiment.versionId);
-      const meta = {};
-      for (const asset of experiment.config.assets) meta[asset] = { maxLeverage: await loadMaxLeverage(asset) };
+      // Lo que guardó cada tramo; si falta (Hyperliquid no lo daba), combinePortfolio dice de cuál.
+      const meta = Object.fromEntries(legs.map((leg) => [leg.config.asset, { maxLeverage: leg.maxLeverage }]));
       const missing = legs.find((leg) => !Array.isArray(leg.operations) || !Array.isArray(leg.equitySeries));
       if (missing) throw new ValidationError(`Faltan las operaciones o la curva de ${missing.config?.asset ?? 'un activo'}: repite la prueba`);
       const combined = combinePortfolio(
@@ -77,13 +80,10 @@ function createPortfolioRuns({
       if (isSaved) await publish(experiment);
       return isSaved ? 'saved' : 'waiting';
     } catch (error) {
-      // Un fallo de Hyperliquid o de la base se repite en el siguiente sondeo; uno de los datos, no.
-      const isFinal = error instanceof ValidationError || (error instanceof AppError && error.status < 500 && !error.requeue && error.code !== 'EXTERNAL_SERVICE_ERROR');
-      // Hyperliquid ocupado o caído (AppError pasajero) no cuenta: espera lo que haga falta,
-      // que los activos ya están calculados. Lo que cuenta es un fallo desconocido (datos rotos).
-      const isKnownTransient = !isFinal && error instanceof AppError;
-      const attempts = (retries.get(experimentId) || 0) + (isKnownTransient ? 0 : 1);
-      if (!isFinal && (isKnownTransient || attempts < maxRetries)) {
+      // Un fallo de la base se repite en el siguiente sondeo, como mucho maxRetries veces; uno de los datos, no.
+      const isFinal = error instanceof ValidationError || (error instanceof AppError && error.status < 500 && !error.requeue);
+      const attempts = (retries.get(experimentId) || 0) + 1;
+      if (!isFinal && attempts < maxRetries) {
         retries.set(experimentId, attempts);
         logger.warn('lab_portfolio_combine_retry', { experimentId, attempts, code: error.code, error: error.message });
         return 'retry';
