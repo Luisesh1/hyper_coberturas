@@ -189,3 +189,25 @@ test('config real: host desconocido sin HL_NETWORK impide arrancar', () => {
   assert.notEqual(r.status, 0);
   assert.match(r.stderr, /HL_NETWORK/);
 });
+
+// Revision money-path m-4: un 200 sin `assetPositions` no dice "plano". Se
+// trata como lectura fallida (la misma regla de "posicion desconocida").
+test('money-path m-4: getPosition con un estado sin assetPositions lanza en vez de devolver "sin posicion"', async () => {
+  const service = new HyperliquidService({});
+  service.address = `0x${'b'.repeat(40)}`;
+  for (const state of [null, {}, { assetPositions: null }, { marginSummary: {} }, 'oops']) {
+    service.getClearinghouseState = async () => state;
+    await assert.rejects(service.getPosition('ETH'), /assetPositions/, `estado ${JSON.stringify(state)}`);
+  }
+});
+
+test('money-path m-4: getPosition con assetPositions valido sigue igual (vacio = sin posicion)', async () => {
+  const service = new HyperliquidService({});
+  service.address = `0x${'b'.repeat(40)}`;
+  service.getClearinghouseState = async () => ({ assetPositions: [] });
+  assert.equal(await service.getPosition('ETH'), null);
+  service.getClearinghouseState = async () => ({ assetPositions: [{ position: { coin: 'ETH', szi: '0' } }] });
+  assert.equal(await service.getPosition('ETH'), null);
+  service.getClearinghouseState = async () => ({ assetPositions: [{ position: { coin: 'eth', szi: '-0.5' } }] });
+  assert.deepEqual(await service.getPosition('ETH'), { coin: 'eth', szi: '-0.5' });
+});

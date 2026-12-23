@@ -736,13 +736,18 @@ const evaluateMethods = {
 
     if (positionObservation.positionMissingUnconfirmed) {
       nextState.status = 'reconciling';
-      nextState.truthPending = true;
+      // Una ausencia limpia sin confirmar pide la relectura rapida. Una posicion
+      // ilegible no: el LP no esta en duda, y marcar truthPending pondria la
+      // fila en el lazo de 2 s (con relectura urgente del LP) durante toda la
+      // caida de Hyperliquid. Se espera con la cadencia normal.
+      if (!positionObservation.positionUnknown) nextState.truthPending = true;
       nextState.lastError = 'Lectura de posicion no confirmada; se reintentara antes de reabrir el hedge.';
       nextState.lastDecision = 'hold';
       nextState.lastDecisionReason = 'position_unconfirmed';
       nextState.nextEligibleAttemptAt = null;
       nextState.cooldownReason = null;
       nextState.lastMissingDetectedAt = Date.now();
+      Object.assign(nextState, this._positionUnreadableNotice(activeProtection, strategyState, positionObservation, { context: 'evaluation' }));
 
       this.logger.warn?.('delta_neutral_position_gap_unconfirmed', {
         protectionId: activeProtection.id,
