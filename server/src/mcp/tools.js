@@ -149,6 +149,21 @@ const presentExperimentData = ({ runs: _runs, ...experiment }) => ({
   ...(experiment.kind === 'portfolio' && { portfolio: presentPortfolio(experiment.portfolio) }),
 });
 
+/** Los extremos de una cartera con sus fechas en ISO. */
+function isoExtremes(extremes) {
+  if (!extremes) return extremes;
+  const at = (item, key) => item && { ...item, [key]: iso(item[key]) };
+  const recovery = extremes.longestRecovery;
+  return {
+    ...extremes,
+    bestTrade: at(extremes.bestTrade, 'time'),
+    worstTrade: at(extremes.worstTrade, 'time'),
+    bestDay: at(extremes.bestDay, 'day'),
+    worstDay: at(extremes.worstDay, 'day'),
+    longestRecovery: recovery && { ...recovery, from: iso(recovery.from), to: iso(recovery.to) },
+  };
+}
+
 function presentPortfolio(portfolio) {
   if (!portfolio) return null;
   if (portfolio.error) return { error: { code: portfolio.error.code, message: clip(portfolio.error.message, 500) } };
@@ -161,8 +176,12 @@ function presentPortfolio(portfolio) {
     assets: fit(assets, 6 * KB),
     simpleSum,
     approximate,
-    extremes: fit(extremes, 3 * KB),
-    notices: notices.map(({ code, message }) => ({ code, message: clip(message, 500) })),
+    extremes: fit(isoExtremes(extremes), 3 * KB),
+    // Con sus datos (activo, fechas, tope, rechazos), y las fechas en ISO.
+    notices: notices.map(({ code, message, ...data }) => ({
+      code, message: clip(message, 500),
+      ...Object.fromEntries(Object.entries(data).map(([key, value]) => [key, ['from', 'to', 'time'].includes(key) ? iso(value) : value])),
+    })),
   };
 }
 

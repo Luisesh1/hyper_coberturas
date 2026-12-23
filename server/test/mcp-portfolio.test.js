@@ -47,6 +47,11 @@ test('run_experiment con assets lanza una cartera y get_experiment devuelve el c
   assert.match(done.portfolio.period.from, /^2025-01-02T/);
   assert.ok(done.portfolio.notices.some(({ code, message }) => code === 'margin_rejections' && /en riesgo/.test(message)));
   assert.equal('equitySeries' in done.portfolio, false);
+  // Todas las fechas en ISO, también las de los extremos; los avisos con sus datos.
+  assert.match(done.portfolio.extremes.bestTrade.time, /^2025-01-02T02:/);
+  assert.match(done.portfolio.extremes.bestDay.day, /^2025-01-02T00:00/);
+  assert.deepEqual(done.portfolio.notices.find(({ code }) => code === 'margin_rejections').rejected, { margin: 0, maxOpen: 0, maxRisk: 1 });
+  assert.equal(done.portfolio.assets[0].maxLeverage, 20);
 
   const bad = await fails('run_experiment', { versionId: 1001, idempotencyKey: 'cartera-2', config: { ...config, assets: ['BTC'] } });
   assert.match(bad.message, /de 2 a 12 activos/);
