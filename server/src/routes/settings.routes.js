@@ -29,7 +29,9 @@ const optionsCredentials = require('../services/options/options-credentials.serv
 const uniswapService  = require('../services/uniswap.service');
 const logger = require('../services/logger.service');
 const { authenticate } = require('../middleware/auth.middleware');
+const { validate } = require('../middleware/validate.middleware');
 const { ValidationError } = require('../errors/app-error');
+const schemas = require('../schemas/settings.schema');
 
 const router = Router();
 router.use(authenticate);
@@ -37,22 +39,6 @@ router.use(authenticate);
 function maskToken(token) {
   if (!token || token.length < 8) return token ? '***' : '';
   return token.slice(0, 6) + '***';
-}
-
-function parseNonNegativeNumber(value, fieldName) {
-  const parsed = Number(value);
-  if (!Number.isFinite(parsed) || parsed < 0) {
-    throw new ValidationError(`${fieldName} debe ser un numero mayor o igual a cero`);
-  }
-  return parsed;
-}
-
-function parsePositiveNumber(value, fieldName) {
-  const parsed = Number(value);
-  if (!Number.isFinite(parsed) || parsed <= 0) {
-    throw new ValidationError(`${fieldName} debe ser un numero positivo`);
-  }
-  return parsed;
 }
 
 // ------------------------------------------------------------------
@@ -102,28 +88,10 @@ router.get('/', asyncHandler(async (req, res) => {
   });
 }));
 
-// Formato de bot token de Telegram: <bot_id>:<secret>
-// Ej.: 1234567890:AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw
-const TELEGRAM_TOKEN_REGEX = /^\d{6,}:[A-Za-z0-9_-]{30,}$/;
-// chatId: entero positivo o negativo (grupos/canales). Aceptamos "-100..."
-const TELEGRAM_CHAT_ID_REGEX = /^-?\d{5,}$/;
-
-router.put('/telegram', asyncHandler(async (req, res) => {
+router.put('/telegram', validate(schemas.telegramSchema), asyncHandler(async (req, res) => {
   const userId = req.user.userId;
   const { token, chatId } = req.body;
-  if (!token || !chatId) {
-    throw new ValidationError('token y chatId son requeridos');
-  }
-  const trimmedToken = String(token).trim();
-  const trimmedChatId = String(chatId).trim();
-  if (!TELEGRAM_TOKEN_REGEX.test(trimmedToken)) {
-    throw new ValidationError('token de Telegram con formato inválido (esperado "<id>:<secret>")');
-  }
-  if (!TELEGRAM_CHAT_ID_REGEX.test(trimmedChatId)) {
-    throw new ValidationError('chatId de Telegram inválido (debe ser entero numérico)');
-  }
-  const tg = { token: trimmedToken, chatId: trimmedChatId };
-  await settingsService.setTelegram(userId, tg);
+  await settingsService.setTelegram(userId, { token, chatId });
   await tgRegistry.reload(userId);
   await telegramCommandService.refreshConfigs().catch((err) => logger.warn('telegram config refresh failed', { error: err.message }));
   res.json({ success: true, data: { enabled: true } });
@@ -153,17 +121,10 @@ router.get('/wallet', asyncHandler(async (req, res) => {
   });
 }));
 
-router.put('/wallet', asyncHandler(async (req, res) => {
+router.put('/wallet', validate(schemas.walletSchema), asyncHandler(async (req, res) => {
   const userId = req.user.userId;
   const { privateKey, address, alias } = req.body;
-  if (!privateKey || !address) {
-    throw new ValidationError('privateKey y address son requeridos');
-  }
-  const account = await settingsService.setWallet(userId, {
-    privateKey: privateKey.trim(),
-    address: address.trim(),
-    alias: alias?.trim() || 'Cuenta principal',
-  });
+  const account = await settingsService.setWallet(userId, { privateKey, address, alias });
   await hlRegistry.reload(userId, account.id);
   if (hedgeRegistry.get(userId, account.id)) {
     await hedgeRegistry.reload(userId, account.id);
@@ -174,13 +135,6 @@ router.put('/wallet', asyncHandler(async (req, res) => {
     data: { id: account.id, alias: account.alias, address: account.address },
   });
 }));
-
-const INVALID_PURPOSE = "purpose debe ser 'hedge', 'bots' o null";
-
-function parsePurpose(value) {
-  if (value != null && !['hedge', 'bots'].includes(value)) throw new ValidationError(INVALID_PURPOSE);
-  return value ?? null;
-}
 
 router.get('/hyperliquid-accounts', asyncHandler(async (req, res) => {
   const userId = req.user.userId;
@@ -207,7 +161,7 @@ router.get('/hyperliquid-accounts/:id/summary', asyncHandler(async (req, res) =>
   });
 }));
 
-router.post('/hyperliquid-accounts', asyncHandler(async (req, res) => {
+router.post('/hyperliquid-accounts', validate(schemas.createHyperliquidAccountSchema), asyncHandler(async (req, res) => {
   const userId = req.user.userId;
   const { alias, address, privateKey, isDefault, purpose } = req.body;
   const account = await hyperliquidAccountsService.createAccount(userId, {
@@ -215,7 +169,7 @@ router.post('/hyperliquid-accounts', asyncHandler(async (req, res) => {
     address,
     privateKey,
     isDefault,
-    purpose: parsePurpose(purpose),
+    purpose,
   });
   balanceCacheService.invalidateUser(userId);
   await hlRegistry.reload(userId, account.id).catch((err) => logger.warn('hlRegistry reload failed', { userId, accountId: account.id, error: err.message }));
@@ -241,9 +195,8 @@ router.put('/hyperliquid-accounts/:id', asyncHandler(async (req, res) => {
 }));
 
 /** Reserva la wallet para 'hedge' o 'bots', o la deja sin asignar (null). */
-router.put('/hyperliquid-accounts/:id/purpose', asyncHandler(async (req, res) => {
-  if (req.body.purpose === undefined) throw new ValidationError(INVALID_PURPOSE);
-  const purpose = parsePurpose(req.body.purpose);
+router.put('/hyperliquid-accounts/:id/purpose', validate(schemas.hyperliquidAccountPurposeSchema), asyncHandler(async (req, res) => {
+  const { purpose } = req.body;
   await walletPurpose.setPurpose(req.user.userId, Number(req.params.id), purpose);
   res.json({ success: true, data: { id: Number(req.params.id), purpose } });
 }));
@@ -277,15 +230,9 @@ router.get('/etherscan', asyncHandler(async (req, res) => {
   });
 }));
 
-router.put('/etherscan', asyncHandler(async (req, res) => {
+router.put('/etherscan', validate(schemas.apiKeySchema), asyncHandler(async (req, res) => {
   const userId = req.user.userId;
-  const { apiKey } = req.body;
-  if (!apiKey) {
-    throw new ValidationError('apiKey es requerida');
-  }
-  await settingsService.setEtherscan(userId, {
-    apiKey: String(apiKey).trim(),
-  });
+  await settingsService.setEtherscan(userId, { apiKey: req.body.apiKey });
   res.json({ success: true, data: { hasApiKey: true } });
 }));
 
@@ -308,15 +255,9 @@ router.get('/alchemy', asyncHandler(async (req, res) => {
   });
 }));
 
-router.put('/alchemy', asyncHandler(async (req, res) => {
+router.put('/alchemy', validate(schemas.apiKeySchema), asyncHandler(async (req, res) => {
   const userId = req.user.userId;
-  const { apiKey } = req.body;
-  if (!apiKey) {
-    throw new ValidationError('apiKey es requerida');
-  }
-  await settingsService.setAlchemy(userId, {
-    apiKey: String(apiKey).trim(),
-  });
+  await settingsService.setAlchemy(userId, { apiKey: req.body.apiKey });
   res.json({ success: true, data: { hasApiKey: true } });
 }));
 
@@ -335,10 +276,8 @@ router.get('/drpc', asyncHandler(async (req, res) => {
   res.json({ success: true, data: { hasApiKey: !!drpc.apiKey } });
 }));
 
-router.put('/drpc', asyncHandler(async (req, res) => {
-  const apiKey = String(req.body?.apiKey || '').trim();
-  if (!apiKey) throw new ValidationError('apiKey es requerida');
-  if (!/^[A-Za-z0-9_-]{8,200}$/.test(apiKey)) throw new ValidationError('Formato de API key de dRPC inválido');
+router.put('/drpc', validate(schemas.drpcSchema), asyncHandler(async (req, res) => {
+  const { apiKey } = req.body;
   await settingsService.setDrpc(req.user.userId, { apiKey });
   rpcRuntime.applyDrpcApiKey(apiKey);
   res.json({ success: true, data: { hasApiKey: true } });
@@ -362,24 +301,14 @@ router.post('/drpc/test', asyncHandler(async (req, res) => {
 // Binance Opciones (credenciales + límites globales)
 // ------------------------------------------------------------------
 
-function optionalString(value, field) {
-  if (value === undefined || value === null) return undefined;
-  if (typeof value !== 'string') throw new ValidationError(`${field} debe ser texto`);
-  return value;
-}
-
 router.get('/binance-options', asyncHandler(async (req, res) => {
   const data = await optionsCredentials.get(req.user.userId);
   res.json({ success: true, data });
 }));
 
-router.put('/binance-options', asyncHandler(async (req, res) => {
-  const body = req.body || {};
-  const data = await optionsCredentials.set(req.user.userId, {
-    alias: optionalString(body.alias, 'alias'),
-    apiKey: optionalString(body.apiKey, 'apiKey'),
-    apiSecret: optionalString(body.apiSecret, 'apiSecret'),
-  });
+router.put('/binance-options', validate(schemas.binanceOptionsSchema), asyncHandler(async (req, res) => {
+  const { alias, apiKey, apiSecret } = req.body;
+  const data = await optionsCredentials.set(req.user.userId, { alias, apiKey, apiSecret });
   res.json({ success: true, data });
 }));
 
@@ -398,12 +327,8 @@ router.get('/options-limits', asyncHandler(async (req, res) => {
   res.json({ success: true, data });
 }));
 
-router.put('/options-limits', asyncHandler(async (req, res) => {
-  const body = req.body;
-  if (!body || typeof body !== 'object' || Array.isArray(body)) {
-    throw new ValidationError('Límites inválidos');
-  }
-  const data = await optionsCredentials.setLimits(req.user.userId, body);
+router.put('/options-limits', validate(schemas.optionsLimitsSchema), asyncHandler(async (req, res) => {
+  const data = await optionsCredentials.setLimits(req.user.userId, req.body);
   res.json({ success: true, data });
 }));
 
@@ -413,25 +338,8 @@ router.get('/delta-neutral-risk-controls', asyncHandler(async (req, res) => {
   res.json({ success: true, data: controls });
 }));
 
-router.put('/delta-neutral-risk-controls', asyncHandler(async (req, res) => {
-  const userId = req.user.userId;
-  const riskPauseLiqDistancePct = parsePositiveNumber(req.body.riskPauseLiqDistancePct, 'riskPauseLiqDistancePct');
-  const marginTopUpLiqDistancePct = parsePositiveNumber(req.body.marginTopUpLiqDistancePct, 'marginTopUpLiqDistancePct');
-  const maxAutoTopUpsPer24h = parsePositiveNumber(req.body.maxAutoTopUpsPer24h, 'maxAutoTopUpsPer24h');
-  const minAutoTopUpCapUsd = parsePositiveNumber(req.body.minAutoTopUpCapUsd, 'minAutoTopUpCapUsd');
-  const autoTopUpCapPctOfInitial = parsePositiveNumber(req.body.autoTopUpCapPctOfInitial, 'autoTopUpCapPctOfInitial');
-  const minAutoTopUpFloorUsd = parseNonNegativeNumber(req.body.minAutoTopUpFloorUsd, 'minAutoTopUpFloorUsd');
-  if (marginTopUpLiqDistancePct <= riskPauseLiqDistancePct) {
-    throw new ValidationError('marginTopUpLiqDistancePct debe ser mayor que riskPauseLiqDistancePct');
-  }
-  const controls = await settingsService.setDeltaNeutralRiskControls(userId, {
-    riskPauseLiqDistancePct,
-    marginTopUpLiqDistancePct,
-    maxAutoTopUpsPer24h,
-    minAutoTopUpCapUsd,
-    autoTopUpCapPctOfInitial,
-    minAutoTopUpFloorUsd,
-  });
+router.put('/delta-neutral-risk-controls', validate(schemas.deltaNeutralRiskControlsSchema), asyncHandler(async (req, res) => {
+  const controls = await settingsService.setDeltaNeutralRiskControls(req.user.userId, req.body);
   res.json({ success: true, data: controls });
 }));
 
@@ -509,13 +417,8 @@ router.get('/chart-indicators', asyncHandler(async (req, res) => {
   res.json({ success: true, data: config });
 }));
 
-router.put('/chart-indicators', asyncHandler(async (req, res) => {
-  const userId = req.user.userId;
-  const body = req.body || {};
-  if (!Array.isArray(body.indicators)) {
-    throw new ValidationError('indicators debe ser un arreglo');
-  }
-  const saved = await settingsService.setChartIndicators(userId, body);
+router.put('/chart-indicators', validate(schemas.chartIndicatorsSchema), asyncHandler(async (req, res) => {
+  const saved = await settingsService.setChartIndicators(req.user.userId, req.body);
   res.json({ success: true, data: saved });
 }));
 
@@ -528,12 +431,8 @@ router.get('/chart-alert-markers', asyncHandler(async (req, res) => {
   res.json({ success: true, data });
 }));
 
-router.put('/chart-alert-markers', asyncHandler(async (req, res) => {
-  const body = req.body || {};
-  if (!Array.isArray(body.items)) {
-    throw new ValidationError('items debe ser un arreglo');
-  }
-  const saved = await settingsService.setChartAlertMarkers(req.user.userId, body);
+router.put('/chart-alert-markers', validate(schemas.chartAlertMarkersSchema), asyncHandler(async (req, res) => {
+  const saved = await settingsService.setChartAlertMarkers(req.user.userId, req.body);
   res.json({ success: true, data: saved });
 }));
 
@@ -549,16 +448,12 @@ router.get('/chart-drawings/:symbol', asyncHandler(async (req, res) => {
   res.json({ success: true, data: { symbol, drawings } });
 }));
 
-router.put('/chart-drawings/:symbol', asyncHandler(async (req, res) => {
+router.put('/chart-drawings/:symbol', validate(schemas.chartDrawingsSchema), asyncHandler(async (req, res) => {
   const userId = req.user.userId;
   const symbol = String(req.params.symbol || '').trim();
   if (!symbol) throw new ValidationError('symbol requerido');
-  const body = req.body || {};
-  if (!Array.isArray(body.drawings)) {
-    throw new ValidationError('drawings debe ser un arreglo');
-  }
   try {
-    const saved = await settingsService.setChartDrawingsForSymbol(userId, symbol, body.drawings);
+    const saved = await settingsService.setChartDrawingsForSymbol(userId, symbol, req.body.drawings);
     res.json({ success: true, data: { symbol, drawings: saved } });
   } catch (err) {
     throw new ValidationError(err.message || 'symbol invalido');
