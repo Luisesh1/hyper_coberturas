@@ -1,8 +1,9 @@
-import { useEffect, useId, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { Notice } from '../../../components/shared/Notice';
 import { Skeleton } from '../../../components/shared/Skeleton';
 import { useMediaQuery } from '../../../hooks/useMediaQuery';
 import { formatNumber } from '../../../utils/formatters';
+import { labApi } from '../../../services/api';
 import { usePortfolio } from '../hooks/useRun';
 import {
   accountCells, extremeCells, portfolioNotices, portfolioResult, resultSentence, sharedAccountRows, winsOf,
@@ -32,11 +33,37 @@ export function PortfolioResult({ experiment }) {
   if (status === 'pending' || status === 'running') return <Progress experiment={experiment} />;
   if (status === 'failed') return <Failure experiment={experiment} />;
   if (status !== 'completed') return null;
-  const summary = portfolioResult(experiment);
-  if (!summary) {
-    return <p role="status" className={ui.muted}>Aún no ha llegado el resultado combinado de esta cartera. Vuelve a abrirla en unos segundos.</p>;
-  }
-  return <Completed experiment={experiment} summary={summary} />;
+  return <CompletedOrWaiting experiment={experiment} />;
+}
+
+/**
+ * Terminada, pero el resumen puede no haber llegado (el aviso de «terminada» solo trae el
+ * estado y su refresco pudo fallar): se puede volver a pedir la prueba desde aquí.
+ */
+function CompletedOrWaiting({ experiment }) {
+  const [fresh, setFresh] = useState(null);
+  const [state, setState] = useState({ isLoading: false, error: null });
+  const current = fresh?.id === experiment.id && portfolioResult(fresh) && !portfolioResult(experiment) ? fresh : experiment;
+  const summary = portfolioResult(current);
+  const reload = useCallback(async () => {
+    setState({ isLoading: true, error: null });
+    try {
+      setFresh(await labApi.getExperiment(experiment.id));
+      setState({ isLoading: false, error: null });
+    } catch (error) {
+      setState({ isLoading: false, error });
+    }
+  }, [experiment.id]);
+  if (summary) return <Completed experiment={current} summary={summary} />;
+  return (
+    <div className={ui.stack}>
+      <p role="status" className={ui.muted}>
+        {state.isLoading ? 'Pidiendo el resultado combinado…' : fresh ? 'El resultado combinado aún no está. Prueba otra vez en unos segundos.' : 'Aún no ha llegado el resultado combinado de esta cartera.'}
+      </p>
+      {state.error && <LoadError what="No se ha podido pedir el resultado combinado" error={state.error} />}
+      <div className={ui.actions}><button type="button" className="btn btn-secondary" disabled={state.isLoading} onClick={reload}>Reintentar</button></div>
+    </div>
+  );
 }
 
 function Steps({ steps }) {
@@ -59,7 +86,7 @@ function Progress({ experiment }) {
       >
         <span style={{ width: `${pct}%` }} />
       </div>
-      {view.isCombining && <p className={ui.muted}>Ya están los {view.total} activos. Falta unirlos en una sola cuenta: tarda unos segundos.</p>}
+      {view.isCombining && <p className={ui.muted}>Ya están los {view.total} activos. Falta unirlos en una sola cuenta: suele tardar unos segundos; si Hyperliquid falla, se reintenta solo cada 30 segundos.</p>}
       <Steps steps={view.steps} />
     </section>
   );
@@ -115,7 +142,13 @@ function Completed({ experiment, summary }) {
   const assets = assetRows(summary);
   const isLiquidated = Boolean(summary.account?.liquidation);
   const headTone = isLiquidated ? styles.headlineBad : styles.headline;
+  const openers = useRef({});
   const toggle = (asset) => setOpenAsset((current) => (current === asset ? null : asset));
+  // Al cerrar, el foco vuelve al botón que la abrió.
+  const close = () => { const asset = openAsset; setOpenAsset(null); requestAnimationFrame(() => openers.current[asset]?.focus()); };
+  const panel = openAsset && (
+    <AssetRun key={openAsset} row={assets.find(({ asset }) => asset === openAsset)} experiment={experiment} onClose={close} />
+  );
 
   return (
     <div className={ui.stack}>
@@ -130,7 +163,7 @@ function Completed({ experiment, summary }) {
         {bar.total > 0 ? (
           <>
             <div className={styles.bar} role="img" aria-label={bar.text}>
-              {bar.parts.map(({ key, share }) => <span key={key} className={styles[`part_${key}`]} style={{ width: `${share}%` }} />)}
+              {bar.drawn.map(({ key, share }) => <span key={key} className={styles[`part_${key}`]} style={{ width: `${share}%` }} />)}
             </div>
             <ul className={styles.barLegend}>
               {bar.parts.map(({ key, count, label }) => (
@@ -155,7 +188,6 @@ function Completed({ experiment, summary }) {
       )}
       {drawdown && (
         <Section title="Caídas desde el máximo">
-          <p className={ui.muted}>{drawdownCaption(summary)}</p>
           <DrawdownChart chart={drawdown} caption={drawdownCaption(summary)} />
         </Section>
       )}
@@ -165,10 +197,11 @@ function Completed({ experiment, summary }) {
       </Section>
 
       <Section title="Aporte de cada activo">
-        {isNarrow ? <AssetCards rows={assets} experiment={experiment} openAsset={openAsset} onToggle={toggle} />
-          : <AssetTable rows={assets} experiment={experiment} openAsset={openAsset} onToggle={toggle} />}
+        {isNarrow ? <AssetCards rows={assets} experiment={experiment} openAsset={openAsset} onToggle={toggle} openers={openers} panel={panel} />
+          : <AssetTable rows={assets} experiment={experiment} openAsset={openAsset} onToggle={toggle} openers={openers} />}
       </Section>
-      {openAsset && <AssetRun key={openAsset} row={assets.find(({ asset }) => asset === openAsset)} experiment={experiment} onClose={() => setOpenAsset(null)} />}
+      {/* En el teléfono va justo debajo de su tarjeta; en el escritorio, bajo la tabla. */}
+      {!isNarrow && panel}
 
       <Section title="La cuenta compartida">
         <dl className={styles.rows}>
@@ -194,7 +227,7 @@ function Completed({ experiment, summary }) {
 
 const canOpen = (row, experiment) => row.runId !== null && experiment.runs?.some(({ id }) => id === row.runId);
 
-function AssetTable({ rows, experiment, openAsset, onToggle }) {
+function AssetTable({ rows, experiment, openAsset, onToggle, openers }) {
   return (
     <div className={styles.tableBox}>
       <table className={styles.table}>
@@ -208,7 +241,7 @@ function AssetTable({ rows, experiment, openAsset, onToggle }) {
               <td className={row.tone ? ui[row.tone] : undefined}><strong>{row.result}</strong></td>
               <td>
                 {canOpen(row, experiment) && (
-                  <button type="button" className="btn btn-ghost" aria-label={`Ver su prueba: ${row.asset}`} aria-expanded={openAsset === row.asset} onClick={() => onToggle(row.asset)}>
+                  <button ref={(node) => { openers.current[row.asset] = node; }} type="button" className="btn btn-ghost" aria-label={`Ver su prueba: ${row.asset}`} aria-expanded={openAsset === row.asset} onClick={() => onToggle(row.asset)}>
                     Ver su prueba
                   </button>
                 )}
@@ -221,7 +254,7 @@ function AssetTable({ rows, experiment, openAsset, onToggle }) {
   );
 }
 
-function AssetCards({ rows, experiment, openAsset, onToggle }) {
+function AssetCards({ rows, experiment, openAsset, onToggle, openers, panel }) {
   return (
     <ul className={styles.cards}>
       {rows.map((row) => {
@@ -234,8 +267,9 @@ function AssetCards({ rows, experiment, openAsset, onToggle }) {
         return (
           <li key={row.asset}>
             {canOpen(row, experiment) ? (
-              <button type="button" className={styles.card} aria-expanded={openAsset === row.asset} onClick={() => onToggle(row.asset)}>{inner}</button>
+              <button ref={(node) => { openers.current[row.asset] = node; }} type="button" className={styles.card} aria-expanded={openAsset === row.asset} onClick={() => onToggle(row.asset)}>{inner}</button>
             ) : <div className={styles.card}>{inner}</div>}
+            {openAsset === row.asset && panel}
           </li>
         );
       })}
@@ -258,7 +292,7 @@ function AssetRun({ row, experiment, onClose }) {
         <button type="button" className="btn btn-ghost" onClick={onClose}>Cerrar</button>
       </div>
       <p className={ui.muted}>
-        {row.alone ? `${row.alone} ` : ''}Abajo, su prueba tal como corrió{size ? `: con ${size} por entrada y sin compartir la cuenta` : ', sin compartir la cuenta'}. No es lo que aportó a la cartera.
+        {row.alone ? `${row.alone} ` : ''}Abajo, su prueba tal como corrió{size ? `: con ${size} por entrada y sin compartir la cuenta` : ', sin compartir la cuenta'}. No es lo que aportó a la cartera: sus cifras no incluyen el funding (las de la cartera sí), sus horas van en tu hora local y «Calcular de nuevo» repite la cartera entera.
       </p>
       <RunResult run={run} experiment={experiment} />
     </section>

@@ -1,3 +1,5 @@
+// Al oeste de UTC: con velas diarias, la hora local caería el día anterior. Aquí todo va en UTC.
+process.env.TZ = 'America/Mexico_City';
 import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
@@ -6,7 +8,7 @@ import detailFixture from '../test/fixtures/portfolio-detail.json';
 import experimentFixture from '../test/fixtures/portfolio-experiment.json';
 import { PortfolioResult } from './PortfolioResult';
 
-const api = vi.hoisted(() => ({ labApi: { getPortfolio: vi.fn(), getRun: vi.fn() } }));
+const api = vi.hoisted(() => ({ labApi: { getPortfolio: vi.fn(), getRun: vi.fn(), getExperiment: vi.fn() } }));
 vi.mock('../../../services/api', () => api);
 const { labApi } = api;
 
@@ -22,6 +24,7 @@ const phone = (matches) => {
 beforeEach(() => {
   labApi.getPortfolio.mockReset();
   labApi.getRun.mockReset();
+  labApi.getExperiment.mockReset();
   labApi.getPortfolio.mockResolvedValue(clone(detailFixture));
   phone(false);
 });
@@ -61,7 +64,8 @@ describe('PortfolioResult terminada', () => {
     expect(within(legend).getAllByRole('listitem').map(({ textContent }) => textContent)).toEqual(['Cuenta$9,886', 'BTC+$129.05', 'ETH−$64.95', 'SOL−$177.92']);
     const drawdown = section('Caídas desde el máximo');
     expect(within(drawdown).getByText('Cuánto estuvo la cuenta por debajo de su mejor momento. La más honda: −$442.48 (−4.4%) el 19 mar 2026.')).toBeTruthy();
-    expect(within(drawdown).getByRole('img', { name: /La más honda: −\$442\.48/ })).toBeTruthy();
+    const svg = within(drawdown).getByRole('img', { name: 'Gráfica de caídas desde el máximo' });
+    expect(document.getElementById(svg.getAttribute('aria-describedby')).textContent).toMatch(/La más honda: −\$442\.48/);
   });
 
   it('extremos, aporte de cada activo y la cuenta compartida', () => {
@@ -136,6 +140,73 @@ describe('PortfolioResult terminada', () => {
     expect(card.textContent).toBe('BTC+$129.053 operaciones · 67% ganadas · ver su prueba');
   });
 
+  it('las horas de las operaciones van en UTC y casan con «Extremos y rachas»', async () => {
+    show();
+    const worst = within(section('Extremos y rachas')).getByText('Mayor pérdida').parentElement.textContent;
+    expect(worst).toMatch(/18 mar 2026$/);
+    await userEvent.click(await screen.findByRole('button', { name: 'Ver operaciones' }));
+    const list = screen.getByRole('region', { name: 'Operaciones de la cuenta' });
+    expect(within(list).getByText(/horas en UTC/)).toBeTruthy();
+    const row = within(list).getAllByRole('listitem').find(({ textContent }) => textContent.includes('−$232.75'));
+    expect(row.textContent).toMatch(/· 18 mar 2026, 12:00/);
+    expect(row.textContent).toMatch(/comisiones −\$/);
+  });
+
+  it('una operación cerrada por liquidación lo dice', async () => {
+    const liquidated = clone(detailFixture);
+    liquidated.operations[0].exits[0].reason = 'liquidation';
+    labApi.getPortfolio.mockResolvedValue(liquidated);
+    show();
+    await userEvent.click(await screen.findByRole('button', { name: 'Ver operaciones' }));
+    expect(screen.getByText(/Liquidación de la cuenta/)).toBeTruthy();
+  });
+
+  it('si el detalle no trae operaciones, no dice que no las hubo', async () => {
+    labApi.getPortfolio.mockResolvedValue({ ...clone(detailFixture), operations: null });
+    show();
+    await userEvent.click(await screen.findByRole('button', { name: 'Ver operaciones' }));
+    expect(screen.getByText(/El detalle de las operaciones no está en el resultado/)).toBeTruthy();
+    expect(screen.queryByText('No hubo operaciones.')).toBeNull();
+  });
+
+  it('si no se abrió ninguna señal, la barra no pinta «se abrieron»', () => {
+    const all = clone(experimentFixture);
+    all.portfolio.account = { ...all.portfolio.account, signals: 3, rejected: { margin: 3, maxOpen: 0, maxRisk: 0 }, rejectedEntries: 3 };
+    show(all);
+    const signals = section('Qué pasó con las señales');
+    expect(within(signals).getByRole('img').children).toHaveLength(1);
+    expect(within(signals).getByText('se abrieron').parentElement.textContent).toBe('0 se abrieron');
+  });
+
+  it('tocar un activo de la leyenda resalta su línea', async () => {
+    show();
+    const legend = await screen.findByRole('list', { name: 'Leyenda' });
+    const btc = within(legend).getByRole('button', { name: /BTC/ });
+    await userEvent.click(btc);
+    expect(btc.getAttribute('aria-pressed')).toBe('true');
+    await userEvent.click(btc);
+    expect(btc.getAttribute('aria-pressed')).toBe('false');
+  });
+
+  it('al cerrar «su prueba», el foco vuelve al botón que la abrió', async () => {
+    labApi.getRun.mockResolvedValue({ ...experimentFixture.runs[1], operations: [], equitySeries: [] });
+    show();
+    const button = within(section('Aporte de cada activo')).getByRole('button', { name: 'Ver su prueba: ETH' });
+    await userEvent.click(button);
+    await userEvent.click(within(screen.getByRole('region', { name: 'ETH por su cuenta' })).getByRole('button', { name: 'Cerrar' }));
+    await waitFor(() => expect(document.activeElement).toBe(button));
+  });
+
+  it('en el teléfono, «su prueba» se abre justo debajo de su tarjeta', async () => {
+    phone(true);
+    labApi.getRun.mockResolvedValue({ ...experimentFixture.runs[0], operations: [], equitySeries: [] });
+    show();
+    const card = within(section('Aporte de cada activo')).getByRole('button', { name: /^BTC/ });
+    await userEvent.click(card);
+    expect(card.closest('li').querySelector('section').getAttribute('aria-labelledby')).toBeTruthy();
+    expect(within(card.closest('li')).getByRole('region', { name: 'BTC por su cuenta' })).toBeTruthy();
+  });
+
   it('liquidada: lo dice primero y en la cuenta compartida', () => {
     const liquidated = clone(experimentFixture);
     liquidated.portfolio.account.liquidation = { time: 1774000000000 };
@@ -177,7 +248,7 @@ describe('PortfolioResult sin resultado todavía', () => {
 
   it('todos terminados: está uniendo la cuenta', () => {
     show(running({ progress: { done: 3, total: 3, failedAsset: null } }));
-    expect(screen.getByText('Ya están los 3 activos. Falta unirlos en una sola cuenta: tarda unos segundos.')).toBeTruthy();
+    expect(screen.getByText(/^Ya están los 3 activos\. Falta unirlos en una sola cuenta: suele tardar unos segundos; si Hyperliquid falla, se reintenta solo cada 30 segundos\.$/)).toBeTruthy();
   });
 
   it('falló un activo: cuál y por qué', () => {
@@ -194,8 +265,18 @@ describe('PortfolioResult sin resultado todavía', () => {
     expect(labApi.getPortfolio).not.toHaveBeenCalled();
   });
 
-  it('terminada sin resumen (el aviso llegó antes): lo dice en vez de cifras vacías', () => {
+  it('terminada sin resumen (el aviso llegó antes): lo dice y deja volver a pedirla', async () => {
+    labApi.getExperiment.mockResolvedValue(clone(experimentFixture));
     show({ ...clone(experimentFixture), portfolio: null });
     expect(screen.getByRole('status').textContent).toMatch(/Aún no ha llegado el resultado combinado/);
+    expect(labApi.getPortfolio).not.toHaveBeenCalled();
+    await userEvent.click(screen.getByRole('button', { name: 'Reintentar' }));
+    expect(labApi.getExperiment).toHaveBeenCalledWith(412);
+    expect(await screen.findByText(/^En 9 días la cuenta habría pasado/)).toBeTruthy();
+  });
+
+  it('cancelada: no enseña resultado (lo dice el detalle de la prueba)', () => {
+    const { container } = show(running({ status: 'cancelled' }));
+    expect(container.textContent).toBe('');
   });
 });

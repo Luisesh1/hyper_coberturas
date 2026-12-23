@@ -32,6 +32,12 @@
 .legend { display: flex; flex-wrap: wrap; gap: 6px 16px; color: var(--text-secondary); font-size: 0.8rem; }
 .legend li { display: inline-flex; align-items: center; gap: 6px; }
 .legend strong { color: var(--text-primary); font-variant-numeric: tabular-nums; }
+.legendItem { display: inline-flex; align-items: center; gap: 6px; min-height: 32px; padding: 2px 6px; margin: 0 -6px; border: 0; border-radius: var(--radius-sm); background: none; color: inherit; font: inherit; }
+button.legendItem { cursor: pointer; }
+button.legendItem:hover { background: var(--bg-hover); }
+button.legendItem[aria-pressed='true'] { background: var(--overlay-strong); box-shadow: inset 0 0 0 1px var(--border-strong); }
+button.legendItem:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 1px; }
+.noCurve { color: var(--text-secondary) !important; font-weight: 500; }
 .sample { flex: none; }
 .chartBox { min-width: 0; padding: 8px; background: var(--bg-deep); border: 1px solid var(--border); border-radius: var(--radius-md); }
 .chart { display: block; width: 100%; height: auto; }
@@ -71,6 +77,8 @@ button.card[aria-expanded='true'] { border-color: var(--uni-cyan); box-shadow: i
 .operations { display: flex; flex-direction: column; }
 .operation { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 12px; min-height: 44px; padding: 9px 4px; box-sizing: border-box; border-bottom: 1px solid var(--border-subtle); font-size: 0.84rem; font-variant-numeric: tabular-nums; }
 .operation > :nth-child(even) { text-align: right; }
+li > .panel { margin-top: 8px; }
+.more { align-self: flex-start; }
 .detail { color: var(--text-secondary); font-size: 0.79rem; overflow-wrap: anywhere; }
 
 @media (min-width: 769px) {
@@ -83,7 +91,7 @@ button.card[aria-expanded='true'] { border-color: var(--uni-cyan); box-shadow: i
   .operation { grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr); }
 }
 @media (pointer: coarse), (max-width: 768px) {
-  .table :global(.btn) { min-height: 44px; }
+  .table :global(.btn), .more, button.legendItem { min-height: 44px; }
 }
 @media (prefers-reduced-motion: reduce) {
   .track > span { transition: none; }
