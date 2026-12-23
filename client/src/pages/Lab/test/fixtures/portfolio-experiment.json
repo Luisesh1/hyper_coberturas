@@ -54,7 +54,7 @@
       "winRateShort": 33.33,
       "feePaid": 17.7086,
       "slippagePaid": null,
-      "exposurePct": 118.5185,
+      "exposurePct": 79.6296,
       "avgBarsInTrade": 8,
       "endingEquity": -113.8287,
       "undefinedMetrics": {
@@ -105,6 +105,8 @@
       {
         "asset": "BTC",
         "runId": 9101,
+        "maxLeverage": 40,
+        "leverage": 3,
         "trades": 3,
         "wins": 2,
         "winRate": 66.67,
@@ -124,6 +126,8 @@
       {
         "asset": "ETH",
         "runId": 9102,
+        "maxLeverage": 25,
+        "leverage": 3,
         "trades": 2,
         "wins": 0,
         "winRate": 0,
@@ -143,6 +147,8 @@
       {
         "asset": "SOL",
         "runId": 9103,
+        "maxLeverage": 20,
+        "leverage": 3,
         "trades": 3,
         "wins": 1,
         "winRate": 33.33,
