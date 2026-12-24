@@ -56,6 +56,8 @@ function lazyMarket() {
     getQuote: (...args) => load().getQuote(...args),
     getVolatilityInputs: (...args) => load().getVolatilityInputs(...args),
     getAtrBand: (...args) => load().getAtrBand(...args),
+    getTrend: (...args) => load().getTrend(...args),
+    getPriceFilter: (...args) => load().getPriceFilter(...args),
   };
 }
 

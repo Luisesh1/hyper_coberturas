@@ -70,3 +70,25 @@ test('market.getTrend pide velas diarias (media lenta + 5) y cachea 60 s', async
   assert.equal(calls[2].limit, 405);
   await assert.rejects(() => service.getTrend('eth/usd'), /Subyacente inválido/);
 });
+
+test('el runner en producción alcanza todos los datos de mercado que usa (tendencia incluida)', () => {
+  // Sin `deps.market` el runner usa `lazyMarket()`: un método que falte ahí
+  // deja al bot sin ese dato en producción aunque los tests (con mercado
+  // inyectado) pasen. Pasó con `getTrend`: ninguna señal operaba.
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const dir = path.join(__dirname, '../src/services/options');
+  const used = new Set();
+  for (const file of ['options-strategy-runner.service.js', 'options-atr-band-target.js']) {
+    const source = fs.readFileSync(path.join(dir, file), 'utf8');
+    for (const [, name] of source.matchAll(/\bmarket\.([A-Za-z]+)\(/g)) used.add(name);
+  }
+  assert.ok(used.has('getTrend') && used.has('getChain'), 'el escaneo encuentra los usos');
+  const { lazyMarket } = require('../src/services/options/options-strategy-runner.service');
+  const real = require('../src/services/options/options-market.service');
+  const lazy = lazyMarket();
+  for (const name of used) {
+    assert.equal(typeof real[name], 'function', `el servicio de mercado ofrece ${name}`);
+    assert.equal(typeof lazy[name], 'function', `lazyMarket reenvía ${name}`);
+  }
+});
