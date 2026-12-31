@@ -871,6 +871,8 @@ const evaluateMethods = {
           actualQty,
           strategyState: nextState,
           riskControls,
+          distanceToLiqPct,
+          withdrawableUsd: liveMarket?.clearinghouseState?.withdrawable,
         });
         if (!toppedUp.allowed && !toppedUp.success) {
           forcedStatus = 'risk_paused';
@@ -1210,7 +1212,12 @@ const evaluateMethods = {
       deltaQty: Number(metrics.deltaQty),
       committedTargetQty: isTerminalLive
         ? nextState.terminalRangePolicyState?.committedTargetQty
-        : nextState.rangeExitPolicyState?.committedTargetQty,
+        // Tras un recorte por riesgo el ancla es el tamano recortado, no lo que
+        // la politica queria: medir contra ella daba cero descubierto y dejaba
+        // muda la alerta. Sin ancla se mide contra el delta.
+        : nextState.rangeExitPolicyState?.riskReduced
+          ? undefined
+          : nextState.rangeExitPolicyState?.committedTargetQty,
       currentPrice: hedgePriceUsd,
     });
 
@@ -1768,6 +1775,7 @@ const evaluateMethods = {
       band,
       strategyState: nextState,
       reason,
+      riskReduction: riskPausedCanReduce,
     });
   },
 };

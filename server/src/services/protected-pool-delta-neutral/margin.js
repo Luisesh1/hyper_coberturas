@@ -17,6 +17,10 @@ const {
 } = require('../protected-pool-delta-neutral.helpers');
 const { computeExtractableSlotSurplusUsd } = require('../../utils/isolated-margin');
 
+// Holgura (puntos de distancia) que una recarga PARCIAL debe dejar por encima
+// del umbral que la pidio. Menos que eso solo aplazaria el recorte un tick.
+const PARTIAL_TOP_UP_CUSHION_PCT = 1;
+
 const marginMethods = {
   async _ensureIsolatedMarginBuffer(protection, hl, currentPrice, qtyToAdd, actualQty = 0) {
     const assetMeta = await hl.getAssetMeta(protection.inferredAsset);
@@ -107,13 +111,45 @@ const marginMethods = {
     };
   },
 
-  async _maybeTopUpMargin({ protection, hl, currentPrice, actualQty, strategyState, riskControls = null }) {
+  /**
+   * Cuanto recargar. Lo deseado es el 10% del notional, pero pedir mas de lo
+   * que hay libre no recarga menos: Hyperliquid rechaza la orden entera y la
+   * compuerta cierra el short. Con menos disponible se manda lo que hay, SI
+   * alcanza para salir de la zona de riesgo; si no, se deja libre.
+   *
+   * Sin `withdrawable` o sin distancia no hay con que decidir: se pide lo
+   * deseado, como antes.
+   */
+  _resolveTopUpAmount({ desiredUsd, minFloorUsd, notionalUsd, withdrawableUsd, distanceToLiqPct, thresholdPct }) {
+    const available = withdrawableUsd == null ? NaN : Math.floor(Number(withdrawableUsd) * 100) / 100;
+    if (!Number.isFinite(available) || available >= desiredUsd) return { amountUsd: desiredUsd };
+    if (!Number.isFinite(distanceToLiqPct) || !Number.isFinite(thresholdPct)) return { amountUsd: desiredUsd };
+    // Cada punto de distancia cuesta ~1% del notional en colateral; el 5% extra
+    // cubre el margen de mantenimiento, que tambien crece con el precio.
+    const missingPct = Math.max(0, thresholdPct + PARTIAL_TOP_UP_CUSHION_PCT - distanceToLiqPct);
+    const neededUsd = Math.max(minFloorUsd, (missingPct / 100) * notionalUsd * 1.05);
+    if (available > 0 && available >= neededUsd) return { amountUsd: available };
+    return { amountUsd: 0, availableUsd: available, neededUsd };
+  },
+
+  async _maybeTopUpMargin({
+    protection, hl, currentPrice, actualQty, strategyState, riskControls = null,
+    distanceToLiqPct = null, withdrawableUsd = null,
+  }) {
     const refreshed = this._refreshTopUpWindow(strategyState);
     const topUpCount24h = refreshed.topUpCount24h;
     const topUpUsd24h = refreshed.topUpUsd24h;
     const currentHedgeNotionalUsd = actualQty * currentPrice;
     const minFloorUsd = Number(riskControls?.minAutoTopUpFloorUsd) >= 0 ? Number(riskControls.minAutoTopUpFloorUsd) : DEFAULT_MIN_AUTO_TOPUP_FLOOR_USD;
-    const topUpUsd = Math.max(minFloorUsd, 0.1 * currentHedgeNotionalUsd);
+    const resolved = this._resolveTopUpAmount({
+      desiredUsd: Math.max(minFloorUsd, 0.1 * currentHedgeNotionalUsd),
+      minFloorUsd,
+      notionalUsd: currentHedgeNotionalUsd,
+      withdrawableUsd,
+      distanceToLiqPct,
+      thresholdPct: Number(riskControls?.marginTopUpLiqDistancePct),
+    });
+    const topUpUsd = resolved.amountUsd;
     const maxAutoTopUpsPer24h = Number(riskControls?.maxAutoTopUpsPer24h) || DEFAULT_MAX_AUTO_TOPUPS_PER_24H;
     const maxAutoTopUpUsdPer24h = this._computeAutoTopUpCapUsd(protection, riskControls);
 
@@ -146,6 +182,19 @@ const marginMethods = {
         allowed: true,
         success: false,
         reason: 'Cooldown de auto top-up activo.',
+        strategyState: {
+          ...refreshed,
+          topUpMaxCount24h: maxAutoTopUpsPer24h,
+          topUpCapUsd: maxAutoTopUpUsdPer24h,
+        },
+      };
+    }
+
+    if (!(topUpUsd > 0)) {
+      return {
+        allowed: true,
+        success: false,
+        reason: `Margen libre insuficiente para recargar: $${resolved.availableUsd.toFixed(2)} disponibles, hacen falta $${resolved.neededUsd.toFixed(2)}.`,
         strategyState: {
           ...refreshed,
           topUpMaxCount24h: maxAutoTopUpsPer24h,

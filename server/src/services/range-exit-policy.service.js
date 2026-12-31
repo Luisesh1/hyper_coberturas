@@ -61,9 +61,56 @@ const COST_COVERAGE_MULTIPLE = 2;
 // exchange (szDecimals) sin tapar un llenado parcial.
 const COMMIT_TOLERANCE_PCT = 0.02;
 
+// Cuanto tiene que bajar el precio desde el punto en que la compuerta de riesgo
+// recorto el short para poder reponerlo. Es la misma separacion que hay entre
+// salir por arriba (+0,4%) y reentrar (-0,4%): sin ella, reponer cerca del
+// precio que disparo la compuerta la volveria a disparar.
+//
+// Se DUPLICA con cada recorte seguido dentro del rango. Con la cuenta corta de
+// margen el short repuesto nace ya cerca de la compuerta, y con una separacion
+// fija se entraba en cerrar y reponer: 43 veces en 20 dias en la prueba
+// historica (ventana del 2025-10-12), pagando el rebote cada vez.
+const RISK_RESTORE_OFFSET_PCT = 2 * MIN_TRIGGER_OFFSET_PCT;
+
+function resolveRiskRestoreOffsetPct(streak) {
+  const extra = Math.min(6, Math.max(0, Math.floor(finite(streak, 1)) - 1));
+  return RISK_RESTORE_OFFSET_PCT * (2 ** extra);
+}
+
+/**
+ * Estado de la politica tras un recorte de la compuerta de riesgo: adopta el
+ * tamano recortado (no se pelea con ella) y lo deja marcado como pendiente.
+ */
+function markRiskReduction(policyState, { targetQty, priceUsd, now = Date.now() }) {
+  return {
+    ...policyState,
+    committedTargetQty: targetQty,
+    committedRule: 'delta',
+    riskCutStreak: Math.max(0, finite(policyState?.riskCutStreak, 0)) + 1,
+    riskReduced: { priceUsd, at: now, restoreStartedAt: null },
+  };
+}
+
+// Regla de la REENTRADA (`reentryRule`). En vivo solo opera `balanced`; las otras
+// dos existen para `scripts/range-exit-backtest.js`. La prueba de 2024-2026 no
+// les encontro ventaja media (2026-12-31), asi que no hay forma de activarlas
+// por configuracion.
+//   balanced  short equilibrado entero de una vez (la vigente).
+//   delta     delta del momento, congelado hasta el proximo cruce.
+//   staged    delta del momento y, segun el precio se adentra, lo acompana por
+//             escalones SOLO en direccion al equilibrado; al llegar, se congela.
+const REENTRY_RULES = ['balanced', 'delta', 'staged'];
+const DEFAULT_REENTRY_RULE = 'balanced';
+// Tamano del escalon de `staged`, como fraccion del short equilibrado.
+const STAGED_STEP_PCT = 0.25;
+
 // Piso absoluto de esa tolerancia: solo ruido de coma flotante, nada que
 // represente cobertura real.
 const RESIDUAL_QTY = 1e-8;
+
+// Hasta que fraccion del minimo de orden se considera POLVO lo que queda por
+// cubrir fuera del rango (con el minimo de $11, $1.10).
+const DUST_TARGET_FRACTION = 0.1;
 
 function finite(value, fallback = null) {
   const n = Number(value);
@@ -130,6 +177,33 @@ function resolveTriggerOffsetPct({ takerFeeRate = ESTIMATED_TAKER_FEE_RATE } = {
 }
 
 /**
+ * Objetivo fuera del rango, sin polvo.
+ *
+ * Del lado en que el LP queda todo en estable el delta casi nunca es cero
+ * exacto: quedan las comisiones sin cobrar en el token volatil. Si valen
+ * centavos, perseguirlas dejaba un short mayor que ellas atascado para siempre
+ * —la diferencia no llega al minimo de orden, y cerrar del todo, que si se puede
+ * enviar, solo se intentaba con el objetivo en cero—.
+ *
+ * Solo se redondea a cero si se cumple TODO:
+ *   - fuera del rango: dentro, un delta chico puede crecer sin cruzar nada;
+ *   - lo que se dejaria sin cubrir es despreciable EN USD del volatil. No en
+ *     cantidad: 0.19 VVV de comisiones son $7 de exposicion real y su short se
+ *     queda (orquestador #82, 2026-12-31);
+ *   - cerrar deja menos descuadre que mantener.
+ *
+ * No depende de que borde se cruzo: con la estable en token0 (USDC/VVV) el lado
+ * "todo estable" es el INFERIOR del precio del pool. Del lado "todo volatil" el
+ * delta es el LP entero y nunca es polvo.
+ */
+function resolveOutsideTarget({ targetQty, heldQty, zone, hedgePriceUsd, minNotionalUsd }) {
+  const price = finite(hedgePriceUsd, 0);
+  if (zone === 'inside' || !(price > 0) || !(targetQty > 0)) return targetQty;
+  const negligible = targetQty * price <= DUST_TARGET_FRACTION * minNotionalUsd;
+  return negligible && heldQty - targetQty > targetQty ? 0 : targetQty;
+}
+
+/**
  * Decide un tick de `range_exit_v1`.
  *
  * @param {object}  p
@@ -142,6 +216,7 @@ function resolveTriggerOffsetPct({ takerFeeRate = ESTIMATED_TAKER_FEE_RATE } = {
  * @param {number}  p.now
  * @param {boolean} p.forceRebalance    Forzado del orquestador (se respeta).
  * @param {number}  p.takerFeeRate      Tasa taker que fija el corrimiento del trigger.
+ * @param {string}  p.reentryRule       'balanced' | 'delta' | 'staged'.
  * @param {number}  p.balancedQty       Short equilibrado del rango (secante entre
  *                                      bordes). Lo usa SOLO la reentrada; sin un
  *                                      valor positivo cae al delta.
@@ -160,6 +235,8 @@ function decideRangeExitV1({
   takerFeeRate = ESTIMATED_TAKER_FEE_RATE,
   minOrderNotionalUsd = DEFAULT_MIN_ORDER_NOTIONAL_USD,
   balancedQty = null,
+  reentryRule = DEFAULT_REENTRY_RULE,
+  stagedStepPct = STAGED_STEP_PCT,
 } = {}) {
   const delta = Math.max(0, finite(deltaQty, 0));
   const balanced = finite(balancedQty, 0) > 0 ? finite(balancedQty) : null;
@@ -186,9 +263,12 @@ function decideRangeExitV1({
   // `rule` dice con que regla se fijo el objetivo: 'delta' (salir, abrir,
   // re-centrar, forzado) o 'balanced' (reentrar). Se guarda para que un
   // reintento por orden incumplida recalcule con la MISMA regla.
-  const rebalance = (gate, nextState, extra = {}, { rule = 'delta' } = {}) => {
+  // `staged` es 'delta' con permiso para seguir acompanandolo: `stagedTarget`
+  // trae el escalon ya acotado por el equilibrado.
+  const rebalance = (gate, nextState, extra = {}, { rule = 'delta', stagedTarget = delta } = {}) => {
     const useBalanced = rule === 'balanced' && balanced != null;
-    const target = useBalanced ? balanced : delta;
+    const useStaged = rule === 'staged' && balanced != null;
+    const target = useBalanced ? balanced : useStaged ? stagedTarget : outsideDelta;
     return {
       policyVersion: RANGE_EXIT_V1,
       decision: 'rebalance',
@@ -204,11 +284,20 @@ function decideRangeExitV1({
         // Lo que esta politica ORDENO. Es la referencia contra la que el tick
         // siguiente comprueba si la orden llego a ejecutarse.
         committedTargetQty: target,
-        committedRule: useBalanced ? 'balanced' : 'delta',
+        committedRule: useBalanced ? 'balanced' : useStaged ? 'staged' : 'delta',
+        // Un cruce, un re-centrado o una reposicion dejan atras el recorte por
+        // riesgo. Solo lo conserva el reintento de una orden incumplida.
+        riskReduced: gate === 'commit_incomplete' ? (nextState.riskReduced || null) : null,
+        // La racha sobrevive a la reposicion —es lo que la hace espaciarse— y
+        // se olvida en cuanto el precio cruza un borde o cambia el rango.
+        riskCutStreak: ['commit_incomplete', 'risk_restore', 'staged_step'].includes(gate)
+          ? finite(nextState.riskCutStreak, 0)
+          : 0,
       },
       ...extra,
     };
   };
+  const reentry = REENTRY_RULES.includes(reentryRule) ? reentryRule : DEFAULT_REENTRY_RULE;
 
   // Sin rango utilizable no hay politica de borde que valga: se queda quieta en
   // vez de inventar un ancla. Es el unico caso en que devuelve `hold` sin
@@ -216,6 +305,10 @@ function decideRangeExitV1({
   if (!key || !(price > 0)) return hold('range_unavailable');
 
   const zone = resolveZone(price, lower, upper);
+  const minNotional = Math.max(0, finite(minOrderNotionalUsd, DEFAULT_MIN_ORDER_NOTIONAL_USD));
+  const outsideDelta = resolveOutsideTarget({
+    targetQty: delta, heldQty: held, zone, hedgePriceUsd, minNotionalUsd: minNotional,
+  });
 
   // --- Anclaje: apertura, o re-centrado del rango --------------------------
   // Cubre el 100% del delta y fija el ancla. La ausencia de `rangeKey` es la
@@ -285,10 +378,12 @@ function decideRangeExitV1({
       // sub-minimo cuando deja la posicion en cero, y es la unica via de sacar
       // un residuo. Sin esta rama, un resto de 1e-4 por encima del borde se
       // quedaria puesto para siempre.
-      const retryRule = zone === 'inside' && prior.committedRule === 'balanced' && balanced != null ? 'balanced' : 'delta';
-      const retryTarget = retryRule === 'balanced' ? balanced : delta;
+      const canKeepRule = zone === 'inside' && balanced != null;
+      const retryRule = canKeepRule && ['balanced', 'staged'].includes(prior.committedRule)
+        ? prior.committedRule
+        : 'delta';
+      const retryTarget = retryRule === 'balanced' ? balanced : retryRule === 'staged' ? committed : outsideDelta;
       const isFullClose = retryTarget <= RESIDUAL_QTY && held > RESIDUAL_QTY;
-      const minNotional = Math.max(0, finite(minOrderNotionalUsd, DEFAULT_MIN_ORDER_NOTIONAL_USD));
       if (isFullClose || commitGap * hedgePriceUsd >= minNotional) {
         // Se reintenta con la regla que se ordeno, recalculada con los datos de
         // ahora: una reentrada equilibrada vuelve al equilibrado, no al delta.
@@ -298,7 +393,7 @@ function decideRangeExitV1({
           zone,
           crossPendingZone: null,
           crossStartedAt: null,
-        }, {}, { rule: retryRule });
+        }, {}, { rule: retryRule, stagedTarget: retryTarget });
       }
       // Hay una orden sin cumplir, pero no se puede enviar. Se nombra distinto
       // de `inside_range_hold` a proposito: por fuera se parecen, y confundir
@@ -306,6 +401,76 @@ function decideRangeExitV1({
       // cosas de vista.
       return hold('commit_below_min_notional', prior, { commitGapUsd: commitGap * hedgePriceUsd });
     }
+    // --- Recorte por riesgo pendiente de reponer ----------------------------
+    //
+    // La compuerta de riesgo encoge el short al delta cuando la liquidacion
+    // queda cerca. Eso se respeta: aqui no se deshace. Pero tampoco es la
+    // decision de esta politica, y tomarlo por tal dejaba el LP descubierto:
+    // cerca del borde superior el delta es casi cero, el ancla lo adoptaba, y
+    // `inside_range_hold` lo sostenia hasta el proximo cruce. pp40 paso asi del
+    // 2026-12-19 al 25 (short 0.042 con un delta de hasta 0.31) y 9 h el 30.
+    //
+    // Se trata como una salida anticipada por arriba —que es hacia donde se
+    // liquida un short—: se vuelve a cubrir con la regla de la reentrada cuando
+    // el precio retrocede lo suficiente y se sostiene.
+    //
+    // El retroceso se mide en USD del volatil (`hedgePriceUsd`), no en el precio
+    // del pool: con la estable en token0 (USDC/VVV) el del pool va al reves. Y
+    // el margen se exige contra los DOS bordes por lo mismo, para no tener que
+    // saber cual de ellos es el de "todo estable".
+    const riskPriceUsd = finite(prior.riskReduced?.priceUsd, 0);
+    if (zone === 'inside' && riskPriceUsd > 0) {
+      const restoreTrigger = riskPriceUsd * (1 - resolveRiskRestoreOffsetPct(prior.riskCutStreak));
+      const edgeOffset = resolveTriggerOffsetPct({ takerFeeRate });
+      const clearOfEdges = price <= upper * (1 - edgeOffset) && price >= lower * (1 + edgeOffset);
+      if (hedgePriceUsd > restoreTrigger || !clearOfEdges) {
+        return hold('risk_reduced_hold', {
+          ...prior, crossPendingZone: null, crossStartedAt: null,
+          riskReduced: { ...prior.riskReduced, restoreStartedAt: null },
+        }, { triggerPrice: restoreTrigger });
+      }
+      // `finite(null)` es 0: sin este filtro la confirmacion nacia cumplida.
+      const restoreStartedAt = finite(prior.riskReduced.restoreStartedAt, 0) || null;
+      if (restoreStartedAt == null || now - restoreStartedAt < CROSS_CONFIRM_MS) {
+        return hold('risk_restore_confirming', {
+          ...prior, crossPendingZone: null, crossStartedAt: null,
+          riskReduced: { ...prior.riskReduced, restoreStartedAt: restoreStartedAt ?? now },
+        }, { triggerPrice: restoreTrigger });
+      }
+      const restoreTarget = reentry === 'balanced' && balanced != null ? balanced : delta;
+      // Reponer solo puede SUBIR el short. Si ya cubre lo que pediria la regla
+      // no hay nada que reponer; si falta menos que el minimo de orden, se
+      // espera a que la diferencia sea enviable en vez de darlo por cerrado.
+      if (restoreTarget <= held) {
+        return hold('inside_range_hold', { ...prior, riskReduced: null, committedRule: reentry === 'staged' ? 'staged' : 'delta' });
+      }
+      if ((restoreTarget - held) * hedgePriceUsd < minNotional) {
+        return hold('risk_restore_below_min_notional', prior, { triggerPrice: restoreTrigger });
+      }
+      return rebalance('risk_restore', {
+        ...prior, rangeKey: key, zone, crossPendingZone: null, crossStartedAt: null,
+      }, { triggerPrice: restoreTrigger }, { rule: reentry });
+    }
+
+    // --- Escalones de la reentrada `staged` ---------------------------------
+    // Solo hacia el equilibrado: por arriba el short sube con el delta y por
+    // abajo baja con el. Nunca retrocede dentro del rango, que es lo que lo
+    // distingue de perseguir el delta, y al alcanzar el equilibrado no queda
+    // escalon posible.
+    if (zone === 'inside' && prior.committedRule === 'staged' && balanced != null) {
+      const stagedTarget = held < balanced
+        ? Math.max(held, Math.min(delta, balanced))
+        : Math.min(held, Math.max(delta, balanced));
+      const step = Math.abs(stagedTarget - held);
+      const reachesBalanced = Math.abs(stagedTarget - balanced) <= RESIDUAL_QTY;
+      if ((step >= balanced * stagedStepPct || (reachesBalanced && step > balanced * COMMIT_TOLERANCE_PCT))
+        && step * hedgePriceUsd >= minNotional) {
+        return rebalance('staged_step', {
+          ...prior, rangeKey: key, zone, crossPendingZone: null, crossStartedAt: null,
+        }, {}, { rule: 'staged', stagedTarget });
+      }
+    }
+
     // Si habia un cruce a medio confirmar y el precio volvio, se descarta.
     if (prior.crossPendingZone) {
       return hold('cross_aborted', { ...prior, crossPendingZone: null, crossStartedAt: null });
@@ -354,13 +519,14 @@ function decideRangeExitV1({
   }
 
   // Al salir, el delta (por abajo el LP es todo volatil, por arriba cero). Al
-  // reentrar, el short equilibrado: se va a congelar en todo el rango, y el
-  // delta del borde (~100% o ~0%) seria el peor punto para congelarlo.
+  // reentrar manda `reentryRule`; por defecto el short equilibrado, porque se va
+  // a congelar en todo el rango y el delta del borde (~100% o ~0%) seria el
+  // peor punto para congelarlo.
   return rebalance(
     anchoredZone === 'inside' ? 'range_exit' : 'range_reentry',
     { ...prior, rangeKey: key, zone, crossPendingZone: null, crossStartedAt: null },
     { triggerPrice },
-    { rule: anchoredZone === 'inside' ? 'delta' : 'balanced' },
+    { rule: anchoredZone === 'inside' ? 'delta' : reentry },
   );
 }
 
@@ -371,6 +537,13 @@ module.exports = {
   MAX_TRIGGER_OFFSET_PCT,
   COST_COVERAGE_MULTIPLE,
   COMMIT_TOLERANCE_PCT,
+  DUST_TARGET_FRACTION,
+  RISK_RESTORE_OFFSET_PCT,
+  resolveRiskRestoreOffsetPct,
+  markRiskReduction,
+  REENTRY_RULES,
+  DEFAULT_REENTRY_RULE,
+  STAGED_STEP_PCT,
   rangeKey,
   resolveZone,
   resolveTriggerOffsetPct,

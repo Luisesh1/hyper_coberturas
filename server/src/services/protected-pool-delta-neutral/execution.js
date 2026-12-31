@@ -5,6 +5,7 @@
  * Se compone sobre el prototipo del servicio (ver margin.js).
  */
 const { promoteTerminalIntent } = require('../terminal-range-policy.service');
+const { markRiskReduction } = require('../range-exit-policy.service');
 const crypto = require('node:crypto');
 const logger = require('../logger.service');
 const {
@@ -46,6 +47,7 @@ const executionMethods = {
     band,
     strategyState,
     reason,
+    riskReduction = false,
   }) {
     if (!Number.isFinite(hedgePriceUsd) || hedgePriceUsd <= 0) {
       this.logger.error('delta_neutral_execute_rebalance_invalid_price', {
@@ -276,10 +278,13 @@ const executionMethods = {
     if (updatedState.rangeExitPolicyState) {
       const comandado = Number(metrics.policyTargetQty ?? metrics.targetQty);
       if (Number.isFinite(comandado)) {
-        updatedState.rangeExitPolicyState = {
-          ...updatedState.rangeExitPolicyState,
-          committedTargetQty: comandado,
-        };
+        // Un recorte de la compuerta de riesgo tambien se adopta, pero queda
+        // MARCADO: no es el tamano que la politica queria. Sin la marca, el
+        // delta casi nulo del borde pasaba por objetivo cumplido y el LP seguia
+        // descubierto al volver al rango (pp40, 2026-12-19 y 30).
+        updatedState.rangeExitPolicyState = riskReduction
+          ? markRiskReduction(updatedState.rangeExitPolicyState, { targetQty: comandado, priceUsd: hedgePriceUsd })
+          : { ...updatedState.rangeExitPolicyState, committedTargetQty: comandado };
       }
     }
 
