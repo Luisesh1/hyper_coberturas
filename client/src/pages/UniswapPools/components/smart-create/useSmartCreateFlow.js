@@ -499,6 +499,10 @@ export default function useSmartCreateFlow({ wallet, defaults, v4DynamicFeeHook 
       setError('Define un rango válido antes de continuar.');
       return;
     }
+    if (Number(activeRange.rangeLowerPrice) >= Number(activeRange.rangeUpperPrice)) {
+      setError('El límite inferior del rango debe quedar por debajo del superior.');
+      return;
+    }
     if (!Number(activeRange.targetWeightToken0Pct) || Number(activeRange.targetWeightToken0Pct) <= 0 || Number(activeRange.targetWeightToken0Pct) >= 100) {
       setError('El balance objetivo entre activos debe estar entre 0% y 100%.');
       return;

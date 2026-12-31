@@ -1,6 +1,7 @@
 import { formatCompactPrice } from '../../utils/pool-formatters';
 import { formatNumber } from '../../../../utils/formatters';
 import { formatUsd } from '../../utils/pool-formatters';
+import CustomRangeFields from './CustomRangeFields';
 import PresetCard from './PresetCard';
 import styles from '../SmartCreatePoolModal.module.css';
 
@@ -69,20 +70,18 @@ export default function StepRangeConfig({
       )}
 
       {rangeMode === 'custom' && (
-        <div className={styles.fieldGrid}>
-          <label className={styles.field}>
-            <span className={styles.fieldLabel}>Precio inferior</span>
-            <input type="number" value={customLowerPrice} onChange={(event) => setCustomLowerPrice(event.target.value)} />
-          </label>
-          <label className={styles.field}>
-            <span className={styles.fieldLabel}>Precio superior</span>
-            <input type="number" value={customUpperPrice} onChange={(event) => setCustomUpperPrice(event.target.value)} />
-          </label>
+        <CustomRangeFields
+          currentPrice={suggestions.currentPrice}
+          lowerPrice={customLowerPrice}
+          onLowerPriceChange={setCustomLowerPrice}
+          upperPrice={customUpperPrice}
+          onUpperPriceChange={setCustomUpperPrice}
+        >
           <label className={styles.field}>
             <span className={styles.fieldLabel}>Balance objetivo Token 0 (%)</span>
             <input type="number" value={customWeightToken0} min="1" max="99" onChange={(event) => setCustomWeightToken0(event.target.value)} />
           </label>
-        </div>
+        </CustomRangeFields>
       )}
 
       {activeRange && (

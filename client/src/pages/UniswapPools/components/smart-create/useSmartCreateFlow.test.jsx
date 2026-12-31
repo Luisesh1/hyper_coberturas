@@ -328,6 +328,24 @@ describe('reintento y reinicio del flujo base', () => {
     ]);
   });
 
+  it('un rango con el límite inferior por encima del superior no pasa a fondeo', async () => {
+    const { result } = render({
+      network: 'arbitrum', version: 'v3', token0Address: WETH, token1Address: USDC, totalUsdTarget: '500',
+    });
+    await waitFor(() => expect(result.current.tokenOptions.length).toBe(2));
+    await act(async () => { await result.current.handleAnalyzePool(); });
+    act(() => {
+      result.current.setRangeMode('custom');
+      result.current.setCustomLowerPrice('1700');
+      result.current.setCustomUpperPrice('1600');
+    });
+    await act(async () => { await result.current.handleContinueToFunding(); });
+
+    expect(result.current.step).toBe('range');
+    expect(result.current.error).toMatch(/límite inferior/);
+    expect(uniswapApi.smartCreateFundingPlan).not.toHaveBeenCalled();
+  });
+
   it('si el recálculo del fondeo falla se queda en Fondeo con el problema', async () => {
     uniswapApi.smartCreateFundingPlan.mockRejectedValue(new Error('saldo insuficiente'));
     const { result } = render({
