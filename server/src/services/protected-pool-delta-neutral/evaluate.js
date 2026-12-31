@@ -532,6 +532,10 @@ const evaluateMethods = {
         balancedQty: rangeExitBalancedQty != null && Number.isFinite(rangeExitHedgeRatio)
           ? rangeExitBalancedQty * rangeExitHedgeRatio
           : null,
+        // Sello de la lectura on-chain de la que sale este delta; `null` si las
+        // comisiones no se pudieron leer. Un refresco diferido o fallido deja la
+        // foto anterior, con su sello viejo.
+        feesReadAt: activeProtection.poolSnapshot?.feesReadAt ?? null,
       })
       : null;
     // `terminal_range_v1` viva. Mismo motivo que range_exit para rutearla
@@ -871,6 +875,8 @@ const evaluateMethods = {
           actualQty,
           strategyState: nextState,
           riskControls,
+          distanceToLiqPct,
+          withdrawableUsd: liveMarket?.clearinghouseState?.withdrawable,
         });
         if (!toppedUp.allowed && !toppedUp.success) {
           forcedStatus = 'risk_paused';
@@ -1090,6 +1096,7 @@ const evaluateMethods = {
       feeRate: Number(liveMarket?.assetContext?.takerFeeRate) || 0.0005,
       realFundingUsd: fundingAccumUsd,
       now: Date.now(),
+      feesReadAt: activeProtection.poolSnapshot?.feesReadAt ?? null,
       rangeLowerPrice: activeProtection.rangeLowerPrice,
       rangeUpperPrice: activeProtection.rangeUpperPrice,
       lpValueUsd: Number(metrics.poolValueUsd),
@@ -1210,7 +1217,12 @@ const evaluateMethods = {
       deltaQty: Number(metrics.deltaQty),
       committedTargetQty: isTerminalLive
         ? nextState.terminalRangePolicyState?.committedTargetQty
-        : nextState.rangeExitPolicyState?.committedTargetQty,
+        // Tras un recorte por riesgo el ancla es el tamano recortado, no lo que
+        // la politica queria: medir contra ella daba cero descubierto y dejaba
+        // muda la alerta. Sin ancla se mide contra el delta.
+        : nextState.rangeExitPolicyState?.riskReduced
+          ? undefined
+          : nextState.rangeExitPolicyState?.committedTargetQty,
       currentPrice: hedgePriceUsd,
     });
 
@@ -1768,6 +1780,7 @@ const evaluateMethods = {
       band,
       strategyState: nextState,
       reason,
+      riskReduction: riskPausedCanReduce,
     });
   },
 };
