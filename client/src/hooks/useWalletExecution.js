@@ -115,7 +115,7 @@ export function useWalletExecution() {
   const runPlan = useCallback(async ({
     action,
     chainId,
-    txPlan,
+    txPlan: initialPlan,
     finalizePayload,
     finalizeKind = 'position_action',
     scope = null,
@@ -128,6 +128,10 @@ export function useWalletExecution() {
     // Se llama con { index, tx, hash } en cuanto la wallet devuelve un hash,
     // antes de esperar el receipt. Un fallo aquí no frena el plan.
     onTxSubmitted = null,
+    // Se llama con { index, hashes } al confirmarse cada tx. Si devuelve un
+    // array, sustituye a las txs que faltan (p. ej. los swaps de un cierre,
+    // rehechos con lo que devolvió el retiro). Un fallo aquí corta el plan.
+    onTxConfirmed = null,
   }) => {
     reset();
 
@@ -154,7 +158,9 @@ export function useWalletExecution() {
       return null;
     }
 
-    if (!Array.isArray(txPlan) || txPlan.length === 0) {
+    let txPlan = initialPlan;
+    // Sin txs solo se finaliza lo que minó un intento anterior.
+    if (!Array.isArray(txPlan) || (txPlan.length === 0 && !priorTxHashes?.length)) {
       const err = buildExecutionError('unknown', 'No hay transacciones preparadas para firmar.');
       setNormalizedError(err);
       setState(WALLET_EXECUTION_STATE.FAILED);
@@ -323,6 +329,21 @@ export function useWalletExecution() {
         setState(WALLET_EXECUTION_STATE.FAILED);
         persistProgress('failed', index - 1, { failedAtIndex: index, failureReason: normalized.code });
         return null;
+      }
+
+      if (onTxConfirmed) {
+        try {
+          const remaining = await onTxConfirmed({ index, hashes: [...hashes] });
+          if (Array.isArray(remaining)) {
+            txPlan = [...txPlan.slice(0, index + 1), ...remaining];
+            setProgress((prev) => ({ ...prev, total: txPlan.length }));
+          }
+        } catch (err) {
+          setNormalizedError(buildExecutionError('plan_refresh_failed', err?.message || 'No se pudo preparar el paso siguiente.'));
+          setState(WALLET_EXECUTION_STATE.FAILED);
+          persistProgress('failed', index, { failedAtIndex: index + 1, failureReason: 'plan_refresh_failed' });
+          return null;
+        }
       }
     }
 

@@ -50,9 +50,6 @@ const {
 } = require('../../uniswap-v4-helpers.service');
 const { SUPPORTED_NETWORKS } = require('../networks');
 const { isLiquidityDeltaReturning } = require('../v4-hook-safety');
-const {
-  amountOutMin,
-} = require('../../../domains/uniswap/pools/domain/position-action-math');
 
 const {
   computeV4UnclaimedFees,
@@ -394,62 +391,6 @@ function buildClosedPositionPreview(network, version, token0, token1, extra = {}
     token0,
     token1,
     ...extra,
-  };
-}
-
-async function appendV3SwapToToken({
-  provider,
-  networkConfig,
-  normalizedWallet,
-  tokenIn,
-  tokenOut,
-  amountIn,
-  slippageBps,
-  txPlan,
-  requiresApproval,
-}) {
-  if (amountIn <= 0n) return null;
-
-  const route = await smartPoolCreatorService.resolveBestDirectRoute({
-    provider,
-    networkConfig,
-    tokenIn,
-    tokenOut,
-    amountInRaw: amountIn,
-  });
-  if (!route) {
-    throw new ValidationError(`No se encontro una ruta simple de ${tokenIn.symbol} a ${tokenOut.symbol}`);
-  }
-
-  const swapRouterAddress = getV3SwapRouterAddress(networkConfig);
-  const allowanceState = await getBalanceAndAllowance(provider, tokenIn, normalizedWallet, swapRouterAddress);
-  if (allowanceState.allowance < amountIn) {
-    requiresApproval.push(buildApprovalRequirement(tokenIn, swapRouterAddress, amountIn));
-    txPlan.push(maybeBuildApprovalTx(tokenIn, swapRouterAddress, amountIn, networkConfig.chainId));
-  }
-
-  const amountOutMinimum = amountOutMin(route.expectedOutRaw, slippageBps);
-  const swap = {
-    tokenIn,
-    tokenOut,
-    fee: Number(route.fee),
-    amountIn,
-    amountOutMinimum,
-  };
-  txPlan.push(buildV3SwapTx({
-    networkConfig,
-    normalizedWallet,
-  }, swap));
-
-  return {
-    tokenIn,
-    tokenOut,
-    amountIn,
-    amountOutMinimum,
-    routePoolAddress: route.poolAddress,
-    fee: Number(route.fee),
-    expectedOutRaw: route.expectedOutRaw,
-    currentPrice: route.currentPrice,
   };
 }
 
@@ -1016,7 +957,6 @@ module.exports = {
   getWrappedNativeTokenForNetwork,
   getGasReserveRaw,
   buildClosedPositionPreview,
-  appendV3SwapToToken,
   // Cotizacion de swaps
   quoteV3SwapOutRaw,
   quoteV4SwapOutRaw,

@@ -1,5 +1,6 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { render, screen } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import OrchestratorCard from './OrchestratorCard';
 
 const BASE = {
@@ -32,5 +33,28 @@ describe('OrchestratorCard · ajuste en curso', () => {
     render(<OrchestratorCard orchestrator={{ ...BASE, activeSegment: { id: 1, seq: 3, status: 'open' } }} />);
     expect(screen.queryByText(TEXT)).toBeNull();
     expect(screen.getByText(/\$500/)).toBeTruthy();
+  });
+});
+
+describe('OrchestratorCard · cerrar y archivar en USD', () => {
+  const open = async (props) => {
+    render(<OrchestratorCard orchestrator={BASE} walletConnected {...props} />);
+    await userEvent.click(screen.getByRole('button', { name: 'Más acciones' }));
+    return screen.getByRole('menuitem', { name: 'Cerrar y archivar en USD' });
+  };
+
+  it('es una opción aparte de «Cerrar y archivar»', async () => {
+    const onKillAndArchive = vi.fn();
+    const onKillAndArchiveUsd = vi.fn();
+    const item = await open({ onKillAndArchive, onKillAndArchiveUsd });
+    expect(item.title).toMatch(/convierte todo a USDC/);
+    await userEvent.click(item);
+    expect(onKillAndArchiveUsd).toHaveBeenCalledWith(BASE);
+    expect(onKillAndArchive).not.toHaveBeenCalled();
+  });
+
+  it('sin wallet conectada no se puede usar', async () => {
+    const item = await open({ onKillAndArchiveUsd: vi.fn(), walletConnected: false });
+    expect(item.disabled).toBe(true);
   });
 });

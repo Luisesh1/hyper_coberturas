@@ -18,7 +18,6 @@ const {
   maybeBuildApprovalTx,
   appendApprovalIfNeeded,
   buildWrapNativeTx,
-  buildUnwrapNativeTx,
 } = require('../tx-encoders');
 const {
   buildV3IncreaseTx,
@@ -56,16 +55,12 @@ const {
   getBalancesAndAllowancesBatch,
   toBigIntAmount,
   buildEstimatedCosts,
-  applyCloseBuffer,
-  resolveCloseTargetStable,
-  getWrappedNativeTokenForNetwork,
-  getGasReserveRaw,
   buildClosedPositionPreview,
-  appendV3SwapToToken,
   appendFundingSwapTransactions,
   quoteV3SwapOutRaw,
   loadV3PositionContext,
 } = require('./helpers');
+const { buildCloseToStablePlan } = require('./close-to-stable');
 
 /**
  * El swap de rebalanceo se ejecuta en el pool de la propia posicion, asi que
@@ -717,152 +712,27 @@ async function prepareCloseKeepAssets(payload) {
 
 async function prepareCloseToUsdc(payload) {
   const ctx = await loadV3PositionContext(payload);
-  const usdc = resolveCloseTargetStable(ctx, ctx.networkConfig.id);
-  const wrappedNative = getWrappedNativeTokenForNetwork(ctx.networkConfig.id);
-  const reserveRaw = getGasReserveRaw(ctx.networkConfig.id);
-  const nativeBalanceRaw = await ctx.provider.getBalance(ctx.normalizedWallet).catch(() => 0n);
   const positionLiquidity = BigInt(ctx.position.liquidity);
   const tokensOwed0 = BigInt(ctx.position.tokensOwed0);
   const tokensOwed1 = BigInt(ctx.position.tokensOwed1);
-  const amount0Current = toBigIntAmount(ctx.currentAmounts.amount0 || 0, ctx.token0.decimals, 'amount0Current');
-  const amount1Current = toBigIntAmount(ctx.currentAmounts.amount1 || 0, ctx.token1.decimals, 'amount1Current');
-  const estimatedAmount0 = amount0Current + tokensOwed0;
-  const estimatedAmount1 = amount1Current + tokensOwed1;
+  const amounts = {
+    amount0: toBigIntAmount(ctx.currentAmounts.amount0 || 0, ctx.token0.decimals, 'amount0Current') + tokensOwed0,
+    amount1: toBigIntAmount(ctx.currentAmounts.amount1 || 0, ctx.token1.decimals, 'amount1Current') + tokensOwed1,
+  };
 
-  if (positionLiquidity <= 0n && estimatedAmount0 <= 0n && estimatedAmount1 <= 0n) {
+  if (positionLiquidity <= 0n && amounts.amount0 <= 0n && amounts.amount1 <= 0n) {
     throw new ValidationError('La posicion no tiene liquidez ni fondos pendientes por retirar');
   }
 
-  const txPlan = [];
   // decrease+collect combinado en 1 sola tx via PositionManager.multicall().
-  if (positionLiquidity > 0n) {
-    txPlan.push(buildV3DecreaseAndCollectTx(ctx, {
+  const withdrawTxs = positionLiquidity > 0n
+    ? [buildV3DecreaseAndCollectTx(ctx, {
       liquidityDelta: positionLiquidity,
       recipient: ctx.normalizedWallet,
       slippageBps: payload.slippageBps,
-    }));
-  } else if (tokensOwed0 > 0n || tokensOwed1 > 0n) {
-    txPlan.push(...(await prepareCollectFees(payload)).txPlan);
-  }
-
-  const requiresApproval = [];
-  const warnings = [];
-  const expectedReceipts = [];
-  const swapPlan = [];
-  let expectedUsdcRaw = 0n;
-
-  let token0SwapAmount = estimatedAmount0;
-  let token1SwapAmount = estimatedAmount1;
-  const reserveDeficitRaw = nativeBalanceRaw >= reserveRaw ? 0n : reserveRaw - nativeBalanceRaw;
-  let unwrapAmountRaw = 0n;
-  let unwrapToken = null;
-
-  if (reserveDeficitRaw > 0n) {
-    if (wrappedNative && ctx.token0.address.toLowerCase() === wrappedNative.address.toLowerCase() && token0SwapAmount > 0n) {
-      unwrapAmountRaw = reserveDeficitRaw > token0SwapAmount ? token0SwapAmount : reserveDeficitRaw;
-      token0SwapAmount -= unwrapAmountRaw;
-      unwrapToken = ctx.token0;
-    } else if (wrappedNative && ctx.token1.address.toLowerCase() === wrappedNative.address.toLowerCase() && token1SwapAmount > 0n) {
-      unwrapAmountRaw = reserveDeficitRaw > token1SwapAmount ? token1SwapAmount : reserveDeficitRaw;
-      token1SwapAmount -= unwrapAmountRaw;
-      unwrapToken = ctx.token1;
-    }
-
-    if (unwrapAmountRaw > 0n && unwrapToken) {
-      txPlan.push(buildUnwrapNativeTx(unwrapToken, unwrapAmountRaw, ctx.networkConfig.chainId));
-    }
-
-    const remainingDeficit = reserveDeficitRaw > unwrapAmountRaw ? reserveDeficitRaw - unwrapAmountRaw : 0n;
-    if (remainingDeficit > 0n) {
-      throw new ValidationError(`No hay ${ctx.networkConfig.nativeSymbol} suficiente para conservar la reserva de gas requerida.`);
-    }
-  }
-
-  const assetsToConvert = [
-    { token: ctx.token0, estimatedAmount: token0SwapAmount },
-    { token: ctx.token1, estimatedAmount: token1SwapAmount },
-  ];
-
-  for (const entry of assetsToConvert) {
-    if (entry.estimatedAmount <= 0n) continue;
-    if (entry.token.address.toLowerCase() === usdc.address.toLowerCase()) {
-      expectedUsdcRaw += entry.estimatedAmount;
-      expectedReceipts.push({
-        symbol: entry.token.symbol,
-        amount: ethers.formatUnits(entry.estimatedAmount, entry.token.decimals),
-        conversion: 'direct_usdc',
-      });
-      continue;
-    }
-
-    const amountIn = applyCloseBuffer(entry.estimatedAmount);
-    const swap = await appendV3SwapToToken({
-      provider: ctx.provider,
-      networkConfig: ctx.networkConfig,
-      normalizedWallet: ctx.normalizedWallet,
-      tokenIn: entry.token,
-      tokenOut: usdc,
-      amountIn,
-      slippageBps: payload.slippageBps ?? DEFAULT_SLIPPAGE_BPS,
-      txPlan,
-      requiresApproval,
-    });
-    expectedUsdcRaw += swap.amountOutMinimum;
-    swapPlan.push({
-      tokenIn: entry.token.symbol,
-      tokenOut: usdc.symbol,
-      amountIn: ethers.formatUnits(amountIn, entry.token.decimals),
-      minAmountOut: ethers.formatUnits(swap.amountOutMinimum, usdc.decimals),
-      routePoolAddress: swap.routePoolAddress,
-    });
-    expectedReceipts.push({
-      symbol: entry.token.symbol,
-      amount: ethers.formatUnits(entry.estimatedAmount, entry.token.decimals),
-      conversion: 'swap_to_usdc',
-    });
-    if (amountIn < entry.estimatedAmount) {
-      warnings.push(`Se deja un pequeno remanente de ${entry.token.symbol} para evitar fallos por estimacion.`);
-    }
-  }
-
-  return {
-    action: 'close-to-usdc',
-    network: ctx.networkConfig.id,
-    version: 'v3',
-    positionIdentifier: ctx.tokenId,
-    walletAddress: ctx.normalizedWallet,
-    quoteSummary: {
-      closeMode: 'to_usdc',
-      targetStableSymbol: usdc.symbol,
-      token0: ctx.token0,
-      token1: ctx.token1,
-      expectedReceipts,
-      expectedUsdcOut: ethers.formatUnits(expectedUsdcRaw, usdc.decimals),
-      gasReserve: {
-        symbol: ctx.networkConfig.nativeSymbol,
-        reservedAmount: ethers.formatUnits(reserveRaw, 18),
-        nativeBalance: ethers.formatUnits(nativeBalanceRaw, 18),
-      },
-      unwrapNative: unwrapAmountRaw > 0n ? {
-        tokenSymbol: unwrapToken?.symbol || wrappedNative?.symbol || 'WRAPPED_NATIVE',
-        amount: ethers.formatUnits(unwrapAmountRaw, unwrapToken?.decimals || 18),
-      } : null,
-      swapPlan,
-      txCount: txPlan.filter(Boolean).length,
-    },
-    requiresApproval,
-    txPlan: txPlan.filter(Boolean),
-    warnings,
-    postActionPositionPreview: buildClosedPositionPreview(ctx.networkConfig.id, 'v3', ctx.token0, ctx.token1, {
-      targetStableSymbol: usdc.symbol,
-      expectedUsdcOut: ethers.formatUnits(expectedUsdcRaw, usdc.decimals),
-      reservedNative: ethers.formatUnits(reserveRaw, 18),
-    }),
-    protectionImpact: {
-      ...buildProtectionImpact(ctx.tokenId),
-      willDeactivateProtection: true,
-    },
-  };
+    })]
+    : (await prepareCollectFees(payload)).txPlan;
+  return buildCloseToStablePlan(ctx, 'v3', { withdrawTxs, amounts, slippageBps: payload.slippageBps });
 }
 
 /**

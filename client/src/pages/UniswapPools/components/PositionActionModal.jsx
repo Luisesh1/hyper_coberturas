@@ -9,6 +9,7 @@ import styles from './PositionActionModal.module.css';
 import { ACTION_LABELS } from './position-action/constants';
 import { getInitialState, buildPayload } from './position-action/form-state';
 import RedeployPhase1Summary from './position-action/RedeployPhase1Summary';
+import CloseToStableSummary from './position-action/CloseToStableSummary';
 import ModifyRangeFields from './position-action/ModifyRangeFields';
 import CancelWalletWait from '../../../components/shared/CancelWalletWait/CancelWalletWait';
 
@@ -184,6 +185,7 @@ export default function PositionActionModal({
   const showRangeFields = action === 'modify-range' || action === 'rebalance' || action === 'create-position';
   const showAmountFields = action === 'increase-liquidity' || action === 'create-position';
   const isCloseAction = action === 'close-to-usdc' || action === 'close-keep-assets';
+  const isCloseToStable = action === 'close-to-usdc' && !!quoteSummary?.expectedReceipts;
   const isV4 = (pool?.version || formState.version) === 'v4';
 
   // Todas las acciones del modal firman mínimos que salen del slippage. El
@@ -226,7 +228,9 @@ export default function PositionActionModal({
         <>
           <button type="button" className={ui.btnSecondary} onClick={onClose}>Cancelar</button>
           <button type="button" className={ui.btnPrimary} onClick={handleExecute}>
-            Firmar {prepareData.txPlan.length} transacción{prepareData.txPlan.length > 1 ? 'es' : ''}
+            {prepareData.txPlan.length === 0 && prepareData.priorTxHashes?.length
+              ? 'Terminar el cierre'
+              : `Firmar ${prepareData.txPlan.length} transacción${prepareData.txPlan.length > 1 ? 'es' : ''}`}
           </button>
         </>
       );
@@ -456,7 +460,12 @@ export default function PositionActionModal({
               <h3 className={ui.sectionTitle}>Resumen</h3>
               {isRedeployPhase1
                 ? <RedeployPhase1Summary quoteSummary={quoteSummary} positionIdentifier={prepareData.positionIdentifier} />
-                : <SummaryRows data={quoteSummary} />}
+                : isCloseToStable
+                  ? <CloseToStableSummary quoteSummary={quoteSummary} estimated={Number.isInteger(prepareData.conversionAfterTx)} />
+                  : <SummaryRows data={quoteSummary} />}
+              {isCloseToStable && prepareData.warnings?.map((warning) => (
+                <p key={warning} className={`${ui.notice} ${ui.noticeWarn}`}>{warning}</p>
+              ))}
             </div>
             {quoteSummary?.estimatedCosts && (
               <div className={ui.section}>
@@ -530,7 +539,7 @@ export default function PositionActionModal({
                 </div>
               )}
             </div>
-            {prepareData.postActionPositionPreview && (
+            {prepareData.postActionPositionPreview && !isCloseToStable && (
               <div className={ui.section}>
                 <h3 className={ui.sectionTitle}>Preview final</h3>
                 <SummaryRows data={prepareData.postActionPositionPreview} />
@@ -655,7 +664,7 @@ export default function PositionActionModal({
             <div className={ui.section}>
               <p className={styles.successText}>
                 {action === 'close-to-usdc'
-                  ? 'El LP se cerró y los fondos se convirtieron a USDC correctamente.'
+                  ? `El LP se cerró y los fondos se convirtieron a ${targetStableSymbol || 'USDC'} correctamente.`
                   : action === 'close-keep-assets'
                     ? 'El LP se cerró y los activos se devolvieron a la wallet correctamente.'
                     : finalResult?.alreadyMinted && finalResult.burned
@@ -708,6 +717,7 @@ export default function PositionActionModal({
                 <p className={ui.notice}>
                   El retiro de la posición ya se confirmó y los fondos están en la wallet.
                   Reintentar continúa desde el paso siguiente con una cotización nueva.
+                  {action === 'close-to-usdc' && ' Si cerrás esta ventana, lo que falta queda sin convertir en tu wallet.'}
                 </p>
               )}
             </div>

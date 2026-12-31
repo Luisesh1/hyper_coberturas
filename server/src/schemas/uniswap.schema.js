@@ -205,6 +205,8 @@ const createPositionPrepareSchema = positionActionBaseSchema.extend({
 
 const closeToUsdcPrepareSchema = positionActionBaseSchema.extend({
   positionIdentifier: z.union([z.string().min(1), z.number().int().positive()]),
+  // Retiro ya minado (y, al reintentar, los swaps enviados): solo se convierte.
+  withdrawTxHashes: z.array(z.string().regex(/^0x[0-9a-fA-F]{64}$/)).min(1).max(20).optional(),
 });
 
 // Igual que close-to-usdc: el decrease del cierre lleva mínimos de la banda

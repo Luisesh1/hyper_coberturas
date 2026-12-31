@@ -49,6 +49,7 @@ const V3_POSITION_MANAGER_ABI = [
 
 const V3_SWAP_ROUTER_ABI = [
   'function exactInputSingle(tuple(address tokenIn, address tokenOut, uint24 fee, address recipient, uint256 amountIn, uint256 amountOutMinimum, uint160 sqrtPriceLimitX96) params) payable returns (uint256 amountOut)',
+  'function exactInput(tuple(bytes path, address recipient, uint256 amountIn, uint256 amountOutMinimum) params) payable returns (uint256 amountOut)',
 ];
 
 // QuoterV2. `quoteExactInputSingle` no es `view` (simula el swap y revierte
