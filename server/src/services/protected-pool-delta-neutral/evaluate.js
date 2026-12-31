@@ -532,6 +532,10 @@ const evaluateMethods = {
         balancedQty: rangeExitBalancedQty != null && Number.isFinite(rangeExitHedgeRatio)
           ? rangeExitBalancedQty * rangeExitHedgeRatio
           : null,
+        // Sello de la lectura on-chain de la que sale este delta; `null` si las
+        // comisiones no se pudieron leer. Un refresco diferido o fallido deja la
+        // foto anterior, con su sello viejo.
+        feesReadAt: activeProtection.poolSnapshot?.feesReadAt ?? null,
       })
       : null;
     // `terminal_range_v1` viva. Mismo motivo que range_exit para rutearla
@@ -1092,6 +1096,7 @@ const evaluateMethods = {
       feeRate: Number(liveMarket?.assetContext?.takerFeeRate) || 0.0005,
       realFundingUsd: fundingAccumUsd,
       now: Date.now(),
+      feesReadAt: activeProtection.poolSnapshot?.feesReadAt ?? null,
       rangeLowerPrice: activeProtection.rangeLowerPrice,
       rangeUpperPrice: activeProtection.rangeUpperPrice,
       lpValueUsd: Number(metrics.poolValueUsd),

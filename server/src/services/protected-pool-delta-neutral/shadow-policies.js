@@ -91,6 +91,7 @@ function decideShadow(policy, {
   centerDeadZone,
   forceReason,
   forceRebalance,
+  feesReadAt = null,
   lpValuation,
   terminalConfig,
   minOrderNotionalUsd,
@@ -144,6 +145,7 @@ function decideShadow(policy, {
       state: policyState,
       now,
       forceRebalance,
+      feesReadAt,
     });
   }
 
@@ -322,6 +324,7 @@ function runShadowPolicies({
   centerDeadZone = null,
   forceReason = null,
   forceRebalance = false,
+  feesReadAt = null,
   minOrderNotionalUsd = resolveMinOrderNotionalUsd(null),
   minDwellMs = 0,
   lpValuation = null,
@@ -363,6 +366,7 @@ function runShadowPolicies({
       centerDeadZone,
       forceReason,
       forceRebalance,
+      feesReadAt,
       lpValuation,
       terminalConfig,
       minOrderNotionalUsd,

@@ -2,9 +2,10 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 
 const {
-  CROSS_CONFIRM_MS, DUST_CONFIRM_MS, DUST_TARGET_FRACTION, rangeKey, decideRangeExitV1,
+  CROSS_CONFIRM_MS, DUST_TARGET_FRACTION, rangeKey, decideRangeExitV1,
 } = require('../src/services/range-exit-policy.service');
 const { executionMethods } = require('../src/services/protected-pool-delta-neutral/execution');
+const timeInRangeService = require('../src/services/time-in-range.service');
 const { buildProtection, buildService } = require('./support/delta-neutral-harness');
 
 /**
@@ -14,6 +15,8 @@ const { buildProtection, buildService } = require('./support/delta-neutral-harne
  * el borde superior en WETH/USDC y el inferior en USDC/VVV.
  */
 const MIN = 11;
+const MINUTE = 60_000;
+const T0 = 1_800_000_000_000;
 const POOLS = [
   {
     name: 'WETH/USDC', usd: 1646, side: 'above',
@@ -30,8 +33,8 @@ const POOLS = [
 for (const pool of POOLS) {
   const key = rangeKey(pool.range.rangeLowerPrice, pool.range.rangeUpperPrice);
   const qty = (usdNotional) => usdNotional / pool.usd;
-  const decide = ({ deltaQty, actualQty, zone = pool.side, usd = pool.usd, state = {}, now = 1 }) => decideRangeExitV1({
-    ...pool.range, deltaQty, actualQty, currentPrice: pool.price(usd), hedgePriceUsd: usd, minOrderNotionalUsd: MIN, now,
+  const decide = ({ deltaQty, actualQty, zone = pool.side, usd = pool.usd, state = {}, now = 1, feesReadAt = null }) => decideRangeExitV1({
+    ...pool.range, deltaQty, actualQty, currentPrice: pool.price(usd), hedgePriceUsd: usd, minOrderNotionalUsd: MIN, now, feesReadAt,
     state: { rangeKey: key, zone, committedTargetQty: deltaQty, committedRule: 'delta', ...state },
   });
 
@@ -41,10 +44,19 @@ for (const pool of POOLS) {
     assert.equal(d.targetQty, 0);
   });
 
-  // Dos ticks separados por la confirmacion, con la misma lectura.
+  // Un tick por elemento de `ticks` ({ at, readAt, deltaQty }), encadenando estado.
+  const replay = (args, ticks) => {
+    let state = args.state || {};
+    return ticks.map(({ at, readAt = null, ...over }) => {
+      const d = decide({ ...args, ...over, state, now: T0 + at, feesReadAt: readAt == null ? null : T0 + readAt });
+      state = { ...state, ...d.nextState };
+      return d;
+    });
+  };
+  // Lecturas completas cada 5 min hasta cumplir la confirmacion.
   const settle = (args) => {
-    const first = decide(args);
-    return { first, last: decide({ ...args, state: { ...args.state, ...first.nextState }, now: 1 + DUST_CONFIRM_MS }) };
+    const all = replay(args, [0, 5, 10, 15].map((m) => ({ at: m * MINUTE, readAt: m * MINUTE })));
+    return { all, first: all[0], last: all.at(-1) };
   };
 
   // El ancla ya coincide con el short (sin orden pendiente): tras cobrar las
@@ -52,10 +64,8 @@ for (const pool of POOLS) {
   for (const [label, usdLeft] of [['cero exacto', 0], ['centavos', 0.004]]) {
     test(`${pool.name}: comisiones cobradas (${label}) con el ancla ya cumplida acaban cerrando`, () => {
       const args = { deltaQty: qty(usdLeft), actualQty: qty(7.3), state: { committedTargetQty: qty(7.3) } };
-      const { first, last } = settle(args);
-      assert.equal(first.decision, 'hold');
-      assert.equal(first.gate, 'outside_dust_confirming');
-      assert.equal(decide({ ...args, state: first.nextState, now: DUST_CONFIRM_MS }).decision, 'hold');
+      const { all, last } = settle(args);
+      assert.deepEqual(all.slice(0, 3).map((d) => d.gate), Array(3).fill('outside_dust_confirming'));
       assert.equal(last.decision, 'rebalance');
       assert.equal(last.gate, 'outside_dust_close');
       assert.equal(last.targetQty, 0);
@@ -68,14 +78,43 @@ for (const pool of POOLS) {
     });
   }
 
-  test(`${pool.name}: un cero pasajero no cierra y reinicia la espera`, () => {
-    // En v3, sin lectura de ticks las comisiones caen a tokensOwed, casi siempre 0.
-    const base = { actualQty: qty(7.3), state: { committedTargetQty: qty(7.3) } };
-    const glitch = decide({ ...base, deltaQty: 0 });
-    const back = decide({ ...base, deltaQty: qty(7.3), state: glitch.nextState, now: 60_000 });
-    assert.equal(back.gate, 'outside_range_hold');
-    const again = decide({ ...base, deltaQty: 0, state: back.nextState, now: 2 * DUST_CONFIRM_MS });
-    assert.equal(again.gate, 'outside_dust_confirming');
+  const covered = { deltaQty: 0, actualQty: qty(7.3), state: { committedTargetQty: qty(7.3) } };
+  const HOURS = Array.from({ length: 24 * 12 }, (_, i) => i * 5 * MINUTE); // un dia, cada 5 min
+
+  test(`${pool.name}: un unico cero, repetido desde la misma foto, no cierra nunca`, () => {
+    const all = replay(covered, HOURS.map((at) => ({ at, readAt: 0 })));
+    assert.ok(all.every((d) => d.decision === 'hold'));
+    assert.equal(all.at(-1).nextState.dustEvidence.reads, 1);
+    assert.equal(all.at(-1).gate, 'outside_dust_unverified');
+  });
+
+  test(`${pool.name}: lecturas degradadas (sin sello) repetidas no cierran nunca`, () => {
+    const all = replay(covered, HOURS.map((at) => ({ at })));
+    assert.ok(all.every((d) => d.decision === 'hold' && d.gate === 'outside_dust_unverified'));
+  });
+
+  test(`${pool.name}: una lectura buena rodeada de degradadas tampoco`, () => {
+    const all = replay(covered, HOURS.map((at, i) => ({ at, readAt: i === 3 ? at : null })));
+    assert.ok(all.every((d) => d.decision === 'hold'));
+  });
+
+  test(`${pool.name}: hacen falta tres lecturas distintas Y que abarquen el plazo`, () => {
+    const two = replay(covered, [0, 40].map((m) => ({ at: m * MINUTE, readAt: m * MINUTE })));
+    assert.equal(two.at(-1).decision, 'hold', 'dos lecturas separadas 40 min');
+    const burst = replay(covered, [0, 1, 2, 3, 4].map((m) => ({ at: m * MINUTE, readAt: m * MINUTE })));
+    assert.equal(burst.at(-1).decision, 'hold', 'cinco lecturas en 4 min');
+    const twins = replay(covered, [0, 1, 2, 16 * 60].map((s) => ({ at: s * 1000, readAt: s * 1000 })));
+    assert.equal(twins.at(-1).decision, 'hold', 'pegadas cuentan como una');
+    const future = replay(covered, [0, 5, 10, 15].map((m) => ({ at: 0, readAt: m * MINUTE })));
+    assert.equal(future.at(-1).decision, 'hold', 'un sello del futuro no vale');
+  });
+
+  test(`${pool.name}: ver delta otra vez borra lo reunido`, () => {
+    const at = (m, over = {}) => ({ at: m * MINUTE, readAt: m * MINUTE, ...over });
+    const all = replay(covered, [at(0), at(5), at(10, { deltaQty: qty(7.3) }), at(15), at(20), at(25)]);
+    assert.equal(all[2].gate, 'outside_range_hold');
+    assert.ok(all.every((d) => d.decision === 'hold'));
+    assert.equal(all.at(-1).nextState.dustEvidence.reads, 3);
   });
 
   test(`${pool.name}: un delta ilegible nunca cierra`, () => {
@@ -169,14 +208,22 @@ function protection82(feesVvv) {
 }
 
 /**
- * Corre el motor cada 5 min durante `minutes`. `fees(minuto)` son las comisiones
- * en VVV que devuelve cada lectura on-chain; se parte de 0.19012 ya cubiertas.
+ * Corre el motor cada 5 min durante `minutes`, con SU refresco on-chain
+ * (`_refreshProtectionTruth`) y solo la cadena simulada. `chain(minuto)` es lo
+ * que da la lectura de ese minuto:
+ *   { fees }            completa, con su sello
+ *   { fees, partial }   respondio, pero las comisiones se rellenaron
+ *   'down'              el RPC falla (tambien el escaneo completo)
+ *   'deferred'          sin presupuesto de RPC: no se lee
  */
-async function runEngine(fees, { minutes = 30, committed = 0.19012084 } = {}) {
-  const protection = protection82(committed);
+async function runEngine(chain, { minutes = 30, committed = 0.19012084 } = {}) {
+  const protection = protection82(0.19012084);
   protection.strategyState.rangeExitPolicyState.committedTargetQty = committed;
   let actualQty = 0.2;
+  let answer = null;
+  let reads = 0;
   const orders = [];
+  const gates = [];
   const service = buildService(protection, { actualQty });
   service.hlRegistry.getOrCreate = async () => ({
     getPosition: async () => (actualQty > 0 ? { coin: 'VVV', szi: String(-actualQty), leverage: { type: 'isolated', value: 3 } } : null),
@@ -185,31 +232,38 @@ async function runEngine(fees, { minutes = 30, committed = 0.19012084 } = {}) {
   });
   service._fetchSpot = async () => ({ priceCurrent: 1 / VVV_USD });
   service._notifyBlock = async () => {};
-  // La lectura on-chain, sin RPC: solo cambian las comisiones.
-  service._refreshProtectionTruth = async (current) => {
-    reads += 1;
-    current.poolSnapshot.unclaimedFees1 = fees(minuteNow);
-    current.strategyState = { ...current.strategyState, lastTruthAt: Date.now() };
-    return { protection: current, refreshed: true };
+  const { feesReadAt: _none, ...onChain } = protection.poolSnapshot;
+  service.uniswapService = {
+    inspectPositionByIdentifier: async () => {
+      if (answer === 'down') throw new Error('RPC caido');
+      reads += 1;
+      return { ...onChain, unclaimedFees1: answer.fees, feesReadAt: answer.partial ? null : Date.now() };
+    },
+    scanPoolsCreatedByWallet: async () => { throw new Error('RPC caido'); },
   };
+  service.repo.updateSnapshot = async (_u, _i, payload) => {
+    protection.poolSnapshot = payload.poolSnapshot;
+    protection.snapshotStatus = payload.snapshotStatus;
+    return true;
+  };
+  service.rpcBudgetManager.canSpend = () => ({ allowed: answer !== 'deferred', snapshot: null });
   service._executeRebalance = async ({ strategyState, metrics }) => {
     orders.push(metrics.targetQty);
     actualQty = metrics.targetQty;
     return strategyState;
   };
   const realNow = Date.now;
+  const realMetrics = timeInRangeService.computeIncrementalRangeMetrics;
   const start = realNow();
   // El arnes fecha la foto en el futuro: sin esto el motor nunca relee la cadena.
   protection.snapshotFreshAt = start;
   protection.poolSnapshot.snapshotFreshAt = start;
   protection.strategyState.lastTruthAt = start;
-  const gates = [];
-  let minuteNow = 0;
-  let reads = 0;
+  timeInRangeService.computeIncrementalRangeMetrics = async () => null;
   try {
     for (let minute = 0; minute <= minutes; minute += 5) {
-      Date.now = () => start + minute * 60_000;
-      minuteNow = minute;
+      Date.now = () => start + minute * MINUTE;
+      answer = chain(minute);
       await service.evaluateProtection(protection, {
         forceReason: 'boundary_watch', marketContext: { hlPrice: VVV_USD, source: 'hl_ws_mid' },
       });
@@ -217,12 +271,13 @@ async function runEngine(fees, { minutes = 30, committed = 0.19012084 } = {}) {
     }
   } finally {
     Date.now = realNow;
+    timeInRangeService.computeIncrementalRangeMetrics = realMetrics;
   }
   return { orders, actualQty, gates, reads, state: protection.strategyState };
 }
 
 test('motor #82: 0.19012 VVV de comisiones son exposicion real y el short de 0.2 se queda', async () => {
-  const { orders, gates, state } = await runEngine(() => 0.19012084);
+  const { orders, gates, state } = await runEngine(() => ({ fees: 0.19012084 }));
   assert.deepEqual(orders, []);
   assert.ok(Math.abs(state.lastDeltaQty - 0.19012084) < 1e-6);
   assert.deepEqual([...new Set(gates)], ['commit_below_min_notional']);
@@ -231,16 +286,35 @@ test('motor #82: 0.19012 VVV de comisiones son exposicion real y el short de 0.2
 for (const left of [0, 0.0001]) {
   for (const committed of [0.19012084, 0.2]) {
     test(`motor #82: cobrar las comisiones (quedan ${left}, ancla ${committed}) cierra el short una sola vez`, async () => {
-      const { orders, actualQty, gates } = await runEngine((minute) => (minute < 5 ? 0.19012084 : left), { committed });
-      assert.deepEqual(gates.slice(1, 5), [...Array(3).fill('outside_dust_confirming'), 'outside_dust_close']);
+      const { orders, actualQty, gates } = await runEngine((minute) => ({ fees: minute < 10 ? 0.19012084 : left }), { committed });
+      assert.deepEqual(gates.slice(2, 6), [...Array(3).fill('outside_dust_confirming'), 'outside_dust_close']);
       assert.deepEqual(orders, [0], 'un unico cierre total, admitido por el preflight');
       assert.equal(actualQty, 0);
     });
   }
 }
 
-test('motor #82: una lectura fallida que da cero comisiones no quita la cobertura', async () => {
-  const { orders, actualQty, gates, reads } = await runEngine((minute) => (minute === 10 ? 0 : 0.19012084));
+// Un cero falso y, desde ahi, sin lecturas utiles durante 6 h.
+const FULL = { fees: 0.19012084 };
+for (const [label, falseZero, after] of [
+  ['el RPC cae', { fees: 0 }, 'down'],
+  ['las lecturas se difieren por presupuesto', { fees: 0 }, 'deferred'],
+  ['las lecturas vienen degradadas', { fees: 0 }, { fees: 0, partial: true }],
+  ['todas, tambien la primera, vienen degradadas', { fees: 0, partial: true }, { fees: 0, partial: true }],
+]) {
+  test(`motor #82: un cero en cache no cierra la cobertura si ${label}`, async () => {
+    const { orders, actualQty, gates, state } = await runEngine(
+      (minute) => (minute < 10 ? FULL : minute === 10 ? falseZero : after), { minutes: 360 },
+    );
+    assert.deepEqual(orders, []);
+    assert.equal(actualQty, 0.2);
+    assert.ok(gates.slice(2).every((gate) => gate.startsWith('outside_dust_')), 'la politica si vio el cero');
+    assert.ok((state.rangeExitPolicyState.dustEvidence?.reads ?? 0) <= 1);
+  });
+}
+
+test('motor #82: un cero suelto entre lecturas buenas no quita la cobertura', async () => {
+  const { orders, actualQty, gates, reads } = await runEngine((minute) => (minute === 10 ? { fees: 0 } : FULL));
   assert.ok(reads >= 5, 'el motor relee la cadena cada 5 min fuera del rango');
   assert.equal(gates[2], 'outside_dust_confirming');
   assert.deepEqual(orders, []);

@@ -103,7 +103,21 @@ function computeV4UnclaimedFees({
   };
 }
 
+/**
+ * Sello de una lectura de comisiones que de verdad se hizo: su hora, o `null` si
+ * algo se relleno. Sin los ticks las comisiones caen a `tokensOwed` (casi
+ * siempre 0), sin el fee growth global se calculan con 0, y sin los decimales
+ * del token quedan divididas por 10^18: tres formas de ver "sin comisiones"
+ * donde las hay. Quien decida algo irreversible porque son cero debe mirar esto
+ * y no la hora de la foto, que se renueva igual.
+ */
+function stampFeesRead({ reads = [], tokens = [], now = Date.now() } = {}) {
+  const complete = reads.every((value) => value != null) && tokens.every((token) => token && !token.decimalsAssumed);
+  return complete ? now : null;
+}
+
 module.exports = {
+  stampFeesRead,
   computeV3UnclaimedFees,
   computeV4UnclaimedFees,
 };

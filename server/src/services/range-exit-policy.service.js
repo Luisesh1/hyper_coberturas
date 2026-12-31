@@ -111,11 +111,15 @@ const RESIDUAL_QTY = 1e-8;
 // Hasta que fraccion del minimo de orden se considera POLVO lo que queda por
 // cubrir fuera del rango (con el minimo de $11, $1.10).
 const DUST_TARGET_FRACTION = 0.1;
-// Cuanto tiene que sostenerse ese polvo antes de cerrar un short que hasta ahora
-// cubria algo: tres lecturas on-chain fuera del rango (`truthRefreshEdgeMs`, 5
-// min). Una sola no basta: en v3, sin los ticks, las comisiones caen a
-// `tokensOwed`, casi siempre 0, y un short cerrado por error no se reabre solo.
+// Prueba que hace falta para cerrar un short que hasta ahora cubria algo: varias
+// lecturas on-chain DISTINTAS y completas (`feesReadAt`), y que entre la primera
+// y la ultima pase este tiempo. No vale el reloj: con el RPC diferido o caido el
+// motor sigue decidiendo cada 30 s con la misma foto, y un unico cero falso
+// "duraria" lo que durase la averia. Un short cerrado por error no se reabre solo.
 const DUST_CONFIRM_MS = 15 * 60_000;
+const DUST_MIN_READS = 3;
+// Dos lecturas mas juntas que esto cuentan como una.
+const DUST_READ_GAP_MS = 60_000;
 
 function finite(value, fallback = null) {
   const n = Number(value);
@@ -209,6 +213,27 @@ function resolveOutsideTarget({ targetQty, heldQty, zone, hedgePriceUsd, minNoti
 }
 
 /**
+ * Acumula lecturas que dicen "no queda nada que cubrir". Una lectura repetida,
+ * sin sello, vieja o del futuro no suma ni borra lo ya reunido; borrarlo es cosa
+ * de quien llama, en cuanto una foto vuelve a mostrar delta.
+ */
+function collectDustEvidence(prior, feesReadAt, now) {
+  const readAt = finite(feesReadAt, 0);
+  const reads = finite(prior?.reads, 0);
+  const lastReadAt = finite(prior?.lastReadAt, 0);
+  const usable = readAt > 0 && readAt <= now && now - readAt <= DUST_CONFIRM_MS;
+  if (!usable || (reads > 0 && readAt - lastReadAt < DUST_READ_GAP_MS)) {
+    return { confirmed: false, fresh: usable, next: prior || null };
+  }
+  const next = { since: reads > 0 ? prior.since : readAt, lastReadAt: readAt, reads: reads + 1 };
+  return {
+    confirmed: next.reads >= DUST_MIN_READS && readAt - next.since >= DUST_CONFIRM_MS,
+    fresh: true,
+    next,
+  };
+}
+
+/**
  * Decide un tick de `range_exit_v1`.
  *
  * @param {object}  p
@@ -221,6 +246,8 @@ function resolveOutsideTarget({ targetQty, heldQty, zone, hedgePriceUsd, minNoti
  * @param {number}  p.now
  * @param {boolean} p.forceRebalance    Forzado del orquestador (se respeta).
  * @param {number}  p.takerFeeRate      Tasa taker que fija el corrimiento del trigger.
+ * @param {number}  p.feesReadAt        Hora de la lectura on-chain COMPLETA de la que
+ *                                      sale `deltaQty`; null si fue parcial.
  * @param {string}  p.reentryRule       'balanced' | 'delta' | 'staged'.
  * @param {number}  p.balancedQty       Short equilibrado del rango (secante entre
  *                                      bordes). Lo usa SOLO la reentrada; sin un
@@ -240,6 +267,7 @@ function decideRangeExitV1({
   takerFeeRate = ESTIMATED_TAKER_FEE_RATE,
   minOrderNotionalUsd = DEFAULT_MIN_ORDER_NOTIONAL_USD,
   balancedQty = null,
+  feesReadAt = null,
   reentryRule = DEFAULT_REENTRY_RULE,
   stagedStepPct = STAGED_STEP_PCT,
 } = {}) {
@@ -286,7 +314,7 @@ function decideRangeExitV1({
         ...nextState,
         lastRebalanceAt: now,
         lastSnapshotPrice: price,
-        dustSince: null,
+        dustEvidence: null,
         // Lo que esta politica ORDENO. Es la referencia contra la que el tick
         // siguiente comprueba si la orden llego a ejecutarse.
         committedTargetQty: target,
@@ -351,14 +379,16 @@ function decideRangeExitV1({
     && outsideDelta <= RESIDUAL_QTY && held > RESIDUAL_QTY
     && !(finite(prior.committedTargetQty, Infinity) <= RESIDUAL_QTY);
   if (nothingToHedge) {
-    const dustSince = finite(prior.dustSince, 0) || null;
+    const evidence = collectDustEvidence(prior.dustEvidence, feesReadAt, now);
     const nextState = { ...prior, rangeKey: key, zone, crossPendingZone: null, crossStartedAt: null };
-    if (dustSince == null || now - dustSince < DUST_CONFIRM_MS) {
-      return hold('outside_dust_confirming', { ...nextState, dustSince: dustSince ?? now });
+    if (!evidence.confirmed) {
+      return hold(evidence.fresh ? 'outside_dust_confirming' : 'outside_dust_unverified', {
+        ...nextState, dustEvidence: evidence.next,
+      });
     }
     return rebalance('outside_dust_close', nextState);
   }
-  if (prior.dustSince) prior = { ...prior, dustSince: null };
+  if (prior.dustEvidence) prior = { ...prior, dustEvidence: null };
 
   // --- Dentro de la misma zona: no se toca nada ----------------------------
   // Este es el corazon de la politica y la razon por la que existe: entre dos
@@ -564,6 +594,7 @@ module.exports = {
   COMMIT_TOLERANCE_PCT,
   DUST_TARGET_FRACTION,
   DUST_CONFIRM_MS,
+  DUST_MIN_READS,
   RISK_RESTORE_OFFSET_PCT,
   resolveRiskRestoreOffsetPct,
   markRiskReduction,

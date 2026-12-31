@@ -32,6 +32,7 @@ const {
 const {
   computeV3UnclaimedFees,
   computeV4UnclaimedFees,
+  stampFeesRead,
 } = require('./uniswap/fee-calculator');
 const {
   normalizeAddress,
@@ -160,6 +161,7 @@ async function getTokenMeta(provider, networkConfig, address) {
   const contract = onChainManager.getContract({ runner: provider, address: normalized, abi: ERC20_ABI });
   let symbol = `${normalized.slice(0, 6)}...${normalized.slice(-4)}`;
   let decimals = 18;
+  let decimalsAssumed = true;
 
   try {
     symbol = await contract.symbol();
@@ -169,6 +171,7 @@ async function getTokenMeta(provider, networkConfig, address) {
 
   try {
     decimals = Number(await contract.decimals());
+    decimalsAssumed = false;
   } catch {
     // noop
   }
@@ -178,6 +181,7 @@ async function getTokenMeta(provider, networkConfig, address) {
     symbol,
     decimals,
     isNative: false,
+    ...(decimalsAssumed ? { decimalsAssumed } : {}),
   };
 
   tokenCache.set(key, meta);
@@ -582,6 +586,7 @@ async function enrichV3Record(provider, networkConfig, record, apiKey = null, op
   let fg1Raw;
   let tickLowerInfo;
   let tickUpperInfo;
+  let feeGrowthRead = true;
   try {
     const calls = [
       { target: record.poolAddress, abi: V3_POOL_ABI, method: 'liquidity' },
@@ -611,6 +616,7 @@ async function enrichV3Record(provider, networkConfig, record, apiKey = null, op
     slot0 = results[1].value;
     fg0Raw = results[2].success ? BigInt(results[2].value) : 0n;
     fg1Raw = results[3].success ? BigInt(results[3].value) : 0n;
+    feeGrowthRead = results[2].success && results[3].success;
     if (results[4].success) {
       tickLowerInfo = results[4].value;
     } else {
@@ -637,8 +643,8 @@ async function enrichV3Record(provider, networkConfig, record, apiKey = null, op
       pool.slot0(),
       token0.isNative ? provider.getBalance(record.poolAddress) : token0Contract.balanceOf(record.poolAddress),
       token1.isNative ? provider.getBalance(record.poolAddress) : token1Contract.balanceOf(record.poolAddress),
-      pool.feeGrowthGlobal0X128().catch(() => 0n),
-      pool.feeGrowthGlobal1X128().catch(() => 0n),
+      pool.feeGrowthGlobal0X128().catch(() => { feeGrowthRead = false; return 0n; }),
+      pool.feeGrowthGlobal1X128().catch(() => { feeGrowthRead = false; return 0n; }),
       pool.ticks(record.tickLower).catch((err) => { logger.warn('pool tick read failed', { tick: record.tickLower, error: err.message }); return null; }),
       pool.ticks(record.tickUpper).catch((err) => { logger.warn('pool tick read failed', { tick: record.tickUpper, error: err.message }); return null; }),
     ]);
@@ -717,6 +723,13 @@ async function enrichV3Record(provider, networkConfig, record, apiKey = null, op
     unclaimedFees0 = compactNumber(formatTokenAmount(record.tokensOwed0 || '0', token0.decimals), 8);
     unclaimedFees1 = compactNumber(formatTokenAmount(record.tokensOwed1 || '0', token1.decimals), 8);
   }
+  const feesReadAt = stampFeesRead({
+    reads: [
+      tickLowerInfo, tickUpperInfo, feeGrowthRead || null,
+      record.feeGrowthInside0LastX128, record.feeGrowthInside1LastX128, record.tokensOwed0, record.tokensOwed1,
+    ],
+    tokens: [token0, token1],
+  });
   const currentValueUsd = estimateUsdValueFromPair(
     token0,
     token1,
@@ -811,6 +824,7 @@ async function enrichV3Record(provider, networkConfig, record, apiKey = null, op
     unclaimedFees0,
     unclaimedFees1,
     unclaimedFeesUsd,
+    feesReadAt,
     pnlTotalUsd: pnlMetrics.pnlTotalUsd,
     pnlTotalPct: pnlMetrics.pnlTotalPct,
     yieldPct: pnlMetrics.yieldPct,
@@ -918,6 +932,9 @@ async function enrichV4Record(provider, networkConfig, record, apiKey = null, op
   });
   const unclaimedFees0 = compactNumber(formatTokenAmount(unclaimedFeesRaw.fees0, token0.decimals), 8);
   const unclaimedFees1 = compactNumber(formatTokenAmount(unclaimedFeesRaw.fees1, token1.decimals), 8);
+  // En v4 una lectura de comisiones fallida rechaza toda la foto; solo queda por
+  // comprobar los decimales.
+  const feesReadAt = stampFeesRead({ tokens: [token0, token1] });
   const currentValueUsd = estimateUsdValueFromPair(
     token0,
     token1,
@@ -1013,6 +1030,7 @@ async function enrichV4Record(provider, networkConfig, record, apiKey = null, op
     unclaimedFees0,
     unclaimedFees1,
     unclaimedFeesUsd,
+    feesReadAt,
     pnlTotalUsd: pnlMetrics.pnlTotalUsd,
     pnlTotalPct: pnlMetrics.pnlTotalPct,
     yieldPct: pnlMetrics.yieldPct,
