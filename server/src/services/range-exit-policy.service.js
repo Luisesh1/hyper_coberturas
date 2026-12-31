@@ -111,6 +111,11 @@ const RESIDUAL_QTY = 1e-8;
 // Hasta que fraccion del minimo de orden se considera POLVO lo que queda por
 // cubrir fuera del rango (con el minimo de $11, $1.10).
 const DUST_TARGET_FRACTION = 0.1;
+// Cuanto tiene que sostenerse ese polvo antes de cerrar un short que hasta ahora
+// cubria algo: tres lecturas on-chain fuera del rango (`truthRefreshEdgeMs`, 5
+// min). Una sola no basta: en v3, sin los ticks, las comisiones caen a
+// `tokensOwed`, casi siempre 0, y un short cerrado por error no se reabre solo.
+const DUST_CONFIRM_MS = 15 * 60_000;
 
 function finite(value, fallback = null) {
   const n = Number(value);
@@ -245,7 +250,7 @@ function decideRangeExitV1({
   const lower = finite(rangeLowerPrice, 0);
   const upper = finite(rangeUpperPrice, 0);
 
-  const prior = state && typeof state === 'object' ? state : {};
+  let prior = state && typeof state === 'object' ? state : {};
   const key = rangeKey(lower, upper);
 
   const hold = (gate, nextState = prior, extra = {}) => ({
@@ -281,6 +286,7 @@ function decideRangeExitV1({
         ...nextState,
         lastRebalanceAt: now,
         lastSnapshotPrice: price,
+        dustSince: null,
         // Lo que esta politica ORDENO. Es la referencia contra la que el tick
         // siguiente comprueba si la orden llego a ejecutarse.
         committedTargetQty: target,
@@ -334,6 +340,25 @@ function decideRangeExitV1({
   }
 
   const anchoredZone = prior.zone || zone;
+
+  // --- Fuera del rango ya no queda nada que cubrir -------------------------
+  // Cobrar las comisiones vacia el delta sin cruzar un borde ni re-anclar (es la
+  // unica accion del LP que no abre tramo), y con el short igual a lo ordenado
+  // no hay orden incumplida que revisar: el `hold` de abajo era para siempre.
+  // Si lo ordenado ya era cero, esto es un cierre incumplido y va sin espera.
+  const deltaReadable = deltaQty != null && Number.isFinite(Number(deltaQty));
+  const nothingToHedge = zone !== 'inside' && zone === anchoredZone && deltaReadable
+    && outsideDelta <= RESIDUAL_QTY && held > RESIDUAL_QTY
+    && !(finite(prior.committedTargetQty, Infinity) <= RESIDUAL_QTY);
+  if (nothingToHedge) {
+    const dustSince = finite(prior.dustSince, 0) || null;
+    const nextState = { ...prior, rangeKey: key, zone, crossPendingZone: null, crossStartedAt: null };
+    if (dustSince == null || now - dustSince < DUST_CONFIRM_MS) {
+      return hold('outside_dust_confirming', { ...nextState, dustSince: dustSince ?? now });
+    }
+    return rebalance('outside_dust_close', nextState);
+  }
+  if (prior.dustSince) prior = { ...prior, dustSince: null };
 
   // --- Dentro de la misma zona: no se toca nada ----------------------------
   // Este es el corazon de la politica y la razon por la que existe: entre dos
@@ -538,6 +563,7 @@ module.exports = {
   COST_COVERAGE_MULTIPLE,
   COMMIT_TOLERANCE_PCT,
   DUST_TARGET_FRACTION,
+  DUST_CONFIRM_MS,
   RISK_RESTORE_OFFSET_PCT,
   resolveRiskRestoreOffsetPct,
   markRiskReduction,

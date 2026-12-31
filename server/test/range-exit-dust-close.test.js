@@ -2,7 +2,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 
 const {
-  CROSS_CONFIRM_MS, DUST_TARGET_FRACTION, rangeKey, decideRangeExitV1,
+  CROSS_CONFIRM_MS, DUST_CONFIRM_MS, DUST_TARGET_FRACTION, rangeKey, decideRangeExitV1,
 } = require('../src/services/range-exit-policy.service');
 const { executionMethods } = require('../src/services/protected-pool-delta-neutral/execution');
 const { buildProtection, buildService } = require('./support/delta-neutral-harness');
@@ -41,25 +41,58 @@ for (const pool of POOLS) {
     assert.equal(d.targetQty, 0);
   });
 
-  test(`${pool.name}: objetivo de centavos cierra igual, una sola vez`, () => {
-    const deltaQty = qty(0.01);
-    const d = decide({ deltaQty, actualQty: qty(7) });
-    assert.equal(d.decision, 'rebalance');
-    assert.equal(d.gate, 'commit_incomplete');
-    assert.equal(d.targetQty, 0, 'cero de verdad: es lo que habilita el cierre total sub-minimo');
-    assert.equal(d.adjustQty, -qty(7));
+  // Dos ticks separados por la confirmacion, con la misma lectura.
+  const settle = (args) => {
+    const first = decide(args);
+    return { first, last: decide({ ...args, state: { ...args.state, ...first.nextState }, now: 1 + DUST_CONFIRM_MS }) };
+  };
 
-    const after = decide({ deltaQty, actualQty: 0, state: d.nextState });
-    assert.equal(after.decision, 'hold');
-    assert.equal(after.gate, 'outside_range_hold', 'ni reabre el polvo ni reintenta');
+  // El ancla ya coincide con el short (sin orden pendiente): tras cobrar las
+  // comisiones nada cruza un borde ni re-ancla, y el hold era para siempre.
+  for (const [label, usdLeft] of [['cero exacto', 0], ['centavos', 0.004]]) {
+    test(`${pool.name}: comisiones cobradas (${label}) con el ancla ya cumplida acaban cerrando`, () => {
+      const args = { deltaQty: qty(usdLeft), actualQty: qty(7.3), state: { committedTargetQty: qty(7.3) } };
+      const { first, last } = settle(args);
+      assert.equal(first.decision, 'hold');
+      assert.equal(first.gate, 'outside_dust_confirming');
+      assert.equal(decide({ ...args, state: first.nextState, now: DUST_CONFIRM_MS }).decision, 'hold');
+      assert.equal(last.decision, 'rebalance');
+      assert.equal(last.gate, 'outside_dust_close');
+      assert.equal(last.targetQty, 0);
+
+      const flat = decide({ ...args, actualQty: 0, state: last.nextState });
+      assert.equal(flat.gate, 'outside_range_hold', 'ni reabre el polvo ni reintenta');
+      const missed = decide({ ...args, state: last.nextState });
+      assert.equal(missed.gate, 'commit_incomplete', 'una orden de cierre incumplida se reintenta sin otra espera');
+      assert.equal(missed.targetQty, 0);
+    });
+  }
+
+  test(`${pool.name}: un cero pasajero no cierra y reinicia la espera`, () => {
+    // En v3, sin lectura de ticks las comisiones caen a tokensOwed, casi siempre 0.
+    const base = { actualQty: qty(7.3), state: { committedTargetQty: qty(7.3) } };
+    const glitch = decide({ ...base, deltaQty: 0 });
+    const back = decide({ ...base, deltaQty: qty(7.3), state: glitch.nextState, now: 60_000 });
+    assert.equal(back.gate, 'outside_range_hold');
+    const again = decide({ ...base, deltaQty: 0, state: back.nextState, now: 2 * DUST_CONFIRM_MS });
+    assert.equal(again.gate, 'outside_dust_confirming');
+  });
+
+  test(`${pool.name}: un delta ilegible nunca cierra`, () => {
+    for (const deltaQty of [NaN, null, undefined]) {
+      const args = { deltaQty, actualQty: qty(7.3), state: { committedTargetQty: qty(7.3) } };
+      const { first, last } = settle(args);
+      assert.equal(first.decision, 'hold');
+      assert.equal(last.decision, 'hold');
+    }
   });
 
   test(`${pool.name}: el umbral se mide en USD y contra el minimo de orden`, () => {
     const limit = DUST_TARGET_FRACTION * MIN;
-    assert.equal(decide({ deltaQty: qty(limit * 0.99), actualQty: qty(8) }).targetQty, 0);
-    const above = decide({ deltaQty: qty(limit * 1.01), actualQty: qty(8) });
-    assert.equal(above.decision, 'hold');
-    assert.equal(above.gate, 'commit_below_min_notional');
+    assert.equal(settle({ deltaQty: qty(limit * 0.99), actualQty: qty(8) }).last.targetQty, 0);
+    const { last } = settle({ deltaQty: qty(limit * 1.01), actualQty: qty(8) });
+    assert.equal(last.decision, 'hold');
+    assert.equal(last.gate, 'commit_below_min_notional');
   });
 
   test(`${pool.name}: exposicion economica no nula conserva su cobertura`, () => {
@@ -135,27 +168,83 @@ function protection82(feesVvv) {
   });
 }
 
-async function runEngine(feesVvv, actualQty) {
-  const protection = protection82(feesVvv);
-  let order = null;
-  const service = buildService(protection, { actualQty, onExecute: (_r, { metrics }) => { order = metrics; } });
+/**
+ * Corre el motor cada 5 min durante `minutes`. `fees(minuto)` son las comisiones
+ * en VVV que devuelve cada lectura on-chain; se parte de 0.19012 ya cubiertas.
+ */
+async function runEngine(fees, { minutes = 30, committed = 0.19012084 } = {}) {
+  const protection = protection82(committed);
+  protection.strategyState.rangeExitPolicyState.committedTargetQty = committed;
+  let actualQty = 0.2;
+  const orders = [];
+  const service = buildService(protection, { actualQty });
+  service.hlRegistry.getOrCreate = async () => ({
+    getPosition: async () => (actualQty > 0 ? { coin: 'VVV', szi: String(-actualQty), leverage: { type: 'isolated', value: 3 } } : null),
+    getClearinghouseState: async () => ({ withdrawable: '1000' }),
+    getCandleSnapshot: async () => [],
+  });
   service._fetchSpot = async () => ({ priceCurrent: 1 / VVV_USD });
   service._notifyBlock = async () => {};
-  await service.evaluateProtection(protection, { marketContext: { hlPrice: VVV_USD, source: 'hl_ws_mid' } });
-  return { order, state: protection.strategyState };
+  // La lectura on-chain, sin RPC: solo cambian las comisiones.
+  service._refreshProtectionTruth = async (current) => {
+    reads += 1;
+    current.poolSnapshot.unclaimedFees1 = fees(minuteNow);
+    current.strategyState = { ...current.strategyState, lastTruthAt: Date.now() };
+    return { protection: current, refreshed: true };
+  };
+  service._executeRebalance = async ({ strategyState, metrics }) => {
+    orders.push(metrics.targetQty);
+    actualQty = metrics.targetQty;
+    return strategyState;
+  };
+  const realNow = Date.now;
+  const start = realNow();
+  // El arnes fecha la foto en el futuro: sin esto el motor nunca relee la cadena.
+  protection.snapshotFreshAt = start;
+  protection.poolSnapshot.snapshotFreshAt = start;
+  protection.strategyState.lastTruthAt = start;
+  const gates = [];
+  let minuteNow = 0;
+  let reads = 0;
+  try {
+    for (let minute = 0; minute <= minutes; minute += 5) {
+      Date.now = () => start + minute * 60_000;
+      minuteNow = minute;
+      await service.evaluateProtection(protection, {
+        forceReason: 'boundary_watch', marketContext: { hlPrice: VVV_USD, source: 'hl_ws_mid' },
+      });
+      gates.push(protection.strategyState.rangeExitPolicyGate);
+    }
+  } finally {
+    Date.now = realNow;
+  }
+  return { orders, actualQty, gates, reads, state: protection.strategyState };
 }
 
 test('motor #82: 0.19012 VVV de comisiones son exposicion real y el short de 0.2 se queda', async () => {
-  const { order, state } = await runEngine(0.19012084, 0.2);
-  assert.equal(order, null);
+  const { orders, gates, state } = await runEngine(() => 0.19012084);
+  assert.deepEqual(orders, []);
   assert.ok(Math.abs(state.lastDeltaQty - 0.19012084) < 1e-6);
-  assert.equal(state.rangeExitPolicyGate, 'commit_below_min_notional');
+  assert.deepEqual([...new Set(gates)], ['commit_below_min_notional']);
 });
 
-test('motor: el mismo LP con comisiones de centavos cierra el residuo pasando el preflight', async () => {
-  const { order } = await runEngine(0.0001, 0.2);
-  assert.ok(order, 'el preflight admite el cierre total sub-minimo');
-  assert.equal(order.targetQty, 0);
+for (const left of [0, 0.0001]) {
+  for (const committed of [0.19012084, 0.2]) {
+    test(`motor #82: cobrar las comisiones (quedan ${left}, ancla ${committed}) cierra el short una sola vez`, async () => {
+      const { orders, actualQty, gates } = await runEngine((minute) => (minute < 5 ? 0.19012084 : left), { committed });
+      assert.deepEqual(gates.slice(1, 5), [...Array(3).fill('outside_dust_confirming'), 'outside_dust_close']);
+      assert.deepEqual(orders, [0], 'un unico cierre total, admitido por el preflight');
+      assert.equal(actualQty, 0);
+    });
+  }
+}
+
+test('motor #82: una lectura fallida que da cero comisiones no quita la cobertura', async () => {
+  const { orders, actualQty, gates, reads } = await runEngine((minute) => (minute === 10 ? 0 : 0.19012084));
+  assert.ok(reads >= 5, 'el motor relee la cadena cada 5 min fuera del rango');
+  assert.equal(gates[2], 'outside_dust_confirming');
+  assert.deepEqual(orders, []);
+  assert.equal(actualQty, 0.2);
 });
 
 // --- Ejecucion: la guarda del minimo sigue en pie ---------------------------
