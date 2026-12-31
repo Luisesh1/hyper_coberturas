@@ -35,6 +35,23 @@ function withdrewFromPosition(receipt, positionManager, tokenId, wallet) {
   });
 }
 
+/** Neto por token de los Transfer hacia y desde la wallet. */
+function netTokenTransfers(receipts, tokenAddresses, walletAddress) {
+  const wallet = lower(walletAddress);
+  const tokens = tokenAddresses.map(lower);
+  const net = tokens.map(() => 0n);
+  for (const receipt of receipts) {
+    for (const log of receipt.logs || []) {
+      const slot = tokens.indexOf(lower(log.address));
+      if (slot === -1 || log.topics?.[0] !== TRANSFER_TOPIC || log.topics.length !== 3) continue;
+      const value = BigInt(log.data);
+      if (topicAddress(log.topics[2]) === wallet) net[slot] += value;
+      if (topicAddress(log.topics[1]) === wallet) net[slot] -= value;
+    }
+  }
+  return net;
+}
+
 function releasedFromWithdrawReceipts({
   receipts, walletAddress, positionManagerAddress, swapRouterAddress, tokenId, token0, token1,
 }) {
@@ -55,20 +72,11 @@ function releasedFromWithdrawReceipts({
     throw new ValidationError('La primera transacción no retira de esta posición hacia esta wallet');
   }
 
-  const net = [0n, 0n];
-  for (const receipt of receipts) {
-    for (const log of receipt.logs || []) {
-      const slot = tokens.indexOf(lower(log.address));
-      if (slot === -1 || log.topics?.[0] !== TRANSFER_TOPIC || log.topics.length !== 3) continue;
-      const value = BigInt(log.data);
-      if (topicAddress(log.topics[2]) === wallet) net[slot] += value;
-      if (topicAddress(log.topics[1]) === wallet) net[slot] -= value;
-    }
-  }
+  const net = netTokenTransfers(receipts, tokens, wallet);
   return {
     amount0Raw: net[0] > 0n ? net[0] : 0n,
     amount1Raw: net[1] > 0n ? net[1] : 0n,
   };
 }
 
-module.exports = { releasedFromWithdrawReceipts };
+module.exports = { netTokenTransfers, releasedFromWithdrawReceipts, withdrewFromPosition };

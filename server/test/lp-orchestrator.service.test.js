@@ -1796,3 +1796,47 @@ test('killLp con archiveAfter sobre un LP ya cerrado archiva en la misma petici�
   assert.equal(result.archived, true);
   assert.equal((await repo.getById(1, id)).status, 'archived');
 });
+
+// ─── «Cerrar y archivar en USD» (mode 'usdc' + archiveAfter) ────────────────
+
+function makeUsdCloseService(repo, prepareCalls, uniswapService) {
+  return new LpOrchestratorService({
+    lpOrchestratorRepository: repo,
+    positionActionsService: {
+      preparePositionAction: async (args) => { prepareCalls.push(args); return { txPlan: [{}] }; },
+    },
+    uniswapService,
+    uniswapProtectionService: makeFakeProtectionService(),
+    notifier: makeFakeNotifier(),
+    logger: { warn: () => {}, info: () => {}, error: () => {} },
+    db: fakeDb,
+  });
+}
+
+test('killLp mode usdc: convierte aunque el par no tenga estable', async () => {
+  const repo = makeFakeRepo();
+  const id = await bootstrapOrchestrator(repo);
+  const prepareCalls = [];
+  const service = makeUsdCloseService(repo, prepareCalls, makeFakeUniswapService(basePool()));
+  service._hasStableInPair = () => false;
+  const result = await service.killLp({ userId: 1, orchestratorId: id, mode: 'usdc', archiveAfter: true });
+  assert.equal(result.action, 'close-to-usdc');
+  assert.equal(prepareCalls[0].action, 'close-to-usdc');
+  assert.notEqual((await repo.getById(1, id)).status, 'archived', 'no se archiva hasta cerrar');
+});
+
+test('killLp mode usdc con fondos por cobrar: los cobra y convierte, no se queda en collect-fees', async () => {
+  const repo = makeFakeRepo();
+  const id = await bootstrapOrchestrator(repo);
+  const prepareCalls = [];
+  const service = makeUsdCloseService(repo, prepareCalls, makeFakeUniswapService(null));
+  service._reconcileActivePosition = async () => ({
+    pool: null, reconciled: false, needsCollect: { tokenId: '888', tokensOwed0: '10', tokensOwed1: '20' },
+  });
+  const result = await service.killLp({ userId: 1, orchestratorId: id, mode: 'usdc', archiveAfter: true });
+  assert.equal(result.action, 'close-to-usdc');
+  assert.equal(prepareCalls[0].payload.positionIdentifier, '888');
+
+  const kept = await service.killLp({ userId: 1, orchestratorId: id, mode: 'keep' });
+  assert.equal(kept.action, 'collect-fees', 'los otros cierres no cambian');
+});

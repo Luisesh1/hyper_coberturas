@@ -239,6 +239,41 @@ describe('LP close actions UI', () => {
     expect(screen.getByLabelText(/Slippage/i)).toBeTruthy();
   });
 
+  it('el resumen del cierre a estable dice qué se convierte y a qué', () => {
+    render(
+      <PositionActionModal
+        action="close-to-usdc"
+        pool={basePool}
+        wallet={walletState}
+        sendTransaction={vi.fn()}
+        defaults={{ network: 'arbitrum', version: 'v3', walletAddress: walletState.address }}
+        prefilledPrepareResult={{
+          action: 'close-to-usdc',
+          walletAddress: walletState.address,
+          conversionAfterTx: 0,
+          quoteSummary: {
+            targetStableSymbol: 'USDT',
+            expectedUsdcOut: '935.3',
+            expectedReceipts: [
+              { symbol: 'WETH', amount: '0.378', conversion: 'swap_to_usdc' },
+              { symbol: 'USDT', amount: '354.3', conversion: 'direct_usdc' },
+            ],
+            swapPlan: [{ tokenIn: 'WETH', tokenOut: 'USDT', minAmountOut: '581' }],
+            gasReserve: { symbol: 'ETH', reservedAmount: '0.002' },
+          },
+          warnings: ['aviso de prueba'],
+          txPlan: [{ kind: 'decrease_liquidity', label: 'Retiro' }, { kind: 'swap', label: 'Swap' }],
+        }}
+        onClose={vi.fn()}
+      />
+    );
+    expect(screen.getByText('935.3 USDT')).toBeTruthy();
+    expect(screen.getByText(/WETH → USDT: mínimo 581 USDT/)).toBeTruthy();
+    expect(screen.getByText(/Primero se firma el retiro/)).toBeTruthy();
+    expect(screen.getByText('aviso de prueba')).toBeTruthy();
+    expect(screen.queryByText(/object Object/)).toBeNull();
+  });
+
   // Cerrar el LP del orquestador con otra cuenta conectada revertia con
   // NotApproved (un custom error que la wallet muestra como "Execution
   // reverted for an unknown reason"), y no habia forma de cambiar de cuenta

@@ -204,6 +204,31 @@ function buildV3SwapTx(ctx, swap) {
   });
 }
 
+/**
+ * Swap por una ruta de uno o más pools, en una sola tx. Con `nativeValue` el
+ * router envuelve el nativo que recibe (`tokens[0]` es entonces el envuelto).
+ */
+function buildV3SwapPathTx(ctx, { tokens, fees, amountIn, amountOutMinimum, nativeValue = 0n, symbolIn }) {
+  const tokenOut = tokens[tokens.length - 1];
+  const opts = {
+    chainId: ctx.networkConfig.chainId,
+    kind: 'swap',
+    label: `Swap ${symbolIn || tokens[0].symbol} -> ${tokenOut.symbol}`,
+    ...(nativeValue > 0n ? { value: ethers.toQuantity(nativeValue) } : {}),
+  };
+  if (tokens.length === 2) {
+    const single = buildV3SwapTx(ctx, { tokenIn: tokens[0], tokenOut, fee: fees[0], amountIn, amountOutMinimum });
+    return encodeTx(single.to, single.data, opts);
+  }
+  const types = ['address'];
+  const values = [tokens[0].address];
+  fees.forEach((fee, i) => { types.push('uint24', 'address'); values.push(fee, tokens[i + 1].address); });
+  const data = new ethers.Interface(V3_SWAP_ROUTER_ABI).encodeFunctionData('exactInput', [{
+    path: ethers.solidityPacked(types, values), recipient: ctx.normalizedWallet, amountIn, amountOutMinimum,
+  }]);
+  return encodeTx(getV3SwapRouterAddress(ctx.networkConfig), data, opts);
+}
+
 module.exports = {
   buildV3IncreaseTx,
   buildV3DecreaseTx,
@@ -212,4 +237,5 @@ module.exports = {
   buildV3CollectTx,
   buildV3MintTx,
   buildV3SwapTx,
+  buildV3SwapPathTx,
 };

@@ -10,6 +10,7 @@ import { getOrchestratorSeverity } from './orchestratorSeverity';
 import { computeAccountingSummary, buildVerdictSentence } from './accountingSummary';
 import { formatOrchestratorAge, orchestratorAgeMs } from './orchestratorAge';
 import { getHedgePolicyBadge } from './hedgePolicyBadge';
+import { closeTargetStable } from './usdQuotedPool';
 import styles from './OrchestratorCard.module.css';
 
 const PHASE_LABELS = {
@@ -87,6 +88,7 @@ export default function OrchestratorCard({
   onAction,
   onKill,
   onKillAndArchive,
+  onKillAndArchiveUsd,
   onArchive,
   onCreateNewLp,
   onAdoptLp,
@@ -549,6 +551,12 @@ export default function OrchestratorCard({
                           disabled={!walletConnected || !onKillAndArchive}
                           title="Cierra el LP conservando los tokens y archiva el orquestador. Irreversible.">
                           Cerrar y archivar
+                        </button>
+                        <button type="button" role="menuitem" className={`${styles.menuItem} ${styles.menuItemDanger}`}
+                          onClick={() => { setMenuOpen(false); onKillAndArchiveUsd?.(orchestrator); }}
+                          disabled={!walletConnected || !onKillAndArchiveUsd}
+                          title={`Cierra el LP, convierte todo a ${closeTargetStable(orchestrator)} y archiva el orquestador. Irreversible.`}>
+                          Cerrar y archivar en USD
                         </button>
                       </>
                     ) : (

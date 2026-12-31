@@ -12,6 +12,7 @@ import ActionLogDrawer from './components/ActionLogDrawer';
 import OrchestratorIssueModal from './components/OrchestratorIssueModal';
 import ActionQueue from './components/ActionQueue';
 import { buildActionQueue } from './components/orchestratorSeverity';
+import { closeTargetStable } from './components/usdQuotedPool';
 import PositionActionModal from '../UniswapPools/components/PositionActionModal';
 import UnifiedLpWizard from '../../features/lp-wizard/UnifiedLpWizard';
 import AdoptLpWizard from '../../features/lp-adopt/AdoptLpWizard';
@@ -281,25 +282,31 @@ export default function LpOrchestratorPage() {
   };
 
   /**
-   * Cierra el LP conservando los tokens (sin convertir a stable) y, una vez
-   * verificado el cierre on-chain, archiva el orquestador automáticamente.
+   * Cierra el LP y, una vez verificado el cierre on-chain, archiva el
+   * orquestador automáticamente. `mode: 'keep'` conserva los tokens;
+   * `mode: 'usdc'` convierte todo al estable del par (o a USDC si no tiene).
    * El encadenamiento se hace en `handleActionFinalized` mirando el flag
    * `archiveAfterKillId`.
    */
-  const handleKillAndArchive = async (orchestrator) => {
+  const handleKillAndArchive = async (orchestrator, mode = 'keep') => {
+    const stable = mode === 'usdc' ? closeTargetStable(orchestrator) : null;
     const ok = await confirm({
-      title: 'Cerrar LP y archivar orquestador',
-      message: '¿Seguro? Los tokens del LP volverán a la wallet sin convertirse a USDC/USDT. Tras la confirmación on-chain, el orquestador se archivará automáticamente. Esta acción es IRREVERSIBLE.',
-      confirmLabel: 'Cerrar y archivar',
+      title: stable ? `Cerrar LP en ${stable} y archivar` : 'Cerrar LP y archivar orquestador',
+      message: stable
+        ? `¿Seguro? Se retira el LP y todo lo que devuelva se convierte a ${stable} (salvo una reserva pequeña para gas si hace falta). Vas a firmar primero el retiro y después la conversión. Al terminar, el orquestador se archivará automáticamente. Esta acción es IRREVERSIBLE.`
+        : '¿Seguro? Los tokens del LP volverán a la wallet sin convertirse a USDC/USDT. Tras la confirmación on-chain, el orquestador se archivará automáticamente. Esta acción es IRREVERSIBLE.',
+      confirmLabel: stable ? `Cerrar en ${stable} y archivar` : 'Cerrar y archivar',
       variant: 'danger',
     });
     if (!ok) return;
     try {
-      const response = await lpOrchestratorApi.killLp(orchestrator.id, { mode: 'keep', archiveAfter: true });
+      const response = await lpOrchestratorApi.killLp(orchestrator.id, { mode, archiveAfter: true });
       // Recovery: la posición ya está cerrada on-chain. El backend ya limpió
       // el LP y archivó el orquestador en la misma petición (archiveAfter).
       if (response?.alreadyClosed) {
-        setError('');
+        setError(stable
+          ? `El LP ya estaba cerrado: se archivó sin convertir nada. Si te quedan tokens de ese LP en la wallet, cambialos a ${stable} a mano.`
+          : '');
         if (!response.archived) {
           try {
             await lpOrchestratorApi.archive(orchestrator.id);
@@ -748,7 +755,8 @@ export default function LpOrchestratorPage() {
             onEvaluate={handleEvaluate}
             onAction={handleAction}
             onKill={handleKill}
-            onKillAndArchive={handleKillAndArchive}
+            onKillAndArchive={(target) => handleKillAndArchive(target, 'keep')}
+            onKillAndArchiveUsd={(target) => handleKillAndArchive(target, 'usdc')}
             onArchive={handleArchive}
             onCreateNewLp={handleCreateNewLp}
             onAdoptLp={handleAdoptLp}

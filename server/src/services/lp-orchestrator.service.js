@@ -1101,7 +1101,9 @@ class LpOrchestratorService {
       );
     }
 
-    if (reconcile.needsCollect) {
+    // Con mode 'usdc' el cierre normal ya cobra lo pendiente y además lo
+    // convierte: mandarlo a collect-fees dejaría los tokens sin convertir.
+    if (reconcile.needsCollect && mode !== 'usdc') {
       // La posición tiene `tokensOwed > 0` (decrease firmado sin collect).
       // En vez de declarar alreadyClosed (que dejaría los fondos
       // atascados), preparamos una acción `collect-fees` para que el
@@ -1150,7 +1152,7 @@ class LpOrchestratorService {
       };
     }
 
-    if (!reconcile.pool) {
+    if (!reconcile.pool && !reconcile.needsCollect) {
       // No hay ninguna posición viva del par en la wallet → el LP ya está
       // cerrado on-chain. Limpiamos el identificador del orquestador para
       // que el `archive` siguiente no falle, y devolvemos un marcador para
@@ -1213,13 +1215,14 @@ class LpOrchestratorService {
     else if (mode === 'keep') action = 'close-keep-assets';
     else action = this._hasStableInPair(orchEffective) ? 'close-to-usdc' : 'close-keep-assets';
 
+    const positionIdentifier = reconcile.needsCollect?.tokenId ?? orchEffective.activePositionIdentifier;
     const prepareResult = await this.positionActionsService.preparePositionAction({
       action,
       payload: {
         network: orchEffective.network,
         version: orchEffective.version,
         walletAddress: orchEffective.walletAddress,
-        positionIdentifier: orchEffective.activePositionIdentifier,
+        positionIdentifier,
         ...this._v4IdentityPayload(orchEffective),
         ...(slippageBps != null ? { slippageBps } : {}),
       },
@@ -1230,7 +1233,7 @@ class LpOrchestratorService {
       segmentId: orch.activeSegmentId ?? null,
       kind: 'kill_lp',
       action,
-      positionIdentifier: orchEffective.activePositionIdentifier,
+      positionIdentifier,
       payload: { mode, reconciled: reconcile.reconciled },
       createdAt: Date.now(),
     });

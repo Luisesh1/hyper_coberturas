@@ -8,6 +8,11 @@ function isStable(symbol) {
   return STABLE_SYMBOLS.has(String(symbol || '').trim().toUpperCase());
 }
 
+/** Estable al que se cierra un par: el del par o, si no tiene, el de la red. */
+export function closeTargetStable({ token0Symbol, token1Symbol, network } = {}) {
+  return [token0Symbol, token1Symbol].find(isStable) || (network === 'robinhood' ? 'USDG' : 'USDC');
+}
+
 function invert(value) {
   if (value == null) return value;
   const n = Number(value);

@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { toUsdQuotedPool } from './usdQuotedPool';
+import { closeTargetStable, toUsdQuotedPool } from './usdQuotedPool';
 
 describe('toUsdQuotedPool', () => {
   it('invierte un pool con el estable como token0 (orquestador #82, USDC/VVV)', () => {
@@ -40,5 +40,14 @@ describe('toUsdQuotedPool', () => {
       rangeLowerPrice: 0.04, rangeUpperPrice: 0.05, priceAtOpen: null, priceCurrent: 0.045,
     });
     expect(out.priceAtOpen).toBeNull();
+  });
+});
+
+describe('closeTargetStable', () => {
+  it('usa el estable del par y, si no hay, el de la red', () => {
+    expect(closeTargetStable({ token0Symbol: 'WETH', token1Symbol: 'USDT', network: 'arbitrum' })).toBe('USDT');
+    expect(closeTargetStable({ token0Symbol: 'USDC', token1Symbol: 'VVV', network: 'base' })).toBe('USDC');
+    expect(closeTargetStable({ token0Symbol: 'WETH', token1Symbol: 'ARB', network: 'arbitrum' })).toBe('USDC');
+    expect(closeTargetStable({ token0Symbol: 'ETH', token1Symbol: 'XYZ', network: 'robinhood' })).toBe('USDG');
   });
 });

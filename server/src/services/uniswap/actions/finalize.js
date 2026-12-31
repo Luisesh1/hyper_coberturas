@@ -50,6 +50,8 @@ const {
   prepareCloseToUsdcV4,
 } = require('./prepare-v4');
 
+const { prepareCloseConversion } = require('./close-to-stable');
+
 // ─── Module-level state ──────────────────────────────────────────────
 
 const _finalizeCache = new Map();
@@ -106,6 +108,11 @@ async function preparePositionAction({ action, payload }) {
         : prepareCreatePosition(normalizedPayload));
       break;
     case 'close-to-usdc':
+      // Con el retiro ya minado solo queda convertir lo que devolvió.
+      if (normalizedPayload.withdrawTxHashes?.length) {
+        result = await prepareCloseConversion(normalizedPayload);
+        break;
+      }
       result = await (version === 'v4'
         ? prepareCloseToUsdcV4(normalizedPayload)
         : prepareCloseToUsdc(normalizedPayload));

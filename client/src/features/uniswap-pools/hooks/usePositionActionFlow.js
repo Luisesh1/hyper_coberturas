@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { uniswapApi } from '../../../services/api';
 import { useWalletExecution, WALLET_EXECUTION_STATE } from '../../../hooks/useWalletExecution';
 import { buildRedeployResume } from './redeployResume';
+import { buildCloseResume, positionOfPlan } from './closeResume';
 
 export const POSITION_ACTION_STEP = {
   FORM: 'form',
@@ -175,11 +176,12 @@ export function usePositionActionFlow({
           }
           break;
         }
-        setResume((previous) => buildRedeployResume({
+        setResume((previous) => (action === 'close-to-usdc' ? buildCloseResume : buildRedeployResume)({
           action,
           prepareData,
           completed: execution.progress.completed,
           txHashes: execution.txHashes,
+          errorCode: execution.normalizedError?.code,
           previous,
         }));
         setStep(POSITION_ACTION_STEP.ERROR);
@@ -297,8 +299,9 @@ export function usePositionActionFlow({
     setStep(POSITION_ACTION_STEP.PREPARING);
     setError(null);
     try {
-      const payload = buildPayload(action, formState);
+      let payload = buildPayload(action, formState);
       if (resume?.resumeFunding) payload.resumeFunding = resume.resumeFunding;
+      if (resume?.withdrawTxHashes) payload = { ...payload, ...resume.position, withdrawTxHashes: resume.withdrawTxHashes };
       const data = await uniswapApi.preparePositionAction(action, payload);
       setPrepareData(data);
       // Reset del execution via ref para no agregar `execution` a las
@@ -320,7 +323,8 @@ export function usePositionActionFlow({
   }, [autoPrepare, handlePrepare]);
 
   const handleExecute = useCallback(async () => {
-    if (!prepareData?.txPlan?.length) {
+    // Un cierre retomado puede no tener nada que firmar: solo falta registrarlo.
+    if (!prepareData?.txPlan?.length && !prepareData?.priorTxHashes?.length) {
       setError('No hay transacciones preparadas para ejecutar.');
       setStep(POSITION_ACTION_STEP.ERROR);
       return null;
@@ -347,7 +351,7 @@ export function usePositionActionFlow({
         positionIdentifier: prepareData.positionIdentifier,
       };
     let priorTxHashes = [];
-    if (phase === 2) priorTxHashes = prepareData.priorTxHashes || [];
+    if (prepareData.priorTxHashes) priorTxHashes = prepareData.priorTxHashes;
     else if (prepareData.quoteSummary?.resumed) priorTxHashes = resume?.priorTxHashes || [];
 
     const result = await executionRunPlanRef.current?.({
@@ -367,6 +371,17 @@ export function usePositionActionFlow({
           ? uniswapApi.markRedeployMintSent(prepareData.quoteSummary.redeploy.id, hash)
           : null)
         : null,
+      // Cierre a estable: minado el retiro, los swaps se rehacen con lo que
+      // devolvió de verdad.
+      onTxConfirmed: Number.isInteger(prepareData.conversionAfterTx)
+        ? async ({ index, hashes }) => {
+          if (index !== prepareData.conversionAfterTx) return null;
+          const conversion = await uniswapApi.preparePositionAction(action, {
+            ...buildPayload(action, formState), ...positionOfPlan(prepareData), withdrawTxHashes: hashes,
+          });
+          return conversion.txPlan;
+        }
+        : null,
     });
     if (result) {
       setFinalResult(result);
@@ -376,7 +391,7 @@ export function usePositionActionFlow({
       return result;
     }
     return null;
-  }, [action, onFinalized, onExecuteStarted, prepareData, resume]);
+  }, [action, buildPayload, formState, onFinalized, onExecuteStarted, prepareData, resume]);
 
   return {
     error,
